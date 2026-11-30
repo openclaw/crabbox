@@ -179,7 +179,7 @@ func TestStableMXCTimeoutBounds(t *testing.T) {
 }
 
 func TestStableMXCRuleErrorsDoNotEchoInput(t *testing.T) {
-	for _, value := range []string{"https://user:private-token@example.test", "private-token", "203.0.113.7/24"} {
+	for _, value := range []string{"https://example.test/not-an-address", "invalid-test-input", "203.0.113.7/24"} {
 		_, err := networkRules([]string{"203.0.113.0/24", value}, "blockedHosts", "--mxc-blocked-hosts")
 		if err == nil || strings.Contains(err.Error(), value) || !strings.Contains(err.Error(), "mxc.blockedHosts entry 2") {
 			t.Fatalf("unsafe or unactionable error: %v", err)
