@@ -50,7 +50,7 @@ func TestCreateVMNestedVirtualization(t *testing.T) {
 			if err := applyFlags(&cfg, fs, values); err != nil {
 				t.Fatal(err)
 			}
-			if err := b.createVM(t.Context(), cfg, "crabbox-nested-test"); err != nil {
+			if err := b.createVM(t.Context(), cfg, "crabbox-nested-test", legacyHyperVStorage()); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{"if (-not (Get-VMSwitch", "New-VHD ", "New-VM -Name " + vmName, "Set-VM -Name " + vmName + " -ProcessorCount "}
