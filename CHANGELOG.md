@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Inspect: distinguish an unobserved instance in the lease’s recorded AWS account and Region from an inconclusive provider lookup. [PR 3238](https://github.com/openclaw/crabbox/pull/3238).
 - SSH: report canonical cancellation and deadline state alongside process failures, including native runtime cleanup errors, without adding private caller causes. [PR 3235](https://github.com/openclaw/crabbox/pull/3235).
 - Sync: preserve Git coherence and overlay with Apple Git, transfer dangling symlinks with stock macOS rsync, and report idle timeouts promptly.
 - Coordinator: continue lease listings when a page ends on a registered lease ID. [Issue 3231](https://github.com/openclaw/crabbox/issues/3231).

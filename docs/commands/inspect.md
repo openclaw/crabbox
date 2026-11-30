@@ -355,7 +355,11 @@ lookup; direct inspection uses the local AWS client:
 
 Consumers can use this boolean to fail closed when a workload must not receive
 an IAM instance profile. The field is omitted when the backend cannot attest
-the association state.
+the association state. For a live brokered lease, a complete lookup in the
+recorded AWS account and Region can return HTTP 409 with
+`provider_resource_not_observed`. The lease still exists in the coordinator.
+This inspection supplies no evidence that cleanup of the lease or its resources
+has completed.
 
 ## Flags
 
