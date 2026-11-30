@@ -19,6 +19,7 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 			{JSONName: "switch", JSONValue: c.Switch, TextName: "switch", TextValue: c.Switch},
 			{JSONName: "storage", JSONValue: c.Storage, TextName: "storage", TextValue: c.Storage},
 			{JSONName: "initPassword", JSONValue: c.InitPassword, TextName: "init_password", TextValue: strconv.FormatBool(c.InitPassword)},
+			{JSONName: "nestedVirtualization", JSONValue: c.NestedVirtualization, TextName: "nested_virtualization", TextValue: strconv.FormatBool(c.NestedVirtualization)},
 		},
 	}
 }
