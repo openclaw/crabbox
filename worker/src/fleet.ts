@@ -8158,14 +8158,15 @@ export class FleetCoordinator {
       if (!refreshed) {
         return notFound();
       }
-      const visible = this.leaseForRequest(refreshed, request, admin);
-      if (new URL(request.url).searchParams.get("providerMetadata") !== "authoritative") {
-        return json({ lease: visible });
+      if (
+        new URL(request.url).searchParams.get("providerMetadata") === "authoritative" &&
+        leaseIsLive(refreshed) &&
+        managedLeaseProvider(refreshed) === "aws" &&
+        refreshed.cloudID
+      ) {
+        return this.authoritativeLeaseProviderMetadata(refreshed, request, admin);
       }
-      const providerMetadata = await this.authoritativeLeaseProviderMetadata(refreshed);
-      return json({
-        lease: providerMetadata ? { ...visible, providerMetadata } : visible,
-      });
+      return json({ lease: this.leaseForRequest(refreshed, request, admin) });
     }
     if (method === "GET" && action === "events") {
       const lease = await this.resolveLease(leaseID, request, false);
@@ -21223,22 +21224,56 @@ export class FleetCoordinator {
 
   private async authoritativeLeaseProviderMetadata(
     lease: LeaseRecord,
-  ): Promise<{ instanceProfileAttached: boolean } | undefined> {
-    if (!leaseIsLive(lease) || managedLeaseProvider(lease) !== "aws" || !lease.cloudID) {
-      return undefined;
-    }
+    request: Request,
+    admin: boolean,
+  ): Promise<Response> {
     const provider = this.provider("aws", lease.region, lease.providerProject);
-    if (!provider.getServer) {
+    if (!provider.inspectLeaseServer) {
       throw new Error("AWS provider cannot attest instance metadata");
     }
-    const server = await provider.getServer(lease.cloudID);
-    if (!providerMachineOwnedByLease(server, lease, "aws")) {
+    const observation = await provider.inspectLeaseServer(lease).then(
+      (server) => ({ server }),
+      (error: unknown) => ({ error }),
+    );
+    const current = await this.resolveLease(lease.id, request, false);
+    if (!current) return notFound();
+    const visible = this.leaseForRequest(current, request, admin);
+    if (!leaseIsLive(current)) return json({ lease: visible });
+    if (!sameProviderObservationLease(current, lease)) {
+      return json({ error: "lease_state_changed" }, { status: 409 });
+    }
+    if ("error" in observation) {
+      if (observation.error instanceof ProviderResourceUnresolvedError) {
+        return json(
+          { error: "AWS could not verify the lease scope or instance identity" },
+          { status: 500 },
+        );
+      }
+      throw observation.error;
+    }
+    const { server } = observation;
+    if (!server) {
+      return json(
+        {
+          error: "provider_resource_not_observed",
+          message:
+            "AWS did not report the instance in the lease's recorded account and Region. Lease cleanup is unconfirmed.",
+        },
+        { status: 409 },
+      );
+    }
+    if (!providerMachineOwnedByLease(server, current, "aws")) {
       throw new Error("AWS instance metadata does not match the lease owner");
     }
     if (typeof server.awsInstanceProfileAttached !== "boolean") {
       throw new Error("AWS provider returned incomplete instance-profile metadata");
     }
-    return { instanceProfileAttached: server.awsInstanceProfileAttached };
+    return json({
+      lease: {
+        ...visible,
+        providerMetadata: { instanceProfileAttached: server.awsInstanceProfileAttached },
+      },
+    });
   }
 
   private runtimeAdapterDeletePendingResponse(
@@ -24152,7 +24187,7 @@ function sameLeaseReleaseIdentity(left: LeaseRecord, right: LeaseRecord): boolea
   );
 }
 
-function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
+function sameProviderObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
   return (
     sameLeaseReleaseIdentity(left, right) &&
     left.createAttemptID === right.createAttemptID &&
@@ -24171,9 +24206,12 @@ function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): b
     left.lifecycle === right.lifecycle &&
     left.target === right.target &&
     left.architecture === right.architecture &&
-    left.state === right.state &&
-    left.expiresAt === right.expiresAt
+    left.state === right.state
   );
+}
+
+function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
+  return sameProviderObservationLease(left, right) && left.expiresAt === right.expiresAt;
 }
 
 function sameLeaseImageIdentity(left: LeaseImageIdentity, right: LeaseImageIdentity): boolean {
@@ -29437,6 +29475,8 @@ export interface CloudProvider {
   ): Promise<ProviderMachine>;
   findServerByLease?(leaseID: string): Promise<ProviderMachine | undefined>;
   getServer?(id: string): Promise<ProviderMachine>;
+  // A missing result requires a complete exact lookup in the lease's recorded provider scope.
+  inspectLeaseServer?(lease: LeaseRecord): Promise<ProviderMachine | undefined>;
   prepareLeaseConfig?(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>>;
@@ -31362,6 +31402,15 @@ export class AWSProvider implements CloudProvider {
 
   supportsSSHHostKeyInjection(config: ReturnType<typeof leaseConfig>): boolean {
     return config.target === "linux" && !config.awsPrivate;
+  }
+
+  inspectLeaseServer(lease: LeaseRecord): Promise<ProviderMachine | undefined> {
+    return this.withLeaseOperation((session) =>
+      this.observeLeaseServer(lease, session, async () => {
+        const servers = await session.findServersByIDFilter([lease.cloudID]);
+        return servers.get(lease.cloudID);
+      }),
+    );
   }
 
   getServer(id: string): Promise<ProviderMachine> {

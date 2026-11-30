@@ -1934,7 +1934,7 @@ export class EC2SpotClient {
         }
       : Object.fromEntries(ids.map((id, index) => [`InstanceId.${index + 1}`, id]));
     const described = await this.describeInstances(params, options);
-    if (asString(described.root["nextToken"]))
+    if (Object.hasOwn(described.root, "nextToken") && described.root["nextToken"] !== "")
       throw new AWSLeaseObservationError("unexpected pagination in exact instance batch");
     const result = new Map<string, ProviderMachine>();
     for (const reservation of described.reservations) {
