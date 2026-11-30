@@ -55634,7 +55634,14 @@ describe("authoritative lease provider metadata", () => {
 
   it.each([
     { change: "share revoked", status: 404, result: { error: "not_found" } },
-    { change: "instance rebound", status: 409, result: { error: "lease_state_changed" } },
+    {
+      change: "instance rebound",
+      status: 409,
+      result: {
+        error: "lease_state_changed",
+        message: expect.stringContaining("Run inspect again"),
+      },
+    },
     { change: "lease released", status: 200, result: { lease: { state: "released" } } },
   ])("rechecks the lease after EC2 replies: $change", async ({ change, status, result }) => {
     const storage = new MemoryStorage();

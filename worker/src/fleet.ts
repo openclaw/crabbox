@@ -21240,7 +21240,14 @@ export class FleetCoordinator {
     const visible = this.leaseForRequest(current, request, admin);
     if (!leaseIsLive(current)) return json({ lease: visible });
     if (!sameProviderObservationLease(current, lease)) {
-      return json({ error: "lease_state_changed" }, { status: 409 });
+      return json(
+        {
+          error: "lease_state_changed",
+          message:
+            "The lease changed during inspection. Run inspect again to read the current lease.",
+        },
+        { status: 409 },
+      );
     }
     if ("error" in observation) {
       if (observation.error instanceof ProviderResourceUnresolvedError) {
