@@ -1937,6 +1937,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
   provider: aws
   mode: vm
   launchable: pytorch
+  skipJupyter: true
   startupScript: setup.sh
   releaseAction: stop
   target: host
@@ -1952,7 +1953,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := stdout.String()
-	want := "nvidia_brev cli=/usr/local/bin/brev org=example-org type=gpu gpu_name=L40S provider=aws mode=vm launchable=pytorch startup_script=setup.sh release_action=stop target=host user=ubuntu work_root=/work/brev auth_mode=cli auth_status=unchecked readiness=unchecked"
+	want := "nvidia_brev cli=/usr/local/bin/brev org=example-org type=gpu gpu_name=L40S provider=aws mode=vm launchable=pytorch skip_jupyter=true startup_script=setup.sh release_action=stop target=host user=ubuntu work_root=/work/brev auth_mode=cli auth_status=unchecked readiness=unchecked"
 	if !strings.Contains(text, want) {
 		t.Fatalf("config show missing nvidia-brev summary: %q", text)
 	}
@@ -1981,6 +1982,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 			Provider      string `json:"provider"`
 			Mode          string `json:"mode"`
 			Launchable    string `json:"launchable"`
+			SkipJupyter   bool   `json:"skipJupyter"`
 			StartupScript string `json:"startupScript"`
 			ReleaseAction string `json:"releaseAction"`
 			Target        string `json:"target"`
@@ -1999,6 +2001,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 		got.NvidiaBrev.Provider != "aws" ||
 		got.NvidiaBrev.Mode != "vm" ||
 		got.NvidiaBrev.Launchable != "pytorch" ||
+		!got.NvidiaBrev.SkipJupyter ||
 		got.NvidiaBrev.StartupScript != "setup.sh" ||
 		got.NvidiaBrev.ReleaseAction != "stop" ||
 		got.NvidiaBrev.Target != "host" ||

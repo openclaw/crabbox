@@ -216,6 +216,9 @@ func (c *brevClient) create(ctx context.Context, name string) error {
 	}
 	args := []string{"create", name, "--detached"}
 	cfg := c.cfg.NvidiaBrev
+	if cfg.SkipJupyter {
+		args = append(args, "--jupyter=false")
+	}
 	if strings.TrimSpace(cfg.Type) != "" {
 		args = append(args, "--type", strings.TrimSpace(cfg.Type))
 	}

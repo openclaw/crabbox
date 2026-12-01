@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- NVIDIA Brev: let SSH-only leases skip Jupyter installation on new workspaces. [Issue 3240](https://github.com/openclaw/crabbox/issues/3240). Thanks @nv-adi-bot.
+
 ## 0.85.0 - 2026-12-01
 
 ### Added

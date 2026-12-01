@@ -8,13 +8,14 @@ import "strings"
 // NVIDIA Brev CLI's own credential store and is never accepted as Crabbox
 // config or argv.
 type NvidiaBrevConfig struct {
-	CLI        string `config:"cli" env:"CRABBOX_NVIDIA_BREV_CLI" flag:"nvidia-brev-cli" sources:"user,env,flag" help:"NVIDIA Brev CLI path" default:"brev" fileIgnoreEmpty:"true" fileStorage:"value"`
-	Org        string `config:"org" env:"CRABBOX_NVIDIA_BREV_ORG" flag:"nvidia-brev-org" sources:"user,repo,env,flag" help:"NVIDIA Brev organization selector" fileIgnoreEmpty:"true" fileStorage:"value"`
-	Type       string `config:"type" env:"CRABBOX_NVIDIA_BREV_TYPE" flag:"nvidia-brev-type" sources:"user,repo,env,flag" help:"NVIDIA Brev instance type selector" fileIgnoreEmpty:"true" fileStorage:"value"`
-	GPUName    string `config:"gpuName" env:"CRABBOX_NVIDIA_BREV_GPU_NAME" flag:"nvidia-brev-gpu-name" sources:"user,repo,env,flag" help:"NVIDIA Brev GPU name selector" default:"A100" fileIgnoreEmpty:"true" fileStorage:"value"`
-	Provider   string `config:"provider" env:"CRABBOX_NVIDIA_BREV_PROVIDER" flag:"nvidia-brev-provider" sources:"user,repo,env,flag" help:"NVIDIA Brev cloud provider selector" fileIgnoreEmpty:"true" fileStorage:"value"`
-	Mode       string `config:"mode" env:"CRABBOX_NVIDIA_BREV_MODE" flag:"nvidia-brev-mode" sources:"user,repo,env,flag" help:"NVIDIA Brev mode: vm" default:"vm" fileIgnoreEmpty:"true" fileStorage:"value"`
-	Launchable string `config:"launchable" env:"CRABBOX_NVIDIA_BREV_LAUNCHABLE" flag:"nvidia-brev-launchable" sources:"user,repo,env,flag" help:"NVIDIA Brev launchable selector" fileIgnoreEmpty:"true" fileStorage:"value"`
+	CLI         string `config:"cli" env:"CRABBOX_NVIDIA_BREV_CLI" flag:"nvidia-brev-cli" sources:"user,env,flag" help:"NVIDIA Brev CLI path" default:"brev" fileIgnoreEmpty:"true" fileStorage:"value"`
+	Org         string `config:"org" env:"CRABBOX_NVIDIA_BREV_ORG" flag:"nvidia-brev-org" sources:"user,repo,env,flag" help:"NVIDIA Brev organization selector" fileIgnoreEmpty:"true" fileStorage:"value"`
+	Type        string `config:"type" env:"CRABBOX_NVIDIA_BREV_TYPE" flag:"nvidia-brev-type" sources:"user,repo,env,flag" help:"NVIDIA Brev instance type selector" fileIgnoreEmpty:"true" fileStorage:"value"`
+	GPUName     string `config:"gpuName" env:"CRABBOX_NVIDIA_BREV_GPU_NAME" flag:"nvidia-brev-gpu-name" sources:"user,repo,env,flag" help:"NVIDIA Brev GPU name selector" default:"A100" fileIgnoreEmpty:"true" fileStorage:"value"`
+	Provider    string `config:"provider" env:"CRABBOX_NVIDIA_BREV_PROVIDER" flag:"nvidia-brev-provider" sources:"user,repo,env,flag" help:"NVIDIA Brev cloud provider selector" fileIgnoreEmpty:"true" fileStorage:"value"`
+	Mode        string `config:"mode" env:"CRABBOX_NVIDIA_BREV_MODE" flag:"nvidia-brev-mode" sources:"user,repo,env,flag" help:"NVIDIA Brev mode: vm" default:"vm" fileIgnoreEmpty:"true" fileStorage:"value"`
+	Launchable  string `config:"launchable" env:"CRABBOX_NVIDIA_BREV_LAUNCHABLE" flag:"nvidia-brev-launchable" sources:"user,repo,env,flag" help:"NVIDIA Brev launchable selector" fileIgnoreEmpty:"true" fileStorage:"value"`
+	SkipJupyter bool   `config:"skipJupyter" env:"CRABBOX_NVIDIA_BREV_SKIP_JUPYTER" flag:"nvidia-brev-skip-jupyter" sources:"user,repo,env,flag" help:"skip Jupyter installation on new NVIDIA Brev workspaces"`
 	// applyNvidiaBrevFileConfig owns the additional startup-script file admission.
 	StartupScript string `config:"startupScript" env:"CRABBOX_NVIDIA_BREV_STARTUP_SCRIPT" flag:"nvidia-brev-startup-script" sources:"user,repo,env,flag" help:"NVIDIA Brev startup script inline command or @file path" fileIgnoreEmpty:"true" fileStorage:"value"`
 	ReleaseAction string `config:"releaseAction" env:"CRABBOX_NVIDIA_BREV_RELEASE_ACTION" flag:"nvidia-brev-release-action" sources:"user,repo,env,flag" help:"NVIDIA Brev release action: delete or stop" default:"delete" fileIgnoreEmpty:"true" fileStorage:"value" reportApplied:"true"`

@@ -407,11 +407,11 @@ func TestNvidiaBrevAcquireCreatesRefreshesParsesSSHAndClaims(t *testing.T) {
 
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-demo-* --detached --stoppable --gpu-name A100 --mode vm"},
+		{args: "create crabbox-demo-* --detached --jupyter=false --stoppable --gpu-name A100 --mode vm"},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-123","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY","instance_type":"gpu-a100","gpu":"A100"}]}`},
 		{args: "refresh"},
 	}}
-	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{NvidiaBrev: core.NvidiaBrevConfig{GPUName: "A100", Mode: "vm", ReleaseAction: "stop"}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
+	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{NvidiaBrev: core.NvidiaBrevConfig{GPUName: "A100", Mode: "vm", ReleaseAction: "stop", SkipJupyter: true}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
 	lease, err := backend.Acquire(context.Background(), core.AcquireRequest{Repo: core.Repo{Root: t.TempDir()}, RequestedSlug: "demo"})
 	if err != nil {
 		t.Fatal(err)
@@ -669,6 +669,19 @@ func TestNvidiaBrevAcquireRetainsNameOnlyClaimAfterAmbiguousCreateFailure(t *tes
 	}
 	if got := runner.joinedCalls(); strings.Contains(got, "delete ") {
 		t.Fatalf("ambiguous create failure executed unsafe delete: %s", got)
+	}
+}
+
+func TestNvidiaBrevAcquireRejectsSkipJupyterWithLaunchable(t *testing.T) {
+	runner := &scriptedBrevRunner{}
+	cfg := core.Config{NvidiaBrev: core.NvidiaBrevConfig{SkipJupyter: true, Launchable: " env-example "}}
+	backend := NewNvidiaBrevBackend(Provider{}.Spec(), cfg, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
+	_, err := backend.Acquire(context.Background(), core.AcquireRequest{})
+	if err == nil || !strings.Contains(err.Error(), "configure Jupyter in the Brev launchable instead") {
+		t.Fatalf("err=%v, want launchable configuration guidance", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("invalid config invoked Brev: %v", runner.calls)
 	}
 }
 

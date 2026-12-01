@@ -49,11 +49,14 @@ func NewNvidiaBrevBackend(spec core.ProviderSpec, cfg core.Config, rt core.Runti
 func (b *nvidiaBrevBackend) Spec() core.ProviderSpec { return b.spec }
 
 func (b *nvidiaBrevBackend) Acquire(ctx context.Context, req core.AcquireRequest) (core.LeaseTarget, error) {
+	cfg := b.configForRun()
+	if cfg.NvidiaBrev.SkipJupyter && strings.TrimSpace(cfg.NvidiaBrev.Launchable) != "" {
+		return core.LeaseTarget{}, core.Exit(2, "nvidiaBrev.skipJupyter cannot be used with nvidiaBrev.launchable; configure Jupyter in the Brev launchable instead")
+	}
 	client, err := b.client()
 	if err != nil {
 		return core.LeaseTarget{}, err
 	}
-	cfg := b.configForRun()
 	leaseID := newLeaseID()
 	existing, err := b.listServers(ctx, client, true)
 	if err != nil {

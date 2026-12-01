@@ -94,6 +94,7 @@ nvidiaBrev:
   provider: ""
   mode: vm
   launchable: ""
+  skipJupyter: false
   startupScript: ""
   releaseAction: delete
   target: container
@@ -106,6 +107,7 @@ Defaults:
 - `cli`: `brev`
 - `gpuName`: `A100`
 - `mode`: `vm`
+- `skipJupyter`: `false` (let Brev decide whether to install Jupyter)
 - `releaseAction`: `delete`
 - `target`: `container`
 - `workRoot`: `/tmp/crabbox`
@@ -115,6 +117,13 @@ Defaults:
 `@setup.sh` or `@/opt/setup.sh`. Local `@file` startup scripts are accepted only
 from trusted user config, environment overrides, or command-line flags; project
 config cannot select local files.
+
+Set `nvidiaBrev.skipJupyter: true` to pass `--jupyter=false` to `brev create` for
+new workspaces. This requires a Brev CLI that supports `--jupyter` (such as
+v0.6.337). It does not change existing or reused workspaces or the readiness
+timeout. An explicit `false` leaves Jupyter installation to Brev. Brev
+launchables use their own build configuration, so configure Jupyter in the
+launchable instead of combining `launchable` with `skipJupyter: true`.
 
 Provider flags:
 
@@ -126,6 +135,7 @@ Provider flags:
 --nvidia-brev-provider
 --nvidia-brev-mode
 --nvidia-brev-launchable
+--nvidia-brev-skip-jupyter
 --nvidia-brev-startup-script
 --nvidia-brev-release-action
 --nvidia-brev-target
@@ -143,6 +153,7 @@ CRABBOX_NVIDIA_BREV_GPU_NAME
 CRABBOX_NVIDIA_BREV_PROVIDER
 CRABBOX_NVIDIA_BREV_MODE
 CRABBOX_NVIDIA_BREV_LAUNCHABLE
+CRABBOX_NVIDIA_BREV_SKIP_JUPYTER
 CRABBOX_NVIDIA_BREV_STARTUP_SCRIPT
 CRABBOX_NVIDIA_BREV_RELEASE_ACTION
 CRABBOX_NVIDIA_BREV_TARGET
@@ -302,6 +313,12 @@ crabbox run \
   --provider nvidia-brev \
   --nvidia-brev-gpu-name L40S \
   -- nvidia-smi
+```
+
+Skip Brev’s Jupyter setup for a new SSH-only workspace:
+
+```sh
+crabbox run --provider nvidia-brev --nvidia-brev-skip-jupyter -- nvidia-smi
 ```
 
 ## Live smoke

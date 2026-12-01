@@ -14,6 +14,7 @@ type fileNvidiaBrevConfig struct {
 	Provider      string `yaml:"provider,omitempty"`
 	Mode          string `yaml:"mode,omitempty"`
 	Launchable    string `yaml:"launchable,omitempty"`
+	SkipJupyter   *bool  `yaml:"skipJupyter,omitempty"`
 	StartupScript string `yaml:"startupScript,omitempty"`
 	ReleaseAction string `yaml:"releaseAction,omitempty"`
 	Target        string `yaml:"target,omitempty"`
@@ -55,7 +56,7 @@ func (cfg *NvidiaBrevConfig) applyFile(file *fileNvidiaBrevConfig, trusted bool)
 
 func (cfg *NvidiaBrevConfig) applyEnv() (NvidiaBrevConfigApplied, error) {
 	var applied NvidiaBrevConfigApplied
-	err := applyConfigEnvironment(cfg, &applied, 0, 12)
+	err := applyConfigEnvironment(cfg, &applied, 0, 13)
 	return applied, err
 }
 
@@ -68,6 +69,7 @@ type NvidiaBrevConfigFlagValues struct {
 	Provider      *string
 	Mode          *string
 	Launchable    *string
+	SkipJupyter   *bool
 	StartupScript *string
 	ReleaseAction *string
 	Target        *string
