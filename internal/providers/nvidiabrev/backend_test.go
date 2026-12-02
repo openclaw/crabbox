@@ -411,7 +411,7 @@ func TestNvidiaBrevAcquireCreatesRefreshesParsesSSHAndClaims(t *testing.T) {
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-123","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY","instance_type":"gpu-a100","gpu":"A100"}]}`},
 		{args: "refresh"},
 	}}
-	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{NvidiaBrev: core.NvidiaBrevConfig{GPUName: "A100", Mode: "vm", ReleaseAction: "stop", SkipJupyter: true}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
+	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{NvidiaBrev: core.NvidiaBrevConfig{GPUName: "A100", Mode: "vm", ReleaseAction: "stop"}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
 	lease, err := backend.Acquire(context.Background(), core.AcquireRequest{Repo: core.Repo{Root: t.TempDir()}, RequestedSlug: "demo"})
 	if err != nil {
 		t.Fatal(err)
@@ -601,7 +601,7 @@ func TestNvidiaBrevAcquireRollsBackCreatedWorkspaceOnPostCreateFailure(t *testin
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-rollback-* --detached --gpu-name A100 --mode vm"},
+		{args: "create crabbox-rollback-* --detached --jupyter=false --gpu-name A100 --mode vm"},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-rollback","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY"}]}`},
 		{args: "refresh"},
 		{args: "delete ws-rollback"},
@@ -625,7 +625,7 @@ func TestNvidiaBrevAcquireRollbackDeletesEvenWhenReleaseActionStops(t *testing.T
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-rollback-* --detached --stoppable --gpu-name A100 --mode vm"},
+		{args: "create crabbox-rollback-* --detached --jupyter=false --stoppable --gpu-name A100 --mode vm"},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-rollback","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY"}]}`},
 		{args: "refresh"},
 		{args: "delete ws-rollback"},
@@ -648,7 +648,7 @@ func TestNvidiaBrevAcquireRetainsNameOnlyClaimAfterAmbiguousCreateFailure(t *tes
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-create-error-* --detached --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
+		{args: "create crabbox-create-error-* --detached --jupyter=false --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
 	}}
 	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
@@ -669,19 +669,6 @@ func TestNvidiaBrevAcquireRetainsNameOnlyClaimAfterAmbiguousCreateFailure(t *tes
 	}
 	if got := runner.joinedCalls(); strings.Contains(got, "delete ") {
 		t.Fatalf("ambiguous create failure executed unsafe delete: %s", got)
-	}
-}
-
-func TestNvidiaBrevAcquireRejectsSkipJupyterWithLaunchable(t *testing.T) {
-	runner := &scriptedBrevRunner{}
-	cfg := core.Config{NvidiaBrev: core.NvidiaBrevConfig{SkipJupyter: true, Launchable: " env-example "}}
-	backend := NewNvidiaBrevBackend(Provider{}.Spec(), cfg, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
-	_, err := backend.Acquire(context.Background(), core.AcquireRequest{})
-	if err == nil || !strings.Contains(err.Error(), "configure Jupyter in the Brev launchable instead") {
-		t.Fatalf("err=%v, want launchable configuration guidance", err)
-	}
-	if len(runner.calls) != 0 {
-		t.Fatalf("invalid config invoked Brev: %v", runner.calls)
 	}
 }
 
@@ -711,7 +698,7 @@ func TestNvidiaBrevKeptAmbiguousCreateCanReleaseByLeaseIDAfterWorkspaceAppears(t
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-create-keep-* --detached --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
+		{args: "create crabbox-create-keep-* --detached --jupyter=false --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
 	}}
 	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
@@ -780,7 +767,7 @@ func TestNvidiaBrevKeptAmbiguousCreateHonorsStopPolicy(t *testing.T) {
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-create-stop-* --detached --stoppable --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
+		{args: "create crabbox-create-stop-* --detached --jupyter=false --stoppable --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
 	}}
 	cfg := core.Config{NvidiaBrev: core.NvidiaBrevConfig{ReleaseAction: "stop"}}
@@ -814,7 +801,7 @@ func TestNvidiaBrevKeptAmbiguousCreateClaimExpiresOnExplicitRelease(t *testing.T
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-create-expired-* --detached --stoppable --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
+		{args: "create crabbox-create-expired-* --detached --jupyter=false --stoppable --gpu-name A100 --mode vm", err: errors.New("connection reset after request")},
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
 	}}
 	backend := NewNvidiaBrevBackend(Provider{}.Spec(), core.Config{NvidiaBrev: core.NvidiaBrevConfig{ReleaseAction: "stop"}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}).(*nvidiaBrevBackend)
@@ -918,7 +905,7 @@ func TestNvidiaBrevAcquireRollsBackWorkspaceObservedAfterCreateFailure(t *testin
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-create-observed-* --detached --gpu-name A100 --mode vm", err: errors.New("response lost")},
+		{args: "create crabbox-create-observed-* --detached --jupyter=false --gpu-name A100 --mode vm", err: errors.New("response lost")},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-create-observed","name":"{createdName}","status":"RUNNING"}]}`},
 		{args: "delete ws-create-observed"},
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
@@ -954,7 +941,7 @@ func TestNvidiaBrevAcquireRollbackDeletesKnownWorkspaceWhenClaimPersistenceFails
 	defer func() { persistLeaseTargetForRepoConfig = oldPersist }()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-persist-fail-* --detached --gpu-name A100 --mode vm"},
+		{args: "create crabbox-persist-fail-* --detached --jupyter=false --gpu-name A100 --mode vm"},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-persist-fail","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY"}]}`},
 		{args: "refresh"},
 		{args: "delete ws-persist-fail"},
@@ -1177,7 +1164,7 @@ func TestNvidiaBrevAcquireKeepSkipsRollback(t *testing.T) {
 	defer restoreID()
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
 		{args: "ls --json --all", stdout: `{"workspaces":[]}`},
-		{args: "create crabbox-keep-* --detached --gpu-name A100 --mode vm"},
+		{args: "create crabbox-keep-* --detached --jupyter=false --gpu-name A100 --mode vm"},
 		{args: "ls --json --all", stdout: `{"workspaces":[{"id":"ws-keep","name":"{createdName}","status":"RUNNING","build_status":"READY","shell_status":"READY","health_status":"HEALTHY"}]}`},
 		{args: "refresh"},
 	}}

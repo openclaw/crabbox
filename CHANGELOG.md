@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- NVIDIA Brev: let SSH-only leases skip Jupyter installation on new workspaces. [Issue 3240](https://github.com/openclaw/crabbox/issues/3240). Thanks @nv-adi-bot.
+- NVIDIA Brev: skip Jupyter installation by default on new workspaces created without a launchable, with an opt-in to install it. [PR 3241](https://github.com/openclaw/crabbox/pull/3241). Thanks @nv-adi-bot.
 
 ## 0.85.0 - 2026-12-01
 

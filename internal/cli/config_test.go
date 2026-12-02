@@ -267,7 +267,7 @@ func TestManualBatchBEnvironmentInputFacts(t *testing.T) {
 		{"mxc", "CRABBOX_MXC_", "CLI VERSION CONTAINMENT NETWORK READONLY_PATHS READWRITE_PATHS ALLOWED_HOSTS BLOCKED_HOSTS ALLOW_DACL_MUTATION ALLOW_WINDOWS_UI EXPERIMENTAL"},
 		{"nebius", "CRABBOX_NEBIUS_", "CLI PROFILE PARENT_ID SUBNET_ID PLATFORM PRESET IMAGE_FAMILY DISK_TYPE DISK_SIZE_GIB USER PUBLIC_IP SECURITY_GROUP_IDS SERVICE_ACCOUNT_ID RECOVERY_POLICY"},
 		{"nomad", "CRABBOX_NOMAD_", "ADDR REGION NAMESPACE TOKEN_ENV CA_CERT CA_PATH CLIENT_CERT CLIENT_KEY TLS_SERVER_NAME SKIP_VERIFY TASK DRIVER IMAGE WORKDIR JOBSPEC_TEMPLATE NODE_POOL DATACENTERS CPU MEMORY_MB DISK_MB ALLOC_READY_TIMEOUT EVAL_TIMEOUT EXEC_TIMEOUT_SECS"},
-		{"nvidia-brev", "CRABBOX_NVIDIA_BREV_", "CLI ORG TYPE GPU_NAME PROVIDER MODE LAUNCHABLE SKIP_JUPYTER STARTUP_SCRIPT RELEASE_ACTION TARGET USER WORK_ROOT"},
+		{"nvidia-brev", "CRABBOX_NVIDIA_BREV_", "CLI ORG TYPE GPU_NAME PROVIDER MODE LAUNCHABLE INSTALL_JUPYTER STARTUP_SCRIPT RELEASE_ACTION TARGET USER WORK_ROOT"},
 	}
 	for _, group := range groups {
 		for _, suffix := range strings.Fields(group.names) {
@@ -279,7 +279,7 @@ func TestManualBatchBEnvironmentInputFacts(t *testing.T) {
 					raw = "1"
 				case "IDLE_TIMEOUT", "RETENTION_PERIOD", "START_TIMEOUT", "ALLOC_READY_TIMEOUT", "EVAL_TIMEOUT":
 					raw = "5m"
-				case "DELETE_ON_RELEASE", "ALLOW_PURCHASE", "INIT_PASSWORD", "INSECURE_TLS", "ALLOW_DACL_MUTATION", "ALLOW_WINDOWS_UI", "EXPERIMENTAL", "SKIP_VERIFY", "SKIP_JUPYTER":
+				case "DELETE_ON_RELEASE", "ALLOW_PURCHASE", "INIT_PASSWORD", "INSECURE_TLS", "ALLOW_DACL_MUTATION", "ALLOW_WINDOWS_UI", "EXPERIMENTAL", "SKIP_VERIFY", "INSTALL_JUPYTER":
 					raw = "false"
 				}
 				t.Setenv(group.prefix+suffix, raw)
@@ -1287,7 +1287,7 @@ func clearConfigEnv(t *testing.T) {
 		"CRABBOX_NVIDIA_BREV_PROVIDER",
 		"CRABBOX_NVIDIA_BREV_MODE",
 		"CRABBOX_NVIDIA_BREV_LAUNCHABLE",
-		"CRABBOX_NVIDIA_BREV_SKIP_JUPYTER",
+		"CRABBOX_NVIDIA_BREV_INSTALL_JUPYTER",
 		"CRABBOX_NVIDIA_BREV_STARTUP_SCRIPT",
 		"CRABBOX_NVIDIA_BREV_RELEASE_ACTION",
 		"CRABBOX_NVIDIA_BREV_TARGET",
@@ -1747,27 +1747,27 @@ func TestNvidiaBrevOrdinarySourcesAndWriter(t *testing.T) {
 	}
 }
 
-func TestNvidiaBrevSkipJupyterConfigPrecedence(t *testing.T) {
+func TestNvidiaBrevInstallJupyterConfigPrecedence(t *testing.T) {
 	clearConfigEnv(t)
 	cfg := baseConfig()
 	var file fileConfig
-	if err := yaml.Unmarshal([]byte("nvidiaBrev:\n  skipJupyter: true\n"), &file); err != nil {
+	if err := yaml.Unmarshal([]byte("nvidiaBrev:\n  installJupyter: true\n"), &file); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyFileConfig(&cfg, file); err != nil || !cfg.NvidiaBrev.SkipJupyter {
-		t.Fatalf("file opt-out: skipJupyter=%v, err=%v", cfg.NvidiaBrev.SkipJupyter, err)
+	if err := applyFileConfig(&cfg, file); err != nil || !cfg.NvidiaBrev.InstallJupyter {
+		t.Fatalf("file opt-in: installJupyter=%v, err=%v", cfg.NvidiaBrev.InstallJupyter, err)
 	}
-	t.Setenv("CRABBOX_NVIDIA_BREV_SKIP_JUPYTER", "false")
-	if err := applyEnv(&cfg); err != nil || cfg.NvidiaBrev.SkipJupyter {
-		t.Fatalf("env override: skipJupyter=%v, err=%v", cfg.NvidiaBrev.SkipJupyter, err)
+	t.Setenv("CRABBOX_NVIDIA_BREV_INSTALL_JUPYTER", "false")
+	if err := applyEnv(&cfg); err != nil || cfg.NvidiaBrev.InstallJupyter {
+		t.Fatalf("env override: installJupyter=%v, err=%v", cfg.NvidiaBrev.InstallJupyter, err)
 	}
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	values := RegisterNvidiaBrevConfigFlags(fs, cfg.NvidiaBrev)
-	if err := fs.Parse([]string{"--nvidia-brev-skip-jupyter"}); err != nil {
+	if err := fs.Parse([]string{"--nvidia-brev-install-jupyter"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := values.Apply(&cfg.NvidiaBrev, fs); err != nil || !cfg.NvidiaBrev.SkipJupyter {
-		t.Fatalf("flag override: skipJupyter=%v, err=%v", cfg.NvidiaBrev.SkipJupyter, err)
+	if _, err := values.Apply(&cfg.NvidiaBrev, fs); err != nil || !cfg.NvidiaBrev.InstallJupyter {
+		t.Fatalf("flag override: installJupyter=%v, err=%v", cfg.NvidiaBrev.InstallJupyter, err)
 	}
 }
 

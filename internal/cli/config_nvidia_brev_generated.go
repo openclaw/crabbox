@@ -7,19 +7,19 @@ import (
 )
 
 type fileNvidiaBrevConfig struct {
-	CLI           string `yaml:"cli,omitempty"`
-	Org           string `yaml:"org,omitempty"`
-	Type          string `yaml:"type,omitempty"`
-	GPUName       string `yaml:"gpuName,omitempty"`
-	Provider      string `yaml:"provider,omitempty"`
-	Mode          string `yaml:"mode,omitempty"`
-	Launchable    string `yaml:"launchable,omitempty"`
-	SkipJupyter   *bool  `yaml:"skipJupyter,omitempty"`
-	StartupScript string `yaml:"startupScript,omitempty"`
-	ReleaseAction string `yaml:"releaseAction,omitempty"`
-	Target        string `yaml:"target,omitempty"`
-	User          string `yaml:"user,omitempty"`
-	WorkRoot      string `yaml:"workRoot,omitempty"`
+	CLI            string `yaml:"cli,omitempty"`
+	Org            string `yaml:"org,omitempty"`
+	Type           string `yaml:"type,omitempty"`
+	GPUName        string `yaml:"gpuName,omitempty"`
+	Provider       string `yaml:"provider,omitempty"`
+	Mode           string `yaml:"mode,omitempty"`
+	Launchable     string `yaml:"launchable,omitempty"`
+	InstallJupyter *bool  `yaml:"installJupyter,omitempty"`
+	StartupScript  string `yaml:"startupScript,omitempty"`
+	ReleaseAction  string `yaml:"releaseAction,omitempty"`
+	Target         string `yaml:"target,omitempty"`
+	User           string `yaml:"user,omitempty"`
+	WorkRoot       string `yaml:"workRoot,omitempty"`
 }
 
 const NvidiaBrevConfigDefaultCLI string = "brev"
@@ -62,19 +62,19 @@ func (cfg *NvidiaBrevConfig) applyEnv() (NvidiaBrevConfigApplied, error) {
 
 // NvidiaBrevConfigFlagValues holds parsed values; only visited flags are applied.
 type NvidiaBrevConfigFlagValues struct {
-	CLI           *string
-	Org           *string
-	Type          *string
-	GPUName       *string
-	Provider      *string
-	Mode          *string
-	Launchable    *string
-	SkipJupyter   *bool
-	StartupScript *string
-	ReleaseAction *string
-	Target        *string
-	User          *string
-	WorkRoot      *string
+	CLI            *string
+	Org            *string
+	Type           *string
+	GPUName        *string
+	Provider       *string
+	Mode           *string
+	Launchable     *string
+	InstallJupyter *bool
+	StartupScript  *string
+	ReleaseAction  *string
+	Target         *string
+	User           *string
+	WorkRoot       *string
 }
 
 // RegisterNvidiaBrevConfigFlags registers mechanical bindings without selecting a provider.
