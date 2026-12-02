@@ -16,7 +16,7 @@ import (
 
 const (
 	brevAcquirePollInterval = 2 * time.Second
-	brevAcquirePollTimeout  = 12 * time.Minute
+	brevAcquirePollTimeout  = 30 * time.Minute
 	brevCreateRecoveryGrace = 30 * time.Minute
 	brevDeletePollInterval  = 2 * time.Second
 	brevDeletePollTimeout   = 12 * time.Minute
