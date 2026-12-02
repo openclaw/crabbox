@@ -5,6 +5,7 @@
 ### Fixed
 
 - NVIDIA Brev: skip Jupyter installation by default on new workspaces created without a launchable, with an opt-in to install it. [PR 3241](https://github.com/openclaw/crabbox/pull/3241). Thanks @nv-adi-bot.
+- Run: report native runtime preparation, local Git-seed cleanup, sync-fingerprint invalidation, and Actions hydration as named timing phases, including failed preparation. [PR 3243](https://github.com/openclaw/crabbox/pull/3243). Thanks @vincentkoc.
 
 ## 0.85.0 - 2026-12-01
 
