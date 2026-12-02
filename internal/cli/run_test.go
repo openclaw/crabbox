@@ -6077,6 +6077,8 @@ func TestFullResyncSeedsPruneManifestFromGit(t *testing.T) {
 }
 
 type fullResyncActionsTestOptions struct {
+	timingJSON       bool
+	failFingerprint  bool
 	noHydrate        bool
 	noSync           bool
 	normalSync       bool
@@ -6189,6 +6191,14 @@ $current"
 done
 if [ -n "$decoded_view" ]; then remote=$decoded_view; fi
 case "$remote" in
+  *'rm -f -- "$meta_dir/sync-fingerprint"'*)
+    if [ "${CRABBOX_FAKE_PREPARATION_TIMING:-0}" = "1" ]; then sleep 0.03; fi
+    if [ "${CRABBOX_FAKE_FINGERPRINT_FAIL:-0}" = "1" ]; then
+      printf 'fingerprint invalidation denied\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
   *'CRABBOX_LOCAL_ACTIONS_NODE_PATH'*)
     printf 'env-handoff\n' >> "$CRABBOX_FAKE_EVENTS"
     exit 0
@@ -6234,6 +6244,7 @@ case "$marker_mutation:$remote" in
     exit 0
     ;;
   *"nohup"*"cbx_env_profile_test.local.sh"*)
+    if [ "${CRABBOX_FAKE_PREPARATION_TIMING:-0}" = "1" ]; then sleep 0.03; fi
     printf 'hydrate\n' >> "$CRABBOX_FAKE_EVENTS"
     : > "$CRABBOX_FAKE_HYDRATED"
     printf '123\n'
@@ -6345,9 +6356,18 @@ exit 0
 	if opts.mutateWorkflow {
 		t.Setenv("CRABBOX_FAKE_MUTATE_WORKFLOW", "1")
 	}
+	if opts.timingJSON {
+		t.Setenv("CRABBOX_FAKE_PREPARATION_TIMING", "1")
+	}
+	if opts.failFingerprint {
+		t.Setenv("CRABBOX_FAKE_FINGERPRINT_FAIL", "1")
+	}
 	args := []string{
 		"--provider", "run-env-profile-test",
 		"--id", "cbx_env_profile_test",
+	}
+	if opts.timingJSON {
+		args = append(args, "--timing-json")
 	}
 	if opts.noSync {
 		args = append(args, "--no-sync")
@@ -6505,6 +6525,132 @@ func assertRunEvents(t *testing.T, got, want []string) {
 	t.Helper()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("events=%v want %v", got, want)
+	}
+}
+
+type runPreparationTimingProvider struct{ runEnvProfileTestProvider }
+
+func (runPreparationTimingProvider) Spec() ProviderSpec {
+	spec := (runEnvProfileTestProvider{}).Spec()
+	spec.Name = "run-preparation-timing-test"
+	return spec
+}
+
+func (p runPreparationTimingProvider) Configure(Config, Runtime) (Backend, error) {
+	return runPreparationTimingBackend{runEnvProfileTestBackend{spec: p.Spec()}}, nil
+}
+
+type runPreparationTimingBackend struct{ runEnvProfileTestBackend }
+
+func (b runPreparationTimingBackend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error) {
+	scope := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope)
+	scope.manifest = "fixture"
+	scope.discoveryErr = nil
+	scope.loadOnce.Do(func() {})
+	scope.ready = func(context.Context, *SSHTarget, io.Writer) error {
+		time.Sleep(30 * time.Millisecond)
+		return errors.New("fixture cold runtime preparation failed")
+	}
+	return b.runEnvProfileTestBackend.Resolve(ctx, req)
+}
+
+func TestRunCommandColdRuntimePreparationFailureTiming(t *testing.T) {
+	for _, syncOnly := range []bool{false, true} {
+		t.Run(fmt.Sprint("sync-only=", syncOnly), func(t *testing.T) {
+			setupRunCleanupWorkspaceOwnerTest(t)
+			provider := runPreparationTimingProvider{}
+			RegisterProvider(provider)
+			t.Cleanup(func() { delete(providerRegistry, provider.Spec().Name) })
+			args := []string{"--provider", provider.Spec().Name, "--id", "cbx_env_profile_test", "--no-sync", "--timing-json"}
+			if syncOnly {
+				args = append(args, "--sync-only")
+			} else {
+				args = append(args, "--", "true")
+			}
+			var stdout, stderr bytes.Buffer
+			err := (App{Stdout: &stdout, Stderr: &stderr}).runCommand(t.Context(), args)
+			if err == nil || !strings.Contains(err.Error(), "fixture cold runtime preparation failed") {
+				t.Fatalf("unexpected error=%v\nstderr=%s", err, stderr.String())
+			}
+			var report TimingReport
+			for _, line := range strings.Split(stderr.String(), "\n") {
+				var candidate TimingReport
+				if json.Unmarshal([]byte(line), &candidate) == nil && candidate.LeaseID == "cbx_env_profile_test" {
+					report = candidate
+				}
+			}
+			var runtimeMs int64
+			for _, phase := range report.RunnerPhases {
+				if phase.Name == "runtime.prepare" {
+					runtimeMs += phase.Ms
+				}
+			}
+			if report.ExitCode == 0 || report.CommandMs != 0 || runtimeMs < 30 {
+				t.Fatalf("cold preparation failure lost timing: %#v", report)
+			}
+		})
+	}
+}
+
+func TestRunCommandPostSyncPreparationTiming(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fail     bool
+		syncOnly bool
+	}{
+		{name: "success"},
+		{name: "fingerprint failure", fail: true},
+		{name: "sync only", syncOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runFullResyncActionsTest(t, fullResyncActionsTestOptions{
+				timingJSON: true, failFingerprint: tc.fail, syncOnly: tc.syncOnly,
+			})
+			wantCode := 0
+			if tc.fail {
+				wantCode = 7
+				var exitErr ExitError
+				if !AsExitError(result.err, &exitErr) || exitErr.Code != wantCode || !strings.Contains(exitErr.Message, "invalidate reusable sync fingerprint") {
+					t.Fatalf("error=%v, want fingerprint failure", result.err)
+				}
+			} else if result.err != nil {
+				t.Fatalf("run error=%v\nstderr=%s", result.err, result.stderr)
+			}
+			var report TimingReport
+			for _, line := range strings.Split(result.stderr, "\n") {
+				var candidate TimingReport
+				if json.Unmarshal([]byte(line), &candidate) == nil && candidate.LeaseID == "cbx_env_profile_test" {
+					report = candidate
+				}
+			}
+			if report.LeaseID == "" || report.ExitCode != wantCode {
+				t.Fatalf("missing or incorrect timing report: %#v\nstderr=%s", report, result.stderr)
+			}
+			preparation := make(map[string]int64)
+			for _, phase := range report.RunnerPhases {
+				if phase.Name == "workspace.invalidate" || phase.Name == "actions.hydrate" {
+					if phase.LeaseID != report.LeaseID {
+						t.Fatalf("phase identity=%#v", phase)
+					}
+					preparation[phase.Name] += phase.Ms
+				}
+			}
+			if tc.syncOnly {
+				if len(preparation) != 0 {
+					t.Fatalf("sync-only performed command preparation: %v", preparation)
+				}
+			} else {
+				if preparation["workspace.invalidate"] < 30 {
+					t.Fatalf("fingerprint preparation was not measured: %v", report.RunnerPhases)
+				}
+				if !tc.fail && preparation["actions.hydrate"] < 30 {
+					t.Fatalf("Actions hydration was not measured: %v", report.RunnerPhases)
+				}
+			}
+			if (tc.fail || tc.syncOnly) && slices.Contains(result.events, "command") {
+				t.Fatalf("unexpected command execution: %v", result.events)
+			}
+		})
 	}
 }
 
