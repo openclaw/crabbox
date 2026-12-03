@@ -291,13 +291,18 @@ through the same cleanup endpoint. Send a POST with
 `signature` as the digest object's `x-amz-meta-signature` value. Use the log
 that contains the original allocation. Keep its original byte sequence, including
 whitespace. The digest and log are limited to 128 KiB and 2 MiB respectively.
+For a digest whose object key ends in `_backfill.json.gz`, also send
+`backfillGenerationTimestamp` with the digest object's original
+`x-amz-meta-backfill-generation-timestamp` value. Omit it for ordinary digests.
 
 The deployment operator first validates the original archive and reviews the
 allocation search for the lease's AWS account, Region, and lifetime. The review
 must establish exactly one matching allocation, including delayed and backfill
 logs. Then set `CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256` in the coordinator
 runtime to the lower-case SHA-256 hex of the UTF-8
-`JSON.stringify([leaseID, digest, log, signature])` for that approved bundle.
+`JSON.stringify([leaseID, digest, log, signature])` for an ordinary digest.
+For a backfill digest, use
+`JSON.stringify([leaseID, digest, log, signature, backfillGenerationTimestamp])`.
 This setting authorizes a single bundle for a single lease. Remove it after
 recovery finishes.
 

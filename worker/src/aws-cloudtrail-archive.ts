@@ -23,7 +23,7 @@ export async function verifyAWSCloudTrailArchive(
   fetch: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<unknown[]> {
   const archive = record(input);
-  const { digest, log, signature } = archive;
+  const { digest, log, signature, backfillGenerationTimestamp } = archive;
   if (
     typeof digest !== "string" ||
     !digest ||
@@ -32,7 +32,12 @@ export async function verifyAWSCloudTrailArchive(
     !log ||
     log.length > maxLogBytes ||
     typeof signature !== "string" ||
-    !/^(?:[a-f0-9]{512}|[a-f0-9]{768}|[a-f0-9]{1024})$/i.test(signature)
+    !/^(?:[a-f0-9]{512}|[a-f0-9]{768}|[a-f0-9]{1024})$/i.test(signature) ||
+    (backfillGenerationTimestamp !== undefined &&
+      (typeof backfillGenerationTimestamp !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+          backfillGenerationTimestamp,
+        )))
   ) {
     invalidArchive();
   }
@@ -42,11 +47,12 @@ export async function verifyAWSCloudTrailArchive(
   }
   // An individually signed log establishes inclusion. Pin the bundle reviewed
   // against the full archive so an API administrator cannot select another log.
+  const bundle = [approval.leaseID, digest, log, signature];
+  if (backfillGenerationTimestamp !== undefined) bundle.push(backfillGenerationTimestamp);
   if (
     !approval.sha256 ||
     !/^[a-f0-9]{64}$/.test(approval.sha256) ||
-    approval.sha256 !==
-      (await sha256Hex(JSON.stringify([approval.leaseID, digest, log, signature])))
+    approval.sha256 !== (await sha256Hex(JSON.stringify(bundle)))
   ) {
     throw new ProviderResourceUnresolvedError(
       "AWS archive recovery requires a coordinator-approved allocation proof",
@@ -84,12 +90,16 @@ export async function verifyAWSCloudTrailArchive(
   }
   const start = Date.parse(digestStartTime);
   const end = Date.parse(digestEndTime);
+  const backfillTime =
+    backfillGenerationTimestamp === undefined ? undefined : Date.parse(backfillGenerationTimestamp);
   if (
     !Number.isFinite(start) ||
     !Number.isFinite(end) ||
     start >= end ||
     end - start > 86_400_000 ||
-    end > Date.now()
+    end > Date.now() ||
+    digestS3Object.endsWith("_backfill.json.gz") !== (backfillTime !== undefined) ||
+    (backfillTime !== undefined && (!Number.isFinite(backfillTime) || backfillTime > Date.now()))
   ) {
     invalidArchive();
   }
@@ -107,7 +117,20 @@ export async function verifyAWSCloudTrailArchive(
     );
   if (matchingLogs.length !== 1) invalidArchive();
 
-  const key = await cloudTrailPublicKey(region, start, end, digestPublicKeyFingerprint, fetch);
+  let key = await cloudTrailPublicKey(region, start, end, digestPublicKeyFingerprint, fetch);
+  if (!key && backfillTime !== undefined) {
+    // CloudTrail may rotate keys between a backfill's historical interval and its generation.
+    // AWS's validator searches one hour to each side of the S3 generation timestamp on a miss.
+    const hour = 60 * 60_000;
+    key = await cloudTrailPublicKey(
+      region,
+      backfillTime - hour,
+      backfillTime + hour,
+      digestPublicKeyFingerprint,
+      fetch,
+    );
+  }
+  if (!key) invalidArchive();
   const signingString = [
     digestEndTime,
     `${digestS3Bucket}/${digestS3Object}`,
@@ -134,7 +157,7 @@ async function cloudTrailPublicKey(
   end: number,
   fingerprint: string,
   fetch: (input: string, init: RequestInit) => Promise<Response>,
-): Promise<CryptoKey> {
+): Promise<CryptoKey | undefined> {
   const signal = AbortSignal.timeout(15_000);
   const response = await fetch(`https://cloudtrail.${region}.amazonaws.com/`, {
     method: "POST",
@@ -161,6 +184,7 @@ async function cloudTrailPublicKey(
   const keys = body["PublicKeyList"];
   if (!Array.isArray(keys) || body["NextToken"]) invalidArchive();
   const matching = keys.map(record).filter((key) => key["Fingerprint"] === fingerprint);
+  if (matching.length === 0) return undefined;
   if (matching.length !== 1 || typeof matching[0]?.["Value"] !== "string") invalidArchive();
   try {
     // CloudTrail returns PKCS#1 DER. Web Crypto imports the same RSA key inside SPKI.

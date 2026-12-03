@@ -23,6 +23,8 @@ const bucket = "example-cloudtrail-archive";
 const prefix = `AWSLogs/${account}`;
 const logObject = `${prefix}/CloudTrail/${region}/2025/01/01/example.json.gz`;
 const digestObject = `${prefix}/CloudTrail-Digest/${region}/2025/01/01/example.json.gz`;
+const backfillObject = digestObject.replace(".json.gz", "_backfill.json.gz");
+const generationTime = "2025-02-10T18:00:00Z";
 const previousSignature = "a".repeat(512);
 const signingKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const lease = {
@@ -74,12 +76,12 @@ function launch(requestKey = keyName) {
   };
 }
 
-async function signedArchive(events = [launch()]) {
+async function signedArchive(events = [launch()], object = digestObject) {
   const log = JSON.stringify({ Records: events });
   const digest = JSON.stringify({
     awsAccountId: account,
     digestS3Bucket: bucket,
-    digestS3Object: digestObject,
+    digestS3Object: object,
     digestStartTime: digestStart,
     digestEndTime: digestTime,
     digestPublicKeyFingerprint: fingerprint,
@@ -94,12 +96,9 @@ async function signedArchive(events = [launch()]) {
       },
     ],
   });
-  const data = [
-    digestTime,
-    `${bucket}/${digestObject}`,
-    await sha256Hex(digest),
-    previousSignature,
-  ].join("\n");
+  const data = [digestTime, `${bucket}/${object}`, await sha256Hex(digest), previousSignature].join(
+    "\n",
+  );
   return {
     digest,
     log,
@@ -119,12 +118,18 @@ function keyFetch(type: "pkcs1" | "spki" | "wrapped" = "pkcs1") {
   );
 }
 
-async function approved(proof: { digest: string; log: string; signature: string }) {
+async function approved(proof: {
+  digest: string;
+  log: string;
+  signature: string;
+  backfillGenerationTimestamp?: string;
+}) {
+  const bundle = [leaseID, proof.digest, proof.log, proof.signature];
+  if (proof.backfillGenerationTimestamp !== undefined)
+    bundle.push(proof.backfillGenerationTimestamp);
   return {
     proof,
-    approvedSHA256: await sha256Hex(
-      JSON.stringify([leaseID, proof.digest, proof.log, proof.signature]),
-    ),
+    approvedSHA256: await sha256Hex(JSON.stringify(bundle)),
   };
 }
 
@@ -150,10 +155,73 @@ describe("archived AWS lease allocation proof", () => {
           headers: expect.objectContaining({
             "x-amz-target": expect.stringContaining(".ListPublicKeys"),
           }),
+          body: JSON.stringify({
+            StartTime: Date.parse(digestStart) / 1000,
+            EndTime: Date.parse(digestTime) / 1000,
+          }),
         }),
       );
     },
   );
+
+  it("finds a rotated backfill signing key around the approved S3 generation time", async () => {
+    const archive = await approved({
+      ...(await signedArchive([launch()], backfillObject)),
+      backfillGenerationTimestamp: generationTime,
+    });
+    const fetch = keyFetch().mockResolvedValueOnce(Response.json({ PublicKeyList: [] }));
+    await expect(lookupAWSLegacyAllocation(lease, account, fetch, archive)).resolves.toMatchObject({
+      eventID,
+      providerScope: `aws:account:${account}`,
+    });
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { StartTime: Date.parse(digestStart) / 1000, EndTime: Date.parse(digestTime) / 1000 },
+      {
+        StartTime: Date.parse(generationTime) / 1000 - 3600,
+        EndTime: Date.parse(generationTime) / 1000 + 3600,
+      },
+    ]);
+    const historicalKey = keyFetch();
+    await lookupAWSLegacyAllocation(lease, account, historicalKey, archive);
+    expect(historicalKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps ordinary digests on their coverage interval when the fingerprint is missing", async () => {
+    const fetch = keyFetch().mockResolvedValueOnce(Response.json({ PublicKeyList: [] }));
+    await expect(
+      lookupAWSLegacyAllocation(lease, account, fetch, await approved(await signedArchive())),
+    ).rejects.toThrow("archive evidence is incomplete");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the approved generation timestamp exclusively for backfill objects", async () => {
+    const backfill = await signedArchive([launch()], backfillObject);
+    const standard = await signedArchive();
+    const fetch = keyFetch();
+    const invalid = [
+      backfill,
+      { ...backfill, backfillGenerationTimestamp: "invalid date" },
+      { ...standard, backfillGenerationTimestamp: generationTime },
+    ];
+    await Promise.all(
+      invalid.map(async (proof) => {
+        await expect(
+          lookupAWSLegacyAllocation(lease, account, fetch, await approved(proof)),
+        ).rejects.toThrow("archive evidence is incomplete");
+      }),
+    );
+    const approvedBackfill = await approved({
+      ...backfill,
+      backfillGenerationTimestamp: generationTime,
+    });
+    await expect(
+      lookupAWSLegacyAllocation(lease, account, fetch, {
+        ...approvedBackfill,
+        proof: { ...backfill, backfillGenerationTimestamp: digestTime },
+      }),
+    ).rejects.toThrow("coordinator-approved allocation proof");
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it("rejects changed signatures and log bytes", async () => {
     const archive = await signedArchive();
