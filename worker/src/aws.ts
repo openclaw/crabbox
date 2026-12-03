@@ -855,6 +855,7 @@ export class EC2SpotClient {
   async legacyAllocationEvidence(
     lease: LeaseRecord,
     account: string,
+    archive?: unknown,
   ): Promise<AWSLegacyAllocationEvidence> {
     if (!this.credentialSnapshot || this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) {
       throw new AWSLeaseAuthorityError(
@@ -862,8 +863,16 @@ export class EC2SpotClient {
       );
     }
     const cloudtrail = new FixedAWSFetchClient(this.credentialSnapshot, "cloudtrail", this.region);
-    return lookupAWSLegacyAllocation(lease, account, (input, init) =>
-      cloudtrail.fetch(input, init),
+    return lookupAWSLegacyAllocation(
+      lease,
+      account,
+      (input, init) => cloudtrail.fetch(input, init),
+      archive === undefined
+        ? undefined
+        : {
+            proof: archive,
+            approvedSHA256: this.env.CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256,
+          },
     );
   }
 
