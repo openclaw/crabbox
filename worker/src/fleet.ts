@@ -8039,14 +8039,20 @@ export class FleetCoordinator {
           { status: 403 },
         );
       }
-      const input = await readJson<{ action?: unknown; expectedClaimFingerprint?: unknown }>(
-        request,
-      );
+      const input = await readJson<{
+        action?: unknown;
+        expectedClaimFingerprint?: unknown;
+        archive?: unknown;
+      }>(request);
+      const archiveInspection = input?.action === "inspect-archived-allocation";
+      const claimFingerprint = input?.expectedClaimFingerprint;
       if (
         !input ||
-        input.action !== "acknowledge-missing-resource" ||
-        typeof input.expectedClaimFingerprint !== "string" ||
-        !/^[a-f0-9]{64}$/.test(input.expectedClaimFingerprint)
+        (archiveInspection
+          ? input.archive === undefined
+          : input.action !== "acknowledge-missing-resource" ||
+            typeof claimFingerprint !== "string" ||
+            !/^[a-f0-9]{64}$/.test(claimFingerprint))
       ) {
         return json({ error: "invalid_cleanup_recovery_request" }, { status: 400 });
       }
@@ -8063,6 +8069,9 @@ export class FleetCoordinator {
           { status: 403 },
         );
       }
+      if (input.archive !== undefined && (!provider.supportsCleanupScopeRecovery || !admin)) {
+        return json({ error: "archived_cleanup_recovery_unsupported" }, { status: 400 });
+      }
       if (
         !this.cleanupRecoveryLeaseEligible(lease) ||
         (await provisioningOwnsLease(this.state.storage, lease.id))
@@ -8078,12 +8087,26 @@ export class FleetCoordinator {
           observation,
           prepareAudit,
         );
-      const scopeRecoveryArgs: [] | [ProviderScopeRecoveryCommit] =
-        provider.supportsCleanupScopeRecovery ? [commitScopeRecovery] : [];
+      const scopeRecoveryArgs: [ProviderScopeRecoveryCommit?, unknown?] =
+        !provider.supportsCleanupScopeRecovery
+          ? []
+          : input.archive === undefined
+            ? [commitScopeRecovery]
+            : [commitScopeRecovery, input.archive];
       try {
+        if (archiveInspection && provider.inspectCleanup) {
+          return json({
+            leaseID: lease.id,
+            provider: providerID,
+            inspection: await provider.inspectCleanup(lease, input.archive),
+          });
+        }
+        if (typeof claimFingerprint !== "string") {
+          return json({ error: "invalid_cleanup_recovery_request" }, { status: 400 });
+        }
         const recovery = await provider.recoverCleanup(
           lease,
-          input.expectedClaimFingerprint,
+          claimFingerprint,
           requestOwner(request),
           <T>(commit: () => Promise<T>) =>
             this.state.runExclusive(async () => {
@@ -29538,7 +29561,7 @@ export interface CloudProvider {
   releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void>;
   deleteServer(id: string): Promise<void>;
   deleteOwnedServer?(lease: LeaseRecord): Promise<void>;
-  inspectCleanup?(lease: LeaseRecord): Promise<unknown>;
+  inspectCleanup?(lease: LeaseRecord, archive?: unknown): Promise<unknown>;
   // Scope repair requires admin authorization and its own lifecycle commit capability.
   supportsCleanupScopeRecovery?: true;
   // Revalidate the lease after provider reads, before committing any recovery writes.
@@ -29548,6 +29571,7 @@ export interface CloudProvider {
     actor: string,
     commitGuard: <T>(commit: () => Promise<T>) => Promise<T>,
     commitScopeRecovery?: ProviderScopeRecoveryCommit,
+    archive?: unknown,
   ): Promise<unknown>;
   supportsNativeImages(): boolean;
   nativeImagesUnsupportedMessage(): string;
@@ -31442,7 +31466,7 @@ export class AWSProvider implements CloudProvider {
     return audit ? awsCleanupAuditView(audit) : undefined;
   }
 
-  private async observeLegacyCleanupScope(lease: LeaseRecord) {
+  private async observeLegacyCleanupScope(lease: LeaseRecord, archive?: unknown) {
     requireAWSLegacyCleanupLease(lease);
     return this.withLeaseOperation(async (session) => {
       if (session.region !== lease.region) {
@@ -31451,7 +31475,11 @@ export class AWSProvider implements CloudProvider {
         );
       }
       const identity = await session.verifiedIdentity();
-      const evidence = await session.client.legacyAllocationEvidence(lease, identity.account);
+      const evidence = await session.client.legacyAllocationEvidence(
+        lease,
+        identity.account,
+        archive,
+      );
       if (await session.findServer(lease.cloudID)) {
         throw new ProviderResourceUnresolvedError(
           "AWS instance is still visible; use normal owned-resource cleanup instead of scope recovery",
@@ -31461,11 +31489,11 @@ export class AWSProvider implements CloudProvider {
     });
   }
 
-  async inspectCleanup(lease: LeaseRecord): Promise<unknown> {
+  async inspectCleanup(lease: LeaseRecord, archive?: unknown): Promise<unknown> {
     const recoveryAudit = await this.recordedCleanupRecovery(lease);
     if (recoveryAudit) return { recoveryAudit };
     const claimFingerprint = await awsCleanupRecoveryFingerprint(lease);
-    const evidence = await this.observeLegacyCleanupScope(lease);
+    const evidence = await this.observeLegacyCleanupScope(lease, archive);
     const current = await this.storage.get<LeaseRecord>(leaseKey(lease.id));
     const claimUnchanged = Boolean(
       current &&
@@ -31475,7 +31503,7 @@ export class AWSProvider implements CloudProvider {
       (await awsCleanupRecoveryFingerprint(current)) === claimFingerprint,
     );
     return {
-      basis: "aws-cloudtrail-run-instances",
+      basis: archive === undefined ? "aws-cloudtrail-run-instances" : "aws-cloudtrail-archive",
       ...evidence,
       resourceAbsent: true,
       remainingCleanup: ["owned-key", "provider-access"],
@@ -31490,6 +31518,7 @@ export class AWSProvider implements CloudProvider {
     actor: string,
     commitGuard: <T>(commit: () => Promise<T>) => Promise<T>,
     commitScopeRecovery?: ProviderScopeRecoveryCommit,
+    archive?: unknown,
   ): Promise<AWSLegacyCleanupAudit> {
     const existing = await this.recordedCleanupRecovery(lease);
     if (existing) {
@@ -31510,7 +31539,7 @@ export class AWSProvider implements CloudProvider {
         "AWS recovery binding changed; inspect cleanup again",
       );
     }
-    const evidence = await this.observeLegacyCleanupScope(lease);
+    const evidence = await this.observeLegacyCleanupScope(lease, archive);
     const audit: AWSLegacyCleanupAudit = {
       leaseID: lease.id,
       region: evidence.region,
@@ -31521,6 +31550,7 @@ export class AWSProvider implements CloudProvider {
       actor,
       recoveredAt: new Date().toISOString(),
       claimFingerprint: expectedClaimFingerprint,
+      ...(archive === undefined ? {} : { basis: "aws-cloudtrail-archive" }),
     };
     return commitScopeRecovery(
       { providerScope: evidence.providerScope, resourceAbsent: true },
