@@ -248,7 +248,7 @@ operator. A not-found answer is trusted only while the project is still visible 
 the configured credentials. Direct-mode instances sharing the project are not
 touched, and coordinator orphan sweeps do not cover OVH.
 
-Flavors are selected by name, because rate overrides and catalog plans key on it.
+Flavors are selected by name so explicit rate overrides cannot be bypassed with a flavor id.
 
 Each lease creates a project SSH key only to satisfy the create call, and removes
 it once the create outcome is known; cloud-init authorizes the lease's public key.
