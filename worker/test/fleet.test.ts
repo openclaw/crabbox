@@ -51134,7 +51134,7 @@ describe("fleet run history", () => {
     expect(next.status).toBe(404);
   });
 
-  it("keeps live telemetry, reads, heartbeats and release available during a stalled run upload", async () => {
+  it("keeps small run writes, live telemetry and lease operations available during a stalled log upload", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, { hetzner: fakeProvider() });
     const lease = testLease({
@@ -51162,7 +51162,7 @@ describe("fleet run history", () => {
       { highWaterMark: 0 },
     );
     const upload = fleet.fetch(
-      new Request("https://coordinator.test/v1/runs/run_example/events", {
+      new Request("https://coordinator.test/v1/runs/run_example/finish", {
         method: "POST",
         headers,
         body,
@@ -51185,6 +51185,28 @@ describe("fleet run history", () => {
         });
       });
       expect((await appended).status).toBe(200);
+      const post = (action: string, body: Record<string, unknown>) => {
+        const headersWithSize = {
+          ...headers,
+          "content-length": String(JSON.stringify(body).length),
+        };
+        return fleet.fetch(
+          request("POST", `/v1/runs/${run.id}/${action}`, { headers: headersWithSize, body }),
+        );
+      };
+      const oversized = request("POST", `/v1/runs/${run.id}/events`, {
+        headers: { ...headers, "content-length": "1" },
+        body: { data: "x".repeat(64 * 1024) },
+      });
+      const event = post("events", { type: "command.started" });
+      await vi.waitFor(() =>
+        expect(storage.value<RunRecord>(`run:${run.id}`)?.phase).toBe("command"),
+      );
+      expect((await event).status).toBe(201);
+      expect((await fleet.fetch(oversized)).status).toBe(413);
+      const terminal = post("finish", { exitCode: 23 });
+      await vi.waitFor(() => expect(storage.value<RunRecord>(`run:${run.id}`)?.exitCode).toBe(23));
+      expect((await terminal).status).toBe(200);
       expect(
         (
           await fleet.fetch(

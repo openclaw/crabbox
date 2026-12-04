@@ -409,8 +409,10 @@ commands can read it back:
   The coordinator computes `durationMs`, sets state `succeeded`/`failed`, and records
   classification (`blockedStage`, `retryLikely`).
 
-The Cloudflare runtime consumes one lifecycle upload at a time and retains that
-body only through its serialized state transition. Waiting uploads remain streams;
+The Cloudflare runtime consumes one bulk lifecycle upload at a time. One run
+write with a declared size of at most 64 KiB can proceed alongside it; the
+runtime enforces that bound while reading the stream. A pending log upload
+therefore does not stall short event or finish requests. Waiting uploads remain streams;
 a stalled lifecycle operation cannot accumulate whole run logs from every caller.
 Bodyless reads and direct lease create, heartbeat, and release routes bypass this
 upload queue, and reading an upload never holds the lifecycle mutex.

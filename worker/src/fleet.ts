@@ -22360,6 +22360,7 @@ export class FleetCoordinator {
 export class FleetDurableObject extends FleetCoordinator implements DurableObject {
   private readonly runtime: CloudflareCoordinatorRuntime;
   private readonly bodyRequests = new AsyncMutex();
+  private readonly smallRunBodies = new AsyncMutex();
 
   constructor(
     state: DurableObjectState,
@@ -22381,9 +22382,32 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     if (coordinatorRequestQueue(request) === "direct" && !publishesEvents) {
       return super.fetch(request);
     }
+    // Only one short run write may bypass the bulk upload queue. Check the stream
+    // itself inside that slot; Content-Length is a routing hint, not a memory bound.
+    const smallBodyLimit = 64 * 1024;
+    const size = request.headers.get("content-length");
+    const small =
+      request.body !== null &&
+      publishesEvents &&
+      size !== null &&
+      /^\d+$/.test(size) &&
+      Number(size) <= smallBodyLimit;
     const execute = async () => {
       try {
-        const bufferedRequest = await bufferCoordinatorRequestBody(request);
+        let bufferedRequest: Request;
+        if (small) {
+          let body: string | undefined;
+          try {
+            body = await readBoundedRequestText(request, smallBodyLimit, "run write");
+          } catch (error) {
+            if (error instanceof RangeError)
+              return json({ error: "request_too_large" }, { status: 413 });
+            throw error;
+          }
+          bufferedRequest = new Request(request, { body: body ?? "" });
+        } else {
+          bufferedRequest = await bufferCoordinatorRequestBody(request);
+        }
         if (publishesEvents) {
           await this.runtime.runExclusive(async () => undefined);
           return await super.fetch(bufferedRequest);
@@ -22397,7 +22421,9 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     };
     // Keep one uploaded body through its lifecycle turn. Waiting uploads retain their
     // streams, not whole logs; a slow upload does not hold the lifecycle mutex.
-    return request.body === null ? execute() : this.bodyRequests.run(execute);
+    return request.body === null
+      ? execute()
+      : (small ? this.smallRunBodies : this.bodyRequests).run(execute);
   }
 
   override alarm(): Promise<void> {
