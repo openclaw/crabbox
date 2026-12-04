@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,11 @@ func reuseFixture(t *testing.T) (gitLocalSeedPlan, []byte) {
 	plan, data, _ := localReceiverFixture(t)
 	plan.CacheRoot = filepath.Join(t.TempDir(), "git-seeds")
 	return plan, data
+}
+
+func localGitCacheEntry(plan gitLocalSeedPlan, workdir string) string {
+	key := strings.Join([]string{strconv.Itoa(os.Getuid()), canonicalRepositoryPath(workdir), plan.RepositoryIdentity, plan.Digest, ""}, "\x00")
+	return filepath.Join(plan.CacheRoot, fmt.Sprintf("%x.git", sha256.Sum256([]byte(key))))
 }
 
 func mustNotCreateGit(t *testing.T, workdir string) {
@@ -60,60 +68,91 @@ func TestGitLocalReceiverProbeReplacesWorkspaceFromCache(t *testing.T) {
 	}
 }
 
-func TestGitLocalReceiverProbeRestoresHostCacheForNewWorkspace(t *testing.T) {
+func TestGitLocalReceiverProbeIsolation(t *testing.T) {
 	plan, data := reuseFixture(t)
-	first := t.TempDir()
-	requireLocalReceiver(t, remoteGitLocalSeed(first, plan), data)
-	entry := filepath.Join(plan.CacheRoot, plan.Digest+".git")
+	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
 	for _, name := range []string{"index", "crabbox", "crabbox-local-complete"} {
-		if _, err := os.Lstat(filepath.Join(entry, name)); !os.IsNotExist(err) {
+		if _, err := os.Lstat(filepath.Join(localGitCacheEntry(plan, workdir), name)); !os.IsNotExist(err) {
 			t.Errorf("cache must not carry %s: %v", name, err)
 		}
 	}
-	second := t.TempDir()
-	mustWriteTestFile(t, filepath.Join(second, ".crabbox/sync-manifest"), "old.txt\x00")
-	out := requireLocalReceiver(t, remoteGitLocalSeedProbe(second, plan), nil)
-	if strings.TrimSpace(string(out)) != "reused-cache" {
-		t.Fatalf("probe output: %q", out)
+	for _, tc := range []struct {
+		name, workdir string
+		plan          gitLocalSeedPlan
+	}{
+		{"same workspace and digest", workdir, plan},
+		{"different workspace identical digest", t.TempDir(), plan},
+		{"different repository identical digest", workdir, func() gitLocalSeedPlan { p := plan; p.RepositoryIdentity = strings.Repeat("d", 64); return p }()},
+		{"changed digest", workdir, func() gitLocalSeedPlan { p := plan; p.Digest = strings.Repeat("e", 64); return p }()},
+		{"missing repository identity", workdir, func() gitLocalSeedPlan { p := plan; p.RepositoryIdentity = ""; return p }()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, _ := os.ReadFile(filepath.Join(workdir, ".git/HEAD"))
+			out, err := runLocalReceiver(t, remoteGitLocalSeedProbe(tc.workdir, tc.plan), nil)
+			if tc.name == "same workspace and digest" {
+				if err != nil || strings.TrimSpace(string(out)) != "reused-cache" {
+					t.Fatalf("expected reuse: %q %v", out, err)
+				}
+			} else {
+				if err == nil || strings.Contains(string(out), "reused-") {
+					t.Fatalf("identity mismatch reused metadata: %q %v", out, err)
+				}
+				after, _ := os.ReadFile(filepath.Join(workdir, ".git/HEAD"))
+				if string(before) != string(after) {
+					t.Fatal("miss changed existing metadata")
+				}
+				if tc.workdir != workdir {
+					mustNotCreateGit(t, tc.workdir)
+				}
+			}
+		})
 	}
-	if gitOutput(second, "rev-parse", "HEAD") != plan.Head || gitOutput(second, "write-tree") != plan.Tree {
-		t.Fatal("restored HEAD/index identity mismatch")
-	}
-	if got, err := os.ReadFile(filepath.Join(second, ".git/crabbox/sync-manifest")); err != nil || string(got) != "old.txt\x00" {
-		t.Fatalf("prior manifest lost: %q %v", got, err)
-	}
-	requireLocalReceiver(t, remoteGitLocalSeedFinalize(second, plan), nil)
-	if out := requireLocalReceiver(t, remoteGitLocalSeedFingerprint(second, plan), nil); string(out) != plan.Fingerprint {
-		t.Fatalf("fingerprint after cache restore: %q", out)
-	}
-	// Removing the first workspace must not damage the second (hardlink safety).
-	if err := os.RemoveAll(first); err != nil {
+}
+
+func TestGitLocalReceiverProbeCanonicalWorkspace(t *testing.T) {
+	plan, data := reuseFixture(t)
+	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(workdir, alias); err != nil {
 		t.Fatal(err)
 	}
-	if got := gitOutput(second, "show", "HEAD^:historical.txt"); got != "complete historical blob" {
-		t.Fatalf("history after sibling removal: %q", got)
+	requireLocalReceiver(t, remoteGitLocalSeedProbe(alias, plan), nil)
+}
+
+func TestGitLocalReceiverProbeDifferentRemoteUID(t *testing.T) {
+	plan, data := reuseFixture(t)
+	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
+	// Keep the same test cache root to prove UID binding independently of its path.
+	command := strings.ReplaceAll(remoteGitLocalSeedProbe(workdir, plan), "id -u", "printf %d 2147483647")
+	if out, err := runLocalReceiver(t, command, nil); err == nil || strings.Contains(string(out), "reused-") {
+		t.Fatalf("different remote UID reused cache: %q %v", out, err)
 	}
 }
 
 func TestGitLocalReceiverProbeRejectsTamperedCache(t *testing.T) {
 	plan, data := reuseFixture(t)
-	requireLocalReceiver(t, remoteGitLocalSeed(t.TempDir(), plan), data)
-	entry := filepath.Join(plan.CacheRoot, plan.Digest+".git")
+	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
+	entry := localGitCacheEntry(plan, workdir)
 	// Replace HEAD's commit so the entry no longer matches the artifact identity.
 	if err := os.WriteFile(filepath.Join(entry, "HEAD"), []byte(strings.Repeat("0", len(plan.Head))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	workdir := t.TempDir()
 	if out, err := runLocalReceiver(t, remoteGitLocalSeedProbe(workdir, plan), nil); err == nil || strings.Contains(string(out), "reused-") {
 		t.Fatalf("tampered cache reused: %q %v", out, err)
 	}
-	mustNotCreateGit(t, workdir)
 }
 
 func TestGitLocalReceiverProbeErrorOnForeignRepositoryFallsBack(t *testing.T) {
 	plan, data := reuseFixture(t)
-	requireLocalReceiver(t, remoteGitLocalSeed(t.TempDir(), plan), data) // warm the cache
 	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data) // warm this workspace
+	if err := os.RemoveAll(filepath.Join(workdir, ".git")); err != nil {
+		t.Fatal(err)
+	}
 	runGit(t, workdir, "init", "-q")
 	if out, err := runLocalReceiver(t, remoteGitLocalSeedProbe(workdir, plan), nil); err == nil || strings.Contains(string(out), "reused-") {
 		t.Fatalf("foreign repository reported reuse: %q %v", out, err)
@@ -176,11 +215,14 @@ func TestGitLocalReceiverCacheRestoreDoesNotShareMutableMetadata(t *testing.T) {
 	plan, data := reuseFixture(t)
 	first := t.TempDir()
 	requireLocalReceiver(t, remoteGitLocalSeed(first, plan), data)
-	second := t.TempDir()
-	requireLocalReceiver(t, remoteGitLocalSeedProbe(second, plan), nil)
-	entry := filepath.Join(plan.CacheRoot, plan.Digest+".git")
+	second := filepath.Join(t.TempDir(), "previous.git")
+	if err := os.Rename(filepath.Join(first, ".git"), second); err != nil {
+		t.Fatal(err)
+	}
+	requireLocalReceiver(t, remoteGitLocalSeedProbe(first, plan), nil)
+	entry := localGitCacheEntry(plan, first)
 	for _, name := range []string{"HEAD", "config", "crabbox-local-owner"} {
-		paths := []string{filepath.Join(first, ".git", name), filepath.Join(second, ".git", name), filepath.Join(entry, name)}
+		paths := []string{filepath.Join(first, ".git", name), filepath.Join(second, name), filepath.Join(entry, name)}
 		infos := make([]os.FileInfo, len(paths))
 		for i, path := range paths {
 			info, err := os.Stat(path)
@@ -224,7 +266,7 @@ func TestGitLocalReceiverReuseDiscardsEveryWorkloadMutation(t *testing.T) {
 	}
 	runGit(t, workdir, "update-ref", "-d", "refs/heads/base")
 	// The cache itself stays pristine for the next consumer.
-	fresh := t.TempDir()
+	fresh := workdir
 	requireLocalReceiver(t, remoteGitLocalSeedProbe(fresh, plan), nil)
 	if _, err := os.Lstat(filepath.Join(fresh, ".git/hooks")); !os.IsNotExist(err) {
 		t.Fatalf("cache restore inherited a hooks directory: %v", err)
@@ -349,9 +391,10 @@ func TestGitLocalReceiverConcurrentCachePublicationDoesNotNest(t *testing.T) {
 	if err := os.Chmod(filepath.Join(shims, "mv"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	command := strings.Replace(remoteGitLocalSeed(t.TempDir(), plan), "PATH=/usr/bin:/bin", "PATH="+shims+":/usr/bin:/bin", 1)
+	workdir := t.TempDir()
+	command := strings.Replace(remoteGitLocalSeed(workdir, plan), "PATH=/usr/bin:/bin", "PATH="+shims+":/usr/bin:/bin", 1)
 	requireLocalReceiver(t, command, data)
-	entry := filepath.Join(plan.CacheRoot, plan.Digest+".git")
+	entry := localGitCacheEntry(plan, workdir)
 	if _, err := os.Lstat(filepath.Join(entry, "git")); !os.IsNotExist(err) {
 		t.Fatalf("losing store nested inside the winner: %v", err)
 	}
@@ -361,10 +404,10 @@ func TestGitLocalReceiverSweepRemovesNestedLoserTrees(t *testing.T) {
 	plan, data := reuseFixture(t)
 	workdir := t.TempDir()
 	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
-	nested := filepath.Join(plan.CacheRoot, plan.Digest+".git", "git", "objects")
+	nested := filepath.Join(localGitCacheEntry(plan, workdir), "git", "objects")
 	mustWriteTestFile(t, filepath.Join(nested, "pack"), "history")
 	requireLocalReceiver(t, remoteGitLocalSeedProbe(workdir, plan), nil)
-	if _, err := os.Lstat(filepath.Join(plan.CacheRoot, plan.Digest+".git", "git")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(localGitCacheEntry(plan, workdir), "git")); !os.IsNotExist(err) {
 		t.Fatalf("nested tree survived a cache touch: %v", err)
 	}
 }
@@ -397,7 +440,7 @@ func TestGitLocalReceiverRetentionBoundRepairedOnCacheHits(t *testing.T) {
 		if len(entries) != 3 {
 			t.Fatalf("%s did not repair the retention bound: %v", name, entries)
 		}
-		if _, err := os.Stat(filepath.Join(plan.CacheRoot, plan.Digest+".git")); err != nil {
+		if _, err := os.Stat(localGitCacheEntry(plan, workdir)); err != nil {
 			t.Fatalf("%s evicted the live subject: %v", name, err)
 		}
 		// Re-create the oldest fixture entry for the next iteration.
@@ -463,7 +506,7 @@ func TestGitLocalReceiverFragmentCacheEntryIsReplacedByImport(t *testing.T) {
 	plan, data := reuseFixture(t)
 	workdir := t.TempDir()
 	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
-	entry := filepath.Join(plan.CacheRoot, plan.Digest+".git")
+	entry := localGitCacheEntry(plan, workdir)
 	// An eviction interrupted after removing HEAD.
 	if err := os.Remove(filepath.Join(entry, "HEAD")); err != nil {
 		t.Fatal(err)
@@ -496,7 +539,8 @@ func TestGitLocalReceiverProbeCleanupNeverFollowsRawDirectoryLink(t *testing.T) 
 
 func TestGitLocalReceiverCacheUpkeepNeverTraversesLinkedSubjects(t *testing.T) {
 	plan, data := reuseFixture(t)
-	requireLocalReceiver(t, remoteGitLocalSeed(t.TempDir(), plan), data)
+	workdir := t.TempDir()
+	requireLocalReceiver(t, remoteGitLocalSeed(workdir, plan), data)
 	outside := t.TempDir()
 	victim := filepath.Join(outside, "git", "keep")
 	mustWriteTestFile(t, victim, "untouched")
@@ -504,7 +548,7 @@ func TestGitLocalReceiverCacheUpkeepNeverTraversesLinkedSubjects(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	requireLocalReceiver(t, remoteGitLocalSeedProbe(t.TempDir(), plan), nil)
+	requireLocalReceiver(t, remoteGitLocalSeedProbe(workdir, plan), nil)
 	if got, err := os.ReadFile(victim); err != nil || string(got) != "untouched" {
 		t.Fatalf("upkeep deleted through a linked cache subject: %q %v", got, err)
 	}

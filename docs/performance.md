@@ -110,27 +110,31 @@ so any edit forces a new sync pass. Before this reuse step the pass also
 streamed the whole full-history bundle again, even though the bundle digest
 (the content address of `HEAD` and the selected refs) had not changed.
 
-Now the receiver is probed first. After every import the host keeps a pristine
-copy of the verified metadata (objects, refs, `HEAD`, ownership markers; no index
-or sync state) in `/var/tmp/crabbox-<uid>/git-seeds/<digest>.git`. It is private
-to the user, hardlinks only the immutable object storage, and keeps the three
-most recently used subjects. When the digest is in that cache, the probe replaces
-the workspace `.git` with a freshly verified copy (object closure, refs, `HEAD`,
-index tree, `fsck`) and skips the transfer, for a rerun in the same workspace or
-for a new workspace or lease on the same persistent host. The workspace `.git`
-itself is never trusted or cached: hooks, config values, index flags, or ref
-locks left by an earlier workload are discarded, exactly as a full import would.
+The receiver is probed first. After each import the host keeps a pristine copy
+of verified metadata (objects, refs, `HEAD`, ownership markers; no index or sync
+state) in `/var/tmp/crabbox-<uid>/git-seeds/<key>.git`. The key hashes the remote
+UID, canonical remote workspace path, source repository identity, and complete
+bundle digest. The source identity includes the canonical local root, origin,
+controller hostname, and local UID; only its hash is sent. A different repository,
+user, or workspace misses even when the bundle bytes are identical. Symlink aliases
+of the same workspace resolve to the same path.
 
-Reuse fails open. A probe miss, verification failure, SSH error, or unknown
-output streams the bundle exactly as before. A fresh ephemeral VM has an empty
-cache and still receives the bundle once. To drop the cache, delete that
-directory on the host.
+The cache is automatic only with `sync.gitSeedSource: local`. It is private to
+the remote user and keeps the three most recently used entries across that user's
+workspaces. Only object storage is hardlinked when supported; mutable metadata
+is copied. A hit replaces the workspace `.git` with a freshly verified copy
+(object closure, refs, `HEAD`, index tree, `fsck`) and skips the bundle transfer.
+The workspace `.git` itself is never trusted or cached: hooks, config values,
+index flags, or ref locks left by an earlier workload are discarded, as with a
+full import. Working files and their sync manifest remain managed separately.
 
-Measured on loopback with a synthetic 128 MB history (16 commits of 8 MB random
-files): a dirty-edit resync of the same `HEAD` skipped 128 MB of transfer and
-cut receiver work from 2.0s (receive, unbundle, `fsck`, swap) to 0.6s (verify
-only). On a real link the saving is the bundle size divided by your bandwidth,
-which is where the minutes of a 1 GiB bundle come from.
+A probe miss, verification failure, SSH error, or unknown output retains the
+full bundle transfer. Every selected ref name and object is covered by the
+bundle digest, so changing `HEAD`, selected base or tags invalidates reuse.
+Dirty-file edits change the separate sync fingerprint and still transfer the
+working files. New workspaces always receive the bundle once. Native Windows
+keeps its existing full transfer. To discard the cache, delete the directory
+on the host; the next sync repopulates it.
 
 ## Git hydration
 

@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -102,11 +104,31 @@ func prepareLocalGitSeed(ctx context.Context, repo Repo, cfg Config, force bool,
 		Head: selection.Head, Tree: selection.Tree,
 		ObjectFormat: seed.Artifact.ObjectFormat, Digest: seed.Artifact.Digest,
 		Refs: seed.Artifact.Refs, PackedBytes: seed.Artifact.PackedBytes,
+		RepositoryIdentity: localGitSeedRepositoryIdentity(repo),
 	}
 	if cfg.Sync.Fingerprint {
 		seed.Plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("local-git-seed-v1\n"+seed.Snapshot.Fingerprint+"\n"+seed.Artifact.Digest)))
 	}
 	return seed, nil
+}
+
+// Match the canonical source boundary used by lease claims, and distinguish
+// controllers, users and replaced origins without sending source paths or URLs.
+func localGitSeedRepositoryIdentity(repo Repo) string {
+	host, err := os.Hostname()
+	if err != nil || host == "" || repo.Root == "" {
+		return "" // Missing identity disables only the optional cache.
+	}
+	root, err := filepath.Abs(repo.Root)
+	if err != nil {
+		return ""
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return ""
+	}
+	identity := strings.Join([]string{"local-git-repository-v1", host, strconv.Itoa(os.Getuid()), root, repo.RemoteURL}, "\x00")
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
 func checkLocalGitSeedPreflight(manifest SyncManifest, objectBytes int64, cfg Config, force bool, stderr io.Writer) error {

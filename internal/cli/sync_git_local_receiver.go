@@ -16,6 +16,7 @@ type gitLocalSeedPlan struct {
 	Refs                             []localGitSeedRef
 	PackedBytes                      int64
 	Fingerprint                      string
+	RepositoryIdentity               string
 	// CacheRoot overrides the per-user host cache directory (tests only).
 	CacheRoot string
 }
@@ -114,6 +115,7 @@ expected_refs_digest=` + shellQuote(plan.refsDigest()) + `
 expected_metadata_refs_digest=` + shellQuote(plan.metadataRefsDigest()) + `
 transport_head_ref=` + shellQuote(localGitSeedHeadRef) + `
 expected_fingerprint=` + shellQuote(plan.Fingerprint) + `
+repository_identity=` + shellQuote(plan.RepositoryIdentity) + `
 stage=
 backup=
 finalizing=
@@ -192,12 +194,15 @@ $config_keys
 EOF
   plain_git --git-dir="$metadata" fsck --full --strict --no-reflogs >/dev/null 2>&1 || return 1
 }
-# Host cache keyed only by the bundle digest. Entries hold verified metadata
+# Cache keys bind the controller's repository, remote user, canonical workspace,
+# and complete bundle digest. Entries hold verified metadata
 # (objects, refs, ownership markers) without index or sync state, are private to
 # this user, and are re-verified by verify_metadata before any reuse.
 cache_root=` + cacheRootAssignment(plan) + `
-cache_entry="$cache_root/$expected_digest.git"
+cache_key="$(printf '%s\000%s\000%s\000%s\000' "$(id -u)" "$workdir" "$repository_identity" "$expected_digest" | hash_stdin)" || fail
+cache_entry="$cache_root/$cache_key.git"
 cache_ready() {
+  [ -n "$repository_identity" ] || return 1
   [ -d "$cache_root" ] && [ ! -L "$cache_root" ] && [ -O "$cache_root" ]
 }
 # Only object storage is hardlinked (immutable); HEAD, config, refs and markers
@@ -250,6 +255,7 @@ cache_entry_usable() {
 }
 store_cache() (
   umask 077
+  [ -n "$repository_identity" ] || return 1
   maintain_cache
   if cache_entry_usable; then touch -- "$cache_entry"; return 0; fi
   # Replace a rejected fragment with the freshly verified metadata.

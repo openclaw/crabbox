@@ -84,15 +84,23 @@ without a sample. Sampling happens in two contexts, both during a run:
 2. **Run telemetry.** The recorder captures a `start` snapshot before work.
    Its sampler publishes that snapshot without blocking command admission,
    then samples and posts on a 15-second ticker through
-   `POST /v1/runs/{run-id}/telemetry`. Finish, failure, and lease replacement
-   cancel and join the sampler, including an in-flight upload. The summary is
+   `POST /v1/runs/{run-id}/telemetry`. These small requests (up to 4 KiB)
+   do not wait in the coordinator’s log-upload or lease-lifecycle queues.
+   Finish, failure, and lease replacement cancel and join the sampler, including
+   an in-flight upload. The summary is
    finalized on `POST /v1/runs/{run-id}/finish`, which retains the captured
    baseline even if its upload was cancelled and also records the `end` snapshot.
 
 `crabbox status` does not collect a fresh sample itself — it displays the
 `telemetry` snapshot already stored on the lease record (most recently written
 by a run's heartbeat), so the trailing `telemetry=<age>` reflects how long ago
-that sample was captured.
+that sample was captured. A heartbeat that arrives late can add a historical
+sample, but does not replace a newer reading.
+
+For a quiet command, check run state and the latest sample’s `capturedAt`, not
+`lastEventAt`: samples are not output events. Low load can mean a running
+command is waiting on I/O. A stale or missing sample is not evidence of idle
+compute, and a terminal summary can include samples uploaded only at finish.
 
 ## What shows up where
 

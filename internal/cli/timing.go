@@ -301,6 +301,10 @@ func runnerPhasesFromRun(report TimingReport, timings runTimings) []RunnerPhase 
 		phase.Ms = workspaceMs
 		appendPhase(phase)
 	}
+	appendIdentity("workspace.seed_cleanup", timings.preparation.seedCleanup)
+	appendIdentity("workspace.invalidate", timings.preparation.syncInvalidate)
+	appendIdentity("actions.hydrate", timings.preparation.actionsHydrate)
+	appendIdentity("runtime.prepare", timings.preparation.runtimePrepare)
 	if timings.command > 0 {
 		phase := identity
 		phase.Name = "command"
@@ -466,6 +470,7 @@ func resetRunnerTimingsForReplacement(timings *runTimings, oldReport TimingRepor
 	timings.bootstrap = 0
 	timings.sync = 0
 	timings.syncSteps = syncStepTimings{}
+	timings.preparation = runPreparationTimings{}
 	timings.syncSkipped = false
 }
 
