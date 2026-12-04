@@ -732,7 +732,7 @@ export class OVHClient {
     const response = await this.fetcher(`${this.endpoint}${path}`, init);
     const text = await boundedResponseText(response, maxBytes);
     if (!response.ok) {
-      throw new OVHHTTPError(method, path, response.status, this.redact(text.slice(0, 400)));
+      throw new OVHHTTPError(method, path, response.status, this.redact(text).slice(0, 400));
     }
     return text.trim() ? (JSON.parse(text) as unknown) : undefined;
   }

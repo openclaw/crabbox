@@ -334,6 +334,22 @@ describe("OVH request signing", () => {
     expect(String(error)).not.toContain(baseEnv.OVH_CONSUMER_KEY);
     expect(String(error)).not.toContain("a".repeat(40));
   });
+
+  it.each([
+    baseEnv.OVH_APPLICATION_KEY,
+    baseEnv.OVH_APPLICATION_SECRET,
+    baseEnv.OVH_CONSUMER_KEY,
+    `$1$${"a".repeat(40)}`,
+  ])("redacts secrets crossing the error truncation boundary: %s", async (secret) => {
+    const { client } = fakeOVH({
+      [`GET ${p("/region")}`]: () =>
+        new Response(`${"x".repeat(390)}${secret}${"y".repeat(500)}`, { status: 403 }),
+    });
+    const error = await client.listRegions().catch((caught: unknown) => caught as Error);
+    expect(String(error)).toContain("http 403");
+    expect(String(error)).not.toContain(secret.slice(0, 10));
+    expect(String(error)).not.toContain("y".repeat(500));
+  });
 });
 
 describe("OVH catalog pricing", () => {
