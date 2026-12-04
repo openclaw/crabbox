@@ -128,7 +128,7 @@ The coordinator atomically commits the event, its sequence counter, and a small
 ID-to-sequence record. Matching retries return the original event; changed
 content conflicts. These IDs remain with the run record after log-payload retention cleanup.
 
-Before terminal recording, the CLI drains diagnostics for up to five seconds on
+Before terminal recording, the CLI drains diagnostics for up to 30 seconds on
 these coordinators, then cancels remaining publication and joins the publisher.
 Older coordinators retain single-attempt `POST` publication and a two-second
 drain; the CLI never retries an append unless idempotency was advertised. The

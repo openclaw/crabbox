@@ -53,7 +53,6 @@ type runRecorder struct {
 	finished           bool
 	terminalAttempted  bool
 	terminalConfirmed  bool
-	finishDeferred     bool
 	warned             bool
 	warnMu             sync.Mutex
 	publisher          *runEventPublisher
@@ -369,10 +368,6 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 		retryErr := finishErr
 		if receipt != nil {
 			committed, receiptErr := coord.RunReceipt(ctx, r.runID)
-			// Only an unavailable service may defer a locally retained signed finish.
-			// A rejected finish, conflicting receipt, or missing receipt after success is not an outage.
-			finishUnavailable := coordinatorReadRetryReason(finishErr) != ""
-			r.finishDeferred = false
 			if receiptErr == nil {
 				if committed == *receipt && finishErr == nil {
 					// The caller owns terminal output ordering. Cleanup is diagnostic:
@@ -386,13 +381,9 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 					lastErr = errors.Join(lastErr, fmt.Errorf("stored terminal receipt differs from the signed finish payload"))
 					break
 				}
-				r.finishDeferred = finishUnavailable
 				// The receipt does not bind results/telemetry. Require a successful
 				// idempotent POST of the full original before accepting a lost response.
 			} else {
-				var response CoordinatorHTTPError
-				receiptMissing := errors.As(receiptErr, &response) && response.StatusCode == http.StatusNotFound
-				r.finishDeferred = (finishErr == nil || finishUnavailable) && coordinatorReadRetryReason(receiptErr) != "" || finishUnavailable && receiptMissing
 				lastErr = errors.Join(lastErr, fmt.Errorf("verify persisted terminal receipt: %w", receiptErr))
 			}
 			// Preserve both diagnostics without letting a secondary read error

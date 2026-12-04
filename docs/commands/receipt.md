@@ -68,12 +68,8 @@ Brokered signed finishes are retained privately before the first submission,
 even when `run --attest` is not set. The pending outbox is under
 `$XDG_STATE_HOME/crabbox/pending-finishes`, or the platform Crabbox config
 directory's `state/pending-finishes` when `XDG_STATE_HOME` is unset. If terminal
-submission or readback cannot be confirmed, the diagnostic includes the
-exact file path, original signer fingerprint, and finish-request digest. A
-temporary service outage leaves the signed finish pending: `crabbox run` warns
-and keeps the command’s exit code. This is not a confirmed coordinator result.
-A rejected or conflicting receipt, failed local retention, or missing receipt
-after an acknowledged submission still fails the run. These
+submission or readback cannot be confirmed, the returned error includes the
+exact file path, original signer fingerprint, and finish-request digest. These
 pins stay with the failure diagnostic rather than adding progress output after
 the final timing JSON. A normal confirmed finish removes its pending file. An
 ambiguous or conflicting finish keeps it; import never deletes the supplied

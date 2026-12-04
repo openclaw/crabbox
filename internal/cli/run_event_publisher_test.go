@@ -207,36 +207,29 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 
 func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 	const id = "cbx_000000000001"
-	for _, failure := range []string{"forbidden", "owner", "org", "terminal", "lease", "slug", "provider", "command", "run", "audit"} {
-		t.Run(failure, func(t *testing.T) {
+	for name, invalidate := range map[string]func(*CoordinatorRun){
+		"forbidden": nil,
+		"run":       func(r *CoordinatorRun) { r.ID = "other" },
+		"owner":     func(r *CoordinatorRun) { r.Owner = "other" },
+		"org":       func(r *CoordinatorRun) { r.Org = "other" },
+		"terminal":  func(r *CoordinatorRun) { r.State = "succeeded" },
+		"lease":     func(r *CoordinatorRun) { r.LeaseID = "other" },
+		"slug":      func(r *CoordinatorRun) { r.Slug = "other" },
+		"provider":  func(r *CoordinatorRun) { r.Provider = "other" },
+		"command":   func(r *CoordinatorRun) { r.Command = []string{"other"} },
+		"audit":     func(r *CoordinatorRun) { r.LeaseIDs = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if req.Method != http.MethodPut || req.URL.Path != "/v1/runs/"+admissionTestRunID+"/lease" {
 					t.Errorf("unexpected fallback: %s %s", req.Method, req.URL.Path)
 				}
-				run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true, LeaseID: id, LeaseIDs: []string{id}, Slug: "first", Provider: "aws"}
-				switch failure {
-				case "forbidden":
+				if invalidate == nil {
 					http.NotFound(w, req)
 					return
-				case "run":
-					run.ID = "other"
-				case "owner":
-					run.Owner = "other"
-				case "org":
-					run.Org = "other"
-				case "terminal":
-					run.State = "succeeded"
-				case "lease":
-					run.LeaseID = "other"
-				case "slug":
-					run.Slug = "other"
-				case "provider":
-					run.Provider = "other"
-				case "command":
-					run.Command = []string{"other"}
-				case "audit":
-					run.LeaseIDs = nil
 				}
+				run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true, LeaseID: id, LeaseIDs: []string{id}, Slug: "first", Provider: "aws"}
+				invalidate(&run)
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
 			}))
 			defer server.Close()
