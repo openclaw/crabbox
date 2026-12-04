@@ -80,7 +80,7 @@ Windows acquisition allows up to 25 minutes overall, including a ten-minute
 authenticated PowerShell Direct readiness budget after VM creation. An external
 timeout shorter than that can terminate acquisition
 before readiness finishes. Bootstrap progress on stderr distinguishes waiting for authentication
-from completed SSH lockdown and network connection. A booted
+from completed credential escrow, SSH lockdown, and network connection. A booted
 VM or a started network adapter alone does not prove guest authentication.
 
 ## Desktop and browser capabilities
@@ -136,7 +136,7 @@ frames, archives, and protected directories; always stop the lease to remove the
 VM and differencing disk.
 
 Crabbox copies guest PowerShell scripts larger than 4 KB, such as screenshot
-and video capture setup, to a protected guest directory and runs them with a
+and video capture setup and Actions runner setup, to a protected guest directory and runs them with a
 short argument-based command, because Windows OpenSSH intermittently
 wedges its per-connection event loop while forwarding a large stdin payload;
 when that happens the guest never finishes reading stdin and ssh aborts with
@@ -150,6 +150,11 @@ secret that Winlogon reads, before the expected setup reboot, and never writes
 it to the Winlogon `DefaultPassword` registry value, which any local account can
 read; a registry value left by an older Crabbox is removed. If the LSA secret
 cannot be stored, setup fails before the reboot.
+
+Actions runner setup decodes
+`windows.password` as strict UTF-8, preserves Unicode plus leading/trailing
+whitespace exactly, and rejects only a zero-length file. The credential is never
+trimmed, logged, or added to native process arguments.
 
 ### Preparing a Windows template
 
@@ -201,7 +206,7 @@ Notes:
 text line and JSON section, even when another provider is selected. It preserves
 empty, zero and false values without resolving new defaults or invoking Hyper-V.
 The guest password and credential-presence information are not displayed;
-`initPassword` is only the configured boolean, not evidence of guest changes.
+`initPassword` and `nestedVirtualization` report configured values, not live VM state.
 
 ### Flags
 
@@ -213,7 +218,9 @@ The guest password and credential-presence information are not displayed;
 | `--hyperv-cpu` | `4` | Number of virtual CPUs |
 | `--hyperv-memory` | `8192` | Memory in MB |
 | `--hyperv-switch` | `Default Switch` | Hyper-V virtual switch name |
+| `--hyperv-storage` | (none) | Absolute host directory for new lease disks and VM configuration; see [Lease storage](#lease-storage) |
 | `--hyperv-init-password` | `false` | Windows only: set the guest password at first boot via the lease disk |
+| `--hyperv-nested-virtualization` | `false` | Expose virtualization extensions to newly created Hyper-V VMs |
 
 Decoded negative CPU or memory values, including environment and explicit flag
 values, are rejected when creating a VM, before native commands or local lease
@@ -237,11 +244,16 @@ hyperv:
   cpus: 4
   memory: 8192
   switch: Default Switch
+  storage: D:\Hyper-V\crabbox
   initPassword: false
+  nestedVirtualization: false
 ```
 
 For Windows, keep `CRABBOX_HYPERV_GUEST_PASSWORD` in the environment or trusted
 user config, not repository config. There is no default guest password.
+`storage` is read only from user config, the environment, or the flag. Crabbox
+creates and deletes lease files there, so, like Lume's `storage` and Windows
+Sandbox's `tempRoot`, repository config cannot choose the host directory.
 
 ### Environment variables
 
@@ -253,8 +265,67 @@ user config, not repository config. There is no default guest password.
 | `CRABBOX_HYPERV_CPUS` | CPU count |
 | `CRABBOX_HYPERV_MEMORY` | Memory in MB |
 | `CRABBOX_HYPERV_SWITCH` | Virtual switch name |
+| `CRABBOX_HYPERV_STORAGE` | Absolute host directory for new lease disks and VM configuration |
 | `CRABBOX_HYPERV_GUEST_PASSWORD` | Windows guest password for PowerShell Direct bootstrap |
 | `CRABBOX_HYPERV_INIT_PASSWORD` | Windows only: set the guest password at first boot (`true`/`false`) |
+| `CRABBOX_HYPERV_NESTED_VIRTUALIZATION` | Expose virtualization extensions to newly created VMs (`true`/`false`) |
+
+### Nested virtualization for WSL 2
+
+WSL 2 inside a Hyper-V Windows guest requires [nested virtualization](https://learn.microsoft.com/en-us/windows/wsl/troubleshooting).
+The host CPU, host Windows version and VM configuration version must meet
+[Microsoft's Hyper-V nesting requirements](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/enable-nested-virtualization).
+Use a Windows template with WSL 2 and the desired distro already set up; this
+option exposes the CPU extensions but does not install or configure WSL.
+
+From PowerShell on the Hyper-V host, with a template containing Ubuntu on WSL 2:
+
+```powershell
+crabbox run --provider hyperv --target windows --hyperv-nested-virtualization `
+  --hyperv-image 'C:\Images\windows-crabbox.vhdx' --no-sync -- wsl.exe -d Ubuntu -- uname -a
+```
+
+Crabbox sets and reads back the VM processor setting before the first boot. If
+either step fails, acquisition fails and Crabbox uses its normal failed-creation
+cleanup. The option does not reconfigure existing leases or change `--windows-mode`.
+
+### Lease storage
+
+Each lease gets a differencing disk named after its VM, plus any automatic
+checkpoint and checkpoint-fork disks, in a virtual hard disk directory, and its
+VM configuration in `<VM directory>\<vm-name>\`. The template VHDX stays where
+`--hyperv-image` points and is only read.
+
+| `storage` | Virtual hard disk directory | VM directory |
+| --- | --- | --- |
+| unset | `%USERPROFILE%\Hyper-V\Virtual Hard Disks` | `%USERPROFILE%\Hyper-V\Virtual Machines` |
+| `D:\Hyper-V\crabbox` | `D:\Hyper-V\crabbox\Virtual Hard Disks` | `D:\Hyper-V\crabbox\Virtual Machines` |
+
+The value must be an absolute path; a relative or drive-relative value is
+rejected before any host command or local lease state changes. Crabbox creates
+the two subdirectories as needed.
+
+Each lease records its directories in its local claim (`vhd_dir` and `vm_dir`
+labels). Release, cleanup and checkpoint-fork rollback use those recorded
+directories, not the current setting, so changing `storage` affects only new
+leases and never strands an existing one. Leases created before these labels
+existed use the `%USERPROFILE%\Hyper-V` directories. A claim whose recorded
+directories are not clean absolute paths is refused rather than cleaned in a
+guessed location. Ownership checks are unchanged in every location: only the
+lease's deterministically named root and checkpoint disks, its fork-manifest
+disks, and non-disk files under its own VM directory are removed.
+
+Lease disks can hold the guest password, for example in the first-boot command
+written by `--hyperv-init-password`, so the storage directory should be
+owner-only. Your profile directory already is. A new directory elsewhere
+inherits its parent's permissions; a folder at the root of a non-system drive
+usually grants Authenticated Users modify access. Crabbox does not change these
+permissions. To restrict an existing directory to you, SYSTEM (which Hyper-V
+uses to write lease files), and Administrators:
+
+```powershell
+icacls D:\Hyper-V\crabbox /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
 
 ## Bootstrap contract
 
@@ -272,26 +343,34 @@ During Windows `Acquire`, the provider:
 4. Waits for a trivial authenticated PowerShell Direct call to succeed. The
    readiness loop has an overall boot budget and bounds each attempt so a guest
    that is still booting cannot hang acquisition.
-5. Uses PowerShell Direct to stop/disable sshd, add an inbound TCP/22 block
+5. Escrows the exact guest password at
+   `C:\ProgramData\crabbox\windows.password` for durable GitHub Actions runner
+   startup. The password reaches the host PowerShell process only through
+   `_CRABBOX_GP` and reaches the guest only through the remoting argument list.
+   Crabbox writes UTF-8 without a BOM or newline to an empty temporary file
+   after applying a fresh protected ACL containing only the selected local user,
+   Builtin Administrators, and LocalSystem, then atomically replaces the target.
+   The password is never added to lease claims, labels, or logs.
+6. Uses PowerShell Direct to stop/disable sshd, add an inbound TCP/22 block
    rule, replace authorized keys, discard template `Match` authentication
    blocks, and restrict SSH to the selected user
-6. Connects the network adapter, installs the pinned Win32-OpenSSH MSI from
+7. Connects the network adapter, installs the pinned Win32-OpenSSH MSI from
    GitHub if `sshd` is absent, and keeps sshd stopped behind the quarantine rule
-7. Reapplies the final key-only config, validates `sshd_config`, regenerates
+8. Reapplies the final key-only config, validates `sshd_config`, regenerates
    per-lease SSH host keys, starts sshd, and removes the quarantine rule last
-8. Installs full, pinned Git for Windows (including Mintty) for `--desktop`;
+9. Installs full, pinned Git for Windows (including Mintty) for `--desktop`;
    otherwise installs pinned MinGit when git is absent
-9. With `--desktop`, installs/configures loopback-only TightVNC, handles its
-   expected setup reboot through bounded PowerShell Direct retries, and reruns
-   the marked setup idempotently
-10. Ensures the shared Node/npm baseline
-11. Waits for SSH readiness on the injected key and, for `--desktop`, loopback
+10. With `--desktop`, installs/configures loopback-only TightVNC, handles its
+    expected setup reboot through bounded PowerShell Direct retries, and reruns
+    the marked setup idempotently
+11. Ensures the shared Node/npm baseline
+12. Waits for SSH readiness on the injected key and, for `--desktop`, loopback
     VNC plus an active Explorer-backed session for the configured guest user,
     followed by repeated stable SSH probes.
     When auto-logon settings have not taken effect, it performs at most two
     explicit reboot retries and repeats the bounded readiness checks
-12. With `--browser`, probes for Edge or Chrome without installing either
-13. Records successful desktop/browser lease labels only after all requested
+13. With `--browser`, probes for Edge or Chrome without installing either
+14. Records successful desktop/browser lease labels only after all requested
     readiness checks pass
 
 PowerShell Direct calls use the guest administrator password. Readiness and
@@ -422,7 +501,9 @@ installation.
 ## Lifecycle
 
 1. **Acquire**: Creates a per-lease differencing root disk and Generation 2 VM,
-   then follows the Windows PowerShell Direct bootstrap described above.
+   then follows the Windows PowerShell Direct bootstrap described above. Credential escrow
+   failure aborts acquisition and follows the normal `keep=true` preserve or
+   default VM/differencing-disk cleanup policy.
 2. **Resolve**: Finds a VM by lease ID, slug, or instance name and reports live
    Hyper-V state. Reuse requires a live VM and an exact local claim; a recovered
    legacy VM must be adopted with explicit `--reclaim`.
@@ -482,9 +563,14 @@ instead of detaching a replacement VM's disk.
 - The selected SSH account must be a local account name containing only letters,
   digits, `.`, `_`, or `-`. Domain/UPN names and SSH pattern characters are
   rejected so `AllowUsers` cannot broaden access.
-- VHD files are stored in `%USERPROFILE%\Hyper-V\Virtual Hard Disks\` by
-  default. Only deterministically named provider-owned root and checkpoint
-  disks are cleaned up; unrelated attached disks are preserved.
+- Durable native-Windows GitHub Actions runner startup depends on the protected
+  credential escrow created during a fresh acquisition. Retained Windows leases
+  acquired by older Crabbox builds are not backfilled during resolve or
+  hydration; release and recreate them before using `--github-runner`.
+- Lease disks and VM configuration live in the lease's recorded storage; see
+  [Lease storage](#lease-storage). Only deterministically named provider-owned
+  root and checkpoint disks are cleaned up; unrelated attached disks are
+  preserved.
 - The Windows ready check verifies `git`, `tar`, Node/npm, and the work root.
 - There is no `tart exec` or `prlctl exec` equivalent for Hyper-V; all guest
   interaction after bootstrap happens over SSH.

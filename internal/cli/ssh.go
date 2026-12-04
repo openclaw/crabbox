@@ -42,6 +42,7 @@ type SSHJump struct {
 }
 
 type SSHTarget struct {
+	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
 	relayCoordinator        *CoordinatorClient
 	SSHJump                 *SSHJump
@@ -59,16 +60,19 @@ type SSHTarget struct {
 	TargetOS                string
 	WindowsMode             string
 	ReadyCheck              string
-	AuthSecret              bool
-	NoControlMaster         bool
-	ownerControlPath        string // Private foreground master with an explicit local lifetime owner.
-	DisableHostKeyChecking  bool
-	NetworkKind             NetworkMode
-	SSHConfigProxy          bool
-	SSHConfigFile           string // Provider-owned IdentitiesOnly route; bypass ambient SSH config.
-	SSHConfigData           []byte `json:"-"` // Captured provider config; keep resolution and transport on the same bytes.
-	ProxyCommand            string
-	ChildEnvDenylist        []string
+	// ReadinessStatus is an optional provider-owned, observational command.
+	// It may report pending/failed phases; it can never establish readiness.
+	ReadinessStatus        string
+	AuthSecret             bool
+	NoControlMaster        bool
+	ownerControlPath       string // Private foreground master with an explicit local lifetime owner.
+	DisableHostKeyChecking bool
+	NetworkKind            NetworkMode
+	SSHConfigProxy         bool
+	SSHConfigFile          string // Provider-owned IdentitiesOnly route; bypass ambient SSH config.
+	SSHConfigData          []byte `json:"-"` // Captured provider config; keep resolution and transport on the same bytes.
+	ProxyCommand           string
+	ChildEnvDenylist       []string
 	// Transport-only overrides can contain credentials; never serialize them.
 	ChildEnv          map[string]string `json:"-"`
 	DiagnosticSecrets []string          `json:"-"` // Provider credentials echoed by local authentication hooks.
@@ -382,11 +386,22 @@ func waitForSSHReady(ctx context.Context, target *SSHTarget, stderr io.Writer, p
 			return context.Cause(ctx)
 		}
 	}
+	if policy, ok := checkpointReadinessFromContext(ctx); ok {
+		timeout = policy.Timeout
+	}
 	start := time.Now()
-	deadline := time.Now().Add(timeout)
+	deadline := start.Add(timeout)
+	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	err := waitForSSHReadyWithProbeContext(ctx, probeCtx, target, stderr, phase, start, deadline)
+	if err != nil && context.Cause(ctx) != nil {
+		if policy, ok := checkpointReadinessFromContext(ctx); ok {
+			return fmt.Errorf("checkpoint readiness stopped lease=%s checkpoint=%s elapsed=%s wait_deadline=%s%s; fixed identity retained, replay the same fork with --lease-id %s: %w", policy.LeaseID, policy.CheckpointID, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary(), policy.LeaseID, err)
+		}
+	}
 	if cache && err == nil {
 		scope.mu.Lock()
 		if scope.readiness == nil {
@@ -406,6 +421,9 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 	// reachability and authentication. Recording that keeps a readiness-only
 	// failure from being reported as an unknown-authentication timeout.
 	authenticated := false
+	blocking := "unknown"
+	policy, checkpointWait := checkpointReadinessFromContext(ctx)
+	statusTarget := *target
 	retryDelay := 250 * time.Millisecond
 	check := func(probeErr error) error {
 		if stopped := sshReadinessProbeContextError(ctx, lastProbe); stopped != nil {
@@ -424,6 +442,13 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 			if authenticated {
 				authentication = "ok"
 			}
+			if checkpointWait {
+				state := "transport_failure"
+				if lastProbe == "readiness" && authenticated {
+					state = "pending"
+				}
+				return policy.failure(state, blocking, time.Since(start), deadline)
+			}
 			return Exit(5, "timed out waiting for SSH on %s during %s probe=%s cause=deadline_exceeded authentication=%s%s; %s", target.Host, phase, lastProbe, authentication, ports, sshWaitNextAction(phase))
 		}
 		return nil
@@ -431,6 +456,19 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 	for {
 		if err := check(nil); err != nil {
 			return err
+		}
+		if checkpointWait && target.ReadinessStatus != "" {
+			status, stage := observeReadinessStatus(probeCtx, statusTarget)
+			if err := check(nil); err != nil {
+				return err
+			}
+			if status != "" {
+				blocking = stage
+				if status == "failed" {
+					return policy.failure("bootstrap_failed", blocking, time.Since(start), deadline)
+				}
+				fmt.Fprintf(stderr, "provisioning lease=%s state=pending phase=%s elapsed=%s wait_deadline=%s%s\n", policy.LeaseID, blocking, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary())
+			}
 		}
 		if isWindowsWSL2Target(*target) {
 			lastProbe = "transport"
@@ -552,6 +590,10 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 				// stage rather than the probe that just succeeded.
 				authenticated = true
 				lastProbe = "readiness"
+				// Observe the route that just proved transport, without admitting
+				// the target as ready or changing the normal port selection.
+				statusTarget.Port = probe.Port
+				statusTarget.FallbackPorts = []string{}
 				probes = append(probes, port+":ready")
 				if canWaitForLinuxReadiness(probe) {
 					lastPorts = strings.Join(probes, ",")
@@ -1094,6 +1136,15 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	defer func() {
+		// Keep the existing cause when cancellation follows a zero exit. Failed
+		// commands need canonical state only; caller causes can contain private details.
+		if err == nil {
+			err = context.Cause(ctx)
+		} else if state := ctx.Err(); state != nil {
+			err = errors.Join(err, state)
+		}
+	}()
 	args := sshArgsNoInputWithOptions(target, p.command, connectTimeout, connectionAttempts)
 	if p.direct != nil || p.replay != nil {
 		args = sshArgsWithOptions(target, p.command, connectTimeout, connectionAttempts)
@@ -1697,6 +1748,7 @@ type rsyncOptions struct {
 	Checksum          bool
 	FullResync        bool
 	UseFilesFrom      bool
+	HasSymlinks       bool
 	FilesFrom         []byte
 	NoTimes           bool
 	Timeout           time.Duration
@@ -1739,8 +1791,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	if opts.Checksum {
 		args = append(args, "--checksum")
 	}
+	var fileList io.Reader
 	if opts.UseFilesFrom {
-		args = append(args, "--files-from=-", "--from0")
+		args, fileList = rsyncFileList(args, opts.FilesFrom, opts.HasSymlinks)
 	}
 	owner := workspaceOwnerFromContext(ctx)
 	if isWindowsWSL2Target(target) {
@@ -1764,7 +1817,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		args = append(args, "--stats", "--itemize-changes", "--progress")
 	}
 	args = append(args, "--", ensureTrailingSlash(rsyncLocalPath(src)), session.host()+":"+dst+"/")
-	handle, err := resolvedRsyncCommand(ctx, target, args, wslExe, mountRoot)
+	transferCtx, cancelTransfer := context.WithCancelCause(ctx)
+	defer cancelTransfer(nil)
+	handle, err := resolvedRsyncCommand(transferCtx, target, args, wslExe, mountRoot)
 	if err != nil {
 		return err
 	}
@@ -1784,11 +1839,17 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		guardStarted = true
 	}
 	start := time.Now()
-	if opts.UseFilesFrom {
-		cmd.Stdin = bytes.NewReader(opts.FilesFrom)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = fileList, stdout, stderr
+	if runtime.GOOS == "darwin" && opts.Timeout > 0 {
+		// The heartbeat and both process streams may share one output buffer.
+		output := &synchronizedFanoutWriter{writers: []io.Writer{stderr}}
+		if sameCommandStreamWriter(stdout, stderr) {
+			cmd.Stdout = output
+		}
+		stderr = output
+		watch := &openRsyncTimeoutWriter{cmd: cmd, cancel: cancelTransfer, tail: "\n"}
+		cmd.Stderr = io.MultiWriter(watch, output)
 	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	stopHeartbeat := startSyncHeartbeat(stderr, start, opts.HeartbeatInterval)
 	err = handle.Start()
 	if err == nil {
@@ -1797,7 +1858,7 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	stopHeartbeat()
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())
-	} else if opts.Timeout > 0 && exitCode(err) == 30 {
+	} else if opts.Timeout > 0 && (exitCode(err) == 30 || errors.Is(context.Cause(transferCtx), errOpenRsyncTimeout)) {
 		err = Exit(6, "rsync stalled with no I/O progress for %s; next_action=retry with --full-resync, then use a fresh lease if sync still stalls", opts.Timeout)
 	}
 	if guardStarted {
