@@ -31,6 +31,8 @@ func (c *AWSClient) TerminateOwnedSSMSessions(ctx context.Context, target string
 	if c.ssm == nil || c.sts == nil {
 		return errors.New("AWS SSM cleanup clients are unavailable")
 	}
+	ctx, cancel := context.WithTimeout(ctx, awsSSMSessionCleanupTimeout)
+	defer cancel()
 	identity, err := c.sts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if err != nil {
 		return fmt.Errorf("resolve AWS SSM session owner: %w", err)
@@ -42,9 +44,7 @@ func (c *AWSClient) TerminateOwnedSSMSessions(ctx context.Context, target string
 	if account := strings.TrimSpace(aws.ToString(identity.Account)); account == "" || account != arnAccount(owner) {
 		return errors.New("AWS SSM session owner account does not match caller identity")
 	}
-	cleanupCtx, cancel := context.WithTimeout(ctx, awsSSMSessionCleanupTimeout)
-	defer cancel()
-	return terminateOwnedAWSSMSessions(cleanupCtx, c.ssm, target, owner, awsSSMSessionVerifyDelays)
+	return terminateOwnedAWSSMSessions(ctx, c.ssm, target, owner, awsSSMSessionVerifyDelays)
 }
 
 func canonicalAWSSessionOwnerARN(value string) (string, error) {

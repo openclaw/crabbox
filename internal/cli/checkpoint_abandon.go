@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -158,6 +159,11 @@ func (a App) prepareCheckpointAbandonment(ctx context.Context, cfg Config, repo 
 }
 
 func (a App) adoptPreSubmitCheckpointAbandonment(ctx context.Context, cfg Config, repo Repo, store checkpointStore, record *checkpointRecord, expectedID, evidencePath string, backend SSHLeaseBackend) error {
+	if _, supported := backend.(NativeCheckpointAbandonProvider); !supported {
+		if _, supported := backend.(NativeCheckpointAbandonScopeProvider); !supported {
+			return Exit(2, "provider=%s cannot attest pre-submit checkpoint recovery", cfg.Provider)
+		}
+	}
 	capture := record.Capture
 	if capture == nil || capture.SourceDisposition != "retire" || capture.Phase != "submitting" ||
 		record.Native.ImageID != "" || record.Native.Resource != "" || record.nativeDeleteID() != "" {
@@ -211,7 +217,20 @@ func (a App) adoptPreSubmitCheckpointAbandonment(ctx context.Context, cfg Config
 }
 
 func checkpointPreSubmitEvidenceDigest(path string) (string, error) {
-	evidence, err := os.ReadFile(strings.TrimSpace(path))
+	path = strings.TrimSpace(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", Exit(2, "read --pre-submit-error-file: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 64*1024 {
+		return "", Exit(2, "--pre-submit-error-file must be a nonempty regular file of at most 64 KiB")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", Exit(2, "read --pre-submit-error-file: %v", err)
+	}
+	defer file.Close()
+	evidence, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
 	if err != nil {
 		return "", Exit(2, "read --pre-submit-error-file: %v", err)
 	}

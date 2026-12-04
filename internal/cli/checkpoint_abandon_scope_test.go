@@ -10,6 +10,20 @@ import (
 	"testing"
 )
 
+func TestPreSubmitCheckpointRecoveryRequiresProviderOptIn(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	record := checkpointRecord{
+		ID: "chk_0123456789abcdef", LeaseID: "cbx_012345abcdef",
+		Capture: &NativeCheckpointCapture{SourceDisposition: "retire", Phase: "submitting"},
+	}
+	err := (App{}).adoptPreSubmitCheckpointAbandonment(t.Context(), Config{Provider: "example"}, Repo{}, checkpointStore{}, &record, "source", "", retirementOnlyCheckpointBackend{})
+	if err == nil || !strings.Contains(err.Error(), "cannot attest pre-submit checkpoint recovery") {
+		t.Fatalf("provider without abandonment support was admitted: %v", err)
+	}
+}
+
+type retirementOnlyCheckpointBackend struct{ SSHLeaseBackend }
+
 func TestRestoreCheckpointAbandonSourceScope(t *testing.T) {
 	const account, region = "111111111111", "us-west-2"
 	const receiptError = "cleanup scope no longer matches its exact source receipt"

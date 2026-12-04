@@ -424,7 +424,8 @@ it never treats that account as proof about the original image submission.
 
 ### Pre-submit retirement recovery
 
-`--pre-submit-error-file <path>` permits adoption of an existing retirement with
+For providers that implement source-only abandonment or source-scope attestation
+(currently Machine0 and direct AWS), `--pre-submit-error-file <path>` permits adoption of an existing retirement with
 `capture.sourceDisposition: retire` and `capture.phase: submitting`, with no
 image/resource/delete identity. It requires the exact current source claim,
 matching checkpoint binding, repository, provider, immutable source ID and name,
@@ -441,7 +442,7 @@ crabbox checkpoint abandon chk_0123456789abcdef \
   --pre-submit-error-file ./checkpoint-prepare-error.txt --json
 ```
 
-The file must be nonempty, at most 64 KiB, contain no NUL bytes, and begin with
+The file must be a nonempty regular file, at most 64 KiB, contain no NUL bytes, and begin with
 `prepare native checkpoint source:` after trimming whitespace. Crabbox hashes
 its exact bytes with SHA-256 and retains the digest in
 `native.metadata.crabbox_pre_submit_failure_sha256`. This is an audit of
