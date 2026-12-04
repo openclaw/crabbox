@@ -49,18 +49,20 @@ func (a App) reconnectRunEgress(ctx context.Context, coord *CoordinatorClient, t
 			status, err = coord.EgressStatus(ctx, leaseID)
 			return err
 		}, func(attempt int, err error) (time.Duration, bool) {
-			if coordinatorReadRetryReason(err) == "" {
+			if coordinatorTransientUnavailableReason(err) == "" {
 				return 0, false
 			}
 			return coordinatorReadDelay(attempt, err), true
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read original egress session status: %w", err)
-		}
-		if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
+			// A broken transport can return at any point in the original host window.
+			reason := coordinatorReadRetryReason(err)
+			if ctx.Err() != nil || (reason != "connection_reset" && reason != "timeout") {
+				return nil, fmt.Errorf("read original egress session status: %w", err)
+			}
+		} else if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
 			return nil, errors.New("original egress session unavailable")
-		}
-		if !*status.HostConnected && !*status.ClientConnected {
+		} else if !*status.HostConnected && !*status.ClientConnected {
 			break
 		}
 		if err := sleepContext(ctx, 250*time.Millisecond); err != nil {

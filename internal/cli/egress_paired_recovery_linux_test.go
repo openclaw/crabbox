@@ -114,7 +114,7 @@ os.execv('/bin/sh',cmd)
 				http.Error(w, "coordinator_overloaded", http.StatusServiceUnavailable)
 				return
 			}
-			if delayedHost && attempt == 1 {
+			if delayedHost && attempt <= coordinatorReadAttempts {
 				w.Header().Set("Content-Length", "100")
 				_, _ = io.WriteString(w, "{")
 				return
