@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- OVHcloud: capture direct Linux leases as native snapshot checkpoints, fork prebaked runners, and delete snapshots with exact local ownership checks. [PR 3101](https://github.com/openclaw/crabbox/pull/3101). Thanks @excelsier.
+
 ### Fixed
 
 - AWS: recover the account binding for released legacy leases using a CloudTrail-signed archive after event history expires. [PR 3246](https://github.com/openclaw/crabbox/pull/3246).

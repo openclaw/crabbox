@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"strings"
@@ -73,21 +74,33 @@ func TestImageDeleteOVHRejectsProjectBeforeProviderAccess(t *testing.T) {
 	}
 }
 
-func TestOVHCheckpointKindRouting(t *testing.T) {
-	if !isNativeCheckpointKind(checkpointKindOVH) {
-		t.Fatal("OVH snapshot kind is not native")
+func TestCheckpointListOVHSnapshotAndLocalDelete(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	store, err := defaultCheckpointStore()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := checkpointProviderForKind(checkpointKindOVH); got != "ovh" {
-		t.Fatalf("provider=%q", got)
+	record := ovhImageDeleteRecord("chk_list_ovh", "snap-1", "BHS5")
+	record.Native.State = "active"
+	if _, _, err := store.Reserve(record); err != nil {
+		t.Fatal(err)
 	}
-	if got := checkpointStrategyForKind(checkpointKindOVH); got != checkpointStrategyDiskSnapshot {
-		t.Fatalf("strategy=%q", got)
+	var stdout bytes.Buffer
+	app := App{Stdout: &stdout, Stderr: io.Discard}
+	if err := app.checkpointList(context.Background(), []string{"--local-only"}); err != nil {
+		t.Fatal(err)
 	}
-	image := CoordinatorImage{ID: "snap-1", Provider: "ovh", Kind: checkpointKindOVH}
-	if got := checkpointKindForProviderImage(image); got != checkpointKindOVH {
-		t.Fatalf("kind=%q", got)
+	if got := stdout.String(); !strings.Contains(got, "kind=ovh-snapshot") || !strings.Contains(got, "resource=snap-1 state=active region=BHS5") {
+		t.Fatalf("snapshot inventory lost native resource metadata: %s", got)
 	}
-	if got := checkpointKindForProviderImage(CoordinatorImage{ID: "snap-1", Provider: "ovh"}); got != checkpointKindOVH {
-		t.Fatalf("provider-only kind=%q", got)
+	if err := app.checkpointDelete(context.Background(), []string{record.ID, "--local-only"}); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if err := app.checkpointList(context.Background(), []string{"--local-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "no checkpoints\n" {
+		t.Fatalf("local deletion retained the checkpoint: %s", got)
 	}
 }
