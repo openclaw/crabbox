@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +37,7 @@ func TestEgressRunCommandFailureJoinsBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = app.runWithEgress(ctx, bridge, []string{"example.com"}, nil, []string{"--unsupported-run-option"})
+	err = app.runWithEgress(ctx, bridge, []string{"example.com"}, nil, []string{"--unsupported-run-option"}, nil)
 	assertEgressExitCode(t, err, 2)
 	select {
 	case <-closed:
@@ -68,5 +70,47 @@ func TestEgressRunHostCredentialIsExcludedFromRunEnvironment(t *testing.T) {
 	env := runModuleRuntimeTestRequests[0].Env
 	if _, found := env["HOST_MODEL_PROXY"]; found || env["HOST_MODEL_PUBLIC"] != "preserved" {
 		t.Fatal("run environment did not isolate the host credential while preserving allowed public values")
+	}
+}
+
+func TestEgressRunReconnectRefusesTerminalOrOccupiedSession(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status           int
+		active, occupied bool
+		id               string
+	}{
+		{"unauthorized", 401, false, false, ""}, {"access revoked", 403, false, false, ""}, {"deleted", 404, false, false, ""},
+		{"expired", 410, false, false, ""}, {"no active broker session", 200, false, false, "job"}, {"replaced", 200, true, false, "new-job"},
+		{"other host connected", 200, true, true, "job"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mint atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					mint.Add(1)
+					w.WriteHeader(403)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(CoordinatorEgressStatus{Active: tc.active, SessionID: tc.id, HostConnected: &tc.occupied, ClientConnected: &tc.occupied})
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 350*time.Millisecond)
+			defer cancel()
+			_, e := (App{}).reconnectRunEgress(ctx, &CoordinatorClient{BaseURL: srv.URL, Client: srv.Client()}, SSHTarget{}, "lease", "job", "", []string{"example.com"})
+			if e == nil || mint.Load() != 0 {
+				t.Fatalf("err=%v tickets=%d", e, mint.Load())
+			}
+		})
+	}
+	args := []string{"helper", "egress", "client", egressReticketArg, "lease", "job"}
+	if !egressClientSessionArgsMatch(args, "lease", "job") || egressClientSessionArgsMatch(args, "lease", "replacement") {
+		t.Fatal("wrong recovery-delivery stop scope")
+	}
+	for _, ce := range []websocket.CloseError{{Code: 1000, Reason: "stopped"}, {Code: 1012, Reason: "replaced by a newer egress session"}, {Code: 1008, Reason: "principal revoked"}, {Code: 1011, Reason: "lease ended"}, {Code: 1008, Reason: "egress client disconnected"}, {Code: 1011, Reason: "egress host disconnected"}} {
+		if reconnectableRunDisconnect(ce, "client") {
+			t.Fatalf("unexpected host reconnect on close: %v", ce)
+		}
 	}
 }
