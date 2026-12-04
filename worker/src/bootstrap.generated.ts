@@ -25,6 +25,10 @@ export const ubuntuWSLRootFSURL = "https://cloud-images.ubuntu.com/wsl/releases/
 // prettier-ignore
 export const ubuntuWSLRootFSSHA256 = "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea";
 // prettier-ignore
+export const wslX64MSIURL = "https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.x64.msi";
+// prettier-ignore
+export const wslX64MSISHA256 = "2313efc5873e3f8552f42e77f950fabd913c0289078fa89d2100f3421a525eaa";
+// prettier-ignore
 export const wslTruffleHogVersion = "3.100.0";
 // prettier-ignore
 export const wslTruffleHogAMD64SHA256 = "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb";
@@ -199,6 +203,11 @@ export function sharedTailscalePinnedInstall(version: string, amd64SHA: string, 
 // prettier-ignore
 export function sharedTailscalePackageInstall(): string {
   return "if [ ! -r /etc/os-release ]; then\n      echo \"Tailscale package install requires /etc/os-release\" >&2\n      exit 3\n    fi\n    . /etc/os-release\n    TS_DIST_ID=\"${ID:-}\"\n    TS_CODENAME=\"${VERSION_CODENAME:-}\"\n    case \"$TS_DIST_ID\" in\n      ubuntu|debian) ;;\n      *) echo \"unsupported Tailscale package distribution: $TS_DIST_ID\" >&2; exit 3 ;;\n    esac\n    case \"$TS_CODENAME\" in\n      ''|*[!a-z0-9.-]*) echo \"invalid Tailscale package codename: $TS_CODENAME\" >&2; exit 3 ;;\n    esac\n    install -d -m 0755 /usr/share/keyrings\n    TS_KEYRING_TMP=\"$(mktemp)\"\n    trap 'rm -f \"$TS_KEYRING_TMP\"' EXIT\n    retry curl -fsSL -o \"$TS_KEYRING_TMP\" \"https://pkgs.tailscale.com/stable/${TS_DIST_ID}/${TS_CODENAME}.noarmor.gpg\"\n    printf '%s  %s\\n' '3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39' \"$TS_KEYRING_TMP\" | sha256sum -c -\n    install -m 0644 \"$TS_KEYRING_TMP\" /usr/share/keyrings/tailscale-archive-keyring.gpg\n    printf 'deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/%s %s main\\n' \"$TS_DIST_ID\" \"$TS_CODENAME\" >/etc/apt/sources.list.d/tailscale.list\n    rm -f \"$TS_KEYRING_TMP\"\n    trap - EXIT\n    retry apt-get update\n    retry apt-get install -y --no-install-recommends tailscale";
+}
+
+// prettier-ignore
+export function sharedWindowsWslPackage(): string {
+  return "if (-not (Test-Path -LiteralPath $wslKernelMarker)) {\n  if (Get-Service -Name WSLService -ErrorAction SilentlyContinue) {\n    wsl.exe --update --web-download | Out-Host\n    if ($LASTEXITCODE -ne 0) { throw \"wsl --update --web-download failed with exit $LASTEXITCODE\" }\n  } else {\n    $msi = Join-Path $env:TEMP (\"crabbox-wsl-\" + [Guid]::NewGuid().ToString(\"N\") + \".msi\")\n    try {\n      Retry { Invoke-WebRequest -Uri 'https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.x64.msi' -OutFile $msi -UseBasicParsing }\n      Assert-CrabboxFileSHA256 $msi '2313efc5873e3f8552f42e77f950fabd913c0289078fa89d2100f3421a525eaa'\n      $install = Start-Process -FilePath msiexec.exe -ArgumentList \"/i `\"$msi`\" /qn /norestart\" -Wait -PassThru\n      if ($install.ExitCode -notin 0, 3010) { throw \"WSL package installation failed with exit $($install.ExitCode)\" }\n    } finally {\n      Remove-Item -Force -LiteralPath $msi -ErrorAction SilentlyContinue\n    }\n  }\n  Restart-CrabboxBootstrap $wslKernelMarker\n}\n";
 }
 
 // prettier-ignore
