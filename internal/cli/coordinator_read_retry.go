@@ -124,8 +124,12 @@ func coordinatorReadDelay(attempt int, err error) time.Duration {
 
 func coordinatorReadRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		return time.Duration(min(seconds, uint64(math.MaxInt64/time.Second))) * time.Second
+	// HTTP delay-seconds has no sign. Parse in the signed duration domain
+	// and saturate before multiplying, even for an out-of-range header.
+	if len(value) > 0 && value[0] >= '0' && value[0] <= '9' {
+		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+			return time.Duration(min(seconds, int64(math.MaxInt64/time.Second))) * time.Second
+		}
 	}
 	if date, err := http.ParseTime(value); err == nil {
 		return max(date.Sub(now), 0)

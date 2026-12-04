@@ -243,8 +243,9 @@ starting the workload through the existing `run` command. Transport setup goes
 to stderr; workload output and exit status retain their usual behavior. A
 connected bridge does not prove upstream authentication or application readiness.
 
-If either endpoint loses its transport, the original guest closes its proxy and
-waits for the host on its session socket until scoped cleanup or lease teardown.
+If either endpoint loses its transport or gets a WebSocket 1013 (Try Again Later)
+close, the original guest closes its proxy and waits for the host on its session
+socket until scoped cleanup or lease teardown.
 The 30-second host recovery window starts when the host observes the disconnect,
 not when the guest first sees it. Once ticket delivery begins, the guest also
 bounds that exchange to 30 seconds. Both use the original session. Within the

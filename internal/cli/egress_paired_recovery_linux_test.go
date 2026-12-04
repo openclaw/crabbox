@@ -29,7 +29,7 @@ func TestPairedEgressRunReset(t *testing.T) {
 		runtime = buildTestRemoteRuntime(t)
 	}
 	for _, side := range []string{"host", "client"} {
-		for _, boundary := range []string{"recover", "stop-after-ack", "stop-before-delivery"} {
+		for _, boundary := range []string{"recover", "overload-close", "stop-after-ack", "stop-before-delivery"} {
 			t.Run(side+"/"+boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, side, boundary) })
 		}
 	}
@@ -46,6 +46,7 @@ func testPairedEgressRunReset(t *testing.T, runtime, side, boundary string) {
 	t.Setenv("XDG_STATE_HOME", "state")
 	t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
 	// The guest can see its reset long before the host sees the broker close.
+	shouldRecover := boundary == "recover" || boundary == "overload-close"
 	delayedHost := side == "client" && boundary == "recover"
 	timeout := 22 * time.Second
 	if boundary == "exited" || boundary == "unavailable" {
@@ -332,6 +333,13 @@ os.execv('/bin/sh',cmd)
 				return
 			}
 			switch boundary {
+			case "overload-close":
+				mu.Lock()
+				ws := sockets[side]
+				mu.Unlock()
+				if err := ws.Close(websocket.StatusTryAgainLater, "Service overloaded; retry later."); err != nil {
+					t.Error(err)
+				}
 			case "stop-connected":
 				if err := stopRemoteEgressClientSession(ctx, target, lease, session); err != nil {
 					t.Error(err)
@@ -377,7 +385,7 @@ def connect(host):
  return s,h
 s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'A');assert s.recv(1)==b'';s.close()
 `
-		if boundary == "recover" {
+		if shouldRecover {
 			script += `
 while not os.path.exists('ready-again'):
  time.sleep(.01)
@@ -390,7 +398,7 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 		_, port, _ := net.SplitHostPort(listen)
 		cmd := exec.CommandContext(workCtx, python, "-c", script, port, dest)
 		out, e := cmd.CombinedOutput()
-		if boundary == "recover" {
+		if shouldRecover {
 			if e != nil {
 				return fmt.Errorf("controlled workload: %w: %s", e, out)
 			}
@@ -437,7 +445,7 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 	e = app.runWithEgress(ctx, h, allow, &egressUpstreamProxy{address: strings.TrimPrefix(upstream.URL, "http://"), authorization: "fixture-only"}, []string{"--provider", "module-runtime-test", "--script-stdin"}, func(ctx context.Context) (*egressBridge, error) {
 		return app.reconnectRunEgress(ctx, coord, target, lease, session, "", allow)
 	})
-	if boundary == "recover" {
+	if shouldRecover {
 		if e != nil {
 			log, _ := os.ReadFile(filepath.Join(dir, "helper.log"))
 			t.Fatalf("%v; helper: %s", e, log)
@@ -485,7 +493,7 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 	counts := []int{hosts, seq, len(tickets)}
 	connected := len(sockets)
 	mu.Unlock()
-	if boundary != "recover" {
+	if !shouldRecover {
 		if connected != 0 || got != "A" || len(runModuleRuntimeTestRequests) != 1 || reset.Load() != 1 {
 			t.Fatalf("after %s: peers=%d requests=%q starts=%d faults=%d", boundary, connected, got, len(runModuleRuntimeTestRequests), reset.Load())
 		}
@@ -507,5 +515,5 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 	if got != "AB" || len(runModuleRuntimeTestRequests) != 1 || !slices.Equal(counts, []int{2, 4, 0}) || reset.Load() != 1 {
 		t.Fatalf("requests=%q starts=%d host/tickets=%v resets=%d", got, len(runModuleRuntimeTestRequests), counts, reset.Load())
 	}
-	t.Log("1 job, 1 TCP RST, both peers recovered with fresh scoped tickets; in-flight A ended, B returned, disallowed CONNECT rejected, scoped cleanup closed listener and recovery socket")
+	t.Log("1 job, 1 disconnect, both peers recovered with fresh scoped tickets; in-flight A ended, B returned, disallowed CONNECT rejected, scoped cleanup closed listener and recovery socket")
 }

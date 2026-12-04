@@ -26,6 +26,9 @@ const (
 func runDisconnectReason(err error, peerRole string) string {
 	var ce websocket.CloseError
 	if errors.As(err, &ce) {
+		if ce.Code == websocket.StatusTryAgainLater {
+			return "service overloaded"
+		}
 		if ce.Code == websocket.StatusInternalError && ce.Reason == "egress "+peerRole+" disconnected" {
 			return "peer disconnected"
 		}
