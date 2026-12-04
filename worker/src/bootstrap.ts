@@ -342,8 +342,13 @@ function windowsWSL2BootstrapPowerShell(config: LeaseConfig): string {
 	  Restart-CrabboxBootstrap $wslFeaturesMarker
 	}
 	if (-not (Test-Path -LiteralPath $wslKernelMarker)) {
-	  wsl.exe --update --web-download | Out-Host
-	  if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
+	  if (Get-Service -Name WSLService -ErrorAction SilentlyContinue) {
+	    wsl.exe --update --web-download | Out-Host
+	    if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
+	  } else {
+	    wsl.exe --install --no-distribution --web-download | Out-Host
+	    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) { throw "wsl --install failed with exit $LASTEXITCODE" }
+	  }
 	  Restart-CrabboxBootstrap $wslKernelMarker
 	}
 	wsl.exe --set-default-version 2 | Out-Host
