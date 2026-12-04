@@ -55,7 +55,10 @@ test("matrix rows do not fail fast and are time-bounded", () => {
   )?.[1];
   assert.ok(localContainer, "local-container row exists");
   assert.match(localContainer, /timeout-minutes: 40/);
-  assert.equal((workflow.match(/^ {12}timeout-minutes:/gm) ?? []).length, 1);
+  const appleVM = workflow.match(/- name: apple-vm\n([\s\S]*?)(?=\n    steps:)/)?.[1];
+  assert.ok(appleVM, "apple-vm row exists");
+  assert.match(appleVM, /timeout-minutes: 30/);
+  assert.equal((workflow.match(/^ {12}timeout-minutes:/gm) ?? []).length, 2);
 });
 
 test("SSH localhost asserts amd64 only on its hosted x64 lifecycle row", () => {
