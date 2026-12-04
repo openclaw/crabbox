@@ -53,6 +53,7 @@ func TestAWSSSMProviderTargetReadinessUsesOpenSSHProxy(t *testing.T) {
 	t.Cleanup(func() { _ = trap.Close(); trapWG.Wait() })
 
 	dir := t.TempDir()
+	writeSSMVersionTool(t, dir, "session-manager-plugin", "1.2.764.0")
 	argsPath := filepath.Join(dir, "aws.args")
 	awsPath := filepath.Join(dir, "aws")
 	proxy := fmt.Sprintf(`#!/usr/bin/env python3
@@ -60,6 +61,9 @@ import os
 import select
 import socket
 import sys
+if sys.argv[1:] == ["--version"]:
+    print("aws-cli/2.27.0 Python/3.13")
+    sys.exit(0)
 with open(os.environ["AWS_ARGS_PATH"], "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[1:]) + "\n")
 stream = socket.create_connection(("127.0.0.1", %d), timeout=5)
@@ -139,12 +143,16 @@ func TestAWSSSMTargetNotConnectedReadinessRetries(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
+			writeSSMVersionTool(t, dir, "session-manager-plugin", "1.2.764.0")
 			statePath := filepath.Join(dir, "calls")
 			proxy := `#!/usr/bin/env python3
 import os
 import select
 import socket
 import sys
+if sys.argv[1:] == ["--version"]:
+    print("aws-cli/2.27.0 Python/3.13")
+    sys.exit(0)
 
 state_path = os.environ["AWS_STATE_PATH"]
 try:
@@ -226,7 +234,7 @@ func TestAWSSSMReadinessFailuresNeverDialDirect(t *testing.T) {
 		awsScript string
 		wantError string
 	}{
-		{name: "missing AWS CLI", wantError: "requires the AWS CLI in PATH"},
+		{name: "missing AWS CLI", wantError: "requires AWS CLI v2"},
 		{name: "missing Session Manager plugin", awsScript: "#!/bin/sh\nprintf '%s\\n' 'SessionManagerPlugin is not found' >&2\nexit 255\n", wantError: "requires the Session Manager plugin"},
 		{name: "StartSession access denied", awsScript: "#!/bin/sh\nprintf '%s\\n' 'An error occurred (AccessDeniedException) when calling the StartSession operation' >&2\nexit 254\n", wantError: "was denied by AWS"},
 	}
@@ -238,10 +246,13 @@ func TestAWSSSMReadinessFailuresNeverDialDirect(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.awsScript != "" {
-				script := strings.Replace(test.awsScript, "#!/bin/sh\n", "#!/bin/sh\nprintf x >>\"$AWS_STATE_PATH\"\n", 1)
+				script := strings.Replace(test.awsScript, "#!/bin/sh\n", "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'aws-cli/2.27.0\\n'; exit 0; fi\nprintf x >>\"$AWS_STATE_PATH\"\n", 1)
 				if err := os.WriteFile(filepath.Join(dir, "aws"), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if test.name == "StartSession access denied" {
+				writeSSMVersionTool(t, dir, "session-manager-plugin", "1.2.764.0")
 			}
 			t.Setenv("PATH", dir)
 			t.Setenv("AWS_STATE_PATH", statePath)
@@ -289,7 +300,7 @@ func TestAWSSSMReadinessFailuresNeverDialDirect(t *testing.T) {
 				t.Fatalf("readiness made %d direct TCP dial(s) after proxy failure", got)
 			}
 			calls, readErr := os.ReadFile(statePath)
-			if test.awsScript == "" {
+			if test.awsScript == "" || test.name == "missing Session Manager plugin" {
 				if !os.IsNotExist(readErr) {
 					t.Fatalf("missing-CLI calls=%q err=%v, want no executable invocation", calls, readErr)
 				}

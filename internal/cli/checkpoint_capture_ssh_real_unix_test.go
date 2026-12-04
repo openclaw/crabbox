@@ -156,12 +156,18 @@ func runCheckpointAWSSSHAccessContract(t *testing.T, repo, binary string) {
 			if err := os.WriteFile(filepath.Join(f.root, "bin", "ssh"), []byte("#!/bin/sh\nexec "+shellQuote(sshPath)+" \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(f.root, "bin", "session-manager-plugin"), []byte("#!/bin/sh\nprintf '1.2.764.0\\n'\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			proxyLog := filepath.Join(f.root, "ssm-proxy.log")
 			proxyScript := fmt.Sprintf(`#!/usr/bin/env python3
 import os
 import select
 import socket
 import sys
+if sys.argv[1:] == ["--version"]:
+    print("aws-cli/2.27.0 Python/3.13")
+    sys.exit(0)
 with open(%s, "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[1:]) + "\n")
 stream = socket.create_connection(("127.0.0.1", %d), timeout=5)

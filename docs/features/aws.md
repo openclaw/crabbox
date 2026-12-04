@@ -18,6 +18,12 @@ path can run two ways:
   (`AWS_PROFILE`, env keys, or shared config) and provisions itself. This is the
   usual path for provider debugging.
 
+Direct leases can opt into [SSH over Session Manager](../providers/aws.md#ssh-over-session-manager-direct-mode)
+with `aws.sshTransport: ssm`. This preserves the SSH command, sync, and forwarding
+interfaces while supporting private subnets without inbound SSH. It requires
+the documented AWS CLI/plugin versions and IAM permissions; direct SSH remains
+the default, and brokered transport is unchanged.
+
 A specialized third shape, the
 [private AWS workspace service](aws-private-workspaces.md), exposes only the
 route-scoped workspace API. It uses an exact server-side small-instance

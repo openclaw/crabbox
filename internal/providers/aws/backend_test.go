@@ -1478,11 +1478,14 @@ func installFixedAWSTestClient(t *testing.T, fake *fakeAWSClient) func() {
 	t.Helper()
 	oldClient := newAWSClient
 	oldBootstrap := bootstrapAWSWindowsDesktop
+	oldDependencies := checkAWSSSMDependencies
+	checkAWSSSMDependencies = func(context.Context) error { return nil }
 	newAWSClient = func(context.Context, core.Config) (awsClient, error) { return fake, nil }
 	bootstrapAWSWindowsDesktop = func(context.Context, core.Config, *core.SSHTarget, string, io.Writer) error { return nil }
 	return func() {
 		newAWSClient = oldClient
 		bootstrapAWSWindowsDesktop = oldBootstrap
+		checkAWSSSMDependencies = oldDependencies
 	}
 }
 

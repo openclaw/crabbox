@@ -393,9 +393,15 @@ aws:
   instanceProfile: existing-ssm-managed-instance-profile
 ```
 
-The local machine must have an OpenSSH client, AWS CLI, and the Session Manager
-plugin. Follow AWS's current plugin installation guidance; at the time this
-mode was documented AWS requires plugin version 1.2.764.0 or later. The worker
+The local machine must have an OpenSSH client, **AWS CLI v2 2.27.0 or later**,
+and **Session Manager plugin 1.2.764.0 or later**, both available in `PATH`.
+Crabbox checks their versions before acquisition and before each connection,
+with a five-second deadline and bounded output. These minimum versions ensure
+the AWS CLI passes the session response to the plugin through an environment
+variable: older combinations can expose the session token in process arguments.
+Missing, older, or unrecognized versions fail closed without starting a session;
+they do not prevent SDK-based release of an existing lease. Follow AWS's current
+plugin installation guidance. The worker
 image must have an SSH server and SSM Agent installed and running. AWS requires
 SSM Agent 2.3.672.0 or later for SSH sessions through Session Manager.
 
@@ -485,6 +491,14 @@ command returns the combined error and retains its local cleanup authority
 instead of recording a successful terminal receipt. Retrying is idempotent for
 already-ended sessions, absent exact instances, and already-deleted temporary
 keys. Direct SSH teardown keeps its existing best-effort guest cleanup.
+
+`ssm:DescribeSessions` is a list operation and requires `Resource: "*"`;
+Crabbox additionally filters and verifies the exact target and full caller ARN
+locally before termination. Scope `ssm:TerminateSession` to the caller's own
+sessions, as in AWS's Session Manager IAM policy examples. The EC2 caller also
+needs `iam:PassRole` for the selected instance profile. These permissions belong
+to the local caller, not to the worker's managed-node role. The normal direct-SSH
+path needs none of these additional Session Manager permissions.
 
 Root volumes default to 40 GB (`tiny`), 80 GB (`small`), 150 GB (`standard`
 and `fast`), 250 GB (`large`), or 400 GB (`beast`). An unset or zero `aws.rootGB`
@@ -754,7 +768,7 @@ In brokered mode you can promote and warm AMIs:
 
 ## Capabilities
 
-- SSH: yes.
+- SSH: yes; direct by default, or opt-in Session Manager for direct AWS leases.
 - Crabbox sync: yes.
 - Desktop / browser / code: yes, target-dependent.
 - Tailscale: Linux managed leases.

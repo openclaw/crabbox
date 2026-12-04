@@ -48,6 +48,11 @@ func (b *awsLeaseBackend) SupportsRequestedCheckpointID() bool { return true }
 func (b *awsLeaseBackend) ReleaseLeaseConnectionCleanupSafe() bool { return false }
 
 func (b *awsLeaseBackend) Acquire(ctx context.Context, req core.AcquireRequest) (core.LeaseTarget, error) {
+	if b.Cfg.AWSSSHTransport == core.AWSSSHTransportSSM {
+		if err := checkAWSSSMDependencies(ctx); err != nil {
+			return core.LeaseTarget{}, err
+		}
+	}
 	if strings.TrimSpace(req.RequestedLeaseID) != "" {
 		return b.acquireFixed(ctx, req)
 	}
@@ -855,6 +860,7 @@ func awsSSHTarget(cfg core.Config, server core.Server, directHost string) core.S
 	target := core.SSHTargetFromConfig(cfg, server.CloudID)
 	target.NoControlMaster = true
 	target.SSHConfigProxy = true
+	target.PrepareConnection = checkAWSSSMDependencies
 	target.ProxyCommand = awsSSMProxyCommand(cfg.AWSRegion)
 	target.ReadinessErrorPatterns = []core.SSHReadinessErrorPattern{
 		{Fragment: "aws: not found", Message: "AWS SSM SSH transport requires the AWS CLI in PATH"},

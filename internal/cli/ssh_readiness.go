@@ -63,6 +63,12 @@ type sshReadinessTerminalError struct{ message string }
 
 func (e *sshReadinessTerminalError) Error() string { return e.message }
 
+// NewSSHReadinessTerminalError marks a provider prerequisite failure that
+// waiting for guest bootstrap cannot repair. The message must be sanitized.
+func NewSSHReadinessTerminalError(message string) error {
+	return &sshReadinessTerminalError{message: message}
+}
+
 type sshReadinessDiagnostic struct {
 	mu       sync.Mutex
 	matched  int
