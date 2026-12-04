@@ -290,6 +290,11 @@ trusted to select this credential.
 When no account password is configured, the existing generated legacy VNC
 credential remains available for backward compatibility.
 
+Guest preparation tolerates a macOS Remote Management activation warning only
+when the remaining setup succeeds: specified-user access configuration is still
+required, and Screen Sharing must listen on `127.0.0.1:5900` within 60 seconds.
+The warning alone does not mean the desktop is unavailable.
+
 ### macOS without Parallels Tools guest execution
 
 Some Apple-silicon macOS guests can boot normally while `prlctl` reports no IP
