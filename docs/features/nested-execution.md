@@ -38,9 +38,9 @@ crabbox warmup --provider aws \
 crabbox run --id blue-lobster -- uname -a
 ```
 
-Crabbox enables the required Windows features, updates WSL, verifies the pinned
-Ubuntu root filesystem checksum, imports it, reboots as needed, and proves the
-POSIX contract by running the Linux-side readiness setup.
+Crabbox enables the required Windows features and installs or updates WSL without
+installing the default Ubuntu distribution. It verifies and imports its pinned
+Ubuntu root filesystem, reboots as needed, and runs the Linux-side readiness check.
 
 This is not available on every instance type or architecture. Defaults use the
 documented WSL2 candidate lists, and AWS rejects unsupported explicit instance

@@ -1331,7 +1331,10 @@ func parallelsMacOSDesktopSetupScript(accountCredentials bool) string {
 ` + credentialSetup + `    kickstart=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
     [ -x "$kickstart" ]
     /usr/bin/defaults write /Library/Preferences/com.apple.RemoteManagement VNCAlwaysStartOnConsole -bool true </dev/null
-    "$kickstart" -activate -configure -allowAccessFor -specifiedUsers </dev/null >/dev/null 2>&1
+    # Activation can fail on newer macOS even with Screen Sharing running.
+    # Access configuration stays mandatory; the listener below gates readiness.
+    "$kickstart" -activate </dev/null >/dev/null 2>&1 || true
+    "$kickstart" -configure -allowAccessFor -specifiedUsers </dev/null >/dev/null 2>&1
     "$kickstart" -configure -access -on -users "$user" -privs -all </dev/null >/dev/null 2>&1
 ` + clientOptions + `    "$kickstart" -restart -agent </dev/null >/dev/null 2>&1
     /bin/launchctl enable system/com.apple.screensharing </dev/null >/dev/null 2>&1 || true
