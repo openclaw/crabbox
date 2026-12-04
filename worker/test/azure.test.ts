@@ -66,8 +66,8 @@ it("installs pinned TruffleHog once in Azure Linux cloud-init", () => {
   expect(got).toContain(
     "trufflehog/releases/download/v${trufflehog_version}/${trufflehog_archive}",
   );
-  expect(got).toContain("5ae9b313342d1bfa96404064c0f59e77a2cbd1824d797ca7b11e6655aa8fd9d1");
-  expect(got).toContain("e6285aff62e692131255dca91ad300a62a479330e0b72e4eb1d60ae58908f8d5");
+  expect(got).toContain("b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb");
+  expect(got).toContain("aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd");
   expect(got).toContain("trufflehog --no-update --version");
   expect(got.indexOf("sha256sum -c -")).toBeLessThan(got.indexOf("tar --no-same-owner"));
   expect(got.indexOf('trufflehog_candidate="$(mktemp')).toBeLessThan(
@@ -391,6 +391,8 @@ describe("Azure create cleanup-debt fence", () => {
       providerScope: lease.providerScope,
     });
     expect(String(error)).toContain("outstanding cleanup");
+    expect(String(error)).toContain(`crabbox status --provider azure --id ${lease.id}`);
+    expect(String(error)).toContain(`crabbox stop --provider azure --id ${lease.id}`);
     expect(f.mutations).toEqual([]);
     expect(f.rollback).not.toHaveBeenCalled();
     expect(f.deferredCleanup).not.toHaveBeenCalled();
@@ -449,6 +451,7 @@ describe("Azure create cleanup-debt fence", () => {
       message: expect.stringContaining("cleanup storage read failed"),
       cause: failure,
     });
+    expect(String(error)).toContain("retry after coordinator storage recovers");
     expect(providerProvisioningCleanupClaim(error)).toEqual({
       provider: "azure",
       cloudID: name,

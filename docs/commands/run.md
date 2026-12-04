@@ -606,7 +606,7 @@ for PowerShell expressions rather than nesting another `powershell -Command`.
 
 ### Native Windows background processes
 
-Managed native Windows leases install Node 24.22.1 and npm when either runtime
+Managed native Windows leases install Node 24.22.3 and npm when either runtime
 is missing or broken. The checksum-pinned x64 or ARM64 runtime lives in
 `C:\Program Files\nodejs` on the machine PATH; working existing installations
 are retained. Readiness requires both version commands to succeed.
@@ -1120,11 +1120,29 @@ stop command, artifacts, and Actions run URL when available. `runnerTotalMs`
 measures local wall time through route cleanup. `runnerPhases` provides a
 bounded, timing-only breakdown; accepted phases never exceed the total, and
 unclassified remainder is reported as `unattributed` or, for delegated
-providers, an opaque delegated phase. Provider-supplied coordinator phases are
+providers, an opaque delegated phase. Preparation outside the sync and command
+timers appears as `workspace.seed_cleanup`, `workspace.invalidate`, `actions.hydrate`, and
+`runtime.prepare` when measured, including work that ends in failure. These
+phases do not change the legacy sync or command durations.
+Provider-supplied coordinator phases are
 limited to `request`, `network_ready`, `bootstrap`, and `unattributed`.
 Malformed vectors are discarded and valid legacy startup scalars remain the
 fallback. Failed runs also
 include `blockedStage`, `resourceExhaustion`, and `retryLikely` when classifiable.
+
+For `run --id <lease> --no-sync`, the final `runnerTotalMs` also includes local
+preparation and terminal history confirmation. Its named phases partition wall
+time, including waits for concurrent telemetry, without double counting.
+`commandMs` measures command execution rather than its preceding preparation.
+Coordinator-backed runs first emit a checked snapshot with
+`terminalPending: true`, then emit the final timing snapshot after terminal
+recording; consumers should use the last JSON record. The checked write retains
+the guarantee that a timing-sink failure before terminal recording affects the
+signed outcome. A failure writing the final snapshot affects the CLI exit, but
+cannot change a terminal record that is already committed. The benchmark timing
+store retains the checked snapshot, marked pending, so a store failure can still
+affect the signed outcome.
+
 Optional `failureEvidence` contains the provider's classification, sanitized
 `hint`, and bounded string-valued `details`. Invalid optional presentation fields
 do not erase valid OOM classification. The same snapshot is copied into local
