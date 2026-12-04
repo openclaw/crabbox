@@ -4,7 +4,7 @@
 
 ### Added
 
-- Docker Sandbox: opt in to Docker Cloud Sandboxes for remote execution, archive sync, results, and owned-resource cleanup. [PR 2863](https://github.com/openclaw/crabbox/pull/2863). Thanks @coygeek.
+- Docker Sandbox: opt in to Docker Cloud Sandboxes for remote execution, archive sync, results, and owned-resource cleanup. [PR 2863](https://github.com/openclaw/crabbox/pull/2863). Thanks @steipete and @coygeek.
 
 ### Fixed
 
