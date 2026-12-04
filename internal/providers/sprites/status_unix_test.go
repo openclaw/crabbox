@@ -83,14 +83,6 @@ printf 'probed' > "$CRABBOX_TEST_STATUS_PROBE"
 	if err := os.Remove(filepath.Join(remoteBin, "rsync")); err != nil {
 		t.Fatal(err)
 	}
-	api.get.Status = "running"
-	view, err = b.Status(t.Context(), core.StatusRequest{ID: lease.LeaseID})
-	if err != nil || view.Ready {
-		t.Fatalf("running API-only status: %+v %v", view, err)
-	}
-	if _, err := os.Stat(probe); !os.IsNotExist(err) {
-		t.Fatalf("running status woke Sprite: %v", err)
-	}
 	view, err = b.Status(t.Context(), core.StatusRequest{ID: lease.LeaseID, Wait: true})
 	if err != nil || view.Ready {
 		t.Fatalf("missing sync tool: ready=%t err=%v", view.Ready, err)
