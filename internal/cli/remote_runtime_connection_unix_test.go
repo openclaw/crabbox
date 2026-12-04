@@ -89,6 +89,10 @@ func TestNativeRuntimeDelayedHandshake(t *testing.T) {
 						_, _ = io.WriteString(channel, "native-ready")
 					}
 					_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+					// Let OpenSSH consume the status and disconnect normally. An
+					// immediate socket close can turn success into a broken pipe.
+					_ = channel.Close()
+					_ = transport.Wait()
 					return
 				}
 			}()
