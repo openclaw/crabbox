@@ -222,7 +222,17 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 		if r.leaseID != leaseID {
 			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID)
 			if err != nil {
-				return Exit(7, "run lease attribution failed for %s: %s", r.runID, r.redactDiagnostic(err.Error()))
+				detail := r.redactDiagnostic(err.Error())
+				var response CoordinatorHTTPError
+				if errors.As(err, &response) {
+					switch response.StatusCode {
+					case http.StatusNotFound, http.StatusForbidden:
+						return Exit(7, "command did not start: check that lease %s exists and you have permission to manage it, then retry the run: %s", leaseID, detail)
+					case http.StatusConflict:
+						return Exit(7, "command did not start: check the recorded lease with `crabbox doctor --from-run %s` before starting a new run with the intended lease: %s", r.runID, detail)
+					}
+				}
+				return Exit(7, "run lease attribution failed for %s: %s", r.runID, detail)
 			}
 			if !run.LeaseBinding || run.State != "running" || run.ID != r.runID || run.Owner != r.runOwner || run.Org != r.runOrg || !slices.Equal(run.Command, r.command) || run.LeaseID != leaseID || !slices.Contains(run.LeaseIDs, leaseID) || run.Slug != slug || run.Provider != cfg.Provider {
 				return Exit(7, "coordinator returned mismatched run lease attribution for %s", r.runID)

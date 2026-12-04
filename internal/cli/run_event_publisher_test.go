@@ -209,6 +209,7 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 	const id = "cbx_000000000001"
 	for name, invalidate := range map[string]func(*CoordinatorRun){
 		"forbidden": nil,
+		"conflict":  nil,
 		"run":       func(r *CoordinatorRun) { r.ID = "other" },
 		"owner":     func(r *CoordinatorRun) { r.Owner = "other" },
 		"org":       func(r *CoordinatorRun) { r.Org = "other" },
@@ -225,6 +226,10 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 					t.Errorf("unexpected fallback: %s %s", req.Method, req.URL.Path)
 				}
 				if invalidate == nil {
+					if name == "conflict" {
+						http.Error(w, "run_lease_conflict", http.StatusConflict)
+						return
+					}
 					http.NotFound(w, req)
 					return
 				}
@@ -234,8 +239,12 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: admissionTestRunID, runOwner: "alice", runOrg: "example", command: []string{"true"}, leaseBinding: true, stderr: io.Discard}
-			if err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}); ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
+			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"})
+			if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
 				t.Fatalf("admitted mismatched binding: %v", err)
+			}
+			if hint := map[string]string{"forbidden": "permission to manage", "conflict": "crabbox doctor --from-run " + admissionTestRunID}[name]; hint != "" && (!strings.Contains(err.Error(), "command did not start") || !strings.Contains(err.Error(), hint)) {
+				t.Errorf("refusal lacks recovery guidance: %v", err)
 			}
 		})
 	}
