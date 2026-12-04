@@ -2029,3 +2029,53 @@ it("keeps the durable refusal window across transient failures until a capabilit
   expect((await operation())?.step.phase).toBe("cleanup-blocked");
   expect((await publicLease(storage, azure)).cleanupStatus).toBe("blocked");
 });
+
+it("reads version-one journals without refusal fields and preserves parked cleanup through reconstruction", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-10-01T00:00:00Z");
+  vi.setSystemTime(start);
+  let storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  let current = fleet(storage, azure);
+  await current.coordinator.fetch(request("POST", "/v1/leases", input()));
+  const original = (await storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id)))!;
+  expect(original.schema).toBe(1);
+  expect(original.step.blockedSince).toBeUndefined();
+  expect(original.step.blockedDetail).toBeUndefined();
+  let attempts = 0;
+  let refused = true;
+  const reconstruct = () => {
+    const restored = new ProvisioningTestStorage();
+    restored.values = new Map(JSON.parse(JSON.stringify([...storage.values])));
+    storage = restored;
+    current = fleet(storage, azure);
+    const capability = current.provider.resumableProvisioning();
+    capability.advance = async ({ step: previous }) => {
+      attempts++;
+      if (refused) throw new ProviderCleanupRefusedError("resource identity changed");
+      return {
+        phase: "terminal",
+        attempt: previous.attempt,
+        state: previous.state,
+        nextWake: Date.now(),
+      };
+    };
+    current.provider.resumableProvisioning = () => capability;
+  };
+  reconstruct();
+  await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+  await current.runtime.tick!();
+  vi.setSystemTime(start + 2 * 60 * 60_000);
+  reconstruct();
+  await current.runtime.tick!();
+  expect((await publicLease(storage, azure)).cleanupStatus).toBe("blocked");
+  expect(attempts).toBe(2);
+  reconstruct();
+  await current.runtime.tick!();
+  expect(attempts).toBe(2);
+  refused = false;
+  await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+  await current.runtime.tick!();
+  expect(attempts).toBe(3);
+  expect((await publicLease(storage, azure)).cleanupStatus).toBe("complete");
+});

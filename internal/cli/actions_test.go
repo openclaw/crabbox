@@ -549,11 +549,11 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 				write(filepath.Join(archives, archiveName), buf.String(), 0o644)
 				return fmt.Sprintf("%x", sha256.Sum256(buf.Bytes()))
 			}
-			nodeDigest := pack("node", "24.22.1", "node-v24.22.1-linux-x64.tar.xz")
-			goDigest := pack("go", "1.27.3", "go1.27.3.linux-amd64.tar.gz")
-			nodeSlot := filepath.Join(image, "node", "24.22.1", "x64")
-			goSlot := filepath.Join(image, "go", "1.27.3", "x64")
-			destGo := filepath.Join(cache, "go", "1.27.3", "x64")
+			nodeDigest := pack("node", "24.22.3", "node-v24.22.3-linux-x64.tar.xz")
+			goDigest := pack("go", "1.27.4", "go1.27.4.linux-amd64.tar.gz")
+			nodeSlot := filepath.Join(image, "node", "24.22.3", "x64")
+			goSlot := filepath.Join(image, "go", "1.27.4", "x64")
+			destGo := filepath.Join(cache, "go", "1.27.4", "x64")
 			workFolder := tc.workFolder
 			if workFolder == "" {
 				workFolder = "_work"
@@ -600,7 +600,7 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 			if !tc.fresh {
 				write(filepath.Join(runner, versionMarker), "", 0o644)
 			}
-			write(filepath.Join(bin, "curl"), "#!/bin/sh\nif [ \"${2:-}\" = -o ]; then cp \"$HOME/runner.tar.gz\" \"$3\"; else printf '{}'; fi\n", 0o755)
+			write(filepath.Join(bin, "curl"), "#!/bin/sh\nout=\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = -o ]; then shift; out=\"$1\"; fi\n  shift\ndone\nif [ -n \"$out\" ]; then cp \"$HOME/runner.tar.gz\" \"$out\"; else printf '{}'; fi\n", 0o755)
 			write(filepath.Join(bin, "sha256sum"), "#!/usr/bin/env python3\nimport hashlib\nimport sys\nwith open(sys.argv[1], 'rb') as archive:\n    print(hashlib.sha256(archive.read()).hexdigest() + '  ' + sys.argv[1])\n", 0o755)
 			write(filepath.Join(bin, "jq"), "#!/bin/sh\ncase \"$*\" in *tag_name*) printf 2.337.0;; *digest*) printf '"+runnerDigest+"';; *) exit 2;; esac\n", 0o755)
 			write(filepath.Join(bin, "uname"), "#!/bin/sh\nprintf '"+map[bool]string{true: "aarch64", false: "x86_64"}[tc.change == "arm"]+"\\n'\n", 0o755)
@@ -643,7 +643,7 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "archive":
-				write(filepath.Join(archives, "go1.27.3.linux-amd64.tar.gz"), "tampered", 0o644)
+				write(filepath.Join(archives, "go1.27.4.linux-amd64.tar.gz"), "tampered", 0o644)
 			case "tree":
 				write(filepath.Join(goSlot, "bin", "go"), "tampered", 0o755)
 			case "extra":
@@ -697,8 +697,8 @@ esac
 			script := strings.NewReplacer(
 				"/opt/hostedtoolcache", image,
 				"/opt/crabbox/toolchain-archives", archives,
-				"6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6", nodeDigest,
-				"65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40", goDigest,
+				"4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb", nodeDigest,
+				"7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840", goDigest,
 			).Replace(githubActionsRunnerInstallScript("2.337.0", true) + "\n" + githubActionsRunnerStartScript(SSHTarget{TargetOS: targetLinux}))
 			// The installer runs in its own shell and must not alter the caller's umask.
 			cmd := exec.Command("bash", "-c", "umask 002; bash -c \"$1\"; result=$?; [ \"$(umask)\" = 0002 ] || exit 99; exit \"$result\"", "fixture", script)
@@ -749,7 +749,7 @@ esac
 				tool, version string
 				present       bool
 			}{
-				{"node", "24.22.1", tc.wantNode}, {"go", "1.27.3", tc.wantGo},
+				{"node", "24.22.3", tc.wantNode}, {"go", "1.27.4", tc.wantGo},
 			} {
 				slot := filepath.Join(cache, expected.tool, expected.version, "x64")
 				_, err := os.Stat(slot + ".complete")
@@ -2325,7 +2325,7 @@ exit 0
 	ghScript := `#!/bin/sh
 case "$*" in
   *registration-token*) printf '%s\n' test-token ;;
-  *"actions/runners/19"*) printf '%s\n' '{"id":19,"name":"crabbox-cbx-gh","labels":[{"name":"crabbox","type":"custom"},{"name":"crabbox-cbx-gh","type":"custom"},{"name":"crabbox-profile-default","type":"custom"},{"name":"crabbox-class-beast","type":"custom"}]}' ;;
+  *"actions/runners/19"*) printf '%s\n' '{"id":19,"name":"crabbox-cbx-gh","status":"online","busy":false,"labels":[{"name":"crabbox","type":"custom"},{"name":"crabbox-cbx-gh","type":"custom"},{"name":"crabbox-profile-default","type":"custom"},{"name":"crabbox-class-beast","type":"custom"}]}' ;;
   *"workflow run"*) : > "$CRABBOX_FAKE_DISPATCHED" ;;
 esac
 `

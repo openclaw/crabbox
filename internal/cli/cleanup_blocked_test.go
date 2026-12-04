@@ -121,9 +121,16 @@ func TestInspectStatusBlockedCleanup(t *testing.T) {
 	}
 }
 
-func TestLeaseAuditBlockedCleanup(t *testing.T) {
-	audit := CoordinatorLeaseCloudAudit{CleanupBlockedAt: "2026-10-01T02:00:00Z", CleanupError: "identity changed"}
-	if got := leaseAuditCleanupSummary(audit); got != "blocked since=2026-10-01T02:00:00Z error=identity changed" {
-		t.Fatal(got)
+func TestBlockedCleanupPreservesOperatorRecovery(t *testing.T) {
+	const message = "durable provisioning recorded a resource identity conflict; automatic retries stopped; crabbox stop cannot clear this conflict and the coordinator operator must resolve it"
+	lease := CoordinatorLease{ID: "cbx_abcdef123456", Provider: "azure", State: "released", CleanupStatus: "blocked", CleanupError: message}
+	_, err := observeCoordinatorReleaseCompletion(context.Background(), nil, lease, lease.ID, "azure", nil)
+	if err == nil || !strings.Contains(err.Error(), message) || strings.Contains(err.Error(), "delete or restore") {
+		t.Fatalf("incorrect recovery guidance: %v", err)
+	}
+	var out bytes.Buffer
+	printStatusCleanup(&out, StatusView{ID: lease.ID, Provider: lease.Provider, CleanupStatus: lease.CleanupStatus, CleanupError: message})
+	if !strings.Contains(out.String(), message) || strings.Contains(out.String(), "delete or restore") {
+		t.Fatalf("incorrect status guidance: %s", &out)
 	}
 }
