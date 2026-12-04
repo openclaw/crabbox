@@ -86,7 +86,9 @@ Three cost figures are reported per lease:
   or last observation for legacy terminal rows. Late release and cleanup preserve
   that boundary. Confirmed never-allocated leases have zero compute runtime.
 - **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
-  before provisioning. This historical worst-case figure stays unchanged after the lease finishes.
+  before provisioning and rounded up to the next cent. Any positive cost reserves at least
+  $0.01, including short leases. Extensions use the same rounding. This historical
+  worst-case figure stays unchanged after the lease finishes.
 - **`committedUSD`** — the amount used by monthly budget enforcement: the full
   reservation while a lease is active, provisioning, or retained with compute still
   running; once finished, elapsed billable runtime multiplied by its recorded
@@ -95,9 +97,9 @@ Three cost figures are reported per lease:
   retained machines that stop and resume; otherwise runtime uses the existing
   creation and end/release timestamps.
 
-Each lease's figures round to whole cents, so an amount below half a cent counts as
-$0 and cannot trip a budget. Flavors priced at a cent or two an hour reach that with
-short TTLs or runs: at $0.0112/hour, anything under about 27 minutes records $0.
+Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
+reservations remain unchanged; the upward rounding applies to new reservations
+and extensions.
 
 The read-only lease audit cannot reconstruct an earlier deletion time that was not
 persisted. Confirmed stop/resume intervals remain authoritative.

@@ -21,6 +21,7 @@ import {
   createCostLimitUsage,
   enforceCostLimitUsage,
   leaseCost,
+  leaseExtensionReservationUSD,
   usageSummary,
   type CostLimits,
 } from "../src/usage";
@@ -907,6 +908,42 @@ describe("usage accounting", () => {
       reservedUSD: 0,
     });
   });
+
+  it.each([
+    [0.0112, 60, 0.01],
+    [0.75, 60, 0.02],
+    [0.75, 3600, 0.75],
+  ])("reserves upward to cents at $%s/hour for %s seconds", (hourlyUSD, ttl, expected) => {
+    expect(leaseCost({}, "aws", "test", ttl, hourlyUSD).maxUSD).toBe(expected);
+    expect(
+      leaseExtensionReservationUSD({ estimatedHourlyUSD: hourlyUSD, maxEstimatedUSD: 0 }, ttl),
+    ).toBe(expected);
+  });
+
+  it.each(["maxMonthlyUSD", "maxMonthlyUSDPerOwner", "maxMonthlyUSDPerOrg"] as const)(
+    "exhausts %s with repeated short lease reservations",
+    (limit) => {
+      const now = new Date("2026-05-01T00:00:00Z");
+      const cost = leaseCost({}, "aws", "test", 60, 0.0112);
+      const candidate = testLease({
+        ttlSeconds: 60,
+        estimatedHourlyUSD: cost.hourlyUSD,
+        maxEstimatedUSD: cost.maxUSD,
+      });
+      const limits = { ...costLimits({}), [limit]: 0.02 };
+      const leases: LeaseRecord[] = [];
+      for (let i = 0; i < 2; i++) {
+        expect(enforceCostLimits(leases, candidate, limits, now)).toBe("");
+        leases.push({ ...candidate, id: `short-lease-${i}` });
+      }
+      expect(enforceCostLimits(leases, candidate, limits, now)).toContain("monthly budget");
+      expect(usageSummary(leases, { scope: "all", month: "2026-05" }, now)).toMatchObject({
+        estimatedUSD: 0,
+        reservedUSD: 0.02,
+        committedUSD: 0.02,
+      });
+    },
+  );
 
   it("supports cost rate overrides", () => {
     const cost = leaseCost(

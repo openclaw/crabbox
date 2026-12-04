@@ -161,7 +161,7 @@ export function leaseCost(
 function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
   return {
     hourlyUSD,
-    maxUSD: roundUSD((Math.max(1, ttlSeconds) / 3600) * hourlyUSD),
+    maxUSD: Math.ceil((Math.max(1, ttlSeconds) / 3600) * hourlyUSD * 100) / 100,
   };
 }
 
