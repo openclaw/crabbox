@@ -29,8 +29,8 @@ func (b *backend) Acquire(ctx context.Context, req core.AcquireRequest) (lease c
 	if req.RequestedLeaseID != "" {
 		return lease, fmt.Errorf("provider=utm does not support caller-supplied lease IDs")
 	}
-	if b.cfg.UTM.Acquisition == "ipsw" {
-		return b.acquireMacOS(ctx, req)
+	if b.cfg.UTM.Acquisition == "ipsw" || b.cfg.TargetOS == core.TargetMacOS {
+		return lease, fmt.Errorf("%s", macOSAcquisitionDeferred)
 	}
 	if _, err := b.storageRoot(); err != nil {
 		return lease, err
@@ -230,9 +230,7 @@ func (b *backend) target(r record, vms []vm) core.LeaseTarget {
 		target = core.SSHTarget{Host: r.Address, User: r.User, Key: r.SSHKey, Port: "22", TargetOS: core.TargetMacOS,
 			SSHHostKey: r.SSHHostKey, HostKeyAlias: "crabbox-utm-" + r.LeaseID, KnownHostsFile: filepath.Join(dir, "known_hosts"),
 			AuthoritativeKnownHosts: true, NoControlMaster: true, ReadyCheck: macOSReadyCheck(r)}
-		if r.SSHHostKey != "" {
-			target.PrepareConnection = func(context.Context) error { return b.pinMacOSHostKey(r) }
-		}
+		target.PrepareConnection = func(context.Context) error { return b.pinMacOSHostKey(r) }
 
 	}
 	return core.LeaseTarget{Server: b.project(r, vms), SSH: target, LeaseID: r.LeaseID}
@@ -302,7 +300,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 				return err
 			}
 			if !r.SSHReady {
-				return fmt.Errorf("UTM macOS continuing access is incomplete; release and acquire again")
+				return fmt.Errorf("UTM macOS continuing access is incomplete; release this lease; fresh acquisition is deferred to https://github.com/openclaw/crabbox/issues/2891")
 			}
 			if err := b.refreshMacOSAddress(ctx, &r); err != nil {
 				return err

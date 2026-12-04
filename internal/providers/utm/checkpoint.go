@@ -540,7 +540,7 @@ func (b *backend) restoreCheckpoint(ctx context.Context, req restoreRequest) (le
 			return err
 		}
 		if v.Backend == "apple" {
-			// The Apple acquisition adapter owns DHCP discovery. Retain the
+			// The Apple lease adapter owns DHCP discovery. Retain the
 			// current claim fence and refresh the endpoint without provisioning.
 
 			if err = b.refreshMacOSAddress(ctx, &r); err != nil {

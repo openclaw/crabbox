@@ -222,8 +222,8 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 	return errors.Join(failures...)
 }
 func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.DoctorResult, error) {
-	if b.cfg.UTM.Acquisition == "ipsw" {
-		return b.doctorMacOS(ctx)
+	if b.cfg.UTM.Acquisition == "ipsw" || b.cfg.TargetOS == core.TargetMacOS {
+		return core.DoctorResult{}, fmt.Errorf("%s", macOSAcquisitionDeferred)
 	}
 	result := core.DoctorResult{Provider: "utm", Message: "local macOS + prepared Linux QEMU template; emulated network + unique loopback SSH; mutation=false", Checks: []core.DoctorCheck{}}
 	add := func(name, status, message string) {

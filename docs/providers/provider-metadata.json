@@ -1122,8 +1122,8 @@
     "gpu": "no",
     "lifecycle": "Crabbox",
     "cleanup": "owned VM delete",
-    "bestFit": "Experimental local Linux ARM64 clones or fresh macOS guests with native snapshots",
-    "caveat": "Experimental; requires a local Apple Silicon host, UTM Automation and bundle storage access; fresh macOS needs Apple silicon, macOS 27+, full Xcode and compatible IPSW; checkpoints stay inside the source lease",
+    "bestFit": "Experimental Linux ARM64 template clones with native snapshots; existing pinned-key macOS leases",
+    "caveat": "Experimental; requires a local Apple Silicon host, UTM Automation and bundle storage access; fresh macOS acquisition is deferred; macOS support requires an existing pinned-key lease; checkpoints stay inside the source lease",
     "docs": "utm.md"
   },
   "vast": {

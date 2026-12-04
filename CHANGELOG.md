@@ -4,7 +4,7 @@
 
 ### Added
 
-- UTM: add an experimental local Apple Silicon provider for Linux template clones and fresh macOS guests, with lease-bound native checkpoints and in-place restore. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
+- UTM: add an experimental local Apple Silicon provider for Linux template clones, with lease-bound native checkpoints and in-place restore; retain pinned-key macOS leases while deferring fresh macOS acquisition. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
 
 ### Fixed
 

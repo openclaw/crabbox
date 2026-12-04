@@ -2,14 +2,19 @@ package utm
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,77 +23,18 @@ import (
 )
 
 type macOSFixture struct {
-	base           *controlFixture
-	actions        []string
-	fail           string
-	cancelCreate   func()
-	cancelInstall  func()
-	installQueries int
-	address        string
+	base    *controlFixture
+	actions []string
+	address string
 }
 
 func (f *macOSFixture) Run(ctx context.Context, req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-	out := func(s string) (core.LocalCommandResult, error) { return core.LocalCommandResult{Stdout: s}, nil }
 	if req.Name == "/usr/bin/osascript" && len(req.Args) == 1 && req.Args[0] == "-" {
 		data, _ := io.ReadAll(req.Stdin)
 		script := string(data)
-		switch {
-		case strings.Contains(script, "make new virtual machine"):
-			f.actions = append(f.actions, "create")
-			field := func(pattern string) string {
-				m := regexp.MustCompile(pattern).FindStringSubmatch(script)
-				if len(m) != 2 {
-					panic("missing nonsecret create field")
-				}
-				return m[1]
-			}
-			v := vm{ID: "aaaaaaaa-aaaa-4aaa-8aaa-000000000099", Name: field(`name:"([^"]+)"`), Backend: "apple", Status: "stopped", Configuration: configuration{Notes: field(`notes:"([^"]+)"`), Networks: []network{{Mode: "shared", Address: "02:00:00:00:00:99"}}}}
-			f.base.vms = append(f.base.vms, v)
-			path := f.base.bundlePath(v.ID)
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				return core.LocalCommandResult{}, err
-			}
-			doc := map[string]any{"Backend": "Apple", "Information": bundleInformation{UUID: v.ID, Name: v.Name, Notes: v.Configuration.Notes}, "System": map[string]any{"Architecture": "aarch64", "Boot": map[string]any{"OperatingSystem": "macOS"}}, "Network": []bundleNetwork{{Mode: "Shared", MacAddress: v.Configuration.Networks[0].Address}}}
-			encoded, _ := json.Marshal(doc)
-			if err := os.WriteFile(path, encoded, 0600); err != nil {
-				return core.LocalCommandResult{}, err
-			}
-			if f.cancelCreate != nil {
-				f.cancelCreate()
-			}
-			if f.fail == "create" {
-				return core.LocalCommandResult{}, errors.New("creation interrupted after new VM")
-			}
-			return out(v.ID)
-		case strings.Contains(script, "set p to query install"):
-			f.actions = append(f.actions, "query-install")
-			f.installQueries++
-			if f.fail == "install" {
-				return core.LocalCommandResult{}, errors.New("restore failed")
-			}
-			if f.fail == "lost-query" {
-				return core.LocalCommandResult{}, errors.New("No installation was started")
-			}
-			if f.fail == "pending" {
-				if f.cancelInstall != nil {
-					f.cancelInstall()
-				}
-				return out("true\t0.5")
-			}
-			return out("false\t1.0")
-		case strings.Contains(script, "install targetVM"):
-			f.actions = append(f.actions, "install")
-			return out("")
-		case strings.Contains(script, "provisioning {"):
-			f.actions = append(f.actions, "firstboot")
-			if f.fail == "firstboot" {
-				return core.LocalCommandResult{Stdout: script, Stderr: script, ExitCode: 1}, fmt.Errorf("echoed event: %s", script)
-			}
-			f.base.vms[len(f.base.vms)-1].Status = "started"
-			return out("submitted")
-		case strings.Contains(script, "query ip targetVM"):
+		if strings.Contains(script, "query ip targetVM") {
 			f.actions = append(f.actions, "query-ip")
-			return out(f.address)
+			return core.LocalCommandResult{Stdout: f.address}, nil
 		}
 		req.Stdin = strings.NewReader(script)
 	}
@@ -101,259 +47,135 @@ func setupMacOS(t *testing.T) (*backend, *macOSFixture) {
 	b.cfg.UTM.Acquisition = "ipsw"
 	b.cfg.TargetOS = core.TargetMacOS
 	b.cfg.UTM.SSHKey = ""
-	b.cfg.UTM.InstallTimeout = 30 * time.Second
-	b.cfg.UTM.IPSW = filepath.Join(t.TempDir(), "fixture.ipsw")
-	if err := os.WriteFile(b.cfg.UTM.IPSW, []byte("immutable fixture restore image"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	f := &macOSFixture{base: base, address: "192.168.64.9"}
 	b.rt.Exec = f
-	inspect, bootstrap, ready := inspectMacOSImage, bootstrapMacOSGuest, waitForSSHReady
-	inspectMacOSImage = func(_ *backend, _ context.Context, password string) (macOSImage, error) {
-		if password == "" {
-			return macOSImage{}, errors.New("missing random credential")
-		}
-		return macOSImage{GuestVersion: "27.0.1", GuestBuild: "26A434", HostVersion: "27.0.1", CPUCount: 2, MemoryMiB: 8192, Supported: true, AccountValidated: true}, nil
-	}
-	bootstrapMacOSGuest = func(_ *backend, _ context.Context, r *record, password, public string) error {
-		if !r.InstallComplete || !r.FirstBootSubmitted || r.AccountComplete || password == "" || public == "" {
-			return errors.New("bootstrap phase violation")
-		}
-		r.SSHHostKey = public
-		return nil
-	}
+	ready := waitForSSHReady
 	waitForSSHReady = func(ctx context.Context, target *core.SSHTarget, _ io.Writer, _ string, _ time.Duration) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if target.TargetOS != core.TargetMacOS || target.Host != f.address || target.Port != "22" || target.SSHHostKey == "" || !target.AuthoritativeKnownHosts || target.DisableHostKeyChecking || !strings.Contains(target.ReadyCheck, "sw_vers") || !strings.Contains(target.ReadyCheck, "ifconfig") {
-			return errors.New("missing authenticated Darwin identity/trust")
-		}
-		if target.PrepareConnection == nil {
-			return errors.New("missing pin preparation")
+		if target.TargetOS != core.TargetMacOS || target.Host != f.address || target.Port != "22" || target.SSHHostKey == "" || !target.AuthoritativeKnownHosts || target.DisableHostKeyChecking || !strings.Contains(target.ReadyCheck, "sw_vers") || !strings.Contains(target.ReadyCheck, "ifconfig") || target.PrepareConnection == nil {
+			return errors.New("missing pinned Darwin identity/trust")
 		}
 		return target.PrepareConnection(ctx)
 	}
-	t.Cleanup(func() { inspectMacOSImage, bootstrapMacOSGuest, waitForSSHReady = inspect, bootstrap, ready })
+	t.Cleanup(func() { waitForSSHReady = ready })
 	return b, f
 }
-func TestMacOSAcquisitionReuseAndRemovalPreserveSource(t *testing.T) {
-	b, f := setupMacOS(t)
-	source := b.cfg.UTM.IPSW
-	original, _ := os.ReadFile(source)
-	lease, err := b.Acquire(context.Background(), core.AcquireRequest{Keep: true})
-	if err != nil {
-		t.Fatal(err)
+
+// Model a pre-existing version-2 journal; production no longer creates macOS guests or keys.
+func seedMacOS(t *testing.T, b *backend, f *macOSFixture) (core.LeaseTarget, error) {
+	t.Helper()
+	r := record{Version: 2, Acquisition: "ipsw", Backend: "apple", TargetOS: core.TargetMacOS,
+		LeaseID: core.NewLeaseID(), Slug: "fixture-macos", AppPath: b.cfg.UTM.AppPath, OwnedName: "crabbox-utm-fixture", Token: "fixture",
+		VMID: "aaaaaaaa-aaaa-4aaa-8aaa-000000000099", Architecture: "aarch64", MAC: "02:00:00:00:00:99", Port: 22, User: "fixture", WorkRoot: "/tmp/crabbox", State: "ready", Keep: true, Created: time.Now().UTC(), GeneratedKey: true, ImageVersion: "27.0.1", ImageBuild: "26A434", Address: f.address, Configured: true, InstallComplete: true, FirstBootSubmitted: true, AccountComplete: true, SSHReady: true}
+	r.ImagePath = filepath.Join(t.TempDir(), "source.ipsw")
+	if err := os.WriteFile(r.ImagePath, []byte("immutable fixture image"), 0600); err != nil {
+		return core.LeaseTarget{}, err
 	}
-	r, err := b.lookup(lease.LeaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !r.isMacOS() || r.SourceID != "" || !r.InstallComplete || !r.FirstBootSubmitted || !r.AccountComplete || !r.SSHReady || r.State != "ready" || r.MAC != "02:00:00:00:00:99" {
-		t.Fatal("missing separate successful macOS phases")
-	}
-	private, err := os.ReadFile(r.SSHKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ssh.ParsePrivateKey(private); err != nil {
-		t.Fatal(err)
-	}
-	before := len(f.actions)
-	// An absent input image and renamed retained display must not trigger install.
-	b.cfg.UTM.IPSW = filepath.Join(t.TempDir(), "absent.ipsw")
-	f.base.vms[len(f.base.vms)-1].Name = "retained operator display name"
 	path := f.base.bundlePath(r.VMID)
-	data, _ := os.ReadFile(path)
-	var doc map[string]any
-	json.Unmarshal(data, &doc)
-	doc["Information"].(map[string]any)["Name"] = f.base.vms[len(f.base.vms)-1].Name
-	data, _ = json.Marshal(doc)
-	os.WriteFile(path, data, 0600)
-	f.address = "192.168.64.10"
-	retained, err := b.Resolve(context.Background(), core.ResolveRequest{ID: lease.LeaseID})
+	r.BundlePath = filepath.Dir(path)
+	if err := os.MkdirAll(r.BundlePath, 0700); err != nil {
+		return core.LeaseTarget{}, err
+	}
+	v := vm{ID: r.VMID, Name: r.OwnedName, Backend: "apple", Status: "started", Configuration: configuration{Notes: r.marker(), Networks: []network{{Mode: "shared", Address: r.MAC}}}}
+	f.base.vms = append(f.base.vms, v)
+	doc := map[string]any{"Backend": "Apple", "Information": bundleInformation{UUID: r.VMID, Name: v.Name, Notes: r.marker()}, "System": map[string]any{"Architecture": "aarch64", "Boot": map[string]any{"OperatingSystem": "macOS"}}, "Network": []bundleNetwork{{Mode: "Shared", MacAddress: r.MAC}}}
+	data, err := json.Marshal(doc)
 	if err != nil {
-		t.Fatal(err)
+		return core.LeaseTarget{}, err
 	}
-	if retained.SSH.Host != f.address || retained.Server.CloudID != r.VMID || retained.SSH.Key != r.SSHKey {
-		t.Fatal("retained endpoint identity changed")
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		return core.LeaseTarget{}, err
 	}
-	for _, action := range f.actions[before:] {
-		if action != "query-ip" {
-			t.Fatalf("retained lease replayed %s", action)
+	dir, err := stateDir()
+	if err != nil {
+		return core.LeaseTarget{}, err
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return core.LeaseTarget{}, err
+	}
+	r.BundlePath, err = filepath.EvalSymlinks(r.BundlePath)
+	if err != nil {
+		return core.LeaseTarget{}, err
+	}
+	public, err := b.generateMacOSKey(&r)
+	if err != nil {
+		return core.LeaseTarget{}, err
+	}
+	r.SSHHostKey = public
+	r.Labels = core.DirectLeaseLabels(b.cfg, r.LeaseID, r.Slug, "utm", "", true, r.Created)
+	if err = saveRecord(r); err != nil {
+		return core.LeaseTarget{}, err
+	}
+	lease := b.target(r, f.base.vms)
+	claim, err := b.claimTarget(lease, r.Slug, "", false, core.LeaseClaim{}, false)
+	if err != nil {
+		return lease, err
+	}
+	core.SetServerLeaseClaimSnapshot(&lease.Server, claim, true)
+	return lease, nil
+}
+func (b *backend) generateMacOSKey(r *record) (string, error) {
+	dir, err := macOSKeyDir(*r)
+	if err != nil {
+		return "", err
+	}
+	if err = os.Mkdir(dir, 0700); err != nil {
+		return "", err
+	}
+	r.SSHKey = filepath.Join(dir, "id_ed25519")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "crabbox-utm")
+	if err != nil {
+		return "", err
+	}
+	public, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return "", err
+	}
+	keyText := string(ssh.MarshalAuthorizedKey(public))
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{{"id_ed25519", pem.EncodeToMemory(block)}, {"id_ed25519.pub", []byte(keyText)}} {
+		f, err := os.OpenFile(filepath.Join(dir, entry.name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return "", err
+		}
+		_, writeErr := f.Write(entry.data)
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		for _, err := range []error{writeErr, syncErr, closeErr} {
+			if err != nil {
+				return "", err
+			}
 		}
 	}
-	if err = b.ReleaseLease(context.Background(), core.ReleaseLeaseRequest{Lease: retained}); err != nil {
-		t.Fatal(err)
+	if err = syncDir(dir); err != nil {
+		return "", err
 	}
-	if _, err = os.Stat(r.SSHKey); !os.IsNotExist(err) {
-		t.Fatal("owned generated key remains")
-	}
-	if _, ok := findVM(f.base.vms, r.VMID); ok {
-		t.Fatal("owned VM remains")
-	}
-	current, err := os.ReadFile(source)
-	if err != nil || string(current) != string(original) {
-		t.Fatal("operator IPSW changed")
-	}
-	if records, err := b.records(); err != nil || len(records) != 0 {
-		t.Fatal("removed VM journal remains")
-	}
-}
-func TestMacOSFailuresKeepDurablePhasesAndNeverReplay(t *testing.T) {
-	for _, failure := range []string{"create", "install", "lost-query", "firstboot", "pending"} {
-		t.Run(failure, func(t *testing.T) {
-			b, f := setupMacOS(t)
-			f.fail = failure
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if failure == "pending" {
-				f.cancelInstall = cancel
-			}
-			_, err := b.Acquire(ctx, core.AcquireRequest{})
-			if err == nil {
-				t.Fatal("accepted failed provisioning")
-			}
-			if strings.Contains(err.Error(), "password:") || strings.Contains(err.Error(), "provisioning {") {
-				t.Fatal("credential-bearing source reached error")
-			}
-			records, e := b.records()
-			if e != nil || len(records) != 1 {
-				t.Fatal("ownership record missing")
-			}
-			r := records[0]
-			if r.VMID == "" || r.State != "recovery" || r.SSHReady || r.AccountComplete {
-				t.Fatal("failed phase identity lost")
-			}
-			if failure == "firstboot" {
-				if !r.InstallComplete || !r.FirstBootSubmitted {
-					t.Fatal("uncertain first boot not recorded")
-				}
-			} else if r.FirstBootSubmitted {
-				t.Fatal("firstboot before completed install")
-			}
-			actions := len(f.actions)
-			if _, e = b.Resolve(context.Background(), core.ResolveRequest{ID: r.LeaseID}); e == nil {
-				t.Fatal("incomplete acquisition reused")
-			}
-			if len(f.actions) != actions {
-				t.Fatal("incomplete reuse replayed lifecycle operation")
-			}
-			f.fail = ""
-			if e = b.Cleanup(context.Background(), core.CleanupRequest{}); e != nil {
-				t.Fatal(e)
-			}
-			if _, e = os.Stat(b.cfg.UTM.IPSW); e != nil {
-				t.Fatal("cleanup touched IPSW")
-			}
-		})
-	}
-}
-func TestMacOSCanceledCreationRecordsVMWithoutInstalling(t *testing.T) {
-	b, f := setupMacOS(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	f.cancelCreate = cancel
-	_, err := b.Acquire(ctx, core.AcquireRequest{})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected cancellation, got %v", err)
-	}
-	records, e := b.records()
-	if e != nil || len(records) != 1 || records[0].VMID == "" {
-		t.Fatal("canceled creation identity missing")
-	}
-	for _, action := range f.actions {
-		if action != "create" {
-			t.Fatal("canceled creation performed additional mutation")
-		}
-	}
-	if err = b.Cleanup(context.Background(), core.CleanupRequest{}); err != nil {
-		t.Fatal(err)
-	}
-}
-func TestMacOSUnsupportedImagesFailBeforeVMCreation(t *testing.T) {
-	for _, image := range []macOSImage{
-		{Error: "guest-version"}, {Error: "host-version"}, {Error: "image-incompatible"}, {Error: "account-invalid"},
-		{GuestVersion: "28.0.0", HostVersion: "27.0.1", GuestBuild: "fixture", Supported: true, AccountValidated: true, CPUCount: 2, MemoryMiB: 8192},
-	} {
-		t.Run(image.Error+image.GuestVersion, func(t *testing.T) {
-			b, f := setupMacOS(t)
-			inspectMacOSImage = func(*backend, context.Context, string) (macOSImage, error) { return image, nil }
-			if _, err := b.Acquire(context.Background(), core.AcquireRequest{}); err == nil {
-				t.Fatal("admitted unsupported image")
-			}
-			if len(f.actions) != 0 {
-				t.Fatal("VM operation preceded preflight")
-			}
-			records, err := b.records()
-			if err != nil || len(records) != 0 {
-				t.Fatal("unsupported image allocated ownership")
-			}
-		})
-	}
-}
-func TestMacOSFirstBootEligibilityIsSingleSubmission(t *testing.T) {
-	b, f := setupMacOS(t)
-	lease, err := b.Acquire(context.Background(), core.AcquireRequest{Keep: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, _ := b.lookup(lease.LeaseID)
-	before := len(f.actions)
-	if err = b.firstBootMacOS(context.Background(), &r, "fixture-unused"); err == nil {
-		t.Fatal("replayed firstboot on retained VM")
-	}
-	if len(f.actions) != before {
-		t.Fatal("ineligible firstboot sent event")
-	}
-}
-
-type secretEchoRunner struct{}
-
-func (secretEchoRunner) Run(_ context.Context, req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-	input, _ := io.ReadAll(req.Stdin)
-	if strings.Contains(strings.Join(req.Args, " "), string(input)) {
-		return core.LocalCommandResult{}, errors.New("credential on argv")
-	}
-	return core.LocalCommandResult{Stdout: string(input), Stderr: fmt.Sprintf("escaped=%q", input), ExitCode: 1}, fmt.Errorf("wrapped %q", input)
-}
-func TestPrivateCommandSuppressesAllCredentialBearingResults(t *testing.T) {
-	b := &backend{rt: core.Runtime{Exec: secretEchoRunner{}}}
-	secret := "fixture-only\"\\secret\n"
-	result, err := b.privateCommand(context.Background(), "first boot", core.LocalCommandRequest{Name: "fixture", Args: []string{"-"}, Stdin: strings.NewReader(secret)})
-	if err == nil || result.Stdout != "" || result.Stderr != "" || strings.Contains(err.Error(), "fixture-only") || strings.Contains(err.Error(), "wrapped") {
-		t.Fatal("private command leaked credential diagnostics")
-	}
-}
-func TestMacOSDoctorDoesNotProvisionOrCreateJournal(t *testing.T) {
-	b, f := setupMacOS(t)
-	result, err := b.Doctor(context.Background(), core.DoctorRequest{ProbeSSH: true})
-	if err != nil || core.DoctorChecksStatus(result.Checks) != "ok" {
-		t.Fatalf("doctor failed: %v", err)
-	}
-	if len(f.actions) != 0 {
-		t.Fatal("doctor provisioned a VM")
-	}
-	if records, err := b.records(); err != nil || len(records) != 0 {
-		t.Fatal("doctor created journal")
-	}
+	return strings.TrimSpace(keyText), nil
 }
 
 func TestMacOSConfigureDefersInputChecksForRetainedOperations(t *testing.T) {
 	cfg := core.BaseConfig()
 	cfg.UTM.Acquisition = "ipsw"
-	cfg.UTM.IPSW = "/absent/original.ipsw"
 	cfg.TargetOS = core.TargetMacOS
 	core.MarkTargetExplicit(&cfg)
-	configured, err := (Provider{}).Configure(cfg, core.Runtime{Exec: secretEchoRunner{}, Stdout: io.Discard, Stderr: io.Discard})
+	configured, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil {
-		t.Fatal("missing IPSW blocked retained configuration")
+		t.Fatal("retained configuration rejected")
 	}
 	b := configured.(*backend)
 	if b.cfg.TargetOS != core.TargetMacOS || b.cfg.UTM.WorkRoot != "/tmp/crabbox" {
 		t.Fatal("incorrect macOS platform defaults")
 	}
-	if err = b.macOSInput(); err == nil {
-		t.Fatal("acquisition accepted missing IPSW")
+	if _, err = b.Acquire(t.Context(), core.AcquireRequest{}); err == nil {
+		t.Fatal("fresh macOS acquisition accepted")
 	}
 	cfg.UTM.Acquisition = "other"
 	if _, err = (Provider{}).Configure(cfg, core.Runtime{}); err == nil {
@@ -383,8 +205,8 @@ func TestMacOSDefaultsRespectExplicitPlatformAndWorkRoot(t *testing.T) {
 	}
 }
 func TestMacOSJournalModeAndPhaseValidationPreservesLegacy(t *testing.T) {
-	b, _ := setupMacOS(t)
-	lease, err := b.Acquire(context.Background(), core.AcquireRequest{Keep: true})
+	b, f := setupMacOS(t)
+	lease, err := seedMacOS(t, b, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +234,7 @@ func TestMacOSJournalModeAndPhaseValidationPreservesLegacy(t *testing.T) {
 
 func TestMacOSClaimFencedExecRefreshesOnlyLocalTarget(t *testing.T) {
 	b, f := setupMacOS(t)
-	lease, err := b.Acquire(context.Background(), core.AcquireRequest{Keep: true})
+	lease, err := seedMacOS(t, b, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,5 +270,167 @@ func TestMacOSClaimFencedExecRefreshesOnlyLocalTarget(t *testing.T) {
 	f.base.vms[len(f.base.vms)-1].Configuration.Notes = "changed"
 	if _, err = b.macOSExecLeaseTarget(context.Background(), r, f.base.vms); err == nil {
 		t.Fatal("exec accepted changed guest ownership")
+	}
+}
+
+// The removed acquisition path must not reach host tooling, allocate state, or
+// invoke OnAcquired, even with a completely configured runner.
+func TestMacOSAcquisitionDeferredBeforeEffects(t *testing.T) {
+	b, f := setupMacOS(t)
+	called := false
+	_, err := b.Acquire(t.Context(), core.AcquireRequest{OnAcquired: func(core.LeaseTarget) error { called = true; return nil }})
+	if err == nil || !strings.Contains(err.Error(), "https://github.com/openclaw/crabbox/issues/2891") {
+		t.Fatalf("missing deferred acquisition error: %v", err)
+	}
+	if called || len(f.actions) != 0 || len(f.base.actions) != 0 {
+		t.Fatal("deferred acquisition caused host effects")
+	}
+	if records, err := b.records(); err != nil || len(records) != 0 {
+		t.Fatalf("deferred acquisition allocated state: %v", err)
+	}
+	if _, err = b.Doctor(t.Context(), core.DoctorRequest{ProbeSSH: true}); err == nil || !strings.Contains(err.Error(), "operator-verified host keys") {
+		t.Fatalf("doctor did not fail early: %v", err)
+	}
+	if len(f.actions) != 0 || len(f.base.actions) != 0 {
+		t.Fatal("unsupported doctor ran host tooling")
+	}
+}
+
+func TestMacOSRetainedHostKeyMismatchPreventsAuthentication(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("OpenSSH unavailable")
+	}
+	b, f := setupMacOS(t)
+	lease, err := seedMacOS(t, b, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var authenticated atomic.Int32
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
+			authenticated.Add(1)
+			return nil, errors.New("unexpected password")
+		},
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+			authenticated.Add(1)
+			return nil, errors.New("unexpected key authentication")
+		},
+	}
+	config.AddHostKey(signer)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		_, _, _, err = ssh.NewServerConn(conn, config)
+		done <- err
+	}()
+	target := lease.SSH
+	target.Host = "127.0.0.1"
+	target.Port = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = core.RunSSHOutput(ctx, target, "true")
+	if err == nil {
+		t.Fatal("impersonating host was accepted")
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("SSH handshake did not terminate")
+	}
+	if authenticated.Load() != 0 {
+		t.Fatalf("impersonating server received %d authentication attempts", authenticated.Load())
+	}
+	r, err := b.lookup(lease.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SSHHostKey != lease.SSH.SSHHostKey {
+		t.Fatal("host mismatch rewrote trust")
+	}
+}
+
+func TestMacOSRetainedReuseAndRemovalPreserveSource(t *testing.T) {
+	b, f := setupMacOS(t)
+	lease, err := seedMacOS(t, b, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := b.lookup(lease.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(r.ImagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.address = "192.168.64.10"
+	retained, err := b.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retained.SSH.Host != f.address || retained.SSH.SSHHostKey != r.SSHHostKey || retained.SSH.Key != r.SSHKey {
+		t.Fatal("retained endpoint identity changed")
+	}
+	for _, action := range f.actions {
+		if action != "query-ip" {
+			t.Fatalf("retained access replayed %s", action)
+		}
+	}
+	if err = b.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: retained}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(r.SSHKey); !os.IsNotExist(err) {
+		t.Fatal("generated key remains")
+	}
+	if _, ok := findVM(f.base.vms, r.VMID); ok {
+		t.Fatal("owned VM remains")
+	}
+	current, err := os.ReadFile(r.ImagePath)
+	if err != nil || string(current) != string(original) {
+		t.Fatal("operator image changed")
+	}
+	if records, err := b.records(); err != nil || len(records) != 0 {
+		t.Fatal("released journal remains")
+	}
+}
+
+func TestMacOSRetainedConnectionRejectsMissingOrMalformedPin(t *testing.T) {
+	b, f := setupMacOS(t)
+	lease, err := seedMacOS(t, b, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := b.lookup(lease.LeaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"", "not-a-host-key"} {
+		r.SSHHostKey = pin
+		target := b.target(r, f.base.vms).SSH
+		if target.PrepareConnection == nil {
+			t.Fatal("missing preparation fence")
+		}
+		if err = target.PrepareConnection(t.Context()); err == nil {
+			t.Fatalf("invalid pin %q accepted", pin)
+		}
 	}
 }

@@ -175,6 +175,8 @@ execution targets, not just operating systems that can install the CLI:
 | Native Windows | [aws](docs/providers/aws.md), [azure](docs/providers/azure.md), [external](docs/providers/external.md), [hyperv](docs/providers/hyperv.md), [mxc](docs/providers/mxc.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md), [ssh-host](docs/providers/ssh-host.md), [windows-sandbox](docs/providers/windows-sandbox.md). |
 | WSL2 | [aws](docs/providers/aws.md), [azure](docs/providers/azure.md), [external](docs/providers/external.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md). |
 
+UTM macOS support is limited to existing pinned-key leases; new UTM leases use Linux ARM64 templates.
+
 The catalog reports supported targets; you still need the provider's credentials,
 hosts, images, and guest setup. For example, macOS VMs need prepared Mac hosts or
 images, and AWS macOS uses Dedicated Hosts. WSL2 is a Linux execution environment
@@ -331,7 +333,7 @@ Catalog category: `local-vm`.
 | [multipass](docs/providers/multipass.md) | Portable local Ubuntu VM. |
 | [parallels](docs/providers/parallels.md) | macOS, Linux, or Windows VM clones and snapshots from prepared sources. |
 | [tart](docs/providers/tart.md) | macOS VM testing on Apple silicon with prepared Tart images. |
-| [utm](docs/providers/utm.md) | Experimental local Linux ARM64 templates and fresh macOS guests with lease-bound native checkpoints. |
+| [utm](docs/providers/utm.md) | Experimental local Linux ARM64 template clones with lease-bound native checkpoints; existing pinned-key macOS leases only. |
 
 ### Self-hosted virtualization
 

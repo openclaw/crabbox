@@ -4,8 +4,9 @@
 checkpoints. Validate the full guest lifecycle on your UTM installation before
 relying on it; automated tests use fakes and do not boot UTM guests.
 
-UTM runs a disposable clone of a prepared, stopped Linux ARM64 QEMU VM or
-installs a fresh Apple macOS ARM64 VM from an explicit local IPSW on the local Mac. Crabbox owns the clone and reuses the normal SSH sync, command,
+UTM runs a disposable clone of a prepared, stopped Linux ARM64 QEMU VM on the
+local Mac. Fresh macOS acquisition is deferred. Crabbox owns the Linux clone
+and reuses the normal SSH sync, command,
 results, retention and release paths. The source template stays outside the
 lease's destructive operations.
 
@@ -31,8 +32,7 @@ CLI can have a separate macOS Automation authorization status; a working
 
 A guest agent is not required. QEMU guest-agent IP addresses inside emulated
 networking are not host-routable, so Crabbox allocates an explicit loopback port
-forward. The prepared-template path supports QEMU Linux ARM64 only. Shared
-networking is used by the separate fresh-macOS path below. Bridged networking,
+forward. The prepared-template path supports QEMU Linux ARM64 only. Existing pinned-key macOS leases retain their shared networking. Bridged networking,
 x86 guests, native Windows and desktop/browser/code capabilities are unsupported.
 Native checkpoints use the stopped-state contract below.
 
@@ -63,7 +63,7 @@ store, which can differ from the location of an imported template. Choose the
 existing directory used by your UTM installation; do not create a separate empty
 store. The provider needs local read/write access to owned clone bundles.
 
-Put host and image settings (`appPath`, `storageRoot`, `template`, `ipsw`,
+Put host and image settings (`appPath`, `storageRoot`, `template`,
 `user`, and `sshKey`) in your trusted user configuration, environment, or explicit
 flags. Repository configuration cannot replace them. Repository configuration
 may select acquisition mode, work root, and timeouts.
@@ -146,105 +146,32 @@ or starts no VM. Guest OS, architecture, authentication,
 tools and intended clone identity are verified only after acquisition.
 
 
-## Fresh macOS from an IPSW
+## Deferred macOS acquisition and existing leases
 
-Set `utm.acquisition: ipsw` to create an independent Apple-backend VM without a
-prepared template. This mode requires all of the following:
+Fresh macOS acquisition is unsupported. `utm.acquisition: ipsw` is retained only
+to select existing macOS leases; `run` without an existing lease and `doctor`
+fail before VM, compiler, network, or credential operations. The former IPSW and
+installation-timeout settings and flags have been removed.
 
-- A local Apple Silicon Mac running macOS 27 or later, with UTM 5.0.8 or later
-  and working published application scripting access.
-- Full Xcode selected with a macOS 27 or later SDK. Crabbox compiles a small
-  embedded Swift helper using `xcrun swiftc`, ad-hoc signs it with Apple's
-  virtualization entitlement, and removes its private temporary directory after
-  the read-only inspection. This dependency is on the host; the guest does not
-  need Xcode, Node.js, or a guest agent for SSH workloads.
-- An operator-selected, readable local IPSW containing macOS 27 or later and
-  no newer than the host. Native `VZMacOSRestoreImage` inspection must find a
-  supported hardware model. Older host/guest combinations require a prepared
-  guest rather than automatic Setup Assistant bypass.
-- The actual UTM bundle storage directory and enough local capacity for the
-  guest installation. A new VM keeps UTM's macOS display/input devices, one
-  Shared NIC, and its default 64 GiB system disk. CPU and memory are chosen to
-  meet the restore image's native requirements, with a baseline of two CPUs and
-  8 GiB memory.
+The follow-up is [verified macOS acquisition](https://github.com/openclaw/crabbox/issues/2891).
+It requires an operator-verified SSH host key or a trusted guest channel to
+establish that key before authentication. A mismatched key must be rejected
+before authentication, with a test proving an impersonating peer receives no
+password. A local VM network and guest MAC checks do not establish that trust.
+This provider contains no fresh-install or password-bootstrap path.
 
-```yaml
-provider: utm
-target: macos
-architecture: arm64
-utm:
-  acquisition: ipsw
-  appPath: /Applications/UTM.app
-  storageRoot: /path/to/utm-bundles
-  ipsw: /path/to/UniversalMac_Restore.ipsw
-  user: crabbox
-  workRoot: /tmp/crabbox
-  installTimeout: 45m
-  startupTimeout: 10m
-```
+Existing version-2 macOS journals can still be listed and released. Completed
+leases with their recorded host key and generated private key retain exec,
+SSH, and stopped native checkpoint/restore support. Connections pin the recorded
+host key, use key-only SSH, and fail if that key is absent or changes. No new key
+is learned from the network and no account setup is replayed. Guest address
+discovery remains bounded by the shared startup deadline. The provider also
+checks the recorded VM UUID, ownership marker, bundle, NIC, and guest OS identity.
 
-Omit `utm.template`. No prepared-template SSH key or password is required for
-this mode. `/tmp/crabbox` is the shared default work root on both guest platforms;
-an explicit `utm.workRoot` remains effective. The guest needs its stock `bash`,
-`rsync`, `tar`, `perl`, `sw_vers` and `ifconfig` tools. Readiness executes a
-small Perl probe: the stock Python command can be an Apple developer-tool shim
-without Command Line Tools. Sync probes interpreter startup and can use stock Perl when Python is a
-developer-tool shim. It does not install guest developer tools or retry an
-interpreter after a manifest-processing failure.
-
-Crabbox generates a fresh random account password in memory, validates it and
-the account with Apple's SDK before creating a VM, and sends it to the native
-validator and UTM first-boot command through protected stdin. It never puts that
-password on argv, in configuration, in the ownership journal, or in ordinary
-command output. Credential-bearing operation failures report fixed categories;
-their raw error output is suppressed. Automatic login stays disabled. First boot
-creates the requested account and enables Remote Login through UTM's supported
-provisioning record.
-
-The password is used only for initial in-process SSH authentication. The guest
-must prove Darwin/ARM64, the inspected macOS version/build, and its recorded NIC
-MAC before Crabbox installs a generated per-lease public key. Crabbox then pins
-the observed SSH host key and verifies a separate key-only SSH connection before
-returning a workload lease. The generated private key stays in the protected
-provider state directory until confirmed release. Initial host-key trust relies
-on the trusted local VM network; ARP discovery and the guest MAC check do not
-provide an independent cryptographic channel to the hypervisor. Continuing
-connections require the pinned host key. Restrict access to the host and local
-VM network accordingly.
-
-`crabbox doctor --provider utm` checks the selected mode without creating,
-installing, or starting a VM. In IPSW mode it reports image compatibility, host
-and guest versions, resource requirements and native account validation, and
-explains the temporary compiler/helper work it performs. Successful preflight is
-not successful OS installation or workload readiness.
-
-Creation, installation and first boot have separate durable phases. The
-installation-start response is pending: Crabbox polls `query install` through
-completion and observes the owned VM stopped before first boot. UTM checks
-pending-install, suspended and recovery eligibility before it starts the guest.
-An uncertain first-start submission is recorded before sending credentials and
-is never replayed. A UTM restart can lose its in-memory installation query;
-Crabbox preserves the recovery record rather than guessing whether it should
-reinstall. It never resets an existing guest account.
-
-The Apple backend's published `query ip` reads its first NIC's IPv4 ARP entry.
-Crabbox polls this within the startup deadline and verifies the same MAC inside
-the authenticated guest. DHCP addresses can change; retained-lease resolution
-refreshes discovery and verifies the pinned key and guest identity under the
-current claim fence, without reinstalling or replaying first-boot credentials.
-A ready lease with a missing claim must be released and acquired again. The original IPSW can be moved
-after acquisition without blocking retained reuse or release. VM display-name
-changes are allowed when the exact journal UUID, ownership marker, bundle and
-NIC identity remain consistent.
-
-`crabbox list --provider utm` exposes separate `utm_installation`,
-`utm_first_boot_submitted`, `utm_account_verified` and `utm_ssh_verified` labels.
-On failure, preserve the journal and use the normal exact-lease `stop` or cleanup
-path. Confirmed release deletes only the owned VM and its derived generated-key
-files. The IPSW and unrelated VMs remain outside the destructive scope. A lost
-initial account password is not recovered or persisted; continuing access uses
-the lease's private key. If acquisition never reaches continuing SSH readiness,
-release the incomplete lease and acquire a new VM.
+Incomplete journals remain available for exact-lease `stop` or cleanup; they
+cannot be resumed into a fresh install. Confirmed release deletes only the owned
+VM and its derived key files. Source images and unrelated VMs remain outside
+cleanup authority. Do not fabricate journals to import a macOS VM.
 
 ## Native checkpoints
 
@@ -302,7 +229,7 @@ Crabbox does not delete a snapshot by its display name.
 
 Apple snapshot operations require macOS 27 or later and an underlying managed
 Apple lease supported by the provider. Apple capture/restore remain stopped-only;
-fresh Apple acquisition uses the IPSW mode above. Disposable
+fresh Apple acquisition is deferred as described above. Disposable
 execution and unavailable native image tooling are refused by UTM's snapshot
 service before capture.
 

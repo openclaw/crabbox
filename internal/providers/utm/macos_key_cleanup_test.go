@@ -197,7 +197,7 @@ func TestMacOSReleaseDeletingJournalStateAlias(t *testing.T) {
 	b, f := setupMacOS(t)
 	realRoot, aliasRoot := keyCleanupStateAliases(t)
 	t.Setenv("XDG_STATE_HOME", aliasRoot)
-	lease, err := b.Acquire(context.Background(), core.AcquireRequest{Keep: true})
+	lease, err := seedMacOS(t, b, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestMacOSReleaseDeletingJournalStateAlias(t *testing.T) {
 		}
 	}
 	before := len(f.base.actions)
-	sourceBefore, err := os.ReadFile(b.cfg.UTM.IPSW)
+	sourceBefore, err := os.ReadFile(r.ImagePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestMacOSReleaseDeletingJournalStateAlias(t *testing.T) {
 	if _, exists, err := core.ReadLeaseClaimWithPresence(lease.LeaseID); err != nil || exists {
 		t.Fatalf("released claim remains: %v", err)
 	}
-	sourceAfter, err := os.ReadFile(b.cfg.UTM.IPSW)
+	sourceAfter, err := os.ReadFile(r.ImagePath)
 	if err != nil || string(sourceAfter) != string(sourceBefore) {
 		t.Fatal("source IPSW changed")
 	}

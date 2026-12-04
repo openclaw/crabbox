@@ -161,14 +161,13 @@ func TestUTMDiscoveryConfigAndTargetAdmission(t *testing.T) {
 	macOS.SSHKey = ""
 	macFlags := flag.NewFlagSet("ipsw", flag.ContinueOnError)
 	macValues := p.RegisterFlags(macFlags, macOS)
-	image := filepath.Join(t.TempDir(), "restore.ipsw")
-	if err := macFlags.Parse([]string{"--utm-acquisition=ipsw", "--utm-ipsw=" + image, "--utm-install-timeout=30m"}); err != nil {
+	if err := macFlags.Parse([]string{"--utm-acquisition=ipsw"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.ApplyFlags(&macOS, macFlags, macValues); err != nil {
 		t.Fatal(err)
 	}
-	if macOS.UTM.Acquisition != "ipsw" || macOS.UTM.IPSW != image || macOS.UTM.InstallTimeout.String() != "30m0s" {
+	if macOS.UTM.Acquisition != "ipsw" {
 		t.Fatalf("typed macOS IPSW flags not applied: %#v", macOS.UTM)
 	}
 	macBackend, err := p.Configure(macOS, core.Runtime{})

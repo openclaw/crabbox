@@ -9,8 +9,6 @@ import (
 
 type fileUTMConfig struct {
 	Acquisition    string `yaml:"acquisition,omitempty"`
-	IPSW           string `yaml:"ipsw,omitempty"`
-	InstallTimeout string `yaml:"installTimeout,omitempty"`
 	AppPath        string `yaml:"appPath,omitempty"`
 	StorageRoot    string `yaml:"storageRoot,omitempty"`
 	Template       string `yaml:"template,omitempty"`
@@ -21,7 +19,6 @@ type fileUTMConfig struct {
 }
 
 const UTMConfigDefaultAcquisition string = "template"
-const UTMConfigDefaultInstallTimeout time.Duration = 2700 * time.Second
 const UTMConfigDefaultAppPath string = "/Applications/UTM.app"
 const UTMConfigDefaultUser string = "crabbox"
 const UTMConfigDefaultWorkRoot string = "/tmp/crabbox"
@@ -30,7 +27,6 @@ const UTMConfigDefaultStartupTimeout time.Duration = 300 * time.Second
 func defaultUTMConfig() UTMConfig {
 	return UTMConfig{
 		Acquisition:    UTMConfigDefaultAcquisition,
-		InstallTimeout: UTMConfigDefaultInstallTimeout,
 		AppPath:        UTMConfigDefaultAppPath,
 		User:           UTMConfigDefaultUser,
 		WorkRoot:       UTMConfigDefaultWorkRoot,
@@ -51,15 +47,13 @@ func (cfg *UTMConfig) applyFile(file *fileUTMConfig, trusted bool) (UTMConfigApp
 
 func (cfg *UTMConfig) applyEnv() (UTMConfigApplied, error) {
 	var applied UTMConfigApplied
-	err := applyConfigEnvironment(cfg, &applied, 0, 10)
+	err := applyConfigEnvironment(cfg, &applied, 0, 8)
 	return applied, err
 }
 
 // UTMConfigFlagValues holds parsed values; only visited flags are applied.
 type UTMConfigFlagValues struct {
 	Acquisition    *string
-	IPSW           *string
-	InstallTimeout *string
 	AppPath        *string
 	StorageRoot    *string
 	Template       *string

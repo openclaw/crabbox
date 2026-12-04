@@ -1,4 +1,4 @@
-// Package utm manages owned local UTM Linux and macOS guest leases.
+// Package utm creates Linux template leases and maintains existing pinned-key macOS leases.
 package utm
 
 import (
@@ -12,6 +12,8 @@ import (
 )
 
 func init() { core.RegisterProvider(Provider{}) }
+
+const macOSAcquisitionDeferred = "UTM fresh macOS acquisition is unsupported; deferred to https://github.com/openclaw/crabbox/issues/2891 pending operator-verified host keys or a trusted guest channel; use a Linux template or an existing pinned-key macOS lease"
 
 type Provider struct{}
 
@@ -68,6 +70,9 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	if mode == "ipsw" {
 		wantedOS = core.TargetMacOS
 	}
+	if cfg.TargetOS == core.TargetMacOS && mode != "ipsw" {
+		return nil, core.Exit(2, "%s", macOSAcquisitionDeferred)
+	}
 	if cfg.TargetOS != "" && cfg.TargetOS != wantedOS {
 		return nil, core.Exit(2, "UTM acquisition=%s requires target OS %s", mode, wantedOS)
 	}
@@ -79,7 +84,6 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	}
 	c := cfg.UTM
 	c.Acquisition = mode
-	c.IPSW = core.ExpandUserPath(c.IPSW)
 	if c.AppPath == "" {
 		c.AppPath = core.UTMConfigDefaultAppPath
 	}
@@ -96,9 +100,6 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	}
 	if c.WorkRoot == "" {
 		c.WorkRoot = core.UTMConfigDefaultWorkRoot
-	}
-	if c.InstallTimeout <= 0 {
-		c.InstallTimeout = core.UTMConfigDefaultInstallTimeout
 	}
 	if c.StartupTimeout <= 0 {
 		c.StartupTimeout = core.UTMConfigDefaultStartupTimeout
@@ -123,8 +124,6 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 	c := cfg.UTM
 	return core.ProviderConfigShowSection{JSONKey: "utm", TextLabel: "utm", Providers: []string{"utm"}, Fields: []core.ProviderConfigShowField{
 		{JSONName: "acquisition", JSONValue: c.Acquisition, TextName: "acquisition", TextValue: c.Acquisition},
-		{JSONName: "ipsw", JSONValue: c.IPSW, TextName: "ipsw", TextValue: c.IPSW},
-		{JSONName: "installTimeout", JSONValue: c.InstallTimeout.String(), TextName: "install_timeout", TextValue: c.InstallTimeout.String()},
 		{JSONName: "appPath", JSONValue: c.AppPath, TextName: "app", TextValue: c.AppPath},
 		{JSONName: "storageRoot", JSONValue: c.StorageRoot, TextName: "storage_root", TextValue: c.StorageRoot},
 		{JSONName: "template", JSONValue: c.Template, TextName: "template", TextValue: c.Template},
