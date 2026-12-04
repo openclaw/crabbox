@@ -99,6 +99,8 @@ jobs:
           # embedded VM daemon proof on Apple Silicon.
           - name: apple-vm
             runner: xcode-27
+            # Match native CI's budget for cold Go dependency compilation.
+            timeout-minutes: 30
             build-cli: false
             smoke: |
               test "$(uname -m)" = arm64
