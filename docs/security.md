@@ -91,7 +91,11 @@ not grant browser authority.
 ### GitHub browser login
 
 `crabbox login --url <broker-url>` opens a GitHub OAuth flow and stores the
-returned signed user token in local config. Authorization during login is gated
+returned signed user token in local config. Config writes stage a private file
+before atomically replacing the destination: mode `0600` on Unix, or a protected
+current-user-only DACL on Windows, verified before any credentials are written.
+Existing parent directory permissions are preserved; Windows writes fail if the
+private descriptor cannot be established. Authorization during login is gated
 by coordinator config:
 
 - `CRABBOX_GITHUB_ALLOWED_ORG` / `CRABBOX_GITHUB_ALLOWED_ORGS` restrict login to
@@ -104,6 +108,19 @@ by coordinator config:
   tokens, comma-only values, and mixed empty entries fail authorization closed.
 - `CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS` controls successful request-time
   membership caching (default 300, maximum 3600; set 0 to check every request).
+  Cloudflare Workers keep an isolate-local first level and share positive results
+  through the regional Workers Cache API, without contacting Fleet. Cache keys
+  use a session-secret-keyed HMAC of the token identity, organization, normalized
+  org/team policy, TTL, and cache policy version; neither tokens nor membership
+  responses are stored in that cache. Policy changes invalidate the corresponding
+  entries. Node keeps its process-local cache because it has no Workers Cache API.
+  Hits at either level preserve the original absolute expiry: GitHub membership
+  removal or credential revocation can remain unseen for at most the configured
+  TTL after the last successful check (300 seconds by default, at most 3600).
+  Failed checks are never cached, and an expired entry cannot authorize a request
+  when GitHub revalidation fails. Token expiry and configured user revocation are
+  still checked on every request. Regional eviction, different regions, or
+  simultaneous cold misses can cause additional GitHub checks.
 - `CRABBOX_GITHUB_REVOKED_USERS` immediately rejects comma-separated immutable
   `github:<numeric-id>` owners; an optional `owner:` prefix is accepted. Use this
   for narrow emergency revocation without rotating every token. Email, login,
@@ -296,6 +313,14 @@ membership-cache window. Membership errors fail closed. New or restored legacy
 GitHub bridge tickets and attachments without a complete encrypted grant and
 portal-session binding fail before carrying traffic; plaintext GitHub
 credentials are never stored in bridge state.
+Non-admin control sessions use the same continuing credential checks on incoming
+messages, subscribed run events, and lease heartbeats. Shared-token controls
+retain only a token hash; GitHub controls retain the encrypted grant and the
+hash of the signed token that opened them. Direct GitHub API-user tokens do not
+require a Portal cookie; Portal-backed controls also end when that Portal
+session logs out. Restored controls without verifiable credential provenance
+must reconnect. GitHub checks retain the configured membership-cache window,
+and queued heartbeats recheck current authority before changing lease state.
 Shared-operator requests do **not** trust caller-supplied `X-Crabbox-Owner` /
 `X-Crabbox-Org` headers — pin that automation's identity with
 `CRABBOX_SHARED_OWNER` (and `CRABBOX_DEFAULT_ORG`), or prefer per-user signed
@@ -343,10 +368,15 @@ profile behavior.
 ### Credential destinations and diagnostics
 
 Credential-bearing coordinator requests follow redirects only when scheme,
-hostname, and effective port remain unchanged. The curl transport fallback
-does not follow redirects and disables ambient curl configuration before
-loading Crabbox's generated request config. Configure the CLI with the final
-canonical coordinator or Access-protected origin, not a redirecting alias.
+hostname, and effective port remain unchanged. All coordinator requests use the
+native HTTP transport, proxy configuration and TLS verifier, including retries
+after interrupted handshakes. There is no automatic external curl fallback.
+Configure legitimate private CAs in the OS trust store, or through Go's supported
+`SSL_CERT_FILE`/`SSL_CERT_DIR` inputs on platforms that support them. A curl-only
+`CURL_CA_BUNDLE` has no effect. Operators previously relying on curl-specific
+trust, proxy or connectivity behavior must repair the native configuration.
+Configure the CLI with the final canonical coordinator or Access-protected
+origin, not a redirecting alias.
 GitHub browser login follows the same destination rule by default: a callback
 origin that differs from the selected broker is rejected before browser open,
 polling, or config write. Operators who are deliberately migrating between

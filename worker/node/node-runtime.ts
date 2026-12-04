@@ -6,7 +6,6 @@ import { PgBoss } from "pg-boss";
 import { WebSocket as NodeWebSocket, WebSocketServer, type RawData } from "ws";
 
 import {
-  controlMessageOwnsTransaction,
   earliestProvisioningWake,
   legacyAlarmKey,
   mergedCoordinatorWake,
@@ -82,9 +81,10 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     this.pingInterval.unref();
   }
 
-  async start(alarmHandler: () => Promise<void>): Promise<void> {
+  async start(alarmHandler: () => Promise<void>, afterStorageReady?: () => void): Promise<void> {
     this.alarmHandler = alarmHandler;
     await this.storage.initialize();
+    afterStorageReady?.();
     await this.scanProvisioning();
     this.provisioningScanner = setInterval(() => {
       void this.scanProvisioning();
@@ -220,14 +220,11 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     });
     nodeSocket.on("message", (data, isBinary) => {
       const message = webSocketData(data, isBinary);
-      void this.runSocketOperation(
-        nodeSocket,
-        attachment,
-        () => handlers.message(message),
-        message,
-      ).catch((error) => {
-        this.failSocket(nodeSocket, "message", error);
-      });
+      void this.runSocketOperation(nodeSocket, attachment, () => handlers.message(message)).catch(
+        (error) => {
+          this.failSocket(nodeSocket, "message", error);
+        },
+      );
     });
     nodeSocket.on("close", (code, reason) => {
       this.sockets.delete(nodeSocket);
@@ -391,17 +388,15 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     socket: NodeWebSocket,
     attachment: unknown,
     callback: () => Promise<T> | T,
-    message?: string | ArrayBuffer,
   ): Promise<T> {
     const operation = async () => callback();
     const kind = socketAttachmentKind(attachment);
-    if (kind === "control" && controlMessageOwnsTransaction(message)) {
-      // Heartbeats own the lifecycle transaction in shared fleet code.
+    if (kind === "control") {
+      // Shared control handlers fence their mutations after network authorization.
       return this.activeSocketOperations.track(operation());
     }
     // Data-plane frames and code-agent replies must be able to complete an HTTP
-    // request that currently owns the lifecycle queue. Control frames mutate
-    // lease state and stay serialized with HTTP requests and alarms.
+    // request that currently owns the lifecycle queue.
     if (!kind || !bridgeDataAttachmentKinds.has(kind)) {
       return this.activeSocketOperations.track(this.operationRunner(operation));
     }

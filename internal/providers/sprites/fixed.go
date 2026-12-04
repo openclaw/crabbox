@@ -24,7 +24,7 @@ func (*spritesBackend) SupportsRequestedLeaseID() bool { return true }
 func (b *spritesBackend) now() time.Time { return core.ClockNow(b.rt.Clock) }
 
 // Sprite names are unique per organization and rejected on reuse, so a fixed
-// lease resubmits the same deterministic name. The per-attempt nonce label,
+// lease uses a deterministic name without retrying an uncertain submission. The per-attempt nonce label,
 // written atomically with the create, attests a lost-reply or racing create.
 func (b *spritesBackend) acquireFixed(ctx context.Context, req core.AcquireRequest) (core.LeaseTarget, error) {
 	// The Sprite name is derived from the lease ID, so only canonical IDs map
@@ -46,7 +46,7 @@ func (b *spritesBackend) acquireFixed(ctx context.Context, req core.AcquireReque
 		Kind: fixedSpriteKind, LeaseID: req.RequestedLeaseID, RepoRoot: req.Repo.Root, Reclaim: req.Reclaim,
 		TargetOS: targetLinux, TTL: cfg.TTL, IdleTimeout: cfg.IdleTimeout, Now: b.now,
 	}, core.FixedLeaseOperations[spritesInfo]{
-		Admission: &core.FixedAdmission{RepeatSameIdentity: true},
+		Admission: &core.FixedAdmission{FreshOnly: true},
 		DescribeIntent: func(ctx context.Context, claim *core.LeaseClaim, exists bool) (core.FixedLeaseBinding, error) {
 			if exists && (claim.ProviderScope != scope || claim.Labels[fixedSpriteOrganizationKV] != "" && claim.Labels[fixedSpriteOrganizationKV] != organization) {
 				return core.FixedLeaseBinding{}, core.Exit(4, "lease_id_conflict: Sprites endpoint or organization changed")
@@ -209,10 +209,10 @@ func (b *spritesBackend) observeFixedSprite(ctx context.Context, tx *core.FixedT
 	sprite, err := b.client.GetSprite(ctx, name)
 	if isSpritesNotFound(err) {
 		switch {
-		case mode == core.FixedObserveDelete && (intent.State == "acquired" || intent.State == fixedSpriteKind.DeletionState || claim.CloudImmutableID != ""):
+		case mode == core.FixedObserveDelete:
 			result.AbsenceProven = true
 		case mode == core.FixedObserveAcquire && claim.CloudImmutableID == "":
-			result.CanSubmit = true
+			result.Conflict = fmt.Sprintf("Sprite %q is absent after an uncertain create; retain the claim, verify manual cleanup in the recorded organization, then stop lease %s; use a new lease ID for a new Sprite", name, claim.LeaseID)
 		case claim.CloudImmutableID != "":
 			result.Conflict = fmt.Sprintf("bound sprite %q is gone; stop lease %s", name, claim.LeaseID)
 		default:
@@ -323,28 +323,10 @@ func (b *spritesBackend) releaseFixed(ctx context.Context, claim core.LeaseClaim
 	err := core.DeleteFixedResource(ctx, fixedSpriteKind, claim, core.FixedLeaseOperations[spritesInfo]{
 		Release:      &core.FixedReleasePolicy{SkipTerminalObservation: true},
 		ObserveExact: b.observeFixedSprite,
-		DeleteExact: func(ctx context.Context, tx *core.FixedTransaction, sprite spritesInfo) error {
-			// Sprites deletes by name; re-attest the exact resource immediately before.
-			current, err := b.client.GetSprite(ctx, sprite.Name)
-			if isSpritesNotFound(err) {
-				return nil
-			}
-			if err != nil {
-				return spritesError("get sprite", err)
-			}
-			if err := validateFixedSprite(*tx.Claim, current); err != nil {
-				return err
-			}
-			if err := b.client.DeleteSprite(ctx, current.Name); err != nil && !isSpritesNotFound(err) {
-				return spritesError("delete sprite", err)
-			}
-			if _, err := b.client.GetSprite(ctx, current.Name); !isSpritesNotFound(err) {
-				if err == nil {
-					err = fmt.Errorf("sprite %q still exists after deletion", current.Name)
-				}
-				return spritesError("confirm sprite deletion", err)
-			}
-			return nil
+		DeleteExact: func(_ context.Context, tx *core.FixedTransaction, sprite spritesInfo) error {
+			// The API has no immutable-ID or conditional DELETE. Never turn
+			// identity attestation followed by name deletion into ownership.
+			return core.Exit(4, "Sprites cannot safely delete fixed lease %s: the API only deletes by mutable name; perform manual cleanup of Sprite %q (recorded ID %q) in organization %q, then retry stop to confirm absence; claim retained", tx.Claim.LeaseID, sprite.Name, tx.Claim.CloudImmutableID, tx.Claim.Labels[fixedSpriteOrganizationKV])
 		},
 	}, b.now)
 	if err != nil {

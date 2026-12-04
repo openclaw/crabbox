@@ -7,9 +7,8 @@ import (
 	core "github.com/openclaw/crabbox/internal/cli"
 )
 
-// Plain status must not wake a sleeping Sprite just to display its state, so it
-// probes SSH only when the API already reports the Sprite running. --wait
-// explicitly opts into an SSH probe in any state, never SSH installation.
+// Plain status is API-only: it must not wake a sleeping Sprite just to display
+// its state. --wait explicitly opts into an SSH probe, never SSH installation.
 func (b *spritesBackend) Status(ctx context.Context, req core.StatusRequest) (core.StatusView, error) {
 	lease, err := b.Resolve(ctx, core.ResolveRequest{ID: req.ID, StatusOnly: true, NoLocalStateMutations: true})
 	if err != nil {
@@ -26,7 +25,7 @@ func (b *spritesBackend) Status(ctx context.Context, req core.StatusRequest) (co
 		IdleTimeout: core.LeaseLabelDurationDisplay(server.Labels["idle_timeout_secs"], server.Labels["idle_timeout"]),
 		ExpiresAt:   core.Blank(core.LeaseLabelTimeDisplay(server.Labels["expires_at"]), server.Labels["expires_at"]),
 	}
-	if (req.Wait || server.Status == "running") && target.Key != "" {
+	if req.Wait && target.Key != "" {
 		view.Ready = core.ProbeSSHReady(ctx, &target, 4*time.Second)
 	}
 	return view, nil

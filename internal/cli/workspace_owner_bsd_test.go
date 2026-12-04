@@ -207,7 +207,7 @@ func TestRunFunctionalPreflightContinuation(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			timingPath := filepath.Join(dir, "timing.jsonl")
-			err := (App{Stdout: &stdout, Stderr: &stderr}).runCommandWithBenchmarkRecord(ctx, []string{"--record-local", "--timing-record", timingPath, "--provider", "ssh", "--static-host", "127.0.0.1", "--static-user", "runner", "--static-work-root", filepath.Join(dir, "remote"), "--no-sync", "--preflight", "--preflight-tools", "python3-venv,python3-venv", "--", "printf", "cbx-after-functional"}, benchmarkRecordContext{OnRecord: func() {
+			err := (App{Stdout: &stdout, Stderr: &stderr}).runCommandWithBenchmarkRecord(ctx, []string{"--record-local", "--timing-record", timingPath, "--provider", "ssh", "--static-host", "127.0.0.1", "--static-port", openLoopbackSSHPort(t), "--static-user", "runner", "--static-work-root", filepath.Join(dir, "remote"), "--no-sync", "--preflight", "--preflight-tools", "python3-venv,python3-venv", "--", "printf", "cbx-after-functional"}, benchmarkRecordContext{OnRecord: func() {
 				if tc.lateCancel {
 					cancel(nil)
 				}
@@ -229,7 +229,7 @@ func TestRunFunctionalPreflightContinuation(t *testing.T) {
 				}
 			}
 			if tc.ownerStoredFailure {
-				if tc.envCleanup && !strings.Contains(err.Error(), "remote command environment cleanup failed") {
+				if tc.envCleanup && !strings.Contains(err.Error(), "could not confirm removal of forwarded environment file") {
 					t.Fatalf("missing additional cleanup diagnostic: %v", err)
 				}
 				if !errors.Is(err, ownerFailure) || ExitCodeForError(err, 1) != 7 {
@@ -450,18 +450,9 @@ func TestFunctionalPOSIXPreflightOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				self, err := os.Executable()
-				if err != nil {
-					t.Fatal(err)
-				}
 				transport := t.TempDir()
-				wrapper := "#!/bin/sh\n" + synchronousHelperRacePrefix() + "exec " + shellQuote(self) + " -test.run='^TestPOSIXRunTransportHelper$' -- ssh \"$@\"\n"
-				if err := os.WriteFile(filepath.Join(transport, "ssh"), []byte(wrapper), 0o700); err != nil {
-					t.Fatal(err)
-				}
 				isolateRunTestUserDirs(t, root)
-				t.Setenv("CRABBOX_POSIX_TRANSPORT_HELPER", "1")
-				t.Setenv("CRABBOX_POSIX_REAL_SSH", ssh)
+				installPOSIXRunSSH(t, transport, ssh, os.Getenv("HOME"))
 				t.Setenv("CRABBOX_POSIX_REMOTE_PATH", tools)
 				t.Setenv("CRABBOX_POSIX_BASH_AVAILABLE", "false")
 				t.Setenv("PATH", transport+string(os.PathListSeparator)+os.Getenv("PATH"))

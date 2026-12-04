@@ -74,8 +74,10 @@ func effectiveSpriteHoldTimeout(requested, configured time.Duration) time.Durati
 }
 
 func (b *spritesBackend) holdSpriteTask(ctx context.Context, name string, expire time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	seconds := int(effectiveSpriteHoldTimeout(expire, b.cfg.IdleTimeout).Seconds())
-	script := "curl -fsS --unix-socket /.sprite/api.sock -H 'Content-Type: application/json' -o /dev/null -X PUT http://sprite/v1/tasks/crabbox-lease -d '{\"expire\":" + strconv.Itoa(seconds) + "}'"
+	script := "curl --connect-timeout 5 --max-time 10 -fsS --unix-socket /.sprite/api.sock -H 'Content-Type: application/json' -o /dev/null -X PUT http://sprite/v1/tasks/crabbox-lease -d '{\"expire\":" + strconv.Itoa(seconds) + "}'"
 	result, err := b.runSprite(ctx, []string{"exec", "-s", name, "--", "sh", "-c", script}, nil, b.rt.Stderr)
 	if err != nil {
 		return fmt.Errorf("sprites hold task failed (exit code %d): %w", result.ExitCode, err)

@@ -782,7 +782,7 @@ func TestSpritesTouchHoldsResolvedLeaseWithClampedTimeout(t *testing.T) {
 		{name: "unset defaults", want: 30 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := core.Config{Provider: spritesProvider, IdleTimeout: tc.configured}
+			cfg := core.Config{Provider: spritesProvider, IdleTimeout: tc.configured, Sprites: core.SpritesConfig{KeepAwake: true}}
 			b := &spritesBackend{cfg: cfg}
 			var gotName string
 			var gotTimeout time.Duration
@@ -806,7 +806,7 @@ func TestSpritesTouchHoldsResolvedLeaseWithClampedTimeout(t *testing.T) {
 
 func TestSpritesTouchPropagatesHoldFailure(t *testing.T) {
 	testutil.IsolateUserDirs(t)
-	b := &spritesBackend{}
+	b := &spritesBackend{cfg: core.Config{Sprites: core.SpritesConfig{KeepAwake: true}}}
 	wantErr := errors.New("task unavailable")
 	b.holdTask = func(context.Context, string, time.Duration) error { return wantErr }
 	lease := core.LeaseTarget{LeaseID: "cbx_touchtest", Server: core.Server{CloudID: "crabbox-test"}}
@@ -816,7 +816,7 @@ func TestSpritesTouchPropagatesHoldFailure(t *testing.T) {
 }
 
 func TestSpritesPrepareLeaseHoldsAfterSSHReady(t *testing.T) {
-	cfg := core.Config{Provider: spritesProvider, IdleTimeout: 20 * time.Minute, Sprites: core.SpritesConfig{WorkRoot: "/home/sprite/crabbox"}}
+	cfg := core.Config{Provider: spritesProvider, IdleTimeout: 20 * time.Minute, Sprites: core.SpritesConfig{KeepAwake: true, WorkRoot: "/home/sprite/crabbox"}}
 	var calls int
 	b := &spritesBackend{
 		cfg:     cfg,
@@ -1005,7 +1005,7 @@ func TestSpritesBindingFlagsAndPrevalidation(t *testing.T) {
 			values := RegisterSpritesProviderFlags(fs, cfg)
 			count := 0
 			fs.VisitAll(func(*flag.Flag) { count++ })
-			if count != 2 || fs.Lookup("sprites-token") != nil {
+			if count != 3 || fs.Lookup("sprites-token") != nil {
 				t.Fatal("flag surface changed")
 			}
 			if err := ApplySpritesProviderFlags(&cfg, fs, values); err != nil || !reflect.DeepEqual(cfg, before) {
@@ -1062,5 +1062,19 @@ func TestSpritesBindingFlagsAndPrevalidation(t *testing.T) {
 				t.Fatalf("%s foreign=%v: prevalidation changed: %v", name, foreign, err)
 			}
 		}
+	}
+}
+
+func TestSpritesKeepAwakeDefaultsOff(t *testing.T) {
+	testutil.IsolateUserDirs(t)
+	b := &spritesBackend{cfg: core.Config{Sprites: core.SpritesConfig{WorkRoot: "/home/sprite/crabbox"}}, rt: core.Runtime{Stderr: io.Discard, Exec: &recordingRunner{}}, waitSSH: func(context.Context, *core.SSHTarget, io.Writer, string, time.Duration) error { return nil }, holdTask: func(context.Context, string, time.Duration) error {
+		t.Fatal("default called billable keep-awake")
+		return nil
+	}}
+	if _, err := b.Touch(t.Context(), core.TouchRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.prepareLease(t.Context(), spritesInfo{Name: "crabbox-test"}, "cbx_default", "test", nil, "/tmp/key", "ssh-ed25519 test"); err != nil {
+		t.Fatal(err)
 	}
 }

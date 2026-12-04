@@ -75,6 +75,7 @@ target: linux
 sprites:
   apiUrl: https://api.sprites.dev
   workRoot: /home/sprite/crabbox
+  keepAwake: false # opt in to keep heartbeated leases running (billable compute)
 ```
 
 Defaults: API URL `https://api.sprites.dev`, work root `/home/sprite/crabbox`.
@@ -83,6 +84,7 @@ Flags:
 
 - `--sprites-api-url` — Sprites API URL.
 - `--sprites-work-root` — remote work root.
+- `--sprites-keep-awake` — opt in to keep-awake tasks; default off.
 
 Environment variables:
 
@@ -94,6 +96,7 @@ SETUP_SPRITE_TOKEN
 CRABBOX_SPRITES_API_URL
 SPRITES_API_URL
 CRABBOX_SPRITES_WORK_ROOT
+CRABBOX_SPRITES_KEEP_AWAKE
 ```
 
 `CRABBOX_SPRITES_API_URL` wins over `SPRITES_API_URL`. Custom API URLs must use
@@ -135,12 +138,11 @@ Reuse validates the saved API endpoint, immutable Sprite ID, organization,
 and lease ownership before installing keys or running bootstrap. A replacement
 Sprite with the same name is not silently adopted, even with `--reclaim`.
 
-Plain `status` and `inspect` do not wake the Sprite, generate keys, install
-packages, or start services. When the API reports the Sprite `running`, they
-probe SSH with the existing key and report real readiness; otherwise they report
-`ready=false` without contacting the Sprite. `status --wait` probes SSH in any
-state; it can wake the Sprite but does not bootstrap it. Use a normal
-reuse command such as `run --id <slug>` when SSH bootstrap needs to be retried.
+Plain `status` and `inspect` remain API-only: they do not wake the Sprite,
+generate keys, install packages, or start services. They report the provider
+state with `ready=false`. `status --wait` opts into probing SSH with the existing
+key and can wake the Sprite, but never bootstraps it. Use normal reuse such as
+`run --id <slug>` when SSH bootstrap needs to be retried.
 
 Status and list project native identity and state without inventing creation
 or expiry timestamps. When an associated local claim exists, they show its
@@ -156,12 +158,17 @@ as are claims when the account differs or verification fails.
 
 ### Staying awake
 
-While a lease is in use, Crabbox heartbeats upsert a `crabbox-lease` task through
-the in-Sprite Tasks API. The task keeps the Sprite running so background
-processes and their outbound connections remain reachable. Its expiry follows
-the lease idle window and is refreshed by each heartbeat; after the last
-heartbeat, it expires within that idle window so an idle lease stops billing
-compute. Sprites caps task expiry at one hour.
+Keep-awake is off by default. Set `sprites.keepAwake: true`,
+`--sprites-keep-awake`, or `CRABBOX_SPRITES_KEEP_AWAKE=true` to opt in.
+This keeps background processes and outbound connections running and can
+increase billable compute compared with Sprites' normal automatic sleep.
+
+When enabled, preparation and heartbeats upsert a `crabbox-lease` task through
+the in-Sprite Tasks API. Its expiry follows the idle window, clamped to the
+API's one-minute minimum and one-hour maximum. Without further heartbeats,
+the task expires; for idle windows shorter than a minute it may outlive that
+window. Task updates time out after 15 seconds. Disabling the option stops
+refreshing an existing task; that task remains until its previous expiry.
 
 Raw names and provider labels only discover sprites; they never authorize
 deletion. Explicit `--reclaim` can adopt a verified sprite through a normal
@@ -198,27 +205,32 @@ organization, or `id` produces `lease_id_conflict` and is never deleted.
 | Interrupted step | Replay outcome |
 | --- | --- |
 | Create reply lost, Sprite exists | Adopted after attestation; no second create |
-| Create never landed (404 for the name) | The same attempt is resubmitted |
+| Create outcome unknown and name absent | Refused; claim retained, no second create |
 | Sprite bound, then deleted out of band | `lease_id_conflict`; `stop` records absence |
 
 A 404 only proves absence after the token's organization is confirmed to match
 the claim, since a token for another organization sees every foreign Sprite as
-missing. If a create outcome is still unresolved, `stop` refuses and asks for a
-replay with the same lease ID first.
+missing. Failed or ambiguous observations retain the claim; a confirmed
+absence can settle even an interrupted create without recreating it.
 
-Release re-reads and re-attests the Sprite immediately before deleting it by
-name, then requires a 404 before publishing a `released` tombstone. A failed or
-unconfirmed delete keeps the claim for retry. The tombstone keeps the lease ID
-from being reused for a new Sprite: later warmups with it fail, `status` reports
-`released`, and repeat `stop` calls succeed without touching the API.
+The API currently exposes only deletion by mutable name, with no immutable-ID
+or conditional DELETE. Crabbox therefore refuses to delete a live fixed Sprite,
+even after verifying its recorded ID, and retains its claim. The error identifies
+the name, recorded ID, and organization for manual cleanup. Inspect that resource
+in the recorded organization and remove it through the provider's own controls;
+then run `crabbox stop --provider sprites <lease-id>` again. Crabbox confirms
+absence in the same organization before recording a `released` tombstone.
+Never delete a same-name replacement whose immutable ID differs.
 
-The Sprites API addresses a Sprite only by name: there is no delete or read by
-immutable `id` and no conditional request. Two limits follow. Re-attestation
-narrows, but cannot close, the window between the last check and the delete in
-which a same-name replacement could appear. And a Sprite deleted out of band
-before its `id` was bound is indistinguishable from a create that never landed,
-so a replay recreates it; a lease still has at most one live Sprite. Once the
-`id` is bound, the same disappearance is reported as `lease_id_conflict`.
+Raw names and `spr_`-prefixed names enforce the same fixed-lease nonce and
+identity checks. After confirmed absence, the retained tombstone prevents lease
+ID reuse; `status` reports `released` and repeated `stop` is a no-op.
+
+If a create was submitted but the Sprite is absent before its immutable ID is
+recorded, Crabbox cannot distinguish failed creation from external deletion.
+Replay refuses instead of recreating it. Verify manual cleanup and stop the
+old lease before using a new lease ID. A matching live Sprite can still be
+recovered after a lost reply by validating its organization, labels, and nonce.
 
 ## Live smoke
 

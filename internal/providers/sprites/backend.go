@@ -166,6 +166,13 @@ func (b *spritesBackend) Resolve(ctx context.Context, req core.ResolveRequest) (
 	if err != nil {
 		return core.LeaseTarget{}, err
 	}
+	// Raw and prefixed Sprite names may only reveal the canonical claim after
+	// native-name resolution. They must retain the same fixed-lease custody.
+	if claim, ok, err := core.ResolveLeaseClaimForProvider(leaseID, spritesProvider); err != nil {
+		return core.LeaseTarget{}, err
+	} else if ok && fixedSpriteKind.IsFixedClaim(claim) {
+		return b.resolveFixed(ctx, claim, req)
+	}
 	if req.ReleaseOnly {
 		sprite := spritesInfo{Name: name, Labels: spritesAPILabels(leaseID, slug)}
 		return core.LeaseTarget{Server: b.spriteToServer(sprite, nil), LeaseID: leaseID}, nil
@@ -264,7 +271,7 @@ func (b *spritesBackend) validateResolvedClaim(claim core.LeaseClaim, sprite spr
 	if liveLease := spritesLeaseID(sprite); liveLease != "" && liveLease != claim.LeaseID {
 		return core.Exit(4, "sprite %q belongs to a different live lease %q", sprite.Name, liveLease)
 	}
-	if req.Repo.Root != "" && claim.RepoRoot != "" && req.Repo.Root != claim.RepoRoot && !req.Reclaim {
+	if req.Repo.Root != "" && claim.RepoRoot != "" && !core.ClaimRepositoryMatches(claim.RepoRoot, req.Repo.Root, req.Repo.LegacyRoot) && !req.Reclaim {
 		return core.Exit(4, "lease %s is claimed by repo %s; use --reclaim to claim it for %s", claim.LeaseID, claim.RepoRoot, req.Repo.Root)
 	}
 	return nil
@@ -307,6 +314,11 @@ func (b *spritesBackend) ReleaseLease(ctx context.Context, req core.ReleaseLease
 			return err
 		}
 		return b.releaseFixed(ctx, claim)
+	}
+	if claim, ok, err := core.ResolveLeaseClaimForProvider(req.Lease.LeaseID, spritesProvider); err != nil {
+		return err
+	} else if ok && fixedSpriteKind.IsFixedClaim(claim) {
+		return core.Exit(4, "lease_id_conflict: fixed Sprites release requires its resolved claim snapshot; retry stop")
 	}
 	name := strings.TrimSpace(req.Lease.Server.Name)
 	if name == "" {
@@ -415,6 +427,9 @@ func (b *spritesBackend) Touch(ctx context.Context, req core.TouchRequest) (core
 		server.Labels = map[string]string{}
 	}
 	server.Labels = core.TouchDirectLeaseLabels(server.Labels, b.cfg, req.State, time.Now().UTC())
+	if !b.cfg.Sprites.KeepAwake {
+		return server, nil
+	}
 	name, err := b.resolvedLeaseSpriteName(req.Lease)
 	if err != nil {
 		return server, err
@@ -469,6 +484,9 @@ func (b *spritesBackend) prepareLease(ctx context.Context, sprite spritesInfo, l
 		return core.LeaseTarget{}, err
 	}
 	lease := core.LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}
+	if !cfg.Sprites.KeepAwake {
+		return lease, nil
+	}
 	name, err := b.resolvedLeaseSpriteName(lease)
 	if err != nil {
 		return core.LeaseTarget{}, err

@@ -37,9 +37,9 @@ const (
 	legacyAzureJammyImage             = "Canonical:0001-com-ubuntu-server-jammy:22_04-lts-gen2:latest"
 	legacyAzureNobleGen2Image         = "Canonical:0001-com-ubuntu-server-noble:24_04-lts-gen2:latest"
 	defaultAzureWindowsImage          = "MicrosoftWindowsServer:windowsserver2022:2022-datacenter-smalldisk-g2:latest"
-	azureTruffleHogVersion            = "3.95.9"
-	azureTruffleHogAMD64SHA256        = "f6d1106b85107d79527ed7a5b98b592beadd8b770dc3c9e8c1ad99e1b2cf127e"
-	azureTruffleHogARM64SHA256        = "9d9c2ec4ea36a089a9c5aaafe1969d176013ddf9f44d68e8cd75291aed8c83ed"
+	azureTruffleHogVersion            = "3.100.0"
+	azureTruffleHogAMD64SHA256        = "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb"
+	azureTruffleHogARM64SHA256        = "aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd"
 	azureDeleteRetryDelay             = 15 * time.Second
 	azureDeleteRetryAttempts          = 13
 	azureSnapshotQuarantineNSGSuffix  = "-q-nsg"
@@ -1903,6 +1903,9 @@ func (c *AzureClient) CreateOSDiskSnapshot(ctx context.Context, vmName, snapshot
 		ResourceID: *response.ID,
 		Direct:     true,
 	}
+	if response.Properties != nil {
+		image.ResourceUniqueID = stringValue(response.Properties.UniqueID)
+	}
 	return image, nil
 }
 
@@ -1934,8 +1937,8 @@ func (c *AzureClient) GetOSDiskSnapshot(ctx context.Context, snapshotID string) 
 	if response.Properties != nil && response.Properties.ProvisioningState != nil {
 		state = string(*response.Properties.ProvisioningState)
 	}
-	id := firstNonBlank(stringValue(response.ID), snapshotID)
-	return NativeCheckpointImage{
+	id := stringValue(response.ID)
+	image := NativeCheckpointImage{
 		ID:         id,
 		Name:       firstNonBlank(stringValue(response.Name), name),
 		State:      state,
@@ -1944,10 +1947,39 @@ func (c *AzureClient) GetOSDiskSnapshot(ctx context.Context, snapshotID string) 
 		Region:     c.Location,
 		ResourceID: id,
 		Direct:     true,
-	}, nil
+	}
+	if response.Properties != nil {
+		image.ResourceUniqueID = stringValue(response.Properties.UniqueID)
+	}
+	return image, nil
 }
 
-func (c *AzureClient) DeleteOSDiskSnapshot(ctx context.Context, snapshotID string) error {
+type azureSnapshotIdentityError struct{ reason string }
+
+func (e *azureSnapshotIdentityError) Error() string {
+	return "Azure snapshot deletion refused: " + e.reason + "; checkpoint detached; inspect the snapshot in Azure for manual cleanup, then use --local-only to remove the record"
+}
+
+func (c *AzureClient) DeleteOSDiskSnapshot(ctx context.Context, snapshotID, expectedUniqueID string) error {
+	if strings.TrimSpace(expectedUniqueID) == "" {
+		return &azureSnapshotIdentityError{reason: "captured Azure snapshot uniqueId is missing (legacy or incomplete checkpoint)"}
+	}
+	canonicalID := fmt.Sprintf("/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Compute/snapshots/%s", c.SubscriptionID, c.ResourceGroup, azureResourceName(snapshotID))
+	if !strings.EqualFold(snapshotID, canonicalID) {
+		return &azureSnapshotIdentityError{reason: "captured Azure snapshot resource ID does not match the deletion scope"}
+	}
+	snapshot, err := c.GetOSDiskSnapshot(ctx, snapshotID)
+	if err != nil {
+		if isAzureNotFoundError(err) {
+			return nil
+		}
+		return fmt.Errorf("verify OS disk snapshot identity before deletion: %w", err)
+	}
+	if !strings.EqualFold(snapshot.ResourceID, snapshotID) || snapshot.ResourceUniqueID != expectedUniqueID {
+		return &azureSnapshotIdentityError{reason: "current Azure snapshot resource ID or uniqueId does not match the captured identity"}
+	}
+	// Compute 2026-03-02 exposes no conditional snapshot DELETE. This check
+	// detects existing replacements, but cannot fence replacement after the GET.
 	poller, err := c.snapc.BeginDelete(ctx, c.ResourceGroup, azureResourceName(snapshotID), nil)
 	if err != nil {
 		if isAzureNotFoundError(err) {

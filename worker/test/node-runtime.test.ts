@@ -8,6 +8,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import { AsyncMutex } from "../src/async-mutex";
 import { routeCoordinatorRequest } from "../src/coordinator-entry";
 import type { CoordinatorStorageView } from "../src/coordinator-runtime";
+import { sha256Hex } from "../src/encoding";
 import { FleetCoordinator } from "../src/fleet";
 import type { Env } from "../src/types";
 import { ProvisioningTestStorage } from "./provisioning-fixtures";
@@ -77,7 +78,67 @@ describe("NodeCoordinatorRuntime", () => {
     );
   });
 
-  it("accepts a control handshake during unrelated lifecycle work and still queues messages", async () => {
+  it("admits host credentials through the shared entrypoint and durable Node fleet boundary", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "synthetic-admin-token",
+      CRABBOX_DEFAULT_ORG: "example-org",
+    } as Env;
+    const fleet = new FleetCoordinator(runtime, env);
+    const hostID = "11111111-1111-4111-8111-111111111111";
+    const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const token = `cbxh_${hostID}_1_${"ab".repeat(32)}`;
+    const call = (path: string, secret: string, body?: unknown, method = "POST") =>
+      routeCoordinatorRequest(
+        new Request(`https://broker.example.com${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${secret}`,
+            "content-type": "application/json",
+            "x-crabbox-owner": "operator@example.com",
+            "x-crabbox-admin": "true",
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+        (r) => fleet.fetch(r),
+      );
+    const enrollment = await call("/v1/ssh-hosts", "synthetic-admin-token", {
+      id: hostID,
+      name: "node-builder",
+      target: "linux",
+      architecture: "amd64",
+      runtime: "native-user",
+      template: "tools-v1",
+      capabilities: [],
+      hostKey: key,
+      credential: {
+        purpose: "agent",
+        version: 1,
+        generation: 1,
+        tokenHash: await sha256Hex(token),
+        expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+      },
+    });
+    expect(enrollment.status).toBe(201);
+    expect((await call(`/v1/ssh-hosts/${hostID}/heartbeat`, token, { hostKey: key })).status).toBe(
+      200,
+    );
+    expect((await call("/v1/ssh-hosts", token, undefined, "GET")).status).toBe(403);
+    expect((await call("/v1/leases", token, {})).status).toBe(403);
+    expect(
+      (await call(`/v1/ssh-hosts/${hostID}/heartbeat`, "synthetic-admin-token", { hostKey: key }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await call(`/v1/ssh-hosts/${hostID}/credential/revoke`, "synthetic-admin-token", {})).status,
+    ).toBe(200);
+    expect((await call(`/v1/ssh-hosts/${hostID}/heartbeat`, token, { hostKey: key })).status).toBe(
+      401,
+    );
+  });
+
+  it("accepts control traffic during unrelated lifecycle work without holding its grant checks", async () => {
     const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
     const mutex = new AsyncMutex();
     runtime.setOperationRunner((callback) => mutex.run(callback));
@@ -135,10 +196,15 @@ describe("NodeCoordinatorRuntime", () => {
       const transportPong = new Promise<void>((resolve) => client.once("pong", resolve));
       client.ping();
       await transportPong;
-      expect(messages).toHaveLength(1);
+      await vi.waitFor(() => expect(messages.at(-1)).toEqual({ type: "pong" }));
       release.resolve();
       await lifecycle;
       await vi.waitFor(() => expect(messages.at(-1)).toEqual({ type: "pong" }));
+      const closed = new Promise<number>((resolve) => client.once("close", resolve));
+      env.CRABBOX_SHARED_TOKEN = "synthetic-rotated-token";
+      client.send(JSON.stringify({ type: "heartbeat", leaseID: "cbx_abcdef012345" }));
+      expect(await closed).toBe(1008);
+      expect(messages).not.toContainEqual(expect.objectContaining({ type: "heartbeat" }));
     } finally {
       release.resolve();
       await lifecycle;
@@ -159,6 +225,25 @@ describe("NodeCoordinatorRuntime", () => {
       "coordinator-alarm",
       expect.objectContaining({ policy: "short" }),
     );
+  });
+
+  it("starts storage recovery after initialization and before scheduling jobs", async () => {
+    const initialized = deferred<void>();
+    mocks.storage.initialize.mockImplementationOnce(() => initialized.promise);
+    const recovery = vi.fn<() => void>();
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    try {
+      const startup = runtime.start(async () => {}, recovery);
+      expect(recovery).not.toHaveBeenCalled();
+      initialized.resolve();
+      await startup;
+      expect(recovery).toHaveBeenCalledTimes(1);
+      expect(recovery.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.boss.start.mock.invocationCallOrder[0]!,
+      );
+    } finally {
+      await runtime.stop();
+    }
   });
 
   it("persists the scheduled alarm time across Node coordinator restarts", async () => {
@@ -390,7 +475,7 @@ describe("NodeCoordinatorRuntime", () => {
     { kind: "control", payload: '{"type":"heartbeat"}', isBinary: true },
     { kind: "unknown", payload: '{"type":"heartbeat"}', isBinary: false },
   ])(
-    "serializes $kind messages ($payload, binary=$isBinary) with lifecycle operations",
+    "dispatches $kind messages ($payload, binary=$isBinary) with the proper lifecycle boundary",
     async ({ kind, payload, isBinary }) => {
       const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
       const socket = Object.assign(new EventEmitter(), {
@@ -412,7 +497,7 @@ describe("NodeCoordinatorRuntime", () => {
       socket.emit("message", Buffer.from(payload), isBinary);
 
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(message).not.toHaveBeenCalled();
+      expect(message.mock.calls).toHaveLength(kind === "control" ? 1 : 0);
       lifecycleDone.resolve();
       await lifecycle;
 
@@ -421,7 +506,7 @@ describe("NodeCoordinatorRuntime", () => {
           isBinary ? Uint8Array.from(Buffer.from(payload)).buffer : payload,
         );
       });
-      expect(operationRunner).toHaveBeenCalledTimes(2);
+      expect(operationRunner).toHaveBeenCalledTimes(kind === "control" ? 1 : 2);
     },
   );
 

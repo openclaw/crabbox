@@ -1492,61 +1492,78 @@ func TestRunBuildsSyncManifestAfterAcquire(t *testing.T) {
 	}
 }
 
-// This transport fixture executes every generated command and uses real rsync.
-// It does not simulate successful sync or carry manifest bytes in shell variables.
+func installPOSIXRunSSH(t *testing.T, bin, ssh, home string) {
+	t.Helper()
+	// SSH is invoked for every control command. Execute those commands directly
+	// in the fixture environment, including on race-instrumented test runs.
+	writeExecutable(t, filepath.Join(bin, "ssh"), `#!/bin/sh
+for arg do
+  if [ "$arg" = -G ]; then exec `+shellQuote(ssh)+` "$@"; fi
+  remote=$arg
+done
+if [ "$CRABBOX_POSIX_BASH_AVAILABLE" = false ]; then
+  case "$remote" in */bin/bash*) echo 'fixture: absolute Bash control invocation is unavailable' >&2; exit 127;; esac
+fi
+export HOME=`+shellQuote(home)+` PATH="$CRABBOX_POSIX_REMOTE_PATH"
+exec /bin/sh -c "$remote"
+`)
+}
+
+func installPOSIXRunTransport(t *testing.T, bin, ssh, rsync string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installPOSIXRunSSH(t, bin, ssh, os.Getenv("HOME"))
+	writeExecutable(t, filepath.Join(bin, "rsync"), "#!/bin/sh\n"+synchronousHelperRacePrefix()+"exec "+shellQuote(self)+" -test.run='^TestPOSIXRunTransportHelper$' -- \"$@\"\n")
+	t.Setenv("CRABBOX_POSIX_TRANSPORT_HELPER", "1")
+	t.Setenv("CRABBOX_POSIX_REAL_RSYNC", rsync)
+	t.Setenv("CRABBOX_POSIX_REMOTE_HOME", os.Getenv("HOME"))
+}
+
+// Adapt only the remote operand and its shell-expanded receiver path for a
+// local copy. The real rsync processes receive the original manifest on stdin.
 func TestPOSIXRunTransportHelper(t *testing.T) {
 	if os.Getenv("CRABBOX_POSIX_TRANSPORT_HELPER") != "1" {
 		return
 	}
 	separator := slices.Index(os.Args, "--")
-	if separator < 0 || len(os.Args) <= separator+2 {
+	if separator < 0 || len(os.Args) <= separator+1 {
 		os.Exit(90)
 	}
-	mode, args := os.Args[separator+1], os.Args[separator+2:]
-	var command *exec.Cmd
-	if mode == "ssh" {
-		if slices.Contains(args, "-G") {
-			command = exec.Command(os.Getenv("CRABBOX_POSIX_REAL_SSH"), args...)
-		} else {
-			remote := args[len(args)-1]
-			if os.Getenv("CRABBOX_POSIX_BASH_AVAILABLE") == "false" && strings.Contains(remote, "/bin/bash") {
-				fmt.Fprintln(os.Stderr, "fixture: absolute Bash control invocation is unavailable")
-				os.Exit(127)
-			}
-			command = exec.Command("/bin/sh", "-c", remote)
-			command.Env = append(os.Environ(), "PATH="+os.Getenv("CRABBOX_POSIX_REMOTE_PATH"))
-			if home := os.Getenv("CRABBOX_POSIX_REMOTE_HOME"); home != "" {
-				command.Env = append(command.Env, "HOME="+home)
+	args := os.Args[separator+1:]
+	remoteHome := os.Getenv("CRABBOX_POSIX_REMOTE_HOME")
+	var local []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-e" {
+			i++
+			continue
+		}
+		// The remote shell normally expands the staged receiver's home path.
+		if args[i] == "--rsync-path" && i+1 < len(args) {
+			if rel, ok := strings.CutPrefix(args[i+1], "~/"); ok {
+				args[i+1] = filepath.Join(remoteHome, rel)
 			}
 		}
-	} else if mode == "rsync" {
-		var local []string
-		for i := 0; i < len(args); i++ {
-			if args[i] == "-e" {
-				i++
-				continue
-			}
-			local = append(local, args[i])
-		}
-		if len(local) < 2 {
-			os.Exit(91)
-		}
-		_, destination, remote := strings.Cut(local[len(local)-1], ":")
-		if !remote && slices.Contains(local, "--server") {
-			destination, remote = local[len(local)-1], true
-		}
-		destination = strings.Trim(destination, "'")
-		root := os.Getenv("CRABBOX_POSIX_REMOTE_ROOT") + string(os.PathSeparator)
-		if !remote || !strings.HasPrefix(filepath.Clean(destination), root) {
-			fmt.Fprintf(os.Stderr, "fixture: unexpected rsync destination %q\n", local[len(local)-1])
-			os.Exit(92)
-		}
-		local[len(local)-1] = destination
-		command = exec.Command(os.Getenv("CRABBOX_POSIX_REAL_RSYNC"), local...)
-		command.Env = append(os.Environ(), "PATH="+filepath.Dir(os.Getenv("CRABBOX_POSIX_REAL_RSYNC"))+string(os.PathListSeparator)+os.Getenv("PATH"))
-	} else {
-		os.Exit(93)
+		local = append(local, args[i])
 	}
+	if len(local) < 2 {
+		os.Exit(91)
+	}
+	_, destination, remote := strings.Cut(local[len(local)-1], ":")
+	if !remote && slices.Contains(local, "--server") {
+		destination, remote = local[len(local)-1], true
+	}
+	destination = strings.Trim(destination, "'")
+	root := os.Getenv("CRABBOX_POSIX_REMOTE_ROOT") + string(os.PathSeparator)
+	if !remote || !strings.HasPrefix(filepath.Clean(destination), root) {
+		fmt.Fprintf(os.Stderr, "fixture: unexpected rsync destination %q\n", local[len(local)-1])
+		os.Exit(92)
+	}
+	local[len(local)-1] = destination
+	command := exec.Command(os.Getenv("CRABBOX_POSIX_REAL_RSYNC"), local...)
+	command.Env = append(os.Environ(), "PATH="+filepath.Dir(os.Getenv("CRABBOX_POSIX_REAL_RSYNC"))+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+remoteHome)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
 		os.Exit(exitCode(err))
@@ -1565,10 +1582,6 @@ func TestRunActionsWorkspaceRealFinalEffects(t *testing.T) {
 	rsync, err := exec.LookPath("rsync")
 	if err != nil {
 		t.Skip("real rsync unavailable")
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
 	}
 	for _, kind := range []string{"matching-custom", "configured", "bound", "foreign", "foreign-no-sync", "foreign-full-resync", "reassigned", "competing-owner"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1608,17 +1621,8 @@ func TestRunActionsWorkspaceRealFinalEffects(t *testing.T) {
 			state := actionsHydrationState{Workspace: workspace, EnvFile: envFile, RunID: "123", ReadyAt: "2026-01-01T00:00:00Z"}
 			writeFile(t, marker, "WORKSPACE="+workspace+"\nENV_FILE="+envFile+"\nRUN_ID="+state.RunID+"\nREADY_AT="+state.ReadyAt+"\n")
 			writeFile(t, envFile, "printf used > "+shellQuote(envEffect)+"\n")
-			for _, name := range []string{"ssh", "rsync"} {
-				body := "#!/bin/sh\n" + synchronousHelperRacePrefix() + "exec " + shellQuote(self) + " -test.run='^TestPOSIXRunTransportHelper$' -- " + name + " \"$@\"\n"
-				if err := os.WriteFile(filepath.Join(transport, name), []byte(body), 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("CRABBOX_POSIX_TRANSPORT_HELPER", "1")
-			t.Setenv("CRABBOX_POSIX_REAL_SSH", ssh)
-			t.Setenv("CRABBOX_POSIX_REAL_RSYNC", rsync)
+			installPOSIXRunTransport(t, transport, ssh, rsync)
 			t.Setenv("CRABBOX_POSIX_REMOTE_PATH", "/usr/bin:/bin:"+os.Getenv("PATH"))
-			t.Setenv("CRABBOX_POSIX_REMOTE_HOME", os.Getenv("HOME"))
 			t.Setenv("CRABBOX_POSIX_REMOTE_ROOT", remoteRoot)
 			t.Setenv("PATH", transport+string(os.PathListSeparator)+os.Getenv("PATH"))
 			config := filepath.Join(root, "config.yaml")
@@ -1629,7 +1633,8 @@ func TestRunActionsWorkspaceRealFinalEffects(t *testing.T) {
 			writeFile(t, config, configBody)
 			t.Setenv("CRABBOX_CONFIG", config)
 			t.Chdir(source)
-			target := SSHTarget{User: "fixture", Host: "127.0.0.1", Port: startTCPReadinessFixture(t), TargetOS: targetLinux, ReadyCheck: "true"}
+			// The local SSH wrapper executes commands but has no control socket.
+			target := SSHTarget{User: "fixture", Host: "127.0.0.1", Port: startTCPReadinessFixture(t), TargetOS: targetLinux, ReadyCheck: "true", NoControlMaster: true}
 			providerName := runEnvProfileTestProvider{}.Spec().Name
 			runEnvProfileTestAcquireLease = func(AcquireRequest) (LeaseTarget, error) {
 				return LeaseTarget{Server: Server{Provider: providerName}, SSH: target, LeaseID: leaseID}, nil
@@ -1755,10 +1760,6 @@ func TestRunDefaultSyncWithoutBash(t *testing.T) {
 	if sshErr != nil || rsyncErr != nil {
 		t.Skip("requires local SSH config inspection and real rsync")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		targetOS      string
 		bashAvailable bool
@@ -1801,15 +1802,7 @@ func TestRunDefaultSyncWithoutBash(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, name := range []string{"ssh", "rsync"} {
-				body := "#!/bin/sh\n" + synchronousHelperRacePrefix() + "exec " + shellQuote(self) + " -test.run='^TestPOSIXRunTransportHelper$' -- " + name + " \"$@\"\n"
-				if err := os.WriteFile(filepath.Join(transport, name), []byte(body), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("CRABBOX_POSIX_TRANSPORT_HELPER", "1")
-			t.Setenv("CRABBOX_POSIX_REAL_SSH", ssh)
-			t.Setenv("CRABBOX_POSIX_REAL_RSYNC", rsync)
+			installPOSIXRunTransport(t, transport, ssh, rsync)
 			t.Setenv("CRABBOX_POSIX_REMOTE_PATH", remoteBin)
 			t.Setenv("CRABBOX_POSIX_REMOTE_ROOT", remoteRoot)
 			t.Setenv("CRABBOX_POSIX_BASH_AVAILABLE", strconv.FormatBool(bashAvailable))
@@ -1830,7 +1823,7 @@ func TestRunDefaultSyncWithoutBash(t *testing.T) {
 			writeFile(t, profile, "FIXTURE_VALUE=profile-value\n")
 			port := startTCPReadinessFixture(t)
 			runEnvProfileTestAcquireLease = func(AcquireRequest) (LeaseTarget, error) {
-				return LeaseTarget{Server: Server{Provider: "run-env-profile-test"}, SSH: SSHTarget{User: "fixture", Host: "127.0.0.1", Port: port, TargetOS: tc.targetOS, ReadyCheck: "true"}, LeaseID: "cbx_posix_fixture"}, nil
+				return LeaseTarget{Server: Server{Provider: "run-env-profile-test"}, SSH: SSHTarget{User: "fixture", Host: "127.0.0.1", Port: port, TargetOS: tc.targetOS, ReadyCheck: "true", NoControlMaster: true}, LeaseID: "cbx_posix_fixture"}, nil
 			}
 			t.Cleanup(func() { runEnvProfileTestAcquireLease = nil })
 			var stdout, stderr bytes.Buffer
@@ -2707,7 +2700,7 @@ exit 0
 				State:              "active",
 				Host:               "127.0.0.1",
 				SSHUser:            "crabbox",
-				SSHPort:            "22",
+				SSHPort:            startTCPReadinessFixture(t),
 				SSHHostKey:         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc",
 				WorkRoot:           "/work/crabbox",
 				IdleTimeoutSeconds: 1800,
@@ -2876,6 +2869,8 @@ profiles:
 				}
 			},
 			mutateLease: func(lease *LeaseTarget) {
+				lease.Server.Labels["target"] = targetWindows
+				lease.Server.Labels["windows_mode"] = windowsModeNormal
 				lease.SSH.TargetOS = targetWindows
 				lease.SSH.WindowsMode = windowsModeNormal
 			},
@@ -3377,10 +3372,12 @@ func TestRunCommandInjectsReservedMetadataIntoStaticSSH(t *testing.T) {
 	isolateRunTestUserDirs(t, dir)
 	logPath := installRecordingSSH(t, dir)
 	t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
+	sshPort := openLoopbackSSHPort(t)
 	var stdout, stderr bytes.Buffer
 	args := []string{
 		"--provider", "ssh",
 		"--static-host", "127.0.0.1",
+		"--static-port", sshPort,
 		"--static-user", "runner",
 		"--static-work-root", "/tmp/crabbox-static-test",
 		"--no-sync",
@@ -4653,8 +4650,28 @@ func TestRunCommandReceiptPersistenceFailureFinishesWithRefreshedReceipt(t *test
 	gotFinishRetry := finishRetry
 	gotFinishReceipt := finishReceipt
 	mu.Unlock()
-	if !reflect.DeepEqual(gotEvents, []string{"timing", "finish"}) {
-		t.Fatalf("terminal events=%v, want timing then finish", gotEvents)
+	if !reflect.DeepEqual(gotEvents, []string{"timing", "finish", "timing"}) {
+		t.Fatalf("terminal events=%v, want checked timing, finish, final timing", gotEvents)
+	}
+	var reports []TimingReport
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		var report TimingReport
+		if json.Unmarshal([]byte(line), &report) == nil && report.RunnerTotalMs > 0 {
+			reports = append(reports, report)
+		}
+	}
+	if len(reports) != 2 || !reports[0].TerminalPending || reports[1].TerminalPending || reports[1].RunnerTotalMs < reports[0].RunnerTotalMs {
+		t.Fatalf("missing checked and final timing snapshots: %+v", reports)
+	}
+	var phaseTotal int64
+	for _, phase := range reports[1].RunnerPhases {
+		phaseTotal += phase.Ms
+		if phase.Name == "unattributed" {
+			t.Fatal("final snapshot left terminal work unattributed")
+		}
+	}
+	if phaseTotal != reports[1].RunnerTotalMs {
+		t.Fatalf("phase total=%d runner total=%d", phaseTotal, reports[1].RunnerTotalMs)
 	}
 	if gotFinishCalls != 1 || gotFinishCode != 2 || gotFinishReceipt.ExitCode != 2 {
 		t.Fatalf("finish calls=%d code=%d receipt exit=%d, want one failure finish", gotFinishCalls, gotFinishCode, gotFinishReceipt.ExitCode)
@@ -4980,7 +4997,7 @@ func runCommandSyncOnlyFinalization(t *testing.T, missingEvents bool) {
 	}
 }
 
-func TestRunCommandTerminalReceiptMarksCoordinatorFinishFailureLocally(t *testing.T) {
+func TestRunCommandTerminalReceiptPreservesOriginalAfterCoordinatorFinishFailure(t *testing.T) {
 	dir := t.TempDir()
 	isolateRunTestUserDirs(t, dir)
 	sshPath := filepath.Join(dir, "ssh")
@@ -5112,8 +5129,8 @@ func TestRunCommandTerminalReceiptMarksCoordinatorFinishFailureLocally(t *testin
 	if decodeErr != nil {
 		t.Fatalf("decode terminal receipt: %v", decodeErr)
 	}
-	if localReceipt.ExitCode != 7 {
-		t.Fatalf("local receipt exit=%d, want coordinator failure exit 7", localReceipt.ExitCode)
+	if localReceipt.ExitCode != 0 {
+		t.Fatalf("local receipt exit=%d, want original task exit 0", localReceipt.ExitCode)
 	}
 
 	mu.Lock()
@@ -5135,8 +5152,8 @@ func TestRunCommandTerminalReceiptMarksCoordinatorFinishFailureLocally(t *testin
 			t.Fatalf("finish attempt %d used a different receipt from local persistence:\nlocal=%+v\nremote=%+v", i+1, finishLocalReceipts[i], receipt)
 		}
 	}
-	if localReceipt == finishReceipts[0] {
-		t.Fatal("local failure receipt must differ from the ambiguous remote execution receipt")
+	if localReceipt != finishReceipts[0] {
+		t.Fatal("transport failure must not reconstruct or re-sign the original receipt")
 	}
 	if len(unexpectedCalls) != 0 {
 		t.Fatalf("unexpected coordinator calls: %v", unexpectedCalls)
@@ -5855,7 +5872,7 @@ esac
 			}
 			writeReplacementListConfig(t, "crabbox.yaml", fmt.Sprintf("env:\n  allow: [CI, NODE_OPTIONS, BUILD_FLAVOR]\nresults:\n  junit: [old-report.xml]\n  auto: %t\nrun:\n  preflightTools: [cmake]\n", tc.auto))
 			writeReplacementListConfig(t, ".crabbox.yaml", "env:\n  allow: []\nresults:\n  junit: []\nrun:\n  preflightTools: []\n")
-			args := []string{"--provider", "ssh", "--static-host", "127.0.0.1", "--static-user", "runner", "--static-work-root", filepath.Join(dir, "remote"), "--no-sync", "--preflight"}
+			args := []string{"--provider", "ssh", "--static-host", "127.0.0.1", "--static-port", openLoopbackSSHPort(t), "--static-user", "runner", "--static-work-root", filepath.Join(dir, "remote"), "--no-sync", "--preflight"}
 			if runtime.GOOS == "darwin" {
 				args = append(args, "--target", "macos")
 			}
@@ -6060,6 +6077,8 @@ func TestFullResyncSeedsPruneManifestFromGit(t *testing.T) {
 }
 
 type fullResyncActionsTestOptions struct {
+	timingJSON       bool
+	failFingerprint  bool
 	noHydrate        bool
 	noSync           bool
 	normalSync       bool
@@ -6172,6 +6191,14 @@ $current"
 done
 if [ -n "$decoded_view" ]; then remote=$decoded_view; fi
 case "$remote" in
+  *'rm -f -- "$meta_dir/sync-fingerprint"'*)
+    if [ "${CRABBOX_FAKE_PREPARATION_TIMING:-0}" = "1" ]; then sleep 0.03; fi
+    if [ "${CRABBOX_FAKE_FINGERPRINT_FAIL:-0}" = "1" ]; then
+      printf 'fingerprint invalidation denied\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
   *'CRABBOX_LOCAL_ACTIONS_NODE_PATH'*)
     printf 'env-handoff\n' >> "$CRABBOX_FAKE_EVENTS"
     exit 0
@@ -6217,6 +6244,7 @@ case "$marker_mutation:$remote" in
     exit 0
     ;;
   *"nohup"*"cbx_env_profile_test.local.sh"*)
+    if [ "${CRABBOX_FAKE_PREPARATION_TIMING:-0}" = "1" ]; then sleep 0.03; fi
     printf 'hydrate\n' >> "$CRABBOX_FAKE_EVENTS"
     : > "$CRABBOX_FAKE_HYDRATED"
     printf '123\n'
@@ -6328,9 +6356,18 @@ exit 0
 	if opts.mutateWorkflow {
 		t.Setenv("CRABBOX_FAKE_MUTATE_WORKFLOW", "1")
 	}
+	if opts.timingJSON {
+		t.Setenv("CRABBOX_FAKE_PREPARATION_TIMING", "1")
+	}
+	if opts.failFingerprint {
+		t.Setenv("CRABBOX_FAKE_FINGERPRINT_FAIL", "1")
+	}
 	args := []string{
 		"--provider", "run-env-profile-test",
 		"--id", "cbx_env_profile_test",
+	}
+	if opts.timingJSON {
+		args = append(args, "--timing-json")
 	}
 	if opts.noSync {
 		args = append(args, "--no-sync")
@@ -6488,6 +6525,132 @@ func assertRunEvents(t *testing.T, got, want []string) {
 	t.Helper()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("events=%v want %v", got, want)
+	}
+}
+
+type runPreparationTimingProvider struct{ runEnvProfileTestProvider }
+
+func (runPreparationTimingProvider) Spec() ProviderSpec {
+	spec := (runEnvProfileTestProvider{}).Spec()
+	spec.Name = "run-preparation-timing-test"
+	return spec
+}
+
+func (p runPreparationTimingProvider) Configure(Config, Runtime) (Backend, error) {
+	return runPreparationTimingBackend{runEnvProfileTestBackend{spec: p.Spec()}}, nil
+}
+
+type runPreparationTimingBackend struct{ runEnvProfileTestBackend }
+
+func (b runPreparationTimingBackend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error) {
+	scope := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope)
+	scope.manifest = "fixture"
+	scope.discoveryErr = nil
+	scope.loadOnce.Do(func() {})
+	scope.ready = func(context.Context, *SSHTarget, io.Writer) error {
+		time.Sleep(30 * time.Millisecond)
+		return errors.New("fixture cold runtime preparation failed")
+	}
+	return b.runEnvProfileTestBackend.Resolve(ctx, req)
+}
+
+func TestRunCommandColdRuntimePreparationFailureTiming(t *testing.T) {
+	for _, syncOnly := range []bool{false, true} {
+		t.Run(fmt.Sprint("sync-only=", syncOnly), func(t *testing.T) {
+			setupRunCleanupWorkspaceOwnerTest(t)
+			provider := runPreparationTimingProvider{}
+			RegisterProvider(provider)
+			t.Cleanup(func() { delete(providerRegistry, provider.Spec().Name) })
+			args := []string{"--provider", provider.Spec().Name, "--id", "cbx_env_profile_test", "--no-sync", "--timing-json"}
+			if syncOnly {
+				args = append(args, "--sync-only")
+			} else {
+				args = append(args, "--", "true")
+			}
+			var stdout, stderr bytes.Buffer
+			err := (App{Stdout: &stdout, Stderr: &stderr}).runCommand(t.Context(), args)
+			if err == nil || !strings.Contains(err.Error(), "fixture cold runtime preparation failed") {
+				t.Fatalf("unexpected error=%v\nstderr=%s", err, stderr.String())
+			}
+			var report TimingReport
+			for _, line := range strings.Split(stderr.String(), "\n") {
+				var candidate TimingReport
+				if json.Unmarshal([]byte(line), &candidate) == nil && candidate.LeaseID == "cbx_env_profile_test" {
+					report = candidate
+				}
+			}
+			var runtimeMs int64
+			for _, phase := range report.RunnerPhases {
+				if phase.Name == "runtime.prepare" {
+					runtimeMs += phase.Ms
+				}
+			}
+			if report.ExitCode == 0 || report.CommandMs != 0 || runtimeMs < 30 {
+				t.Fatalf("cold preparation failure lost timing: %#v", report)
+			}
+		})
+	}
+}
+
+func TestRunCommandPostSyncPreparationTiming(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fail     bool
+		syncOnly bool
+	}{
+		{name: "success"},
+		{name: "fingerprint failure", fail: true},
+		{name: "sync only", syncOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runFullResyncActionsTest(t, fullResyncActionsTestOptions{
+				timingJSON: true, failFingerprint: tc.fail, syncOnly: tc.syncOnly,
+			})
+			wantCode := 0
+			if tc.fail {
+				wantCode = 7
+				var exitErr ExitError
+				if !AsExitError(result.err, &exitErr) || exitErr.Code != wantCode || !strings.Contains(exitErr.Message, "invalidate reusable sync fingerprint") {
+					t.Fatalf("error=%v, want fingerprint failure", result.err)
+				}
+			} else if result.err != nil {
+				t.Fatalf("run error=%v\nstderr=%s", result.err, result.stderr)
+			}
+			var report TimingReport
+			for _, line := range strings.Split(result.stderr, "\n") {
+				var candidate TimingReport
+				if json.Unmarshal([]byte(line), &candidate) == nil && candidate.LeaseID == "cbx_env_profile_test" {
+					report = candidate
+				}
+			}
+			if report.LeaseID == "" || report.ExitCode != wantCode {
+				t.Fatalf("missing or incorrect timing report: %#v\nstderr=%s", report, result.stderr)
+			}
+			preparation := make(map[string]int64)
+			for _, phase := range report.RunnerPhases {
+				if phase.Name == "workspace.invalidate" || phase.Name == "actions.hydrate" {
+					if phase.LeaseID != report.LeaseID {
+						t.Fatalf("phase identity=%#v", phase)
+					}
+					preparation[phase.Name] += phase.Ms
+				}
+			}
+			if tc.syncOnly {
+				if len(preparation) != 0 {
+					t.Fatalf("sync-only performed command preparation: %v", preparation)
+				}
+			} else {
+				if preparation["workspace.invalidate"] < 30 {
+					t.Fatalf("fingerprint preparation was not measured: %v", report.RunnerPhases)
+				}
+				if !tc.fail && preparation["actions.hydrate"] < 30 {
+					t.Fatalf("Actions hydration was not measured: %v", report.RunnerPhases)
+				}
+			}
+			if (tc.fail || tc.syncOnly) && slices.Contains(result.events, "command") {
+				t.Fatalf("unexpected command execution: %v", result.events)
+			}
+		})
 	}
 }
 

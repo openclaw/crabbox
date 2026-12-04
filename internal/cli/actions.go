@@ -70,7 +70,7 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	connectionFlags := registerActionsHydrateTargetFlags(fs, defaults)
 	leaseIDFlag := fs.String("id", "", "existing lease id or slug")
 	workflowFlags := registerActionsHydrateWorkflowFlags(fs)
-	waitTimeout := fs.Duration("wait-timeout", 20*time.Minute, "time to wait for Actions hydration")
+	waitTimeout := fs.Duration("wait-timeout", defaultActionsWaitTimeout, "time to wait for Actions hydration")
 	keepAliveMinutes := fs.Int("keep-alive-minutes", 90, "minutes for workflow to keep the job alive")
 	githubRunner := fs.Bool("github-runner", false, "hydrate by registering a GitHub self-hosted runner instead of local SSH execution")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
@@ -107,7 +107,7 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	if effectiveGitSeedSource(cfg) == "local" {
 		return Exit(2, "Actions hydration owns Git metadata; set sync.gitSeedSource=origin for Actions hydration")
 	}
-	repo, err := findRepo()
+	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
 	}
@@ -121,6 +121,11 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	}
 	applyResolvedServerConfig(&cfg, server)
 	target = targetWithConfigDefaults(target, cfg)
+	if *githubRunner && isWindowsNativeTarget(target) {
+		if warning := actionsLeaseLifetimeWarning(leaseID, server, time.Now(), *waitTimeout); warning != "" {
+			fmt.Fprintln(a.Stderr, warning)
+		}
+	}
 	expectedClaim, expectedClaimExists, err := resolvedLeaseClaimSnapshot(leaseID, server)
 	if err != nil {
 		return err
@@ -171,6 +176,7 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	SetServerLeaseClaimSnapshot(&server, updatedClaim, true)
+	ownedClaim = updatedClaim
 	registrationLease := LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}
 	a.registerCoordinatorLeaseBestEffort(ctx, cfg, &registrationLease)
 	server = registrationLease.Server
@@ -178,18 +184,14 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	if coord := backendCoordinator(backend); coord != nil {
-		stopHeartbeat, err := startCoordinatorHeartbeat(ctx, coord, leaseID, cfg.Provider, cfg.IdleTimeout, nil, leaseTelemetryCollectorForTarget(target), a.Stderr)
-		if err != nil {
-			return err
-		}
-		defer stopHeartbeat()
-	} else if sshBackend, ok := backend.(SSHLeaseBackend); ok {
-		_, err := touchLeaseWithGuestExpiry(ctx, sshBackend, cfg, TouchRequest{Lease: LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}, State: blank(server.Labels["state"], "ready"), IdleTimeout: cfg.IdleTimeout})
-		if err != nil {
-			fmt.Fprintf(a.Stderr, "warning: touch failed for %s: %v\n", leaseID, err)
-		}
+	operationCtx, cancelOperation := context.WithCancelCause(ctx)
+	defer cancelOperation(nil)
+	stopHeartbeat, err := startActionsLeaseHeartbeat(operationCtx, cancelOperation, backend, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}, ownedClaim, cfg, a.Stderr)
+	if err != nil {
+		return err
 	}
+	defer stopHeartbeat()
+	ctx = operationCtx
 	label := githubActionsLeaseLabel(leaseID)
 	ref := actionsRef(cfg, repo)
 	extraFields := mergeWorkflowInputFields(cfg.Actions.Fields, *fieldFlags)
@@ -197,6 +199,9 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	if !*githubRunner {
 		localFields := actionsHydrateFields(leaseID, label, cfg.Actions.Job, 0, extraFields)
 		if state, err := a.hydrateActionsLocally(ctx, cfg, repo, target, leaseID, cfg.Actions.Job, localFields, *waitTimeout, true, true, owner); err == nil {
+			if cause := actionsOperationCause(ctx); cause != nil {
+				return cause
+			}
 			fmt.Fprintf(a.Stdout, "actions hydrated local id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
 			fmt.Fprintf(a.Stdout, "actions hydrate complete total=%s\n", time.Since(started).Round(time.Millisecond))
 			if *timingJSON {
@@ -213,6 +218,9 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 			}
 			return nil
 		} else {
+			if cause := actionsOperationCause(ctx); cause != nil {
+				return cause
+			}
 			return Exit(ExitCodeForError(err, 7), "local Actions hydration failed for %s: %v; rerun with --github-runner when the workflow needs full GitHub Actions semantics", leaseID, err)
 		}
 	}
@@ -221,7 +229,7 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	state, err := a.hydrateActionsWithGitHubRunner(ctx, cfg, repo, target, leaseID, slug, ghRepo, label, ref, fields, *waitTimeout, owner)
-	if err != nil {
+	if err := actionsOperationFailure(ctx, err); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.Stdout, "actions hydrated id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
@@ -247,45 +255,7 @@ func (a App) hydrateActionsWithGitHubRunner(ctx context.Context, cfg Config, rep
 	if err != nil {
 		return actionsHydrationState{}, err
 	}
-	if err := a.registerGitHubActionsRunnerOwned(ctx, cfg, target, leaseID, slug, ghRepo, "", nil, owner); err != nil {
-		return actionsHydrationState{}, err
-	}
-	plainManifest := classifyGitOrigin(repo.RemoteURL) != gitOriginRemoteAttemptSafe
-	if err := invalidateActionsHydrationWorkspaces(ctx, target, leaseID, remoteJoin(cfg, leaseID, repo.Name), plainManifest); err != nil {
-		return actionsHydrationState{}, err
-	}
-	if err := clearActionsHydrationState(ctx, target, leaseID); err != nil {
-		return actionsHydrationState{}, err
-	}
-	if inputs, ok, err := githubWorkflowDispatchInputs(ctx, repo.Root, ghRepo, cfg.Actions.Workflow, ref, target.ChildEnvDenylist); err != nil {
-		fmt.Fprintf(a.Stderr, "warning: inspect workflow inputs failed: %v\n", err)
-	} else if ok {
-		filtered, dropped := filterWorkflowInputs(fields, inputs)
-		for _, field := range dropped {
-			fmt.Fprintf(a.Stderr, "warning: workflow %s does not declare input %s; omitting it\n", cfg.Actions.Workflow, fieldName(field))
-		}
-		fields = filtered
-		for _, required := range []string{"crabbox_id", "crabbox_runner_label", "crabbox_keep_alive_minutes"} {
-			if !inputs[required] {
-				return actionsHydrationState{}, Exit(2, "workflow %s at %s does not declare required hydrate input %s", cfg.Actions.Workflow, ref, required)
-			}
-		}
-	}
-	expectedJob := cfg.Actions.Job
-	if !workflowFieldsContain(fields, "crabbox_job") {
-		expectedJob = ""
-	}
 	monitorStarted := false
-	if owner != nil {
-		if err := runSSHQuiet(ctx, target, remotePrepareActionsHydrationMonitorForTarget(target, leaseID, owner)); err != nil {
-			return actionsHydrationState{}, Exit(7, "prepare Actions hydration child witness on %s: %v", target.Host, err)
-		}
-		monitor := remoteActionsHydrationMonitorForTarget(target, leaseID, waitTimeout, owner)
-		if _, err := runWorkspaceOwnerBackgroundOutput(ctx, target, owner, monitor); err != nil {
-			return actionsHydrationState{}, Exit(7, "start Actions hydration child witness on %s: %v", target.Host, err)
-		}
-		monitorStarted = true
-	}
 	cancelMonitor := func() {
 		if !monitorStarted {
 			return
@@ -301,31 +271,57 @@ func (a App) hydrateActionsWithGitHubRunner(ctx context.Context, cfg Config, rep
 			cleanupCancel()
 		}
 	}
-	if err := dispatchGitHubActionsWorkflow(ctx, repo.Root, ghRepo, cfg.Actions.Workflow, ref, fields, target.ChildEnvDenylist); err != nil {
-		if expectedJob != "" && strings.Contains(err.Error(), "Unexpected input") {
-			fields = dropWorkflowField(fields, "crabbox_job")
-			expectedJob = ""
-			fmt.Fprintf(a.Stderr, "warning: retrying workflow dispatch without crabbox_job for compatibility\n")
-			if retryErr := dispatchGitHubActionsWorkflow(ctx, repo.Root, ghRepo, cfg.Actions.Workflow, ref, fields, target.ChildEnvDenylist); retryErr != nil {
-				cancelMonitor()
-				return actionsHydrationState{}, retryErr
+	state, err := runGitHubRunnerHydration(ctx, cfg.Actions.Workflow, ref, cfg.Actions.Job, fields, windowsRunnerSetupBudget(target, waitTimeout), waitTimeout, a.Stderr, githubRunnerHydrationHooks{
+		Register: func(stageCtx context.Context) error {
+			updated, err := a.registerActionsRunner(stageCtx, cfg, target, leaseID, slug, "repos/"+ghRepo.Slug(), "", "", nil, claim, true, "")
+			if err != nil {
+				return err
 			}
-		} else {
-			cancelMonitor()
-			return actionsHydrationState{}, err
-		}
-	}
-	fmt.Fprintf(a.Stdout, "dispatched workflow=%s repo=%s ref=%s runner_label=%s\n", cfg.Actions.Workflow, ghRepo.Slug(), ref, label)
-	// The monitor is the sole child witness while polling stays read-only. Masking
-	// the owner value avoids replacing it and still preserves owner cancellation.
-	waitCtx := contextWithoutWorkspaceOwner(ctx)
-	state, err := waitForActionsHydration(waitCtx, target, leaseID, expectedJob, waitTimeout, a.Stderr)
+			claim = updated
+			return nil
+		},
+		ClearState: func(stageCtx context.Context) error {
+			plainManifest := classifyGitOrigin(repo.RemoteURL) != gitOriginRemoteAttemptSafe
+			if err := invalidateActionsHydrationWorkspaces(stageCtx, target, leaseID, remoteJoin(cfg, leaseID, repo.Name), plainManifest); err != nil {
+				return err
+			}
+			return clearActionsHydrationState(stageCtx, target, leaseID)
+		},
+		Inputs: func(stageCtx context.Context) (map[string]bool, bool, error) {
+			return githubWorkflowDispatchInputs(stageCtx, repo.Root, ghRepo, cfg.Actions.Workflow, ref, target.ChildEnvDenylist)
+		},
+		Dispatch: func(stageCtx context.Context, dispatchFields []string) error {
+			if owner != nil && !monitorStarted {
+				if err := runSSHQuiet(stageCtx, target, remotePrepareActionsHydrationMonitorForTarget(target, leaseID, owner)); err != nil {
+					return Exit(7, "prepare Actions hydration child witness on %s: %v", target.Host, err)
+				}
+				// The witness must outlive the marker wait, which starts its own
+				// waitTimeout after dispatch.
+				monitor := remoteActionsHydrationMonitorForTarget(target, leaseID, waitTimeout, owner)
+				if _, err := runWorkspaceOwnerBackgroundOutput(stageCtx, target, owner, monitor); err != nil {
+					return Exit(7, "start Actions hydration child witness on %s: %v", target.Host, err)
+				}
+				monitorStarted = true
+			}
+			return dispatchGitHubActionsWorkflow(stageCtx, repo.Root, ghRepo, cfg.Actions.Workflow, ref, dispatchFields, target.ChildEnvDenylist)
+		},
+		OnDispatched: func() {
+			fmt.Fprintf(a.Stdout, "dispatched workflow=%s repo=%s ref=%s runner_label=%s\n", cfg.Actions.Workflow, ghRepo.Slug(), ref, label)
+		},
+		Wait: func(stageCtx context.Context, expectedJob string) (actionsHydrationState, error) {
+			// Polling must not replace the monitor's sole child witness.
+			return waitForActionsHydration(contextWithoutWorkspaceOwner(stageCtx), target, leaseID, expectedJob, 0, a.Stderr)
+		},
+	})
 	if err != nil {
 		cancelMonitor()
 		return actionsHydrationState{}, err
 	}
-	if err := waitWorkspaceOwnerNoChild(ctx, owner, owner.callTimeout()); err != nil {
-		return actionsHydrationState{}, err
+	if owner != nil {
+		if err := waitWorkspaceOwnerNoChild(ctx, owner, owner.callTimeout()); err != nil {
+			cancelMonitor()
+			return actionsHydrationState{}, err
+		}
 	}
 	if err := bindActionsWorkspaceClaim(ctx, target, repo, ghRepo, state, claim, claimExists); err != nil {
 		return actionsHydrationState{}, err
@@ -342,9 +338,12 @@ func (a App) actionsRegister(ctx context.Context, args []string) error {
 	networkFlags := registerNetworkModeFlag(fs, defaults)
 	leaseIDFlag := fs.String("id", "", "existing lease id or slug")
 	workflowFlags := registerActionsRepositoryFlags(fs)
+	orgFlag := fs.String("org", "", "register with a GitHub organization instead of a repository")
+	groupFlag := fs.String("runner-group", "", "existing organization runner group")
 	nameFlag := fs.String("name", "", "runner name")
 	labelsFlag := fs.String("labels", "", "comma-separated extra runner labels")
 	versionFlag := fs.String("version", "", "actions/runner version or latest")
+	receiptPath := fs.String("receipt", "", "write a portable cleanup receipt before starting the runner")
 	ephemeralFlag := fs.Bool("ephemeral", true, "register runner as ephemeral")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
 	if err := parseFlags(fs, args); err != nil {
@@ -360,7 +359,7 @@ func (a App) actionsRegister(ctx context.Context, args []string) error {
 	if err := applyProviderFlags(&cfg, fs, providerFlags); err != nil {
 		return err
 	}
-	repo, err := findRepo()
+	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
 	}
@@ -374,7 +373,7 @@ func (a App) actionsRegister(ctx context.Context, args []string) error {
 		recordConfigInput(&cfg, configInputGeneric, configInputFlag, true)
 	}
 	extraLabels := splitCommaList(*labelsFlag)
-	ghRepo, err := resolveGitHubRepo(repo, cfg.Actions.Repo)
+	scope, err := actionsRunnerScope(repo, cfg.Actions.Repo, *orgFlag, *groupFlag, flagWasSet(fs, "repo"))
 	if err != nil {
 		return err
 	}
@@ -387,8 +386,15 @@ func (a App) actionsRegister(ctx context.Context, args []string) error {
 	if err := a.claimResolvedLeaseTargetForRepoAndRegister(ctx, leaseID, slug, cfg, &server, target, repo.Root, *reclaim); err != nil {
 		return err
 	}
+	expected, exists, set := ServerLeaseClaimSnapshot(server)
+	if !set || !exists {
+		return Exit(2, "Actions runner target has no claimed resource snapshot")
+	}
 	a.touchLeaseTargetBestEffort(ctx, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}, "")
-	return a.registerGitHubActionsRunner(ctx, cfg, target, leaseID, slug, ghRepo, *nameFlag, extraLabels)
+	registerCtx, cancelRegister := windowsRunnerSetupContext(ctx, target, defaultActionsWaitTimeout)
+	defer cancelRegister()
+	_, err = a.registerActionsRunner(registerCtx, cfg, target, leaseID, slug, scope, *groupFlag, *nameFlag, extraLabels, expected, false, *receiptPath)
+	return err
 }
 
 func (a App) actionsDispatch(ctx context.Context, args []string) error {
@@ -402,7 +408,7 @@ func (a App) actionsDispatch(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	repo, err := findRepo()
+	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
 	}
@@ -422,31 +428,24 @@ func (a App) actionsDispatch(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a App) registerGitHubActionsRunner(ctx context.Context, cfg Config, target SSHTarget, leaseID, slug string, ghRepo GitHubRepo, nameOverride string, extraLabels []string) error {
-	return a.registerGitHubActionsRunnerOwned(ctx, cfg, target, leaseID, slug, ghRepo, nameOverride, extraLabels, nil)
+func (a App) registerGitHubActionsRunner(ctx context.Context, cfg Config, server *Server, target SSHTarget, leaseID, slug string, ghRepo GitHubRepo, nameOverride string, extraLabels []string) error {
+	expected, exists, set := ServerLeaseClaimSnapshot(*server)
+	if !set || !exists {
+		return Exit(2, "Actions runner target has no claimed resource snapshot")
+	}
+	updated, err := a.registerActionsRunner(ctx, cfg, target, leaseID, slug, "repos/"+ghRepo.Slug(), "", nameOverride, extraLabels, expected, false, "")
+	if updated.LeaseID != "" {
+		SetServerLeaseClaimSnapshot(server, updated, true)
+	}
+	return err
 }
 
-func (a App) registerGitHubActionsRunnerOwned(ctx context.Context, cfg Config, target SSHTarget, leaseID, slug string, ghRepo GitHubRepo, nameOverride string, extraLabels []string, owner *workspaceOwner) error {
-	if !supportsGitHubActionsRunnerTarget(target) {
-		return Exit(2, "actions runner registration currently supports Linux and Windows targets only")
+// boundedActionsRunnerOnlineContext keeps callers without a deadline, such as warmup, from polling runner state forever.
+func boundedActionsRunnerOnlineContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
 	}
-	token, err := githubActionsRegistrationToken(ctx, ghRepo, target.ChildEnvDenylist)
-	if err != nil {
-		return err
-	}
-	name := nameOverride
-	if name == "" {
-		name = LeaseProviderName(leaseID, slug)
-	}
-	labels := githubActionsRunnerLabels(cfg, leaseID, slug, extraLabels)
-	script := githubActionsRunnerInstallScriptForTarget(cfg.Actions.RunnerVersion, cfg.Actions.Ephemeral, target)
-	remote := githubActionsRunnerInstallRemoteCommand(target)
-	input := githubActionsRunnerInstallInput(ghRepo.Slug(), name, strings.Join(labels, ","), token, script)
-	if err := runSSHInputQuiet(ctx, target, remote, input); err != nil {
-		return Exit(7, "register GitHub Actions runner on %s: %v", target.Host, err)
-	}
-	fmt.Fprintf(a.Stdout, "actions runner registered repo=%s name=%s labels=%s ephemeral=%t\n", ghRepo.Slug(), name, strings.Join(labels, ","), cfg.Actions.Ephemeral)
-	return nil
+	return context.WithTimeout(ctx, defaultActionsWaitTimeout)
 }
 
 func supportsLocalActionsHydrateTarget(target SSHTarget) bool {
@@ -671,7 +670,7 @@ func (a App) executeLocalActionsHydration(ctx context.Context, cfg Config, repo 
 	if owner != nil {
 		pid, err = runWorkspaceOwnerBackgroundOutput(startCtx, target, owner, remoteLocalActionsHydrateBackgroundPayload(plan.leaseID))
 	} else {
-		pid, err = runSSHOutput(startCtx, target, startRemote)
+		pid, err = runWorkspaceOwnerBackgroundOutput(startCtx, target, nil, startRemote)
 	}
 	if err != nil {
 		return actionsHydrationState{}, Exit(7, "start local Actions hydration on %s: %v", target.Host, err)
@@ -707,6 +706,42 @@ func invalidateActionsHydrationWorkspaces(ctx context.Context, target SSHTarget,
 	return nil
 }
 
+// An unavailable detached commit can still use the same genuine Git baseline
+// as a warm Actions workspace. Only origin supplies objects; the full manifest
+// remains authoritative for selected files, without certifying the selected HEAD.
+func (a App) seedLocalActionsAncestor(ctx context.Context, cfg Config, repo Repo, target SSHTarget, workdir string) (bool, error) {
+	base := gitHydrateBaseSHA(repo, firstNonBlank(cfg.Sync.BaseRef, repo.BaseRef))
+	if base == "" {
+		return false, nil
+	}
+	ancestor := gitOutput(repo.Root, "merge-base", repo.Head, base)
+	if !validGitObjectID(ancestor) || ancestor == repo.Head {
+		return false, nil
+	}
+	baseline := repo
+	baseline.Head = ancestor
+	plan, blocked := syncGitCoherencePlan(cfg, baseline)
+	// A verified exact-SHA seed needs no local origin-tracking branch.
+	// Keep the tree requirement without enabling branch coherence or reuse.
+	if blocked || !plan.seedEnabled() || plan.Tree == "" {
+		return false, nil
+	}
+	stopSeedHeartbeat := startGitSeedHeartbeat(a.Stderr, time.Now(), gitSeedHeartbeatInterval)
+	out, published, err := runIdempotentSSHGitOriginAttemptWithPublication(ctx, target, remoteGitSeed(workdir, plan), idempotentSSHRetryDelay)
+	stopSeedHeartbeat()
+	if err != nil {
+		if _, fallback := gitSeedRuntimeFallbackResult(plan, out, err); fallback {
+			return false, nil
+		}
+		reportRemoteGitSeedFailure(ctx, a.Stderr, out, err, "aborting before file sync")
+		return false, Exit(6, "local Actions ancestor seed failed: %v", err)
+	}
+	fmt.Fprintf(a.Stderr, "local Actions Git baseline=%s; selected source=%s uses full manifest sync\n", ancestor, repo.Head)
+	// Only an observed publication into an empty destination owns the seeded
+	// files. Existing roots and missing receipts retain deletion limits.
+	return published, nil
+}
+
 func (a App) syncLocalActionsWorkspace(ctx context.Context, cfg Config, repo Repo, target SSHTarget, workdir string, plainManifest bool) (bool, error) {
 	if cfg.Sync.BaseRef == "" {
 		cfg.Sync.BaseRef = repo.BaseRef
@@ -733,13 +768,21 @@ func (a App) syncLocalActionsWorkspace(ctx context.Context, cfg Config, repo Rep
 		coherence = gitCoherencePlan{}
 	}
 	if !plainManifest && coherence.seedEnabled() {
-		if out, err := runIdempotentSSHGitOriginAttempt(ctx, target, remoteGitSeed(workdir, coherence), idempotentSSHRetryDelay); err != nil {
+		stopSeedHeartbeat := startGitSeedHeartbeat(a.Stderr, time.Now(), gitSeedHeartbeatInterval)
+		out, err := runIdempotentSSHGitOriginAttempt(ctx, target, remoteGitSeed(workdir, coherence), idempotentSSHRetryDelay)
+		stopSeedHeartbeat()
+		if err != nil {
 			if reason, fallback := gitSeedRuntimeFallbackResult(coherence, out, err); fallback {
+				if reason == "exact_commit_unavailable" {
+					if _, err := a.seedLocalActionsAncestor(ctx, cfg, repo, target, workdir); err != nil {
+						return plainManifest, err
+					}
+				}
 				plainManifest = true
 				coherence = gitCoherencePlan{}
 				fmt.Fprintf(a.Stderr, "git origin fallback reason=%s; using plain manifest sync\n", reason)
 			} else {
-				reportRemoteGitSeedFailure(a.Stderr, out, err, "aborting before file sync")
+				reportRemoteGitSeedFailure(ctx, a.Stderr, out, err, "aborting before file sync")
 				return plainManifest, Exit(6, "remote git seed failed: %v", err)
 			}
 		}
@@ -765,7 +808,7 @@ func (a App) syncLocalActionsWorkspace(ctx context.Context, cfg Config, repo Rep
 		}
 	}
 	fmt.Fprintf(a.Stderr, "syncing %s -> %s:%s for local actions hydrate\n", repo.Root, target.Host, workdir)
-	if err := rsync(ctx, target, repo.Root, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Checksum: cfg.Sync.Checksum, UseFilesFrom: true, FilesFrom: manifestData, NoTimes: localContainerDockerSocketConfig(cfg), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
+	if err := rsync(ctx, target, repo.Root, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Checksum: cfg.Sync.Checksum, UseFilesFrom: true, HasSymlinks: manifest.hasSymlinks, FilesFrom: manifestData, NoTimes: localContainerDockerSocketConfig(cfg), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
 		return plainManifest, Exit(6, "rsync failed: %v", err)
 	}
 	// Actions setup mutates this tree; finalize without certifying reusable content.
@@ -2399,26 +2442,22 @@ type actionsHydrationState struct {
 }
 
 func waitForActionsHydration(ctx context.Context, target SSHTarget, leaseID, expectedJob string, timeout time.Duration, stderr io.Writer) (actionsHydrationState, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		state, err := readActionsHydrationState(ctx, target, leaseID)
-		if err == nil && state.Workspace != "" {
-			if expectedJob != "" && state.Job != "" && state.Job != expectedJob {
-				return actionsHydrationState{}, Exit(5, "GitHub Actions hydration marker for %s came from job %q, expected %q", leaseID, state.Job, expectedJob)
-			}
-			return state, nil
-		}
-		if ctx.Err() != nil {
-			return actionsHydrationState{}, ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return actionsHydrationState{}, Exit(5, "timed out waiting for GitHub Actions hydration marker for %s", leaseID)
-		}
-		fmt.Fprintf(stderr, "waiting for GitHub Actions hydration marker id=%s...\n", leaseID)
-		if err := sleepContext(ctx, 10*time.Second); err != nil {
-			return actionsHydrationState{}, err
-		}
+	waitCtx := ctx
+	cancel := func() {}
+	if timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
 	}
+	defer cancel()
+	return waitForActionsHydrationWithProbe(
+		waitCtx,
+		leaseID,
+		expectedJob,
+		10*time.Second,
+		stderr,
+		func(probeCtx context.Context) (actionsHydrationState, error) {
+			return readActionsHydrationState(probeCtx, target, leaseID)
+		},
+	)
 }
 
 func readActionsHydrationState(ctx context.Context, target SSHTarget, leaseID string) (actionsHydrationState, error) {
@@ -2428,6 +2467,8 @@ func readActionsHydrationState(ctx context.Context, target SSHTarget, leaseID st
 	}
 	return normalizeActionsHydrationStateForTarget(target, parseActionsHydrationState(out)), nil
 }
+
+var localActionsHydrationPollInterval = 5 * time.Second
 
 func waitForLocalActionsHydration(ctx context.Context, target SSHTarget, leaseID, expectedJob, pid string, timeout time.Duration, stderr io.Writer) (actionsHydrationState, error) {
 	if timeout <= 0 {
@@ -2459,7 +2500,7 @@ func waitForLocalActionsHydration(ctx context.Context, target SSHTarget, leaseID
 			return actionsHydrationState{}, Exit(5, "timed out waiting for local Actions hydration marker for %s", leaseID)
 		}
 		fmt.Fprintf(stderr, "waiting for local Actions hydration marker id=%s...\n", leaseID)
-		if err := sleepContext(ctx, 5*time.Second); err != nil {
+		if err := sleepContext(ctx, localActionsHydrationPollInterval); err != nil {
 			return actionsHydrationState{}, err
 		}
 	}
@@ -2481,7 +2522,7 @@ func runActionsHydrationOutput(ctx context.Context, target SSHTarget, remote str
 func runActionsHydrationCommand(ctx context.Context, target SSHTarget, remote string, stdout io.Writer) error {
 	commandCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	err := executeSSH(commandCtx, &target, remote, nil, 0, 15*time.Second, "2", "1", stdout, io.Discard)
+	_, err := executeSSHWithRetirement(commandCtx, &target, remote, nil, 0, sshCommandLimit{execution: 15 * time.Second, control: target.TargetOS == targetLinux}, "2", "1", stdout, io.Discard)
 	if commandCtx.Err() == context.DeadlineExceeded {
 		return Exit(7, "Actions hydration SSH probe timed out after 30s")
 	}
@@ -3086,10 +3127,10 @@ def seed():
         directory(runner / "_work")
         directory(cache)
         slots = (
-            ("node", "24.19.0", "node-v24.19.0-linux-x64.tar.xz",
-             "14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647"),
-            ("go", "1.27.0", "go1.27.0.linux-amd64.tar.gz",
-             "675c26c449cbb18fc24b74650de1eabbae6e16f64326fd85a283fb3b58280685"),
+            ("node", "24.22.3", "node-v24.22.3-linux-x64.tar.xz",
+             "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"),
+            ("go", "1.27.4", "go1.27.4.linux-amd64.tar.gz",
+             "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"),
         )
         for tool, version, filename, pin in slots:
             source = image / tool / version / "x64"
@@ -3154,6 +3195,9 @@ if [ -z "${RUNNER_REPO:-}" ] || [ -z "${RUNNER_NAME:-}" ] || [ -z "${RUNNER_TOKE
   echo "missing runner env" >&2
   exit 2
 fi
+runner_stage() {
+  printf '`+actionsRunnerStagePrefix+`%%s\n' "$1" >&2
+}
 version=%s
 arch="$(uname -m)"
 case "$arch" in
@@ -3164,6 +3208,7 @@ esac
 if [ "$(id -u)" = 0 ]; then
   export RUNNER_ALLOW_RUNASROOT=1
 fi
+runner_stage release-metadata
 if [ "$version" = latest ]; then
   release_url=https://api.github.com/repos/actions/runner/releases/latest
 else
@@ -3181,25 +3226,27 @@ expected_sha="$(jq -er --arg name "$archive_name" '.assets[] | select(.name == $
 runner_dir="$HOME/actions-runner"
 mkdir -p "$runner_dir"
 cd "$runner_dir"
+if [ -e .runner ]; then echo "runner registration must be reconciled before configuration" >&2; exit 2; fi
 version_marker=".crabbox-runner-version-$version-$runner_arch-sha256-$expected_sha"
 if [ ! -x ./config.sh ] || [ ! -f "$version_marker" ]; then
   archive="$(mktemp "${TMPDIR:-/tmp}/crabbox-actions-runner.XXXXXX.tar.gz")"
   trap 'rm -f "$archive"' EXIT
+  runner_stage archive-download
   curl -fsSL -o "$archive" "https://github.com/actions/runner/releases/download/v${version}/${archive_name}"
+  runner_stage checksum
   actual_sha="$(sha256sum "$archive" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')"
   if [ "$actual_sha" != "$expected_sha" ]; then
     echo "runner archive checksum mismatch: expected=$expected_sha actual=$actual_sha" >&2
     exit 1
   fi
+  runner_stage extraction
   rm -rf ./*
   tar xzf "$archive"
   rm -f "$archive"
   trap - EXIT
   touch "$version_marker"
 fi
-if [ -f .runner ]; then
-  ./config.sh remove --unattended --token "$RUNNER_TOKEN" || true
-fi
+runner_stage configure
 if command -v apt-get >/dev/null 2>&1 && grep -qi microsoft /proc/version 2>/dev/null; then
   sudo rm -rf /var/lib/apt/lists/*
   sudo apt-get update >/tmp/crabbox-actions-runner-apt-update.log 2>&1
@@ -3207,35 +3254,11 @@ fi
 sudo ./bin/installdependencies.sh >/tmp/crabbox-actions-runner-deps.log 2>&1 || true
 sudo mkdir -p "$HOME/.cache/node/corepack/v1"
 sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache" 2>/dev/null || true
-./config.sh --unattended --replace %s --url "https://github.com/${RUNNER_REPO}" --token "$RUNNER_TOKEN" --name "$RUNNER_NAME" --labels "$RUNNER_LABELS"
+set --
+if [ -n "${RUNNER_GROUP:-}" ]; then set -- --runnergroup "$RUNNER_GROUP"; fi
+./config.sh --unattended %s "$@" --url "https://github.com/${RUNNER_REPO}" --token "$RUNNER_TOKEN" --name "$RUNNER_NAME" --labels "$RUNNER_LABELS"
 %s
-cat >"$HOME/actions-runner/run-crabbox.sh" <<'RUNNER'
-#!/usr/bin/env bash
-set -euo pipefail
-if [ "$(id -u)" = 0 ]; then
-  export RUNNER_ALLOW_RUNASROOT=1
-fi
-cd "$HOME/actions-runner"
-exec ./run.sh
-RUNNER
-chmod +x "$HOME/actions-runner/run-crabbox.sh"
-sudo tee /etc/systemd/system/crabbox-actions-runner.service >/dev/null <<SERVICE
-[Unit]
-Description=Crabbox GitHub Actions runner
-After=network-online.target docker.service
-Wants=network-online.target
 
-[Service]
-User=$(id -un)
-WorkingDirectory=$HOME/actions-runner
-ExecStart=$HOME/actions-runner/run-crabbox.sh
-Restart=no
-
-[Install]
-WantedBy=multi-user.target
-SERVICE
-sudo systemctl daemon-reload
-sudo systemctl enable --now crabbox-actions-runner.service
 `, shellQuote(version), ephemeralArg, githubActionsRunnerToolCacheSeedScript())
 }
 
@@ -3248,17 +3271,7 @@ func githubActionsRunnerInstallScriptForTarget(version string, ephemeral bool, t
 
 func githubActionsRunnerInstallRemoteCommand(target SSHTarget) string {
 	if isWindowsNativeTarget(target) {
-		return PowershellCommand(`$ErrorActionPreference = "Stop"
-function Read-CrabboxRunnerValue {
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line) { throw "missing runner registration input" }
-  [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
-}
-$env:RUNNER_REPO = Read-CrabboxRunnerValue
-$env:RUNNER_NAME = Read-CrabboxRunnerValue
-$env:RUNNER_LABELS = Read-CrabboxRunnerValue
-$env:RUNNER_TOKEN = Read-CrabboxRunnerValue
-$script = [Console]::In.ReadToEnd()
+		return PowershellCommand(githubActionsRunnerCredentialPrelude + `$script = [Console]::In.ReadToEnd()
 $path = Join-Path $env:TEMP ("crabbox-actions-runner-" + [Guid]::NewGuid().ToString("N") + ".ps1")
 [System.IO.File]::WriteAllText($path, $script, [System.Text.UTF8Encoding]::new($false))
 try {
@@ -3283,13 +3296,7 @@ exec bash -s`
 }
 
 func githubActionsRunnerInstallInput(repo, name, labels, token, script string) string {
-	var input strings.Builder
-	for _, value := range []string{repo, name, labels, token} {
-		input.WriteString(base64.StdEncoding.EncodeToString([]byte(value)))
-		input.WriteByte('\n')
-	}
-	input.WriteString(script)
-	return input.String()
+	return githubActionsRunnerCredentialInput(repo, name, labels, token) + script
 }
 
 func githubActionsRunnerInstallPowerShellScript(version string, ephemeral bool) string {
@@ -3300,12 +3307,16 @@ func githubActionsRunnerInstallPowerShellScript(version string, ephemeral bool) 
 	if ephemeral {
 		ephemeralArg = `, "--ephemeral"`
 	}
-	return fmt.Sprintf(`$ErrorActionPreference = "Stop"
+	script := `$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if ([string]::IsNullOrWhiteSpace($env:RUNNER_REPO) -or [string]::IsNullOrWhiteSpace($env:RUNNER_NAME) -or [string]::IsNullOrWhiteSpace($env:RUNNER_TOKEN)) {
   throw "missing runner env"
 }
+function Write-CrabboxRunnerStage([string]$Stage) {
+  [Console]::Error.WriteLine("` + actionsRunnerStagePrefix + `" + $Stage)
+}
+` + windowsSetupProgramPowerShell + `
 $version = %s
 $arch = $env:PROCESSOR_ARCHITECTURE
 switch -Regex ($arch) {
@@ -3313,12 +3324,13 @@ switch -Regex ($arch) {
   "^ARM64$" { $runnerArch = "arm64"; break }
   default { throw "unsupported runner arch: $arch" }
 }
+Write-CrabboxRunnerStage "release-metadata"
 if ($version -eq "latest") {
   $releaseUri = "https://api.github.com/repos/actions/runner/releases/latest"
 } else {
   $releaseUri = "https://api.github.com/repos/actions/runner/releases/tags/v$version"
 }
-$release = Invoke-RestMethod -Uri $releaseUri -UseBasicParsing
+$release = Invoke-RestMethod -Uri $releaseUri -UseBasicParsing -TimeoutSec 60
 $resolvedVersion = ($release.tag_name -replace "^v", "")
 if ($version -ne "latest" -and $resolvedVersion -ne $version) {
   throw "runner release metadata resolved unexpected version: wanted=$version got=$resolvedVersion"
@@ -3337,15 +3349,20 @@ $expectedSha = $digestMatch.Groups["sha"].Value.ToLowerInvariant()
 $runnerDir = Join-Path $HOME "actions-runner"
 New-Item -ItemType Directory -Force -Path $runnerDir | Out-Null
 Set-Location -LiteralPath $runnerDir
+` + githubActionsRunnerConfigPowerShell() + `
+if (Test-Path -LiteralPath ".\.runner") { throw "runner registration must be reconciled before configuration" }
 $versionMarker = ".crabbox-runner-version-$version-$runnerArch-sha256-$expectedSha"
 if (-not (Test-Path -LiteralPath ".\config.cmd") -or -not (Test-Path -LiteralPath $versionMarker)) {
   $zip = Join-Path ([IO.Path]::GetTempPath()) ("crabbox-actions-runner-" + [Guid]::NewGuid().ToString("N") + ".zip")
   try {
-    Invoke-WebRequest -Uri "https://github.com/actions/runner/releases/download/v$version/$archiveName" -OutFile $zip -UseBasicParsing
+    Write-CrabboxRunnerStage "archive-download"
+    Invoke-WebRequest -Uri "https://github.com/actions/runner/releases/download/v$version/$archiveName" -OutFile $zip -UseBasicParsing -TimeoutSec 600
+    Write-CrabboxRunnerStage "checksum"
     $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualSha -ne $expectedSha) {
       throw "runner archive checksum mismatch: expected=$expectedSha actual=$actualSha"
     }
+    Write-CrabboxRunnerStage "extraction"
     Get-ChildItem -Force -LiteralPath $runnerDir | Remove-Item -Recurse -Force
     Expand-Archive -LiteralPath $zip -DestinationPath $runnerDir -Force
     New-Item -ItemType File -Path $versionMarker -Force | Out-Null
@@ -3353,51 +3370,26 @@ if (-not (Test-Path -LiteralPath ".\config.cmd") -or -not (Test-Path -LiteralPat
     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
   }
 }
-if (Test-Path -LiteralPath ".\.runner") {
-  & .\config.cmd remove --unattended --token $env:RUNNER_TOKEN
-  if ($LASTEXITCODE -ne 0) { Write-Warning "previous runner removal failed; continuing with replace"; $global:LASTEXITCODE = 0 }
-}
-$configArgs = @("--unattended", "--replace"%s, "--url", "https://github.com/$env:RUNNER_REPO", "--token", $env:RUNNER_TOKEN, "--name", $env:RUNNER_NAME, "--labels", $env:RUNNER_LABELS)
-& .\config.cmd @configArgs
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$runScript = Join-Path $runnerDir "run-crabbox.ps1"
-Set-Content -Encoding UTF8 -LiteralPath $runScript -Value @'
-$ErrorActionPreference = "Stop"
-Set-Location -LiteralPath $PSScriptRoot
-& .\run.cmd
-exit $LASTEXITCODE
-'@
-$log = Join-Path $runnerDir "crabbox-runner.log"
-$err = Join-Path $runnerDir "crabbox-runner.err.log"
-$taskName = ("crabbox-actions-runner-" + ($env:RUNNER_NAME -replace "[^A-Za-z0-9_.-]", "-"))
-$passwordPath = "C:\ProgramData\crabbox\windows.password"
-if (Test-Path -LiteralPath $passwordPath) {
-  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-  $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $runScript + '"'
-  $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argument
-  $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(5))
-  $password = (Get-Content -Raw -LiteralPath $passwordPath).Trim()
-  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -User (whoami) -Password $password -RunLevel Highest -Force | Out-Null
-  Start-ScheduledTask -TaskName $taskName
-  Write-Output ("started runner task=" + $taskName)
-} else {
-  $process = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $runScript) -WorkingDirectory $runnerDir -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
-  Write-Output ("started runner pid=" + $process.Id)
-}
-`, psQuote(version), ephemeralArg)
+` + windowsRunnerGitBashPowerShell() + `
+Write-CrabboxRunnerStage "configure"
+$configArgs = @("--unattended"%s, "--url", "https://github.com/$env:RUNNER_REPO", "--token", $env:RUNNER_TOKEN, "--name", $env:RUNNER_NAME, "--labels", $env:RUNNER_LABELS)
+if ($env:RUNNER_GROUP) { $configArgs += @("--runnergroup", $env:RUNNER_GROUP) }
+Invoke-CrabboxRunnerConfig -Arguments $configArgs -TimeoutSeconds 180 -LogName "crabbox-config.log"
+`
+	return fmt.Sprintf(script, psQuote(version), ephemeralArg)
 }
 
-func githubActionsRegistrationToken(ctx context.Context, repo GitHubRepo, childEnvDenylist []string) (string, error) {
-	out, err := ghOutputWithChildEnvironment(ctx, "", childEnvDenylist, "api", "-X", "POST", "repos/"+repo.Slug()+"/actions/runners/registration-token", "--jq", ".token")
+func githubActionsRegistrationToken(ctx context.Context, scope string, childEnvDenylist []string) (string, error) {
+	out, err := ghOutputWithChildEnvironment(ctx, "", childEnvDenylist, "api", "-X", "POST", scope+"/actions/runners/registration-token", "--jq", ".token")
 	if err != nil {
 		if isGitHubRunnerRegistrationPermissionError(err) {
-			return "", Exit(3, "GitHub Actions runner registration for %s requires repository write access or fine-grained Self-hosted runners write permission. If this is a Blacksmith Testbox tbx_... id, skip actions hydrate and run with --provider blacksmith-testbox.", repo.Slug())
+			return "", Exit(3, "GitHub Actions runner registration for %s requires repository Administration write or organization Self-hosted runners write permission.", scope)
 		}
 		return "", err
 	}
 	token := strings.TrimSpace(out)
 	if token == "" {
-		return "", Exit(3, "GitHub returned an empty runner registration token for %s", repo.Slug())
+		return "", Exit(3, "GitHub returned an empty runner registration token for %s", scope)
 	}
 	return token, nil
 }
@@ -3489,3 +3481,320 @@ func (f *stringListFlag) Set(value string) error {
 func (f *stringListFlag) Get() any {
 	return append([]string{}, (*f)...)
 }
+
+// windowsRunnerListenerRunScript is run-crabbox.ps1, which the listener task
+// runs: the Git Bash that setup recorded goes first on the listener's PATH. A
+// runner configured before that record existed keeps the Program Files check.
+// It travels inside the listener start command, which cmd.exe limits to 8191
+// characters, so discovery itself stays in setup.
+func windowsRunnerListenerRunScript() string {
+	return `$ErrorActionPreference = "Stop"
+Set-Location -LiteralPath $PSScriptRoot
+$crabboxGitBin = Join-Path $env:ProgramFiles "Git\bin"
+$crabboxGitBinRecord = Join-Path $PSScriptRoot "` + windowsRunnerGitBinRecord + `"
+if (Test-Path -LiteralPath $crabboxGitBinRecord) { $crabboxGitBin = [IO.File]::ReadAllText($crabboxGitBinRecord).Trim() }
+if ($crabboxGitBin -and (Test-Path -LiteralPath (Join-Path $crabboxGitBin "bash.exe"))) { $env:Path = $crabboxGitBin + ";" + $env:Path }
+& .\run.cmd
+exit $LASTEXITCODE
+`
+}
+
+// Listener activation is separate from installation so the exact registration
+// identity is durable before this lease can accept a workflow job.
+func githubActionsRunnerStartScript(target SSHTarget) string {
+	return githubActionsRunnerStartScriptWithCredentialPath(target, WindowsActionsRunnerCredentialPath)
+}
+
+func githubActionsRunnerStartScriptWithCredentialPath(target SSHTarget, credentialPath string) string {
+	if isWindowsNativeTarget(target) {
+		return PowershellCommand(`$ErrorActionPreference = "Stop"
+$runnerDir = Join-Path $HOME "actions-runner"
+$env:RUNNER_NAME = (Get-Content -Raw -LiteralPath (Join-Path $runnerDir ".runner") | ConvertFrom-Json).agentName
+$runScript = Join-Path $runnerDir "run-crabbox.ps1"
+Set-Content -Encoding UTF8 -LiteralPath $runScript -Value @'
+` + windowsRunnerListenerRunScript() + `'@
+$log = Join-Path $runnerDir "crabbox-runner.log"
+$err = Join-Path $runnerDir "crabbox-runner.err.log"
+$taskName = ("crabbox-actions-runner-" + ($env:RUNNER_NAME -replace "[^A-Za-z0-9_.-]", "-"))
+` + windowsRunnerCredentialReadPowerShell(credentialPath) + `
+if ($null -ne $logonValue) {
+  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+  $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $runScript + '"'
+  $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argument
+  # No trigger: the task is started explicitly below. A one-time trigger would
+  # launch a second listener later, after an ephemeral registration is consumed.
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $taskName -Action $action -Settings $settings -User (whoami) -Password $logonValue -RunLevel Highest -Force | Out-Null
+  Start-ScheduledTask -TaskName $taskName
+  Write-Output ("started runner task=" + $taskName)
+} else {
+  $process = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $runScript) -WorkingDirectory $runnerDir -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
+  Write-Output ("started runner pid=" + $process.Id)
+}
+`)
+	}
+	return `set -eu
+cat >"$HOME/actions-runner/run-crabbox.sh" <<'RUNNER'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$(id -u)" = 0 ]; then
+  export RUNNER_ALLOW_RUNASROOT=1
+fi
+cd "$HOME/actions-runner"
+exec ./run.sh
+RUNNER
+chmod +x "$HOME/actions-runner/run-crabbox.sh"
+sudo tee /etc/systemd/system/crabbox-actions-runner.service >/dev/null <<SERVICE
+[Unit]
+Description=Crabbox GitHub Actions runner
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=$(id -un)
+WorkingDirectory=$HOME/actions-runner
+ExecStart=$HOME/actions-runner/run-crabbox.sh
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+sudo systemctl daemon-reload
+sudo systemctl enable --now crabbox-actions-runner.service
+`
+}
+
+func waitForActionsHydrationWithProbe(
+	ctx context.Context,
+	leaseID, expectedJob string,
+	interval time.Duration,
+	stderr io.Writer,
+	probe func(context.Context) (actionsHydrationState, error),
+) (actionsHydrationState, error) {
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	return waitForActionsHydrationWithPoll(ctx, leaseID, expectedJob, stderr, probe, func(ctx context.Context) error {
+		return waitForActionsPoll(ctx, interval)
+	})
+}
+
+func waitForActionsHydrationWithPoll(
+	ctx context.Context,
+	leaseID, expectedJob string,
+	stderr io.Writer,
+	probe func(context.Context) (actionsHydrationState, error),
+	poll func(context.Context) error,
+) (actionsHydrationState, error) {
+	var lastProbeErr error
+	for {
+		state, err := probe(ctx)
+		if ctx.Err() == nil && err == nil && state.Workspace != "" {
+			if expectedJob != "" && state.Job != "" && state.Job != expectedJob {
+				return actionsHydrationState{}, Exit(5, "GitHub Actions hydration marker for %s came from job %q, expected %q", leaseID, state.Job, expectedJob)
+			}
+			return state, nil
+		}
+		if err != nil {
+			lastProbeErr = err
+		} else {
+			lastProbeErr = nil
+		}
+		if lastProbeErr != nil {
+			fmt.Fprintf(stderr, "waiting for GitHub Actions hydration marker id=%s probe_error=%q...\n", leaseID, lastProbeErr.Error())
+		} else {
+			fmt.Fprintf(stderr, "waiting for GitHub Actions hydration marker id=%s...\n", leaseID)
+		}
+		pollErr := ctx.Err()
+		if pollErr == nil {
+			pollErr = poll(ctx)
+		}
+		if pollErr != nil {
+			if errors.Is(pollErr, context.DeadlineExceeded) {
+				if lastProbeErr != nil {
+					return actionsHydrationState{}, Exit(5, "timed out waiting for GitHub Actions hydration marker for %s: last SSH probe error: %v", leaseID, lastProbeErr)
+				}
+				return actionsHydrationState{}, Exit(5, "timed out waiting for GitHub Actions hydration marker for %s", leaseID)
+			}
+			return actionsHydrationState{}, pollErr
+		}
+	}
+}
+
+const githubActionsRunnerCredentialPrelude = `$ErrorActionPreference = "Stop"
+function Read-CrabboxRunnerValue {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { throw "missing runner registration input" }
+  [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+}
+$env:RUNNER_REPO = Read-CrabboxRunnerValue
+$env:RUNNER_NAME = Read-CrabboxRunnerValue
+$env:RUNNER_LABELS = Read-CrabboxRunnerValue
+$env:RUNNER_TOKEN = Read-CrabboxRunnerValue
+`
+
+func githubActionsRunnerInstallRemoteCommandForUploadedScript(remotePath string) string {
+	return PowershellCommand(githubActionsRunnerCredentialPrelude + `$path = ` + psQuote(remotePath) + `
+try {
+  & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $path
+  exit $LASTEXITCODE
+} finally {
+  Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+}
+`)
+}
+
+func githubActionsRunnerCredentialInput(repo, name, labels, token string) string {
+	var input strings.Builder
+	for _, value := range []string{repo, name, labels, token} {
+		input.WriteString(base64.StdEncoding.EncodeToString([]byte(value)))
+		input.WriteByte('\n')
+	}
+	return input.String()
+}
+
+func githubActionsRunnerConfigPowerShell() string {
+	return `function Stop-CrabboxProcessTree {
+  param([int]$RootProcessId)
+  $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $RootProcessId" -ErrorAction SilentlyContinue)
+  foreach ($child in $children) {
+    Stop-CrabboxProcessTree -RootProcessId ([int]$child.ProcessId)
+  }
+  Stop-Process -Id $RootProcessId -Force -ErrorAction SilentlyContinue
+}
+function Invoke-CrabboxRunnerConfig {
+  param(
+    [string[]]$Arguments,
+    [int]$TimeoutSeconds,
+    [string]$LogName
+  )
+  $logPath = Join-Path $runnerDir $LogName
+  $pidPath = Join-Path $runnerDir ("crabbox-config-" + [Guid]::NewGuid().ToString("N") + ".pid")
+  $job = Start-Job -ScriptBlock {
+    param($WorkingDirectory, $ConfigArguments, $ProcessIdPath)
+    Set-Location -LiteralPath $WorkingDirectory
+    [System.IO.File]::WriteAllText($ProcessIdPath, [string]$PID, [System.Text.UTF8Encoding]::new($false))
+    & .\config.cmd @ConfigArguments
+    if ($LASTEXITCODE -ne 0) {
+      throw "config.cmd exited $LASTEXITCODE"
+    }
+  } -ArgumentList $runnerDir, (,$Arguments), $pidPath
+  try {
+    $timedOut = $false
+    $completed = Wait-Job -Job $job -Timeout $TimeoutSeconds
+    if ($null -eq $completed) {
+      if (Test-Path -LiteralPath $pidPath) {
+        $jobProcessId = [int]([System.IO.File]::ReadAllText($pidPath))
+        Stop-CrabboxProcessTree -RootProcessId $jobProcessId
+      }
+      Stop-Job -Job $job -ErrorAction SilentlyContinue
+      $timedOut = $true
+    }
+    try {
+      $lines = @(Receive-Job -Job $job -ErrorAction Continue 2>&1 | ForEach-Object { [string]$_ })
+    } catch {
+      # A job stopped mid-run can rethrow its failure; keep what it wrote.
+      $lines = @(@($job.ChildJobs | ForEach-Object { @($_.Output) + @($_.Error) }) | ForEach-Object { [string]$_ }) + @([string]$_.Exception.Message)
+    }
+    if (-not [string]::IsNullOrEmpty($env:RUNNER_TOKEN)) {
+      $lines = @($lines | ForEach-Object { $_.Replace($env:RUNNER_TOKEN, "[REDACTED]") })
+    }
+    [System.IO.File]::WriteAllLines($logPath, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))
+    if ($timedOut) {
+      throw "config.cmd timed out after $TimeoutSeconds seconds; log=$logPath"
+    }
+    if ($job.State -ne "Completed") {
+      throw "config.cmd failed; log=$logPath"
+    }
+  } finally {
+    Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
+  }
+}
+`
+}
+
+// windowsRunnerScriptStaging copies the large installer to the guest. The
+// installer runs as the lease's administrative account, so it is staged in a new
+// directory inside that account's own profile with a private ACL (the account,
+// Administrators and SYSTEM): no other guest account can create, replace or rename
+// it before it runs, whether or not shared roots such as C:\ProgramData\crabbox
+// already exist. Unlike windowsScriptTransport, the credentials stay on stdin.
+type windowsRunnerScriptStaging struct {
+	run  func(context.Context, SSHTarget, string, io.Reader, io.Writer, io.Writer) error
+	copy func(context.Context, SSHTarget, string, string) error
+}
+
+func uploadWindowsActionsRunnerScript(ctx context.Context, target SSHTarget, script string) (string, func(), error) {
+	return windowsRunnerScriptStaging{run: runSSHInput, copy: copyLocalFileToTarget}.upload(ctx, target, script)
+}
+
+func (staging windowsRunnerScriptStaging) upload(ctx context.Context, target SSHTarget, script string) (string, func(), error) {
+	localDir, err := os.MkdirTemp("", "crabbox-runner")
+	if err != nil {
+		return "", nil, Exit(2, "create temp runner script dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(localDir) }()
+
+	localScript := filepath.Join(localDir, "install-runner.ps1")
+	// Windows PowerShell 5.1 only treats a -File script as UTF-8 when it starts
+	// with a byte-order mark.
+	if err := os.WriteFile(localScript, append([]byte{0xEF, 0xBB, 0xBF}, []byte(script)...), 0o600); err != nil {
+		return "", nil, Exit(2, "write runner install script: %v", err)
+	}
+
+	suffix, err := randomHex(16)
+	if err != nil {
+		return "", nil, Exit(2, "create runner script directory name: %v", err)
+	}
+	dirName := windowsRunnerScriptDirPrefix + suffix
+	var prepared bytes.Buffer
+	if err := staging.run(ctx, target, PowershellCommand(windowsRunnerScriptStagingPowerShell(dirName)), nil, &prepared, io.Discard); err != nil {
+		return "", nil, fmt.Errorf("prepare private runner script directory: %w", err)
+	}
+	remoteDir := strings.TrimSpace(prepared.String())
+	if !strings.HasSuffix(remoteDir, `\`+dirName) {
+		return "", nil, Exit(7, "prepare private runner script directory: unexpected path %q", remoteDir)
+	}
+	cleanup := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		remove := PowershellCommand(`Remove-Item -Recurse -Force -LiteralPath ` + psQuote(remoteDir) + ` -ErrorAction SilentlyContinue`)
+		_ = staging.run(cleanupCtx, target, remove, nil, io.Discard, io.Discard)
+	}
+	remotePath := remoteDir + `\install-runner.ps1`
+	if err := staging.copy(ctx, target, localScript, strings.ReplaceAll(remotePath, `\`, "/")); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return remotePath, cleanup, nil
+}
+
+const windowsRunnerScriptDirPrefix = ".crabbox-runner-"
+
+// windowsRunnerScriptStagingPowerShell creates dirName in the current user's
+// profile, failing if it already exists, applies the private ACL, and prints its
+// absolute path.
+func windowsRunnerScriptStagingPowerShell(dirName string) string {
+	return `$ErrorActionPreference = "Stop"
+` + windowsInteractiveScheduledTaskPowerShell() + `
+$userProfile = $env:USERPROFILE
+if (-not $userProfile -or -not (Test-Path -LiteralPath $userProfile -PathType Container)) {
+  throw "runner script staging needs the user profile directory"
+}
+$stagingDir = Join-Path $userProfile ` + psQuote(dirName) + `
+New-Item -ItemType Directory -Path $stagingDir | Out-Null
+Protect-CrabboxInteractiveDirectory $stagingDir
+[Console]::Out.Write($stagingDir)
+`
+}
+
+// windowsSetupProgramPowerShell runs a guest setup program, such as the Git for
+// Windows installer, to completion and returns its exit code.
+const windowsSetupProgramPowerShell = `function Invoke-CrabboxSetupProgram([string]$FilePath, [string[]]$ArgumentList) {
+  $info = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join " "))
+  $info.UseShellExecute = $false
+  $process = [Diagnostics.Process]::Start($info)
+  $process.WaitForExit()
+  return $process.ExitCode
+}`

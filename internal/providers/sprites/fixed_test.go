@@ -27,11 +27,9 @@ type fixedSpritesAPI struct {
 	nextID       int
 	// createErr is returned by CreateSprite; createLands decides whether the
 	// Sprite exists anyway (a lost reply) or the request never landed.
-	createErr    error
-	createLands  bool
-	getErrs      int
-	deleteErr    error
-	keepOnDelete bool
+	createErr   error
+	createLands bool
+	getErrs     int
 }
 
 func newFixedSpritesAPI() *fixedSpritesAPI {
@@ -97,15 +95,10 @@ func (f *fixedSpritesAPI) DeleteSprite(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, name)
-	if f.deleteErr != nil {
-		return f.deleteErr
-	}
 	if _, ok := f.sprites[name]; !ok {
 		return spritesStatusError(http.StatusNotFound, `{"error":"sprite not found"}`)
 	}
-	if !f.keepOnDelete {
-		delete(f.sprites, name)
-	}
+	delete(f.sprites, name)
 	return nil
 }
 
@@ -198,7 +191,7 @@ func TestFixedSpriteCreateRecovery(t *testing.T) {
 	}{
 		{name: "lost reply adopts landed sprite", arrange: func(f *fixedSpritesAPI) { f.createErr, f.createLands = errors.New("reply lost"), true }, wantCreates: 1},
 		{name: "unobserved create is adopted on replay", arrange: func(f *fixedSpritesAPI) { f.getErrs = 1 }, firstFails: true, wantCreates: 1},
-		{name: "create that never landed is resubmitted", arrange: func(f *fixedSpritesAPI) { f.createErr = errors.New("connection reset") }, firstFails: true, wantCreates: 2},
+		{name: "create that never landed refuses replay", arrange: func(f *fixedSpritesAPI) { f.createErr = errors.New("connection reset") }, firstFails: true, wantCreates: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, newBackend, req := fixedSpritesFixture(t)
@@ -217,8 +210,18 @@ func TestFixedSpriteCreateRecovery(t *testing.T) {
 				api.mu.Lock()
 				api.createErr = nil
 				api.mu.Unlock()
-				if _, err := newBackend().Acquire(t.Context(), req); err != nil {
-					t.Fatalf("replay: %v", err)
+				_, replayErr := newBackend().Acquire(t.Context(), req)
+				if tc.name == "create that never landed refuses replay" {
+					if replayErr == nil || !strings.Contains(replayErr.Error(), "lease_id_conflict") {
+						t.Fatalf("uncertain replay: %v", replayErr)
+					}
+					if creates, deletes, live := api.counts(); creates != 1 || deletes != 0 || live != 0 {
+						t.Fatalf("recreated: %d %d %d", creates, deletes, live)
+					}
+					return
+				}
+				if replayErr != nil {
+					t.Fatalf("replay: %v", replayErr)
 				}
 			}
 			creates, deletes, live := api.counts()
@@ -275,6 +278,7 @@ func TestFixedSpriteReleaseTombstone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clear(api.sprites) // The API only supports name deletion; cleanup is manual.
 	if err := releaseFixedSprite(t, newBackend()); err != nil {
 		t.Fatal(err)
 	}
@@ -294,41 +298,72 @@ func TestFixedSpriteReleaseTombstone(t *testing.T) {
 	if err := releaseFixedSprite(t, newBackend()); err != nil {
 		t.Fatalf("repeat stop: %v", err)
 	}
-	if creates, deletes, live := api.counts(); creates != 1 || deletes != 1 || live != 0 {
+	if creates, deletes, live := api.counts(); creates != 1 || deletes != 0 || live != 0 {
 		t.Fatalf("creates=%d deletes=%d live=%d", creates, deletes, live)
 	}
 }
 
-func TestFixedSpriteDeleteFailureRetainsClaim(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		arrange func(*fixedSpritesAPI)
-	}{
-		{name: "delete error", arrange: func(f *fixedSpritesAPI) { f.deleteErr = spritesStatusError(http.StatusInternalServerError, "boom") }},
-		{name: "delete acknowledged but sprite remains", arrange: func(f *fixedSpritesAPI) { f.keepOnDelete = true }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			api, newBackend, req := fixedSpritesFixture(t)
-			if _, err := newBackend().Acquire(t.Context(), req); err != nil {
-				t.Fatal(err)
-			}
-			tc.arrange(api)
-			if err := releaseFixedSprite(t, newBackend()); err == nil {
-				t.Fatal("failed delete reported success")
-			}
-			if claim := readFixedSpriteClaim(t); claim.FixedCreateIntent.State == "released" {
-				t.Fatal("failed delete published a tombstone")
-			}
-			api.mu.Lock()
-			api.deleteErr, api.keepOnDelete = nil, false
-			api.mu.Unlock()
-			if err := releaseFixedSprite(t, newBackend()); err != nil {
-				t.Fatalf("retry stop: %v", err)
-			}
-			if _, _, live := api.counts(); live != 0 || readFixedSpriteClaim(t).FixedCreateIntent.State != "released" {
-				t.Fatalf("retry did not finish: live=%d", live)
-			}
-		})
+func TestFixedSpriteRefusesNameDeletionAndRetainsClaim(t *testing.T) {
+	api, newBackend, req := fixedSpritesFixture(t)
+	if _, err := newBackend().Acquire(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseFixedSprite(t, newBackend()); err == nil || !strings.Contains(err.Error(), "manual") {
+		t.Fatalf("stop: %v", err)
+	}
+	if _, deletes, live := api.counts(); deletes != 0 || live != 1 {
+		t.Fatalf("unsafe delete: deletes=%d live=%d", deletes, live)
+	}
+	if claim := readFixedSpriteClaim(t); claim.FixedCreateIntent.State == "released" {
+		t.Fatal("live Sprite published tombstone")
+	}
+}
+
+func TestFixedSpriteAlternateIdentifiersPreserveCustody(t *testing.T) {
+	for _, prefix := range []string{"", "spr_"} {
+		for _, missingNonce := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/missingNonce=%v", prefix, missingNonce), func(t *testing.T) {
+				api, newBackend, req := fixedSpritesFixture(t)
+				lease, err := newBackend().Acquire(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := lease.Server.Name
+				if missingNonce {
+					sprite := api.sprites[name]
+					sprite.Labels = spritesAPILabels(lease.LeaseID, "fixed-sprite")
+					api.sprites[name] = sprite
+				}
+				b := newBackend()
+				target, err := b.Resolve(t.Context(), core.ResolveRequest{ID: prefix + name, ReleaseOnly: true})
+				if err == nil {
+					err = b.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: target})
+				}
+				if err == nil {
+					t.Fatal("alternate identifier bypassed fixed release")
+				}
+				if missingNonce && !strings.Contains(err.Error(), "lease_id_conflict") {
+					t.Fatalf("nonce mismatch: %v", err)
+				}
+				if _, deletes, live := api.counts(); deletes != 0 || live != 1 {
+					t.Fatalf("unsafe delete: %d %d", deletes, live)
+				}
+				clear(api.sprites) // Manual deletion, outside Crabbox.
+				target, err = b.Resolve(t.Context(), core.ResolveRequest{ID: prefix + name, ReleaseOnly: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := b.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: target}); err != nil {
+					t.Fatal(err)
+				}
+				if readFixedSpriteClaim(t).FixedCreateIntent.State != "released" {
+					t.Fatal("missing tombstone")
+				}
+				if _, err := b.Acquire(t.Context(), req); err == nil {
+					t.Fatal("terminal lease reused")
+				}
+			})
+		}
 	}
 }
 
@@ -386,38 +421,42 @@ func TestFixedSpriteStatusProjectsClaimPolicy(t *testing.T) {
 	}
 }
 
-// Sprites addresses Sprites only by name, so a Sprite deleted out of band before
-// its immutable ID was bound cannot be told apart from a create that never
-// landed. Replay recreates it; a lease still never has two live Sprites.
-func TestFixedSpriteUnboundOutOfBandDeleteRecreatesOnce(t *testing.T) {
+func TestFixedSpriteUnboundMissingResourceRefusesReplay(t *testing.T) {
 	api, newBackend, req := fixedSpritesFixture(t)
 	api.getErrs = 1
 	if _, err := newBackend().Acquire(t.Context(), req); err == nil {
 		t.Fatal("unobserved create reported success")
 	}
-	api.mu.Lock()
 	clear(api.sprites)
-	api.mu.Unlock()
-	if _, err := newBackend().Acquire(t.Context(), req); err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	if creates, _, live := api.counts(); creates != 2 || live != 1 {
-		t.Fatalf("creates=%d live=%d", creates, live)
-	}
-	if claim := readFixedSpriteClaim(t); claim.CloudImmutableID != "sprite-0002" {
-		t.Fatalf("claim bound %q, want the recreated Sprite", claim.CloudImmutableID)
-	}
-	// Once bound, the same disappearance is a conflict instead of a silent recreate.
-	api.mu.Lock()
-	clear(api.sprites)
-	api.mu.Unlock()
 	if _, err := newBackend().Acquire(t.Context(), req); err == nil || !strings.Contains(err.Error(), "lease_id_conflict") {
-		t.Fatalf("bound replay err=%v, want lease_id_conflict", err)
+		t.Fatalf("uncertain replay: %v", err)
+	}
+	if creates, deletes, live := api.counts(); creates != 1 || deletes != 0 || live != 0 {
+		t.Fatalf("recreated: %d %d %d", creates, deletes, live)
+	}
+	if readFixedSpriteClaim(t).CloudImmutableID != "" {
+		t.Fatal("unobserved identity bound")
 	}
 	if err := releaseFixedSprite(t, newBackend()); err != nil {
-		t.Fatalf("stop of a vanished bound Sprite: %v", err)
+		t.Fatal(err)
 	}
-	if creates, _, _ := api.counts(); creates != 2 {
-		t.Fatalf("creates=%d after bound conflict", creates)
+	if readFixedSpriteClaim(t).FixedCreateIntent.State != "released" {
+		t.Fatal("missing tombstone after confirmed absence")
+	}
+}
+
+func TestFixedSpriteReleaseRequiresSnapshot(t *testing.T) {
+	api, newBackend, req := fixedSpritesFixture(t)
+	lease, err := newBackend().Acquire(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A caller cannot drop the fixed snapshot and fall back to ordinary deletion.
+	bare := core.LeaseTarget{LeaseID: lease.LeaseID, Server: core.Server{Name: lease.Server.Name, CloudID: lease.Server.CloudID}}
+	if err := newBackend().ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: bare}); err == nil {
+		t.Fatal("release without fixed snapshot succeeded")
+	}
+	if _, deletes, live := api.counts(); deletes != 0 || live != 1 {
+		t.Fatalf("unsafe fallback: deletes=%d live=%d", deletes, live)
 	}
 }

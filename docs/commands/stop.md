@@ -225,6 +225,11 @@ Crabbox lease ID and local slug:
   `sbx rm --force`. This is destructive cleanup, not Docker Sandbox pause, and
   it remains the manual cleanup path for clone-mode Docker Sandbox runs that
   Crabbox keeps after a successful one-shot command.
+- `tart` — requires the current local claim and its recorded storage directory
+  and VM ownership marker before stopping or deleting. Changed claims, replaced
+  VMs, and legacy claims without ownership evidence are retained with an error.
+  Missing VMs require fresh inventory and storage absence before claim removal;
+  local SSH keys are retained. See [Tart ownership](../providers/tart.md#release-and-cleanup-ownership).
 - `hostinger` — stops the VPS and retains its local claim and SSH key for later
   reuse. Hostinger still owns the subscription and may continue billing it.
 - `ssh` (static hosts) — attempts shared connection cleanup, then removes the
@@ -283,7 +288,13 @@ For SSH leases, shared connection cleanup makes best-effort attempts to signal
 [Actions hydration](../features/actions-hydration.md) shutdown, stop local
 mediated-egress daemon state and supported remote egress clients, and log out
 remote Tailscale when stored lease metadata marks it enabled. Providers can
-gate remote cleanup behind their ownership checks. The ordered remote cleanup
+gate remote cleanup behind their ownership checks. Guest cleanup
+uses the adapter's live endpoint and stored lease SSH key. Direct release-only
+resolution still skips local key preparation; stop prepares guest access
+separately so a missing or invalid local key cannot block provider deletion.
+Preparation failures warn and skip guest cleanup. Claim-only recovery for an
+absent resource does not contact a stored, potentially stale endpoint.
+The ordered remote cleanup
 chain has a 35-second budget, including coordinator guest network selection and
 reserving five-second windows for later egress
 and Tailscale cleanup. Responsive hydrated jobs keep their normal 20-second

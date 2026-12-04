@@ -52,7 +52,10 @@ const diagnoseUntrustedForwarding = createUntrustedForwardingDiagnostic();
 
 runtime.setOperationRunner((callback) => lifecycleMutex.run(callback));
 await awsDeployment.start();
-await runtime.start(() => coordinator.alarm());
+await runtime.start(
+  () => coordinator.alarm(),
+  () => coordinator.startCapacityIndexRecovery(),
+);
 
 const server = createServer((request, response) => {
   void activeRequests
@@ -200,6 +203,8 @@ process.on("SIGINT", () => {
 });
 
 async function runFleetRequest(request: Request): Promise<Response> {
+  const bridgeFailure = await coordinator.prepareBridgeRequest(request);
+  if (bridgeFailure) return bridgeFailure;
   switch (fleetRequestQueue(request)) {
     case "direct":
       return coordinator.fetch(request);
