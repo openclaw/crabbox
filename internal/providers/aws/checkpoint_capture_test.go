@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/openclaw/crabbox/internal/testutil"
-	"strings"
 	"testing"
 
 	"github.com/aws/smithy-go"
@@ -69,7 +68,7 @@ func TestCheckpointAccessRebindsAWSStoredKey(t *testing.T) {
 			if err != nil || lease.SSH.Key != key {
 				t.Fatalf("key=%s want=%s err=%v", lease.SSH.Key, key, err)
 			}
-			if transport == "ssm" && !strings.Contains(lease.SSH.ProxyCommand, "AWS-StartSSHSession") {
+			if transport == "ssm" && (lease.SSH.Host != server.CloudID || lease.SSH.ProxyCommand == "" || !lease.SSH.SSHConfigProxy || lease.SSH.PrepareConnection == nil) {
 				t.Fatalf("lost SSM preparation transport: %+v", lease.SSH)
 			}
 			if _, exists, err := core.ReadLeaseClaimWithPresence(leaseID); err != nil || exists {

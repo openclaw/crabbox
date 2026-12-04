@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,30 @@ func TestWorkspaceOwnerCredentialPreparationNamesCause(t *testing.T) {
 		if !strings.Contains(got, cause.Error()) || strings.Contains(got, "ambiguous remote state") == wrapped {
 			t.Fatalf("prepared=%t error=%s", wrapped, got)
 		}
+	}
+}
+
+func TestSSHCommandRejectsPreparationFailure(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	isolateRunTestUserDirs(t, dir)
+	t.Chdir(dir)
+	t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
+	cause := errors.New("Session Manager SSH is not supported on Windows clients yet")
+	calls := 0
+	server := Server{Provider: "aws", CloudID: "i-fixture", Labels: map[string]string{"lease": "cbx_abcdef123456", "slug": "fixture", "state": "ready"}}
+	server.PublicNet.IPv4.IP = "127.0.0.1"
+	testAWSBackendOverride = &resolveResultBackend{
+		testSSHBackend: testSSHBackend{spec: ProviderSpec{Name: "aws"}},
+		lease: LeaseTarget{Server: server, LeaseID: "cbx_abcdef123456", SSH: SSHTarget{
+			Host: "127.0.0.1", User: "runner", Port: "22", NoControlMaster: true,
+			PrepareConnection: func(context.Context) error { calls++; return cause },
+		}},
+	}
+	t.Cleanup(func() { testAWSBackendOverride = nil })
+	var stdout, stderr bytes.Buffer
+	err := (App{Stdout: &stdout, Stderr: &stderr}).ssh(t.Context(), []string{"--provider", "aws", "--network", "public", "cbx_abcdef123456"})
+	if !errors.Is(err, cause) || calls < 1 || stdout.Len() != 0 {
+		t.Fatalf("err=%v calls=%d stdout=%q stderr=%q", err, calls, stdout.String(), stderr.String())
 	}
 }

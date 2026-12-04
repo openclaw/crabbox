@@ -2,7 +2,6 @@ package aws
 
 import (
 	"flag"
-	"runtime"
 	"strings"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -79,9 +78,6 @@ func (Provider) ApplyFlags(cfg *core.Config, _ *flag.FlagSet, _ any) error {
 	}
 	if cfg.AWSSSHTransport != core.AWSSSHTransportDirect && cfg.AWSSSHTransport != core.AWSSSHTransportSSM {
 		return core.Exit(2, "aws sshTransport must be direct or ssm")
-	}
-	if cfg.AWSSSHTransport == core.AWSSSHTransportSSM && runtime.GOOS == "windows" {
-		return core.Exit(2, "Session Manager SSH is not supported on Windows clients yet")
 	}
 	return nil
 }

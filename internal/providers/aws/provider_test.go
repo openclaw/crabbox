@@ -3,6 +3,7 @@ package aws
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,9 +28,6 @@ func TestAWSSSHTransportValidation(t *testing.T) {
 		{value: "SSM", want: core.AWSSSHTransportSSM},
 		{value: "custom", fail: true},
 	} {
-		if runtime.GOOS == "windows" && test.want == core.AWSSSHTransportSSM {
-			test.fail = true
-		}
 		cfg := core.Config{AWSSSHTransport: test.value}
 		err := (Provider{}).ApplyFlags(&cfg, nil, nil)
 		if test.fail {
@@ -440,7 +438,23 @@ func TestAWSSSMWindowsClientRejected(t *testing.T) {
 		t.Fatalf("dependency check: %v", err)
 	}
 	cfg := core.Config{AWSSSHTransport: core.AWSSSHTransportSSM}
-	if err := (Provider{}).ApplyFlags(&cfg, nil, nil); err == nil || !strings.Contains(err.Error(), "Session Manager SSH is not supported on Windows clients yet") {
-		t.Fatalf("configuration check: %v", err)
+	if err := (Provider{}).ApplyFlags(&cfg, nil, nil); err != nil {
+		t.Fatalf("configuration must remain readable for SDK cleanup: %v", err)
+	}
+	called := false
+	previous := newAWSClient
+	newAWSClient = func(context.Context, core.Config) (awsClient, error) {
+		called = true
+		return nil, errors.New("unexpected AWS call")
+	}
+	t.Cleanup(func() { newAWSClient = previous })
+	backend := NewAWSLeaseBackend((Provider{}).Spec(), cfg, core.Runtime{Stderr: io.Discard}).(*awsLeaseBackend)
+	_, err = backend.Acquire(t.Context(), core.AcquireRequest{})
+	if err == nil || !strings.Contains(err.Error(), "Session Manager SSH is not supported on Windows clients yet") || called {
+		t.Fatalf("acquisition check: %v, AWS called=%v", err, called)
+	}
+	target := awsSSHTarget(cfg, core.Server{CloudID: "i-0123456789abcdef0"}, "")
+	if err := target.PrepareConnection(t.Context()); err == nil || err.Error() != "Session Manager SSH is not supported on Windows clients yet" {
+		t.Fatalf("connection check: %v", err)
 	}
 }
