@@ -41,6 +41,9 @@ func resolveAWSSSMExecutables() (awsSSMExecutables, error) {
 		if err != nil {
 			return awsSSMExecutables{}, core.NewSSHReadinessTerminalError(tool.message)
 		}
+		if strings.ContainsAny(path, "\r\n") || tool.name == "session-manager-plugin" && strings.Contains(filepath.Dir(path), ":") {
+			return awsSSMExecutables{}, core.NewSSHReadinessTerminalError("AWS SSM SSH executable paths must not contain line breaks or a colon in the plugin directory")
+		}
 		*tool.path = path
 	}
 	return paths, nil

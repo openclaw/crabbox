@@ -94,3 +94,16 @@ func writeSSMVersionTool(t *testing.T, dir, name, version string) {
 		t.Fatal(err)
 	}
 }
+
+func TestAWSSSMPinnedPathsRejectLineBreaks(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "unsafe\npath")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSSMVersionTool(t, dir, "aws", "aws-cli/2.27.0")
+	writeSSMVersionTool(t, dir, "session-manager-plugin", "1.2.764.0")
+	t.Setenv("PATH", dir)
+	if _, err := resolveAWSSSMExecutables(); err == nil || !strings.Contains(err.Error(), "executable paths") {
+		t.Fatalf("path check: %v", err)
+	}
+}

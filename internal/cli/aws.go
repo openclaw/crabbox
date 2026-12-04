@@ -905,7 +905,7 @@ func mapMarket(spot bool) string {
 	return "on-demand"
 }
 
-func (c *AWSClient) waitForServer(ctx context.Context, id string, requirePublicIP bool) (Server, error) {
+func (c *AWSClient) WaitForServer(ctx context.Context, id string, requirePublicIP bool) (Server, error) {
 	detail := "instance"
 	if requirePublicIP {
 		detail = "instance public IP"
@@ -930,14 +930,6 @@ func (c *AWSClient) waitForServer(ctx context.Context, id string, requirePublicI
 		}
 		interval = min(interval*2, 5*time.Second)
 	}
-}
-
-func (c *AWSClient) WaitForServerIP(ctx context.Context, id string) (Server, error) {
-	return c.waitForServer(ctx, id, true)
-}
-
-func (c *AWSClient) WaitForServer(ctx context.Context, id string, requirePublicIP bool) (Server, error) {
-	return c.waitForServer(ctx, id, requirePublicIP)
 }
 
 func (c *AWSClient) GetServer(ctx context.Context, id string) (Server, error) {
