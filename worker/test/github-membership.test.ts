@@ -273,7 +273,7 @@ describe("GitHub user-token membership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("rejects create and cancellation requests without reaching the coordinator after auth expiry", async () => {
+  it("rejects create and cancellation requests without reaching the coordinator on membership timeout", async () => {
     const env = testEnv();
     const token = await testToken(env);
     vi.useFakeTimers();
@@ -307,7 +307,7 @@ describe("GitHub user-token membership", () => {
     try {
       await started;
       await vi.advanceTimersByTimeAsync(15_000);
-      for (const response of await requests) expect(response.status).toBe(401);
+      for (const response of await requests) expect(response.status).toBe(503);
       expect(downstream).not.toHaveBeenCalled();
     } finally {
       finishRequest(userResponse());
@@ -400,27 +400,29 @@ describe("GitHub user-token membership", () => {
   });
 
   it.each([
-    ["membership removal", async (): Promise<Response> => userResponse()],
-    [
-      "GitHub outage",
-      async (): Promise<Response> => {
-        throw new Error("GitHub unavailable");
-      },
-    ],
-  ])("fails closed after %s", async (label, firstResult) => {
+    [new Response(null, { status: 404 }), 401],
+    [new Response(null, { status: 401 }), 401],
+    [new Response(null, { status: 403 }), 401],
+    [new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } }), 503],
+    [Response.json({ message: "You have exceeded a secondary rate limit." }, { status: 403 }), 503],
+    [new Response(null, { status: 429 }), 503],
+    [new Response(null, { status: 502 }), 503],
+    [new TypeError("fetch failed"), 503],
+  ] as const)("denies lease status with the right retry signal (%#)", async (upstream, status) => {
     const env = testEnv();
     const token = await testToken(env);
-    const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async (input) => {
-      const url = String(input);
-      if (label === "membership removal" && url === "https://api.github.com/user") {
-        return firstResult();
-      }
-      if (label === "membership removal") return new Response(null, { status: 404 });
-      return firstResult();
-    });
+    const fetchMock = membershipFetch().mockResolvedValueOnce(userResponse());
+    if (upstream instanceof Error) fetchMock.mockRejectedValueOnce(upstream);
+    else fetchMock.mockResolvedValueOnce(upstream);
     vi.stubGlobal("fetch", fetchMock);
-
-    await expect(authenticateRequest(tokenRequest(token), env)).resolves.toBeUndefined();
+    const downstream = vi.fn<() => Promise<Response>>(async () =>
+      Response.json({ state: "active" }),
+    );
+    const request = () =>
+      routeCoordinatorRequest(tokenRequest(token, "/v1/leases/cbx_000000000001"), env, downstream);
+    expect((await request()).status).toBe(status);
+    expect(downstream).not.toHaveBeenCalled();
+    expect((await request()).status).toBe(200);
   });
 
   it("fails closed when a required team membership is removed", async () => {

@@ -11,6 +11,7 @@ import {
 } from "./auth";
 import { codeProxyRequestBodyBytes, isIsolatedCodeRequest } from "./code-origin";
 import { cookieValue, portalSessionCookieName } from "./cookies";
+import { GitHubTransientError } from "./github-request";
 import { bearerToken, json, pathParts } from "./http";
 import { InvalidOrgLabelError, orgKeyForLabel } from "./org-identity";
 import {
@@ -206,16 +207,24 @@ export async function prepareCoordinatorRequest(
       ? portalCookieToken
       : undefined;
   let auth: AuthContext | undefined;
-  if (portalLogoutToken) {
-    auth =
-      (await authenticatePortalTokenForRevocation(portalLogoutToken, env)) ??
-      (await authenticateUserTokenForRevocation(portalLogoutToken, env));
-  } else if (portalCookieToken) {
-    auth =
-      (await authenticatePortalToken(portalCookieToken, env, authContext)) ??
-      (await authenticateRequest(authRequest, env, authContext));
-  } else {
-    auth = await authenticateRequest(authRequest, env, authContext);
+  try {
+    if (portalLogoutToken) {
+      auth =
+        (await authenticatePortalTokenForRevocation(portalLogoutToken, env)) ??
+        (await authenticateUserTokenForRevocation(portalLogoutToken, env));
+    } else if (portalCookieToken) {
+      auth =
+        (await authenticatePortalToken(portalCookieToken, env, authContext)) ??
+        (await authenticateRequest(authRequest, env, authContext));
+    } else {
+      auth = await authenticateRequest(authRequest, env, authContext);
+    }
+  } catch (error) {
+    if (!(error instanceof GitHubTransientError)) throw error;
+    return {
+      response: json({ error: "github_verification_unavailable" }, { status: 503 }),
+      authenticated: false,
+    };
   }
   if (!auth?.authorized) {
     if (portal && request.method === "GET" && request.headers.get("upgrade") !== "websocket") {

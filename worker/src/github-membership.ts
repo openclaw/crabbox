@@ -461,9 +461,15 @@ async function githubResponseError(
   if (/^required(?:;|$)/.test(sso)) return new GitHubCredentialError(message);
 
   const details = await githubErrorDetails(response, deadline);
-  return github403RequiresReauthentication(details)
-    ? new GitHubCredentialError(message)
-    : new GitHubAuthorizationError(message);
+  if (github403RequiresReauthentication(details)) return new GitHubCredentialError(message);
+  if (
+    response.headers.get("x-ratelimit-remaining") === "0" ||
+    response.headers.has("retry-after") ||
+    details.message.includes("secondary rate limit")
+  ) {
+    return new GitHubTransientError(message);
+  }
+  return new GitHubAuthorizationError(message);
 }
 
 async function githubErrorDetails(

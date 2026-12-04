@@ -1,11 +1,13 @@
 import { base64URL, base64URLDecode, sha256Hex } from "./encoding";
 import {
+  GitHubAuthorizationError,
   GitHubCredentialError,
   githubAccountID,
   requireCurrentGitHubMembership,
   type GitHubMembershipEnv,
   type GitHubMembershipIdentity,
 } from "./github-membership";
+import { GitHubTransientError } from "./github-request";
 import { bearerToken } from "./http";
 import { timingSafeEqual } from "./timing-safe";
 import type { Env } from "./types";
@@ -124,42 +126,7 @@ export async function authenticateRequest(
   }
   if (token) {
     const payload = await verifyUserToken(token, env).catch(() => undefined);
-    if (payload) {
-      const accessToken = await openGitHubCredential(
-        payload.githubCredential,
-        sessionSecret(env),
-      ).catch(() => undefined);
-      if (!accessToken) return undefined;
-      const membership = context.githubMembership ?? requireCurrentGitHubMembership;
-      try {
-        await membership(
-          {
-            accessToken,
-            tokenID: payload.jti,
-            owner: payload.owner,
-            org: payload.org,
-            login: payload.login,
-          },
-          env,
-        );
-      } catch {
-        return undefined;
-      }
-      return {
-        authorized: true,
-        admin: githubUserIsAdmin(payload, env),
-        auth: "github",
-        owner: payload.owner,
-        org: payload.org,
-        login: payload.login,
-        tokenExpiresAt: new Date(payload.exp * 1000).toISOString(),
-        githubGrant: {
-          tokenID: payload.jti,
-          sealedCredential: payload.githubCredential,
-          expiresAt: new Date(payload.exp * 1000).toISOString(),
-        },
-      };
-    }
+    if (payload) return authenticateGitHubSession(payload, env, context);
   }
   return trustedIdentity;
 }
@@ -170,7 +137,15 @@ export async function authenticatePortalToken(
   context: AuthRequestContext = {},
 ): Promise<AuthContext | undefined> {
   const payload = await verifyPortalToken(token, env).catch(() => undefined);
-  if (!payload) return undefined;
+  return payload && authenticateGitHubSession(payload, env, context, true);
+}
+
+async function authenticateGitHubSession(
+  payload: UserTokenPayload,
+  env: GitHubMembershipEnv & Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  context: AuthRequestContext,
+  portalSession = false,
+): Promise<AuthContext | undefined> {
   const accessToken = await openGitHubCredential(
     payload.githubCredential,
     sessionSecret(env),
@@ -188,10 +163,11 @@ export async function authenticatePortalToken(
       },
       env,
     );
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof GitHubAuthorizationError) return undefined;
+    throw new GitHubTransientError("GitHub membership verification unavailable", { cause: error });
   }
-  return authContextForPayload(payload, env, true);
+  return authContextForPayload(payload, env, portalSession);
 }
 
 export function githubUserIsAdmin(
