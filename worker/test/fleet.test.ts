@@ -37892,6 +37892,9 @@ describe("fleet lease identity and idle", () => {
   it("resolves owner-scoped slugs and heartbeat extends idle expiry", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
+    const owner = "alice@example.com";
+    const org = "example-org";
+    const headers = { "x-crabbox-owner": owner, "x-crabbox-org": org };
     const touchedAt = new Date(Date.now() - 10 * 60 * 1000);
     const expiresAt = new Date(touchedAt.getTime() + 1800 * 1000);
     storage.seed(
@@ -37899,8 +37902,8 @@ describe("fleet lease identity and idle", () => {
       testLease({
         id: "cbx_000000000001",
         slug: "blue-lobster",
-        owner: "peter@example.com",
-        org: "openclaw",
+        owner,
+        org,
         createdAt: touchedAt.toISOString(),
         updatedAt: touchedAt.toISOString(),
         lastTouchedAt: touchedAt.toISOString(),
@@ -37912,10 +37915,7 @@ describe("fleet lease identity and idle", () => {
 
     const heartbeat = await fleet.fetch(
       request("POST", "/v1/leases/blue-lobster/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           idleTimeoutSeconds: 2400,
           telemetry: {
@@ -37950,10 +37950,7 @@ describe("fleet lease identity and idle", () => {
 
     const secondHeartbeat = await fleet.fetch(
       request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           telemetry: {
             capturedAt: "2026-05-05T01:03:03Z",
@@ -37976,6 +37973,29 @@ describe("fleet lease identity and idle", () => {
       "2026-05-05T01:02:03.000Z",
       "2026-05-05T01:03:03.000Z",
     ]);
+    const late = await fleet.fetch(
+      request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
+        headers,
+        body: { telemetry: { capturedAt: "2026-05-05T01:02:33Z", load1: 0.1 } },
+      }),
+    );
+    const afterLate = (await late.json()) as { lease: LeaseRecord };
+    expect(afterLate.lease.telemetry).toEqual(second.lease.telemetry);
+    expect(afterLate.lease.telemetryHistory?.map((sample) => sample.load1)).toEqual([
+      0.42, 0.1, 0.84,
+    ]);
+    const clockSkewed = {
+      ...afterLate.lease,
+      telemetry: { capturedAt: "2099-01-01T00:00:00.000Z", load1: 0 },
+    };
+    storage.seed(`lease:${lease.id}`, clockSkewed);
+    const recovered = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/heartbeat`, {
+        headers,
+        body: { telemetry: second.lease.telemetry },
+      }),
+    );
+    expect(await recovered.json()).toMatchObject({ lease: { telemetry: second.lease.telemetry } });
   });
 
   it("keeps lease telemetry history bounded to the latest samples", async () => {
@@ -51114,7 +51134,7 @@ describe("fleet run history", () => {
     expect(next.status).toBe(404);
   });
 
-  it("keeps reads, heartbeats and release available during a stalled run upload", async () => {
+  it("keeps live telemetry, reads, heartbeats and release available during a stalled run upload", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, { hetzner: fakeProvider() });
     const lease = testLease({
@@ -51126,6 +51146,8 @@ describe("fleet run history", () => {
     });
     storage.seed(`lease:${lease.id}`, lease);
     const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+    const run = testRun({ leaseID: lease.id, owner: lease.owner, org: lease.org });
+    storage.seed(`run:${run.id}`, run);
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const body = new ReadableStream<Uint8Array>(
@@ -51152,6 +51174,17 @@ describe("fleet run history", () => {
       expect((await fleet.fetch(request("GET", "/v1/runs/run_example", { headers }))).status).toBe(
         404,
       );
+      const sample = { capturedAt: new Date().toISOString(), load1: 5 };
+      const appended = fleet.fetch(
+        request("POST", `/v1/runs/${run.id}/telemetry`, { headers, body: { telemetry: sample } }),
+      );
+      await vi.waitFor(async () => {
+        const live = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
+        expect(await live.json()).toMatchObject({
+          run: { state: "running", telemetry: { samples: [sample] } },
+        });
+      });
+      expect((await appended).status).toBe(200);
       expect(
         (
           await fleet.fetch(
@@ -53146,6 +53179,13 @@ describe("fleet run history", () => {
     const sampled = (await firstSample.json()) as { run: RunRecord };
     expect(sampled.run.telemetry?.start).toMatchObject({ load1: 0.4, memoryPercent: 40 });
     expect(sampled.run.telemetry?.samples).toHaveLength(1);
+    const oversized = await fleet.fetch(
+      request("POST", `/v1/runs/${run.id}/telemetry`, {
+        headers: ownerHeaders,
+        body: { telemetry: { load1: 9, padding: "x".repeat(4096) } },
+      }),
+    );
+    expect(oversized.status).toBe(413);
 
     await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/telemetry`, {

@@ -323,6 +323,7 @@ import {
   errorMessage,
   json,
   pathParts,
+  readBoundedRequestText,
   readJson,
   redactDiagnosticSecrets,
   requestOwner,
@@ -8769,7 +8770,15 @@ export class FleetCoordinator {
       }
       const telemetry = sanitizeLeaseTelemetry(input.telemetry, now);
       if (telemetry) {
-        lease.telemetry = telemetry;
+        // A delayed heartbeat may add history, but must not rewind the current sample.
+        // A collector clock ahead of the coordinator must not pin the snapshot in the future.
+        if (
+          !lease.telemetry ||
+          lease.telemetry.capturedAt > now.toISOString() ||
+          telemetry.capturedAt >= lease.telemetry.capturedAt
+        ) {
+          lease.telemetry = telemetry;
+        }
         lease.telemetryHistory = appendLeaseTelemetryHistory(lease.telemetryHistory, telemetry);
       }
       lease.updatedAt = now.toISOString();
@@ -16256,8 +16265,15 @@ export class FleetCoordinator {
     if (!run || !this.runWritableByRequest(run, request)) {
       return notFound();
     }
-    const input = await readJson<RunTelemetryRequest>(request);
-    const telemetry = sanitizeLeaseTelemetry(input.telemetry, new Date());
+    let input: RunTelemetryRequest | null;
+    try {
+      input = JSON.parse((await readBoundedRequestText(request, 4096, "telemetry sample")) ?? "");
+    } catch (error) {
+      if (error instanceof RangeError) return json({ error: "request_too_large" }, { status: 413 });
+      if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+      return json({ error: "invalid_telemetry" }, { status: 400 });
+    }
+    const telemetry = sanitizeLeaseTelemetry(input?.telemetry, new Date());
     if (!telemetry) {
       return json({ error: "invalid_telemetry" }, { status: 400 });
     }
