@@ -239,7 +239,7 @@ func (a App) egressClient(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.Stdout, "egress client: connected lease=%s session=%s listen=%s\n", leaseID, bridge.sessionID, *options.listen)
 	if recoverRun {
-		return serveRecoverableRunClient(ctx, coord, leaseID, *options.sessionID, *options.listen, bridge)
+		return a.serveRecoverableRunClient(ctx, coord, leaseID, *options.sessionID, *options.listen, bridge)
 	}
 	return egressServeError(bridge.serveClient(ctx, *options.listen))
 }
@@ -563,8 +563,8 @@ func (a App) runWithEgress(ctx context.Context, bridge *egressBridge, allow []st
 			if ctx.Err() != nil {
 				return
 			}
-			if reconnect != nil && reconnectableRunDisconnect(err, "client") {
-				fmt.Fprintln(a.Stderr, "egress transport lost; reconnecting existing session")
+			if reason := runDisconnectReason(err, "client"); reconnect != nil && reason != "" {
+				fmt.Fprintf(a.Stderr, "egress transport lost (%s); reconnecting existing session\n", reason)
 				retry, finish := context.WithTimeout(ctx, egressRunReconnectWait)
 				bridge, err = reconnect(retry)
 				finish()

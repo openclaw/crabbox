@@ -45,9 +45,15 @@ func testPairedEgressRunReset(t *testing.T, runtime, side, boundary string) {
 	t.Chdir(dir)
 	t.Setenv("XDG_STATE_HOME", "state")
 	t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
+	// The guest can see its reset long before the host sees the broker close.
+	delayedHost := side == "client" && boundary == "recover"
 	timeout := 22 * time.Second
 	if boundary == "exited" {
-		timeout = egressRunReconnectWait + 10*time.Second
+		timeout += egressRunReconnectWait
+	}
+	if delayedHost {
+		// Allow the host to hit its own deadline if guest recovery is broken.
+		timeout += 2 * egressRunReconnectWait
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -88,6 +94,7 @@ os.execv('/bin/sh',cmd)
 	tickets := map[string]string{}
 	var seq, hosts int
 	var faultTCP *net.TCPConn
+	var resetHostNotice, droppedStatus atomic.Bool
 	lateOpen := make(chan bool, 1)
 	lateDetached := make(chan struct{})
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +104,12 @@ os.execv('/bin/sh',cmd)
 			return
 		}
 		if role == "status" {
+			if side == "host" && boundary == "recover" && droppedStatus.CompareAndSwap(false, true) {
+				// The status read, unlike a ticket handoff, is safe to repeat.
+				w.Header().Set("Content-Length", "100")
+				_, _ = io.WriteString(w, "{")
+				return
+			}
 			id := session
 			switch boundary {
 			case "replaced":
@@ -191,6 +204,9 @@ os.execv('/bin/sh',cmd)
 		}
 		mu.Unlock()
 		if peer != nil {
+			if delayedHost && role == "client" && resetHostNotice.CompareAndSwap(false, true) {
+				_ = sleepContext(ctx, egressRunReconnectWait+time.Second)
+			}
 			_ = peer.Close(websocket.StatusInternalError, "egress "+role+" disconnected")
 		}
 		if lateClient {
@@ -352,10 +368,8 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'A');assert s.recv(1)==
 `
 		if boundary == "recover" {
 			script += `
-for _ in range(500):
- if os.path.exists('ready-again'):break
+while not os.path.exists('ready-again'):
  time.sleep(.01)
-assert os.path.exists('ready-again')
 s,h=connect('disallowed.invalid');assert b' 502 ' in h;s.close()
 s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==b'!';s.close()
 `

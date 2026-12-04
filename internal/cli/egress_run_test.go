@@ -109,7 +109,7 @@ func TestEgressRunReconnectRefusesTerminalOrOccupiedSession(t *testing.T) {
 		t.Fatal("wrong recovery-delivery stop scope")
 	}
 	for _, ce := range []websocket.CloseError{{Code: 1000, Reason: "stopped"}, {Code: 1012, Reason: "replaced by a newer egress session"}, {Code: 1008, Reason: "principal revoked"}, {Code: 1011, Reason: "lease ended"}, {Code: 1008, Reason: "egress client disconnected"}, {Code: 1011, Reason: "egress host disconnected"}} {
-		if reconnectableRunDisconnect(ce, "client") {
+		if runDisconnectReason(ce, "client") != "" {
 			t.Fatalf("unexpected host reconnect on close: %v", ce)
 		}
 	}

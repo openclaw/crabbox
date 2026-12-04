@@ -23,13 +23,20 @@ const (
 
 // The broker also sends this peer-disconnect frame for scoped Stop. It only
 // permits trying the guarded handoff, never starting another client.
-func reconnectableRunDisconnect(err error, peerRole string) bool {
+func runDisconnectReason(err error, peerRole string) string {
 	var ce websocket.CloseError
 	if errors.As(err, &ce) {
-		return ce.Code == websocket.StatusInternalError && ce.Reason == "egress "+peerRole+" disconnected"
+		if ce.Code == websocket.StatusInternalError && ce.Reason == "egress "+peerRole+" disconnected" {
+			return "peer disconnected"
+		}
+		return ""
 	}
-	// A stream writer can see the reset first, leaving the reader a closed connection.
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	// Reuse the platform-specific transport classification; never log raw frames.
+	switch reason := coordinatorReadRetryReason(err); reason {
+	case "connection_reset", "timeout":
+		return reason
+	}
+	return ""
 }
 
 func (a App) reconnectRunEgress(ctx context.Context, coord *CoordinatorClient, target SSHTarget, leaseID, sessionID, profile string, allow []string) (*egressBridge, error) {
@@ -38,28 +45,31 @@ func (a App) reconnectRunEgress(ctx context.Context, coord *CoordinatorClient, t
 	for {
 		status, err := coord.EgressStatus(ctx, leaseID)
 		if err != nil {
-			return nil, err
-		}
-		if !status.Active || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
+			// Only the read can be retried. An HTTP response, including a 503,
+			// remains terminal; never replay a ticket mint or handoff.
+			reason := coordinatorReadRetryReason(err)
+			if reason != "connection_reset" && reason != "timeout" {
+				return nil, fmt.Errorf("read original egress session status: %w", err)
+			}
+		} else if !status.Active || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
 			return nil, errors.New("original egress session unavailable")
-		}
-		if !*status.HostConnected && !*status.ClientConnected {
+		} else if !*status.HostConnected && !*status.ClientConnected {
 			break
 		}
 		if err := sleepContext(ctx, 250*time.Millisecond); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("wait for original egress session status: %w", err)
 		}
 	}
 	ticket, err := coord.CreateEgressTicket(ctx, leaseID, "client", sessionID, profile, allow)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create recovery client ticket: %w", err)
 	}
 	// Attach the host before handing off the client ticket, but do not serve
 	// it until delivery succeeds. The broker closes an attached host when its
 	// client goes away; it cannot notify a host that attaches after Stop.
 	bridge, err := a.connectEgressHost(ctx, coord, leaseID, "", sessionID, profile, allow)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("attach recovery host: %w", err)
 	}
 	remote := shellQuote(egressRemoteBinary) + " egress client " + egressReticketArg + " " + shellQuote(leaseID) + " " + shellQuote(sessionID)
 	if err := runSSHInputQuiet(ctx, target, remote, ticket.Ticket); err != nil {
@@ -80,15 +90,15 @@ func runClientTicketPath(lease, session string) (string, error) {
 	return filepath.Join(dir, "egress", fmt.Sprintf("r-%x", sum[:12])), nil
 }
 
-func serveRecoverableRunClient(ctx context.Context, coord *CoordinatorClient, lease, session, listen string, b *egressBridge) error {
+func (a App) serveRecoverableRunClient(ctx context.Context, coord *CoordinatorClient, lease, session, listen string, b *egressBridge) error {
 	for {
 		err := b.serveClient(ctx, listen)
-		if ctx.Err() != nil || !reconnectableRunDisconnect(err, "host") {
+		reason := runDisconnectReason(err, "host")
+		if ctx.Err() != nil || reason == "" {
 			return egressServeError(err)
 		}
-		retry, cancel := context.WithTimeout(ctx, egressRunReconnectWait)
-		b, err = receiveRunClientTicket(retry, coord, lease, session)
-		cancel()
+		fmt.Fprintf(a.Stderr, "egress client lost bridge (%s); waiting for original host\n", reason)
+		b, err = receiveRunClientTicket(ctx, coord, lease, session)
 		if err != nil {
 			return err
 		}
@@ -112,15 +122,19 @@ func receiveRunClientTicket(ctx context.Context, coord *CoordinatorClient, lease
 		return nil, err
 	}
 	defer conn.Close()
+	// Scoped Stop or lease teardown owns the idle listener. Start the short
+	// exchange deadline only when the host actually reaches this helper.
+	ctx, cancel := context.WithTimeout(ctx, egressRunReconnectWait)
+	defer cancel()
 	stopRead := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopRead()
 	ticket, err := readEgressTicketStdin(struct{ io.Reader }{conn})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read recovery client ticket: %w", err)
 	}
 	bridge, err := connectEgressBridge(ctx, coord, lease, "client", ticket, session, "", nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("redeem recovery client ticket: %w", err)
 	}
 	if _, err = conn.Write([]byte{1}); err != nil {
 		bridge.close()
