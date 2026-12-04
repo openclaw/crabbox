@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Dependencies: refresh managed developer tools and runtimes, including uv credential-handling fixes, alongside compatible Go, coordinator, and CI dependencies. [PR 3255](https://github.com/openclaw/crabbox/pull/3255).
+
 ### Fixed
 
 - AWS: recover the account binding for released legacy leases using a CloudTrail-signed archive after event history expires. [PR 3246](https://github.com/openclaw/crabbox/pull/3246).
