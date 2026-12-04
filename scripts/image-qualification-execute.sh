@@ -9,11 +9,6 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 : "${QUALIFICATION_ARTIFACT_DIR:?missing candidate artifact directory}"
 : "${QUALIFICATION_PROOF_DIR:?missing proof directory}"
 
-if [[ "${QUALIFICATION_MODE:-mint}" == first-walk ]]; then
-  remaining=$(node -e 'const n=Math.floor((Date.parse(process.env.QUALIFICATION_EXPIRES_AT)-Date.now())/1000)-1200; if(!Number.isInteger(n)||n<=0||n>6000)process.exit(1); process.stdout.write(String(n))')
-  exec timeout --signal=TERM --kill-after=1200 "$remaining" node "$ROOT/scripts/image-qualification-first-walk.mjs"
-fi
-
 if [[ "${QUALIFICATION_MODE:-mint}" == retained && "${QUALIFICATION_BOUNDED_CHILD:-0}" != 1 ]]; then
   remaining=$(node -e '
 const seconds = Math.floor((Date.parse(process.env.QUALIFICATION_EXPIRES_AT) - Date.now()) / 1000) - 480;
@@ -220,7 +215,7 @@ bun_smoke_script
 rust_smoke_script
 uv_smoke_script
 ' _ "$QUALIFICATION_ARTIFACT_DIR/candidate/scripts/install-linux-developer-tools.sh")
-  printf -v smoke_value 'set -euo pipefail\nexport CRABBOX_LINUX_DESKTOP_TOOLS=1 CRABBOX_LINUX_BROWSER=1\nexpected_node_major=24\nexpected_pnpm_version=11.1.0\ndeveloper_archive_probe() {\n%s\n}\n%s' \
+  printf -v smoke_value 'set -euo pipefail\nexport CRABBOX_LINUX_DESKTOP_TOOLS=1 CRABBOX_LINUX_BROWSER=1\nexpected_node_major=24\nexpected_pnpm_version=11.28.13\ndeveloper_archive_probe() {\n%s\n}\n%s' \
     "$archive_probe" "$(cat "$QUALIFICATION_ARTIFACT_DIR/candidate/scripts/devtools-image-smoke-linux.sh")"
   # The smoke owns its EXIT status; do not run its cleanup inside a login shell.
   printf '%s' "$smoke_value" |

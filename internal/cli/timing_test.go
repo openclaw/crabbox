@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +110,12 @@ func TestRunnerPhasesKeepReplacementAttemptsSeparate(t *testing.T) {
 		syncConnect: 25 * time.Millisecond,
 		bootstrap:   100 * time.Millisecond,
 		sync:        300 * time.Millisecond,
+		preparation: runPreparationTimings{
+			seedCleanup:    10 * time.Millisecond,
+			syncInvalidate: 20 * time.Millisecond,
+			actionsHydrate: 30 * time.Millisecond,
+			runtimePrepare: 40 * time.Millisecond,
+		},
 		providerTiming: &runnerProviderTiming{
 			TotalMs: 500,
 			Phases:  []RunnerPhase{{Name: "provider.request", Ms: 500}},
@@ -124,19 +131,28 @@ func TestRunnerPhasesKeepReplacementAttemptsSeparate(t *testing.T) {
 	timings.connect = 50 * time.Millisecond
 	timings.sync = 100 * time.Millisecond
 	timings.command = 200 * time.Millisecond
+	if timings.preparation != (runPreparationTimings{}) {
+		t.Fatalf("preparation carried into replacement: %#v", timings.preparation)
+	}
+	timings.preparation.runtimePrepare = 5 * time.Millisecond
 
 	report := timingReportFromRun("aws", "cbx_new", "new-runner", timings, 350*time.Millisecond, 0)
 	report.MachineType = "m8i.large"
 	report.RunID = "run_123"
-	report.RunnerTotalMs = 1625
+	report.RunnerTotalMs = 1730
 	report = finalizeTimingReport(report)
 
 	if report.LeaseMs != 800 || report.BootstrapMs != 100 || report.SyncMs != 100 {
 		t.Fatalf("legacy timing lease=%d bootstrap=%d sync=%d", report.LeaseMs, report.BootstrapMs, report.SyncMs)
 	}
 	var oldProvider, newProvider, oldCleanup *RunnerPhase
+	preparation := make(map[string]int64)
 	for i := range report.RunnerPhases {
 		phase := &report.RunnerPhases[i]
+		switch phase.Name {
+		case "workspace.seed_cleanup", "workspace.invalidate", "actions.hydrate", "runtime.prepare":
+			preparation[phase.LeaseID+"/"+phase.Name] += phase.Ms
+		}
 		if phase.Name == "cleanup" && phase.LeaseID == "cbx_old" {
 			oldCleanup = phase
 		}
@@ -161,6 +177,16 @@ func TestRunnerPhasesKeepReplacementAttemptsSeparate(t *testing.T) {
 	}
 	if oldCleanup.Ms != 75 {
 		t.Fatalf("old cleanup phase=%#v", oldCleanup)
+	}
+	wantPreparation := map[string]int64{
+		"cbx_old/workspace.seed_cleanup": 10,
+		"cbx_old/workspace.invalidate":   20,
+		"cbx_old/actions.hydrate":        30,
+		"cbx_old/runtime.prepare":        40,
+		"cbx_new/runtime.prepare":        5,
+	}
+	if !reflect.DeepEqual(preparation, wantPreparation) {
+		t.Fatalf("preparation=%v, want %v", preparation, wantPreparation)
 	}
 }
 
