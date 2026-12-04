@@ -606,7 +606,7 @@ for PowerShell expressions rather than nesting another `powershell -Command`.
 
 ### Native Windows background processes
 
-Managed native Windows leases install Node 24.22.1 and npm when either runtime
+Managed native Windows leases install Node 24.22.3 and npm when either runtime
 is missing or broken. The checksum-pinned x64 or ARM64 runtime lives in
 `C:\Program Files\nodejs` on the machine PATH; working existing installations
 are retained. Readiness requires both version commands to succeed.
@@ -1120,7 +1120,11 @@ stop command, artifacts, and Actions run URL when available. `runnerTotalMs`
 measures local wall time through route cleanup. `runnerPhases` provides a
 bounded, timing-only breakdown; accepted phases never exceed the total, and
 unclassified remainder is reported as `unattributed` or, for delegated
-providers, an opaque delegated phase. Provider-supplied coordinator phases are
+providers, an opaque delegated phase. Preparation outside the sync and command
+timers appears as `workspace.seed_cleanup`, `workspace.invalidate`, `actions.hydrate`, and
+`runtime.prepare` when measured, including work that ends in failure. These
+phases do not change the legacy sync or command durations.
+Provider-supplied coordinator phases are
 limited to `request`, `network_ready`, `bootstrap`, and `unattributed`.
 Malformed vectors are discarded and valid legacy startup scalars remain the
 fallback. Failed runs also

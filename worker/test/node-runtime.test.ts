@@ -8,7 +8,9 @@ import { WebSocket as NodeWebSocket } from "ws";
 import { AsyncMutex } from "../src/async-mutex";
 import { routeCoordinatorRequest } from "../src/coordinator-entry";
 import type { CoordinatorStorageView } from "../src/coordinator-runtime";
+import { sha256Hex } from "../src/encoding";
 import { FleetCoordinator } from "../src/fleet";
+import { orgKeyForLabel } from "../src/org-identity";
 import type { Env } from "../src/types";
 import { ProvisioningTestStorage } from "./provisioning-fixtures";
 
@@ -74,6 +76,66 @@ describe("NodeCoordinatorRuntime", () => {
     mocks.storage.transaction.mockImplementation((callback) => storage.transaction(callback));
     mocks.storage.list.mockImplementation((options) =>
       storage.list(options as Parameters<CoordinatorStorageView["list"]>[0]),
+    );
+  });
+
+  it("admits host credentials through the shared entrypoint and durable Node fleet boundary", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "synthetic-admin-token",
+      CRABBOX_DEFAULT_ORG: "example-org",
+    } as Env;
+    const fleet = new FleetCoordinator(runtime, env);
+    const hostID = "11111111-1111-4111-8111-111111111111";
+    const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const token = `cbxh_${hostID}_1_${"ab".repeat(32)}`;
+    const call = (path: string, secret: string, body?: unknown, method = "POST") =>
+      routeCoordinatorRequest(
+        new Request(`https://broker.example.com${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${secret}`,
+            "content-type": "application/json",
+            "x-crabbox-owner": "operator@example.com",
+            "x-crabbox-admin": "true",
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+        (r) => fleet.fetch(r),
+      );
+    const enrollment = await call("/v1/ssh-hosts", "synthetic-admin-token", {
+      id: hostID,
+      name: "node-builder",
+      target: "linux",
+      architecture: "amd64",
+      runtime: "native-user",
+      template: "tools-v1",
+      capabilities: [],
+      hostKey: key,
+      credential: {
+        purpose: "agent",
+        version: 1,
+        generation: 1,
+        tokenHash: await sha256Hex(token),
+        expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+      },
+    });
+    expect(enrollment.status).toBe(201);
+    expect((await call(`/v1/ssh-hosts/${hostID}/heartbeat`, token, { hostKey: key })).status).toBe(
+      200,
+    );
+    expect((await call("/v1/ssh-hosts", token, undefined, "GET")).status).toBe(403);
+    expect((await call("/v1/leases", token, {})).status).toBe(403);
+    expect(
+      (await call(`/v1/ssh-hosts/${hostID}/heartbeat`, "synthetic-admin-token", { hostKey: key }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await call(`/v1/ssh-hosts/${hostID}/credential/revoke`, "synthetic-admin-token", {})).status,
+    ).toBe(200);
+    expect((await call(`/v1/ssh-hosts/${hostID}/heartbeat`, token, { hostKey: key })).status).toBe(
+      401,
     );
   });
 
@@ -155,6 +217,115 @@ describe("NodeCoordinatorRuntime", () => {
     }
   });
 
+  it("delivers a retained WebVNC greeting once over real sockets after reconstruction", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const env = { CRABBOX_DEFAULT_ORG: "example-org" } as Env;
+    const id = "cbx_000000000001";
+    const owner = "alice@example.com";
+    const org = orgKeyForLabel("example-org");
+    await mocks.storage.put(`lease:${id}`, {
+      id,
+      owner,
+      org,
+      provider: "external",
+      lifecycle: "registered",
+      state: "active",
+      desktop: true,
+      host: "192.0.2.1",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    let fleet = new FleetCoordinator(runtime, env);
+    const accept = runtime.acceptWebSocket.bind(runtime);
+    vi.spyOn(runtime, "acceptWebSocket").mockImplementation((socket, attachment, tags) => {
+      accept(socket, attachment, tags, {
+        message: (data) => fleet.webSocketMessage(socket, data),
+        close: (code, reason) => fleet.webSocketClose(socket, code, reason, true),
+        error: () => fleet.webSocketError(socket, new Error("socket error")),
+      });
+    });
+    const server = createServer();
+    const upgrades: Promise<unknown>[] = [];
+    let agentSocket: WebSocket | undefined;
+    server.on("upgrade", (request, socket, head) => {
+      const context = { request, socket, head, upgraded: false };
+      upgrades.push(
+        runtime.runWithUpgrade(context, async () => {
+          if (request.url === "/agent") {
+            agentSocket = runtime.createWebSocketUpgrade().socket;
+            runtime.acceptWebSocket(
+              agentSocket,
+              {
+                kind: "webvnc-agent",
+                leaseID: id,
+                id: "agent_restart",
+                capabilities: new Set<string>(),
+                auth: "proxy",
+                owner,
+                org,
+                admin: false,
+              },
+              [],
+              { message() {}, close() {}, error() {} },
+            );
+            return;
+          }
+          const response = await fleet.fetch(
+            new Request(`http://localhost${request.url}`, {
+              headers: {
+                upgrade: "websocket",
+                "x-crabbox-auth": "proxy",
+                "x-crabbox-owner": owner,
+                "x-crabbox-org": "example-org",
+              },
+            }),
+          );
+          if (!context.upgraded) {
+            socket.destroy();
+            throw new Error(`viewer upgrade failed: ${response.status} ${await response.text()}`);
+          }
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing fixture listener");
+    const agent = new NodeWebSocket(`ws://127.0.0.1:${address.port}/agent`);
+    let viewer: NodeWebSocket | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        agent.once("open", resolve);
+        agent.once("error", reject);
+      });
+      fleet = new FleetCoordinator(runtime, env);
+      agent.send(Buffer.from("RFB 003.008\n"));
+      await vi.waitFor(() =>
+        expect(runtime.socketAttachment(agentSocket!)).toHaveProperty("pendingWebVNC.bytes", 12),
+      );
+      fleet = new FleetCoordinator(runtime, env);
+      const received: string[] = [];
+      viewer = new NodeWebSocket(`ws://127.0.0.1:${address.port}/portal/leases/${id}/vnc/viewer`);
+      viewer.on("message", (data) => received.push(data.toString()));
+      viewer.on("error", () => {});
+      await vi.waitFor(() => expect(received).toEqual(["RFB 003.008\n"]));
+      fleet = new FleetCoordinator(runtime, env);
+      agent.send(Buffer.from("paired-frame"));
+      await vi.waitFor(() => expect(received).toEqual(["RFB 003.008\n", "paired-frame"]));
+      const reply = new Promise<string>((resolve) =>
+        agent.once("message", (data) => resolve(data.toString())),
+      );
+      viewer.send(Buffer.from("viewer-reply"));
+      expect(await reply).toBe("viewer-reply");
+      expect(runtime.socketAttachment(agentSocket!)).not.toHaveProperty("pendingWebVNC");
+    } finally {
+      agent.terminate();
+      viewer?.terminate();
+      await Promise.all(upgrades);
+      await runtime.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("allows an active alarm to enqueue one successor", async () => {
     const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
 
@@ -164,6 +335,25 @@ describe("NodeCoordinatorRuntime", () => {
       "coordinator-alarm",
       expect.objectContaining({ policy: "short" }),
     );
+  });
+
+  it("starts storage recovery after initialization and before scheduling jobs", async () => {
+    const initialized = deferred<void>();
+    mocks.storage.initialize.mockImplementationOnce(() => initialized.promise);
+    const recovery = vi.fn<() => void>();
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    try {
+      const startup = runtime.start(async () => {}, recovery);
+      expect(recovery).not.toHaveBeenCalled();
+      initialized.resolve();
+      await startup;
+      expect(recovery).toHaveBeenCalledTimes(1);
+      expect(recovery.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.boss.start.mock.invocationCallOrder[0]!,
+      );
+    } finally {
+      await runtime.stop();
+    }
   });
 
   it("persists the scheduled alarm time across Node coordinator restarts", async () => {

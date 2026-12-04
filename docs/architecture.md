@@ -191,6 +191,10 @@ One logical `FleetCoordinator` (`worker/src/fleet.ts`) owns:
   code-server proxy, and egress (host ↔ client), plus a `/v1/control` socket for
   run-event subscriptions and lease heartbeats. Cloudflare can hibernate
   sockets; Node keeps them in process and clients reconnect after restarts.
+  WebVNC retains unpaired opening frames in the agent socket attachment and
+  delivers them once when a viewer connects after reconstruction. Existing socket
+  attachments remain valid without this optional state; an idle bridge whose
+  greeting was lost before the upgrade needs a bridge reconnect or reset.
 - **Provider operations** — per-provider adapters (`aws.ts`, `azure.ts`,
   `daytona.ts`, `gcp.ts`, `hetzner.ts`) handle provision/release and their
   supported image, identity, and capacity hooks. The core stays provider-neutral
