@@ -109,6 +109,7 @@ import { leaseIsLive } from "../src/lease-state";
 import { MISSING_ORG_KEY, isCurrentOrgKey, orgKeyForLabel } from "../src/org-identity";
 import { portalCode, portalVNC, webVNCCredentialsFromHistoryState } from "../src/portal";
 import {
+  ProviderRequestTimeoutError,
   providerRequestSignal,
   waitForProviderSignal,
   withProviderOperationDeadline,
@@ -37891,6 +37892,9 @@ describe("fleet lease identity and idle", () => {
   it("resolves owner-scoped slugs and heartbeat extends idle expiry", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
+    const owner = "alice@example.com";
+    const org = "example-org";
+    const headers = { "x-crabbox-owner": owner, "x-crabbox-org": org };
     const touchedAt = new Date(Date.now() - 10 * 60 * 1000);
     const expiresAt = new Date(touchedAt.getTime() + 1800 * 1000);
     storage.seed(
@@ -37898,8 +37902,8 @@ describe("fleet lease identity and idle", () => {
       testLease({
         id: "cbx_000000000001",
         slug: "blue-lobster",
-        owner: "peter@example.com",
-        org: "openclaw",
+        owner,
+        org,
         createdAt: touchedAt.toISOString(),
         updatedAt: touchedAt.toISOString(),
         lastTouchedAt: touchedAt.toISOString(),
@@ -37911,10 +37915,7 @@ describe("fleet lease identity and idle", () => {
 
     const heartbeat = await fleet.fetch(
       request("POST", "/v1/leases/blue-lobster/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           idleTimeoutSeconds: 2400,
           telemetry: {
@@ -37949,10 +37950,7 @@ describe("fleet lease identity and idle", () => {
 
     const secondHeartbeat = await fleet.fetch(
       request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           telemetry: {
             capturedAt: "2026-05-05T01:03:03Z",
@@ -37975,6 +37973,29 @@ describe("fleet lease identity and idle", () => {
       "2026-05-05T01:02:03.000Z",
       "2026-05-05T01:03:03.000Z",
     ]);
+    const late = await fleet.fetch(
+      request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
+        headers,
+        body: { telemetry: { capturedAt: "2026-05-05T01:02:33Z", load1: 0.1 } },
+      }),
+    );
+    const afterLate = (await late.json()) as { lease: LeaseRecord };
+    expect(afterLate.lease.telemetry).toEqual(second.lease.telemetry);
+    expect(afterLate.lease.telemetryHistory?.map((sample) => sample.load1)).toEqual([
+      0.42, 0.1, 0.84,
+    ]);
+    const clockSkewed = {
+      ...afterLate.lease,
+      telemetry: { capturedAt: "2099-01-01T00:00:00.000Z", load1: 0 },
+    };
+    storage.seed(`lease:${lease.id}`, clockSkewed);
+    const recovered = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/heartbeat`, {
+        headers,
+        body: { telemetry: second.lease.telemetry },
+      }),
+    );
+    expect(await recovered.json()).toMatchObject({ lease: { telemetry: second.lease.telemetry } });
   });
 
   it("keeps lease telemetry history bounded to the latest samples", async () => {
@@ -51113,7 +51134,7 @@ describe("fleet run history", () => {
     expect(next.status).toBe(404);
   });
 
-  it("keeps reads, heartbeats and release available during a stalled run upload", async () => {
+  it("keeps live telemetry, reads, heartbeats and release available during a stalled run upload", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, { hetzner: fakeProvider() });
     const lease = testLease({
@@ -51125,6 +51146,8 @@ describe("fleet run history", () => {
     });
     storage.seed(`lease:${lease.id}`, lease);
     const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+    const run = testRun({ leaseID: lease.id, owner: lease.owner, org: lease.org });
+    storage.seed(`run:${run.id}`, run);
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const body = new ReadableStream<Uint8Array>(
@@ -51151,6 +51174,17 @@ describe("fleet run history", () => {
       expect((await fleet.fetch(request("GET", "/v1/runs/run_example", { headers }))).status).toBe(
         404,
       );
+      const sample = { capturedAt: new Date().toISOString(), load1: 5 };
+      const appended = fleet.fetch(
+        request("POST", `/v1/runs/${run.id}/telemetry`, { headers, body: { telemetry: sample } }),
+      );
+      await vi.waitFor(async () => {
+        const live = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
+        expect(await live.json()).toMatchObject({
+          run: { state: "running", telemetry: { samples: [sample] } },
+        });
+      });
+      expect((await appended).status).toBe(200);
       expect(
         (
           await fleet.fetch(
@@ -53145,6 +53179,13 @@ describe("fleet run history", () => {
     const sampled = (await firstSample.json()) as { run: RunRecord };
     expect(sampled.run.telemetry?.start).toMatchObject({ load1: 0.4, memoryPercent: 40 });
     expect(sampled.run.telemetry?.samples).toHaveLength(1);
+    const oversized = await fleet.fetch(
+      request("POST", `/v1/runs/${run.id}/telemetry`, {
+        headers: ownerHeaders,
+        body: { telemetry: { load1: 9, padding: "x".repeat(4096) } },
+      }),
+    );
+    expect(oversized.status).toBe(413);
 
     await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/telemetry`, {
@@ -55402,6 +55443,10 @@ describe("fleet identity", () => {
 });
 
 describe("authoritative lease provider metadata", () => {
+  function metadataProvider(inspect: () => ProviderMachine) {
+    return { ...fakeProvider(), inspectLeaseServer: async () => inspect() };
+  }
+
   const headers = {
     "x-crabbox-owner": "peter@example.com",
     "x-crabbox-org": "openclaw",
@@ -55420,7 +55465,7 @@ describe("authoritative lease provider metadata", () => {
       serverType: "c7a.8xlarge",
     });
     storage.seed(`lease:${id}`, lease);
-    const getServer = vi.fn<() => ProviderMachine>(() => ({
+    const inspectServer = vi.fn<() => ProviderMachine>(() => ({
       provider: "aws" as const,
       id: 0,
       cloudID: lease.cloudID,
@@ -55440,13 +55485,13 @@ describe("authoritative lease provider metadata", () => {
     }));
     const fleet = testFleet(
       storage,
-      { aws: fakeProvider(undefined, { provider: "aws" }, undefined, getServer) },
+      { aws: metadataProvider(inspectServer) },
       { CRABBOX_DEFAULT_ORG: "openclaw" },
     );
 
     const ordinary = await fleet.fetch(request("GET", `/v1/leases/${id}`, { headers }));
     await expect(ordinary.json()).resolves.not.toHaveProperty("lease.providerMetadata");
-    expect(getServer).not.toHaveBeenCalled();
+    expect(inspectServer).not.toHaveBeenCalled();
 
     const attested = await fleet.fetch(
       request("GET", `/v1/leases/${id}?providerMetadata=authoritative`, { headers }),
@@ -55454,7 +55499,7 @@ describe("authoritative lease provider metadata", () => {
     await expect(attested.json()).resolves.toMatchObject({
       lease: { providerMetadata: { instanceProfileAttached: attached } },
     });
-    expect(getServer).toHaveBeenCalledOnce();
+    expect(inspectServer).toHaveBeenCalledOnce();
   });
 
   it("fails closed when the fresh AWS instance does not match lease ownership", async () => {
@@ -55469,7 +55514,7 @@ describe("authoritative lease provider metadata", () => {
     const fleet = testFleet(
       storage,
       {
-        aws: fakeProvider(undefined, { provider: "aws" }, undefined, () => ({
+        aws: metadataProvider(() => ({
           provider: "aws",
           id: 0,
           cloudID: lease.cloudID,
@@ -55502,7 +55547,7 @@ describe("authoritative lease provider metadata", () => {
     const fleet = testFleet(
       storage,
       {
-        aws: fakeProvider(undefined, { provider: "aws" }, undefined, () => ({
+        aws: metadataProvider(() => ({
           provider: "aws",
           id: 0,
           cloudID: lease.cloudID,
@@ -55529,6 +55574,139 @@ describe("authoritative lease provider metadata", () => {
     expect(response.status).toBe(500);
   });
 
+  const awsEnv = { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as Env;
+  function inspectionLease(overrides: Partial<LeaseRecord> = {}): LeaseRecord {
+    return testLease({
+      id: "cbx_abcdef123456",
+      cloudID: "i-0123456789abcdef0",
+      provider: "aws",
+      owner: "alice@example.com",
+      org: "example-org",
+      providerScope: "aws:account:123456789012",
+      region: "eu-west-1",
+      ...overrides,
+    });
+  }
+
+  function stubMetadataLookup(reply: (params: URLSearchParams) => Response): void {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const params = new URLSearchParams(await requestBodyForTest(input, init));
+      if (params.get("Action") === "GetCallerIdentity") return awsIdentityResponse("123456789012");
+      if (params.get("Action") === "DescribeInstances") return reply(params);
+      throw new Error("unexpected provider operation");
+    });
+  }
+
+  it.each([
+    { label: "recorded account and Region", expected: 409 },
+    {
+      label: "matching instance without recorded account",
+      scope: undefined,
+      page: "present",
+      expected: 200,
+    },
+    { label: "legacy account", scope: undefined, expected: 500 },
+    { label: "malformed scope", scope: "", noLookup: true, expected: 500 },
+    {
+      label: "different account",
+      scope: "aws:account:210987654321",
+      noLookup: true,
+      expected: 500,
+    },
+    { label: "different Region", region: "us-east-1", noLookup: true, expected: 500 },
+    { label: "incomplete page", page: "partial", expected: 500 },
+    { label: "malformed pagination", page: "malformedToken", expected: 500 },
+    { label: "malformed response", page: "malformed", expected: 500 },
+    { label: "provider error", page: "error", expected: 500 },
+    { label: "provider deadline", page: "timeout", expected: 503 },
+  ])("distinguishes scoped AWS observations from unresolved lookups: $label", async (scenario) => {
+    const { page, expected } = scenario;
+    const storage = new MemoryStorage();
+    const lease = inspectionLease({
+      ...("scope" in scenario ? { providerScope: scenario.scope } : {}),
+      ...("region" in scenario ? { region: scenario.region } : {}),
+      providerKeyCleanupPending: true,
+    });
+    const key = `lease:${lease.id}`;
+    storage.seed(key, lease);
+    const queryIDs: string[] = [];
+    stubMetadataLookup((params) => {
+      queryIDs.push(
+        params.get("Filter.1.Name") === "instance-id" ? (params.get("Filter.1.Value.1") ?? "") : "",
+      );
+      if (page === "timeout") throw new ProviderRequestTimeoutError("aws", "DescribeInstances");
+      if (page === "present") return awsOwnedInstanceResponse(lease.cloudID);
+      if (page === "error")
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
+          400,
+        );
+      if (page === "malformed")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId></DescribeInstancesResponse>",
+        );
+      if (page === "malformedToken")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId><reservationSet/><nextToken><item>more</item></nextToken></DescribeInstancesResponse>",
+        );
+      if (page === "partial")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId><reservationSet/><nextToken>more</nextToken></DescribeInstancesResponse>",
+        );
+      return awsEmptyDescribeInstancesResponse();
+    });
+    const fleet = testFleet(storage, { aws: new AWSProvider(awsEnv, "eu-west-1", storage) });
+    const response = await fleet.fetch(
+      request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, {
+        headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+      }),
+    );
+    expect(response.status).toBe(expected);
+    const body = await response.json();
+    expect(body.error === "provider_resource_not_observed").toBe(expected === 409);
+    expect(body.error ?? "").not.toMatch(/123456789012|210987654321/);
+    expect(body.lease?.providerMetadata).toEqual(
+      expected === 200 ? { instanceProfileAttached: false } : undefined,
+    );
+    expect(queryIDs).toEqual(scenario.noLookup ? [] : [lease.cloudID]);
+    expect(storage.value<LeaseRecord>(key)).toEqual(lease);
+  });
+
+  it.each([
+    { change: "share revoked", status: 404, result: { error: "not_found" } },
+    {
+      change: "instance rebound",
+      status: 409,
+      result: {
+        error: "lease_state_changed",
+        message: expect.stringContaining("Run inspect again"),
+      },
+    },
+    { change: "lease released", status: 200, result: { lease: { state: "released" } } },
+  ])("rechecks the lease after EC2 replies: $change", async ({ change, status, result }) => {
+    const storage = new MemoryStorage();
+    const lease = inspectionLease({ share: { users: { "reader@example.com": "use" } } });
+    const key = `lease:${lease.id}`;
+    storage.seed(key, lease);
+    stubMetadataLookup(() => {
+      if (change === "share revoked") storage.seed(key, { ...lease, share: undefined });
+      if (change === "instance rebound")
+        storage.seed(key, { ...lease, cloudID: "i-aaaaaaaaaaaaaaaaa" });
+      if (change === "lease released") storage.seed(key, { ...lease, state: "released" });
+      return awsOwnedInstanceResponse(lease.cloudID);
+    });
+    const fleet = testFleet(storage, {}, awsEnv);
+    const response = await fleet.fetch(
+      request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, {
+        headers: { "x-crabbox-owner": "reader@example.com", "x-crabbox-org": "example-org" },
+      }),
+    );
+    expect(response.status).toBe(status);
+    const body = await response.json();
+    expect(body).not.toHaveProperty("lease.providerMetadata");
+    expect(body).toMatchObject(result);
+  });
+
   it("omits authoritative metadata for terminal AWS leases without a provider lookup", async () => {
     const storage = new MemoryStorage();
     const lease = testLease({
@@ -55539,12 +55717,12 @@ describe("authoritative lease provider metadata", () => {
       state: "released",
     });
     storage.seed(`lease:${lease.id}`, lease);
-    const getServer = vi.fn<() => ProviderMachine>(() => {
+    const inspectServer = vi.fn<() => ProviderMachine>(() => {
       throw new Error("terminal lease must not query AWS");
     });
     const fleet = testFleet(
       storage,
-      { aws: fakeProvider(undefined, { provider: "aws" }, undefined, getServer) },
+      { aws: metadataProvider(inspectServer) },
       { CRABBOX_DEFAULT_ORG: "openclaw" },
     );
 
@@ -55552,7 +55730,7 @@ describe("authoritative lease provider metadata", () => {
       request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, { headers }),
     );
     await expect(response.json()).resolves.not.toHaveProperty("lease.providerMetadata");
-    expect(getServer).not.toHaveBeenCalled();
+    expect(inspectServer).not.toHaveBeenCalled();
   });
 });
 

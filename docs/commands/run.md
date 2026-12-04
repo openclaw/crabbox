@@ -1120,7 +1120,11 @@ stop command, artifacts, and Actions run URL when available. `runnerTotalMs`
 measures local wall time through route cleanup. `runnerPhases` provides a
 bounded, timing-only breakdown; accepted phases never exceed the total, and
 unclassified remainder is reported as `unattributed` or, for delegated
-providers, an opaque delegated phase. Provider-supplied coordinator phases are
+providers, an opaque delegated phase. Preparation outside the sync and command
+timers appears as `workspace.seed_cleanup`, `workspace.invalidate`, `actions.hydrate`, and
+`runtime.prepare` when measured, including work that ends in failure. These
+phases do not change the legacy sync or command durations.
+Provider-supplied coordinator phases are
 limited to `request`, `network_ready`, `bootstrap`, and `unattributed`.
 Malformed vectors are discarded and valid legacy startup scalars remain the
 fallback. Failed runs also
