@@ -5,11 +5,9 @@ import { leaseConfig } from "../src/config";
 import {
   OVHAllocationRejectedError,
   OVHClient,
-  ovhCatalogHourlyUSD,
   ovhEndpoint,
   ovhInstanceOwnedByLease,
   ovhProvisioningFailureEvidence,
-  ovhSubsidiaryForEndpoint,
 } from "../src/ovh";
 import {
   type ProviderProvisioningCleanupClaim,
@@ -251,14 +249,6 @@ describe("OVH client configuration", () => {
   ])("refuses endpoint %s", (value) => {
     expect(() => ovhEndpoint(value)).toThrow("OVH_ENDPOINT");
   });
-
-  it.each([
-    ["https://api.us.ovhcloud.com/1.0", "US"],
-    ["https://ca.api.ovh.com/1.0", "CA"],
-    ["https://eu.api.ovh.com/1.0", "FR"],
-  ])("derives the catalog subsidiary for %s", (value, subsidiary) => {
-    expect(ovhSubsidiaryForEndpoint(value)).toBe(subsidiary);
-  });
 });
 
 describe("OVH request signing", () => {
@@ -349,131 +339,6 @@ describe("OVH request signing", () => {
     expect(String(error)).toContain("http 403");
     expect(String(error)).not.toContain(secret.slice(0, 10));
     expect(String(error)).not.toContain("y".repeat(500));
-  });
-});
-
-describe("OVH catalog pricing", () => {
-  const catalog = (currencyCode: string, price: number, type = "consumption") => ({
-    locale: { currencyCode },
-    addons: [
-      { planCode: "other.consumption", pricings: [{ price: 999_000_000, type: "consumption" }] },
-      {
-        planCode: "b3-8.consumption",
-        pricings: [
-          { price: 7_000_000_000, type: "renew" },
-          { price, type },
-        ],
-      },
-    ],
-  });
-
-  it("reads the hourly consumption price in USD", () => {
-    expect(ovhCatalogHourlyUSD(catalog("USD", 5_250_000), "b3-8.consumption", 1.08)).toBe(0.0525);
-  });
-
-  it("converts EUR with the configured rate", () => {
-    expect(ovhCatalogHourlyUSD(catalog("EUR", 5_000_000), "b3-8.consumption", 1.2)).toBe(0.06);
-  });
-
-  it.each([
-    ["an unknown currency", catalog("CAD", 5_000_000), "b3-8.consumption"],
-    ["a missing plan", catalog("USD", 5_000_000), "absent.consumption"],
-    ["a non-consumption pricing", catalog("USD", 5_000_000, "upfront"), "b3-8.consumption"],
-    ["a zero price", catalog("USD", 0), "b3-8.consumption"],
-    ["a malformed catalog", { addons: "nope" }, "b3-8.consumption"],
-    ["a null catalog", null, "b3-8.consumption"],
-  ])("returns no quote for %s", (_name, value, planCode) => {
-    expect(ovhCatalogHourlyUSD(value, planCode, 1.08)).toBeUndefined();
-  });
-
-  it("reads the catalog and flavor shapes OVH returns", async () => {
-    const { client } = fakeOVH({
-      [`GET ${p("/flavor")}`]: () =>
-        json([
-          {
-            ...flavor,
-            name: "d2-2",
-            planCodes: {
-              monthly: "d2-2.monthly.postpaid",
-              hourly: "d2-2.consumption",
-              license: null,
-            },
-          },
-        ]),
-      "GET /order/catalog/public/cloud": () =>
-        json({
-          locale: { currencyCode: "EUR" },
-          addons: [
-            {
-              planCode: "d2-2.consumption",
-              pricings: [{ price: 1_040_000, type: "consumption", capacities: ["consumption"] }],
-            },
-          ],
-        }),
-    });
-    await expect(client.hourlyPriceUSD("d2-2", "WAW1")).resolves.toBe(0.0112);
-  });
-
-  it("prefers the flavor's plan code and reads the public catalog unsigned", async () => {
-    const { client, requests } = fakeOVH({
-      [`GET ${p("/flavor")}`]: () =>
-        json([{ ...flavor, planCodes: { hourly: "b3-8.special.consumption" } }]),
-      "GET /order/catalog/public/cloud": () =>
-        json({
-          locale: { currencyCode: "USD" },
-          addons: [
-            {
-              planCode: "b3-8.special.consumption",
-              pricings: [{ price: 12_340_000, type: "consumption" }],
-            },
-          ],
-        }),
-    });
-    await expect(client.hourlyPriceUSD("b3-8", "BHS5")).resolves.toBe(0.1234);
-    const quote = requests.find((request) => request.path === "/order/catalog/public/cloud")!;
-    expect(quote.headers.get("x-ovh-signature")).toBeNull();
-    expect(quote.headers.get("x-ovh-consumer")).toBeNull();
-    const url = vi
-      .mocked(client.fetcher)
-      .mock.calls.map(([input]) => String(input))
-      .find((value) => value.includes("/order/catalog/"));
-    expect(url).toContain("ovhSubsidiary=US");
-  });
-
-  it("gives no quote for a catalog above the memory bound", async () => {
-    const oversized = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(1024 * 1024));
-      },
-    });
-    const { client } = fakeOVH({
-      [`GET ${p("/flavor")}`]: () => json([flavor]),
-      "GET /order/catalog/public/cloud": () => new Response(oversized),
-    });
-    await expect(client.hourlyPriceUSD("b3-8", "BHS5")).rejects.toThrow("exceeds");
-  });
-
-  it("refuses a catalog that declares an oversized body before reading it", async () => {
-    const { client } = fakeOVH({
-      [`GET ${p("/flavor")}`]: () => json([flavor]),
-      "GET /order/catalog/public/cloud": () =>
-        new Response("{}", { headers: { "content-length": String(64 * 1024 * 1024) } }),
-    });
-    await expect(client.hourlyPriceUSD("b3-8", "BHS5")).rejects.toThrow("exceeds");
-  });
-
-  it("falls back to the conventional plan code when the flavor lookup fails", async () => {
-    const { client } = fakeOVH({
-      [`GET ${p("/flavor")}`]: () => new Response("nope", { status: 500 }),
-      "GET /order/catalog/public/cloud": () =>
-        json({
-          locale: { currencyCode: "USD" },
-          addons: [
-            { planCode: "b3-8.consumption", pricings: [{ price: 5_000_000, type: "consumption" }] },
-          ],
-        }),
-    });
-    await expect(client.hourlyPriceUSD("b3-8", "BHS5")).resolves.toBe(0.05);
   });
 });
 

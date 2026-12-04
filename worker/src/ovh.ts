@@ -2,11 +2,9 @@ import { cloudInit } from "./bootstrap";
 import { ovhDefaultOS, type LeaseConfig } from "./config";
 import { stableMachineID } from "./daytona";
 import { bytesToHex } from "./encoding";
-import { eurToUSD } from "./hetzner";
 import { redactDiagnosticSecrets } from "./http";
 import { providerRequestSignal, providerRequestTimeoutMs } from "./provider-deadline";
 import { providerKeyForLease, sshPublicKeyIdentity } from "./provider-key";
-import { withPricingDeadline } from "./provider-pricing";
 import {
   ProviderProvisioningCleanupError,
   type ProviderProvisioningCleanupClaim,
@@ -19,11 +17,8 @@ import type { Env, LeaseRecord, ProviderMachine } from "./types";
 
 const defaultEndpoint = "https://api.us.ovhcloud.com/1.0";
 const defaultImage = "Ubuntu 24.04";
-const catalogPriceDivisor = 100_000_000;
 const createRecoveryReads = 3;
 const maxResponseBytes = 8 * 1024 * 1024;
-// Quotes run during admission, so an unexpectedly large catalog must not exhaust coordinator memory.
-const maxCatalogBytes = 16 * 1024 * 1024;
 
 interface OVHFlavor {
   id: string;
@@ -31,7 +26,6 @@ interface OVHFlavor {
   osType?: string;
   available?: boolean;
   quota?: number;
-  planCodes?: { hourly?: string | null };
 }
 
 interface OVHImage {
@@ -118,7 +112,6 @@ export class OVHClient {
   private readonly image: string;
   private readonly flavor: string;
   private readonly imageConfigured: boolean;
-  private readonly eurToUSD: number;
   private serverTimeDelta?: Promise<number> | undefined;
 
   constructor(env: Env) {
@@ -131,7 +124,6 @@ export class OVHClient {
     this.imageConfigured = Boolean(env.CRABBOX_OVH_IMAGE?.trim());
     this.image = env.CRABBOX_OVH_IMAGE?.trim() || defaultImage;
     this.flavor = env.CRABBOX_OVH_FLAVOR?.trim() ?? "";
-    this.eurToUSD = eurToUSD(env);
   }
 
   get providerScope(): string {
@@ -228,16 +220,6 @@ export class OVHClient {
         },
       ];
     }
-  }
-
-  async hourlyPriceUSD(serverType: string, region: string): Promise<number | undefined> {
-    return await withPricingDeadline(async (signal) => {
-      const [planCode, catalog] = await Promise.all([
-        this.hourlyPlanCode(serverType, region, signal),
-        this.publicCatalog(signal),
-      ]);
-      return ovhCatalogHourlyUSD(catalog, planCode, this.eurToUSD);
-    });
   }
 
   async createServer(
@@ -578,29 +560,6 @@ export class OVHClient {
     }
   }
 
-  private async hourlyPlanCode(
-    serverType: string,
-    region: string,
-    signal: AbortSignal,
-  ): Promise<string> {
-    const flavors = await this.request<unknown>(
-      "GET",
-      this.regionPath("flavor", region),
-      undefined,
-      signal,
-    ).catch(() => []);
-    const flavor = requireList<OVHFlavor>(flavors, "flavor list").find(
-      (candidate) => candidate.name === serverType,
-    );
-    return flavor?.planCodes?.hourly || `${serverType}.consumption`;
-  }
-
-  private async publicCatalog(signal: AbortSignal): Promise<unknown> {
-    const subsidiary = ovhSubsidiaryForEndpoint(this.endpoint);
-    const path = `/order/catalog/public/cloud?ovhSubsidiary=${subsidiary}`;
-    return await this.send("GET", path, undefined, new Headers(), signal, maxCatalogBytes);
-  }
-
   private async findInstance(id: string): Promise<OVHInstance | undefined> {
     try {
       return await this.getInstance(id);
@@ -712,7 +671,6 @@ export class OVHClient {
     payload: string | undefined,
     headers: Headers,
     callerSignal?: AbortSignal,
-    maxBytes = maxResponseBytes,
   ): Promise<unknown> {
     headers.set("accept", "application/json");
     if (payload) headers.set("content-type", "application/json");
@@ -730,7 +688,7 @@ export class OVHClient {
     };
     if (payload) init.body = payload;
     const response = await this.fetcher(`${this.endpoint}${path}`, init);
-    const text = await boundedResponseText(response, maxBytes);
+    const text = await boundedResponseText(response, maxResponseBytes);
     if (!response.ok) {
       throw new OVHHTTPError(method, path, response.status, this.redact(text).slice(0, 400));
     }
@@ -792,43 +750,6 @@ function ovhEndpointAlias(value: string): string {
   }
 }
 
-// Catalog prices are per subsidiary; these match each endpoint's default billing currency.
-export function ovhSubsidiaryForEndpoint(endpoint: string): string {
-  const host = new URL(endpoint).hostname.toLowerCase();
-  if (host.includes(".us.") || host.startsWith("us.")) return "US";
-  return host.startsWith("ca.") ? "CA" : "FR";
-}
-
-export function ovhCatalogHourlyUSD(
-  catalog: unknown,
-  planCode: string,
-  eurRate: number,
-): number | undefined {
-  const value = catalog as {
-    locale?: { currencyCode?: unknown };
-    addons?: unknown;
-  } | null;
-  if (!value || !Array.isArray(value.addons)) return undefined;
-  const addons = value.addons as Array<{
-    planCode?: unknown;
-    pricings?: Array<{ price?: unknown; type?: unknown }>;
-  }>;
-  const pricings = addons.find((addon) => addon.planCode === planCode)?.pricings;
-  const price = Array.isArray(pricings)
-    ? pricings.find((pricing) => pricing.type === "consumption")?.price
-    : undefined;
-  if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) return undefined;
-  const hourly = price / catalogPriceDivisor;
-  const currency = value.locale?.currencyCode;
-  if (currency === "USD") return roundHourlyUSD(hourly);
-  return currency === "EUR" ? roundHourlyUSD(hourly * eurRate) : undefined;
-}
-
-// Public Cloud rates are fractions of a cent per hour for small flavors.
-function roundHourlyUSD(value: number): number {
-  return Math.round(value * 10_000) / 10_000;
-}
-
 export function ovhInstanceOwnedByLease(
   instance: Pick<OVHInstance, "id" | "name" | "region">,
   lease: Pick<OVHLeaseIdentity, "cloudID" | "region" | "providerResourceID">,
@@ -854,7 +775,7 @@ function requireList<T>(value: unknown, operation: string): T[] {
   return value as T[];
 }
 
-// Rate overrides and catalog plans key on the name, so an id could evade cost admission.
+// Rate overrides key on the name, so an id could evade cost admission.
 function selectFlavor(flavors: OVHFlavor[], value: string): OVHFlavor {
   const flavor = selectExact(flavors, value, "flavor", false);
   const label = flavor.id || flavor.name;

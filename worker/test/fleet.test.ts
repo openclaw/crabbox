@@ -55756,6 +55756,7 @@ describe("OVH coordinator leases", () => {
     OVH_CONSUMER_KEY: "synthetic-consumer-key",
     CRABBOX_OVH_PROJECT_ID: projectID,
     CRABBOX_OVH_REGION: "BHS5",
+    CRABBOX_COST_RATES_JSON: '{"ovh:b3-8":0.05}',
   };
   const liveInstance = {
     id: instanceID,
@@ -55774,7 +55775,6 @@ describe("OVH coordinator leases", () => {
     createInstance: () => Response | Promise<Response>;
     onInstanceRead: () => void | Promise<void>;
     deleteKey: () => Response;
-    catalog: () => Response;
     mutations: () => string[];
   }
 
@@ -55792,13 +55792,6 @@ describe("OVH coordinator leases", () => {
       },
       onInstanceRead: () => undefined,
       deleteKey: () => new Response(null, { status: 200 }),
-      catalog: () =>
-        jsonResponse({
-          locale: { currencyCode: "USD" },
-          addons: [
-            { planCode: "b3-8.consumption", pricings: [{ price: 5_000_000, type: "consumption" }] },
-          ],
-        }),
       mutations: () => cloud.calls.filter((call) => !call.startsWith("GET ")),
       ...overrides,
     };
@@ -55821,8 +55814,17 @@ describe("OVH coordinator leases", () => {
             return jsonResponse([{ id: "image-id", name: "Ubuntu 24.04", status: "active" }]);
           case "GET /region":
             return jsonResponse(["BHS5"]);
+          // Keep the incomplete price routable: it must never authorize budgeted spend.
           case "GET /1.0/order/catalog/public/cloud":
-            return cloud.catalog();
+            return jsonResponse({
+              locale: { currencyCode: "USD" },
+              addons: [
+                {
+                  planCode: "b3-8.consumption",
+                  pricings: [{ price: 5_000_000, type: "consumption" }],
+                },
+              ],
+            });
           case "GET /sshkey":
             return jsonResponse(cloud.keys);
           case "POST /sshkey": {
@@ -55914,7 +55916,7 @@ describe("OVH coordinator leases", () => {
     expect(cloud.mutations()).toEqual([]);
   });
 
-  it("reserves TTL times the catalog price and records the lease identity", async () => {
+  it("reserves TTL times the explicit rate and records the lease identity", async () => {
     const cloud = fakeOVHCloud();
     const storage = new MemoryStorage();
     const response = await createLease(testFleet(storage, {}, env), { ttlSeconds: 7200 });
@@ -55937,24 +55939,45 @@ describe("OVH coordinator leases", () => {
     expect(cloud.mutations()).toEqual(["POST /sshkey", "POST /instance", "DELETE /sshkey/key-id"]);
   });
 
-  it("uses a configured rate over the catalog and the fallback when no quote exists", async () => {
-    fakeOVHCloud({ catalog: () => new Response("down", { status: 503 }) });
-    const fallback = new MemoryStorage();
-    await createLease(testFleet(fallback, {}, env));
-    expect(fallback.value<LeaseRecord>(`lease:${leaseID}`)?.estimatedHourlyUSD).toBe(0.5);
-
+  it("keeps unbudgeted fallback estimates advisory", async () => {
     fakeOVHCloud();
-    const override = new MemoryStorage();
-    await createLease(
-      testFleet(override, {}, { ...env, CRABBOX_COST_RATES_JSON: '{"ovh:b3-8":0.25}' }),
+    const storage = new MemoryStorage();
+    const response = await createLease(
+      testFleet(storage, {}, { ...env, CRABBOX_COST_RATES_JSON: "" }),
     );
-    expect(override.value<LeaseRecord>(`lease:${leaseID}`)?.estimatedHourlyUSD).toBe(0.25);
+    expect(response.status).toBe(201);
+    expect(storage.value<LeaseRecord>(`lease:${leaseID}`)).toMatchObject({
+      estimatedHourlyUSD: 0.5,
+      pricingFallback: { reason: "quote_unavailable" },
+    });
+  });
+
+  it("admits a budgeted lease with an explicit total hourly rate", async () => {
+    const cloud = fakeOVHCloud();
+    const storage = new MemoryStorage();
+    const response = await createLease(
+      testFleet(
+        storage,
+        {},
+        {
+          ...env,
+          CRABBOX_MAX_MONTHLY_USD: "1",
+          CRABBOX_COST_RATES_JSON: '{"ovh:b3-8":0.25}',
+        },
+      ),
+    );
+    expect(response.status).toBe(201);
+    expect(storage.value<LeaseRecord>(`lease:${leaseID}`)).toMatchObject({
+      estimatedHourlyUSD: 0.25,
+      maxEstimatedUSD: 0.25,
+    });
+    expect(storage.value<LeaseRecord>(`lease:${leaseID}`)?.pricingFallback).toBeUndefined();
+    expect(cloud.calls).not.toContain("GET /1.0/order/catalog/public/cloud");
   });
 
   it("refuses a lease over budget before any OVH mutation", async () => {
     const cloud = fakeOVHCloud();
-    const storage = new MemoryStorage();
-    const fleet = testFleet(storage, {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "0.01" });
+    const fleet = testFleet(new MemoryStorage(), {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "0.01" });
     const response = await createLease(fleet);
     expect(response.status).toBe(429);
     await expect(response.json()).resolves.toMatchObject({ error: "cost_limit_exceeded" });
@@ -55962,31 +55985,39 @@ describe("OVH coordinator leases", () => {
     expect(cloud.instance).toBeUndefined();
   });
 
-  it("refuses an unavailable OVH quote under a monthly limit before any mutation", async () => {
-    const cloud = fakeOVHCloud({ catalog: () => new Response("down", { status: 503 }) });
-    const fleet = testFleet(new MemoryStorage(), {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "100" });
+  it.each([
+    "CRABBOX_MAX_MONTHLY_USD",
+    "CRABBOX_MAX_MONTHLY_USD_PER_OWNER",
+    "CRABBOX_MAX_MONTHLY_USD_PER_ORG",
+  ])("rejects compute-only OVH catalog pricing under %s", async (limit) => {
+    const cloud = fakeOVHCloud();
+    const fleet = testFleet(
+      new MemoryStorage(),
+      {},
+      {
+        ...env,
+        CRABBOX_COST_RATES_JSON: "",
+        [limit]: "100",
+      },
+    );
     const response = await createLease(fleet);
     expect(response.status).toBe(429);
     await expect(response.json()).resolves.toMatchObject({ error: "cost_limit_exceeded" });
-    expect(cloud.mutations()).toEqual([]);
+    expect(cloud.calls).toEqual([]);
     expect(cloud.instance).toBeUndefined();
   });
 
-  it("refuses at a real catalog price before any OVH mutation", async () => {
-    // Observed live: EUR catalog, d2-2 at 0.0104/hour, which is $0.0112 at the default rate.
-    const cloud = fakeOVHCloud({
-      catalog: () =>
-        jsonResponse({
-          locale: { currencyCode: "EUR" },
-          addons: [
-            {
-              planCode: "d2-2.consumption",
-              pricings: [{ price: 1_040_000, type: "consumption", capacities: ["consumption"] }],
-            },
-          ],
-        }),
-    });
-    const fleet = testFleet(new MemoryStorage(), {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "0.005" });
+  it("rounds a short OVH lease's explicit rate up before budget admission", async () => {
+    const cloud = fakeOVHCloud();
+    const fleet = testFleet(
+      new MemoryStorage(),
+      {},
+      {
+        ...env,
+        CRABBOX_COST_RATES_JSON: '{"ovh:d2-2":0.0112}',
+        CRABBOX_MAX_MONTHLY_USD: "0.005",
+      },
+    );
     const response = await createLease(fleet, {
       serverType: "d2-2",
       serverTypeExplicit: true,

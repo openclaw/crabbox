@@ -4,7 +4,7 @@
 
 ### Added
 
-- OVHcloud: add opt-in coordinator provisioning, ownership-checked reaping, and shared spend limits while preserving direct CLI routing. [PR 3102](https://github.com/openclaw/crabbox/pull/3102). Thanks @excelsier.
+- OVHcloud: add opt-in coordinator provisioning and ownership-checked reaping, with explicit total hourly rates for budgeted leases and unchanged direct CLI routing. [PR 3102](https://github.com/openclaw/crabbox/pull/3102). Thanks @excelsier.
 
 ### Fixed
 

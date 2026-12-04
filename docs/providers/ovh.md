@@ -232,7 +232,12 @@ CRABBOX_OVH_FLAVOR                  # default b3-8
 ```
 
 The credentials need the routes listed in [Credential Scope](#credential-scope).
-Prices come from the unauthenticated public catalog, so quotes need no extra grant.
+When any monthly spend limit is enabled, also configure `CRABBOX_COST_RATES_JSON`
+with a total hourly USD rate for each `ovh:<flavor-name>` you permit. Include compute,
+storage, and public IPv4 charges: OVH's compute catalog alone does not cover the
+[separately billed resources](https://blog.ovhcloud.com/en/posts/public-cloud-pricing-update-october-2026/).
+Missing rates fail closed before provisioning. Without a monthly limit, an omitted
+rate uses the ordinary advisory estimate and records a pricing warning.
 
 OVH instances carry no provider labels. Before dispatching a create, the coordinator
 records a random per-allocation instance name, then records the exact instance id.

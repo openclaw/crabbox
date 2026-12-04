@@ -37,7 +37,7 @@ import {
   lifetimeEnforced,
 } from "./lease-lifetime";
 import { ProviderRequestTimeoutError, withProviderOperationDeadline } from "./provider-deadline";
-import { cachedProviderPrice } from "./provider-pricing";
+import { cachedProviderPrice, ProviderPriceUnavailableError } from "./provider-pricing";
 import {
   ReadyPoolAccess,
   portablePoolPrefix,
@@ -21749,7 +21749,7 @@ export class FleetCoordinator {
       return new DaytonaProvider(this.env);
     }
     if (provider === "ovh") {
-      return new OVHProvider(this.env, region);
+      return new OVHProvider(this.env);
     }
     return new HetznerProvider(this.env);
   }
@@ -31283,10 +31283,7 @@ export class OVHProvider implements CloudProvider {
   readonly recoveryIsAuthoritative = true;
   private clientValue?: OVHClient;
 
-  constructor(
-    private readonly env: Env,
-    private readonly region?: string,
-  ) {}
+  constructor(private readonly env: Env) {}
 
   private get client(): OVHClient {
     this.clientValue ??= new OVHClient(this.env);
@@ -31381,16 +31378,10 @@ export class OVHProvider implements CloudProvider {
     return Promise.resolve();
   }
 
-  hourlyPriceUSD(
-    serverType: string,
-    config: ReturnType<typeof leaseConfig>,
-  ): Promise<number | undefined> {
-    const region = config.ovhRegion || this.region || "";
-    return cachedProviderPrice(
-      this.env,
-      ["ovh", serverType, region, this.env.OVH_ENDPOINT ?? "", this.env.CRABBOX_EUR_TO_USD ?? ""],
-      () => this.client.hourlyPriceUSD(serverType, region),
-    );
+  async hourlyPriceUSD(): Promise<number | undefined> {
+    // Compute-only catalog prices omit separately billed storage and public IPv4.
+    // Budgeted admission requires an explicit total rate via CRABBOX_COST_RATES_JSON.
+    throw new ProviderPriceUnavailableError("OVH total hourly rate must be configured");
   }
 }
 

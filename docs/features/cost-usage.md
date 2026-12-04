@@ -121,7 +121,6 @@ Pricing precedence (highest first):
 2. Provider pricing (successful quotes cached for up to five minutes):
    - AWS EC2 spot price history.
    - Hetzner Cloud server-type hourly prices.
-   - OVHcloud public catalog consumption prices.
 3. Built-in static fallback rate for the "<provider>:<serverType>" pair.
 4. Final fallback: $3.00/hour for AWS, $0.50/hour for any other provider.
 ```
@@ -129,23 +128,22 @@ Pricing precedence (highest first):
 `CRABBOX_COST_RATES_JSON` is a JSON object mapping `"<provider>:<serverType>"` to an
 hourly USD number; non-positive or non-numeric entries are ignored. Hetzner live prices
 are quoted in EUR and converted to USD by multiplying with `CRABBOX_EUR_TO_USD`
-(default `1.08`). OVHcloud quotes use the public catalog for the configured endpoint's
-subsidiary: USD passes through, EUR uses the same rate, and any other currency uses the
-normal fallback path. When a monthly limit is enabled, an unavailable quote blocks
-admission unless `CRABBOX_COST_RATES_JSON` supplies an explicit rate. Configure
-those rates for unsupported currencies; the $0.50/hour fallback cannot establish
-safe budget headroom after a quote failure.
+(default `1.08`). OVHcloud requires an explicit total hourly rate when any monthly
+limit is enabled. Configure `CRABBOX_COST_RATES_JSON` with `ovh:<flavor-name>` keys,
+including compute, attached storage, and public IPv4 charges. OVH's compute-only
+catalog price omits separately billed resources and is not used for admission.
+Without a monthly limit or explicit rate, the ordinary advisory fallback estimate
+applies and carries a `pricingFallback` warning.
 
 Successful quotes are cached in coordinator memory by provider, server type, region
-or location, and market; Hetzner and OVHcloud also include the EUR/USD setting. Each coordinator
+or location, and market; Hetzner also includes the EUR/USD setting. Each coordinator
 environment retains at most 256 quotes. Missing, failed, invalid, or expired quotes
 use the normal lookup/fallback path; on-demand AWS estimates never use Spot quotes.
 
-Each optional AWS, Hetzner, or OVHcloud quote has a five-second waiting budget, including
+Each optional AWS or Hetzner quote has a five-second waiting budget, including
 credentials, identity checks, qualification RPCs, and response-body reads. Timeout
 uses the existing fallback rates; admission, activation, and recovery retain their
-own lifecycle rules. An OVHcloud catalog above 16 MiB is not read and uses the same
-fallback, so quotes cannot exhaust coordinator memory during admission. The quote aborts its HTTP requests; already-running credential
+own lifecycle rules. The quote aborts its HTTP requests; already-running credential
 resolution or authority RPCs remain with their existing owners.
 
 AWS Spot pricing requires `ec2:DescribeSpotPriceHistory` in the coordinator's IAM
