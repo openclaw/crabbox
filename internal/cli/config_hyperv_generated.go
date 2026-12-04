@@ -7,14 +7,16 @@ import (
 )
 
 type fileHyperVConfig struct {
-	Image         string `yaml:"image,omitempty"`
-	User          string `yaml:"user,omitempty"`
-	WorkRoot      string `yaml:"workRoot,omitempty"`
-	CPUs          int    `yaml:"cpus,omitempty"`
-	Memory        int    `yaml:"memory,omitempty"`
-	Switch        string `yaml:"switch,omitempty"`
-	GuestPassword string `yaml:"guestPassword,omitempty"`
-	InitPassword  *bool  `yaml:"initPassword,omitempty"`
+	Image                string `yaml:"image,omitempty"`
+	User                 string `yaml:"user,omitempty"`
+	WorkRoot             string `yaml:"workRoot,omitempty"`
+	CPUs                 int    `yaml:"cpus,omitempty"`
+	Memory               int    `yaml:"memory,omitempty"`
+	Switch               string `yaml:"switch,omitempty"`
+	Storage              string `yaml:"storage,omitempty"`
+	GuestPassword        string `yaml:"guestPassword,omitempty"`
+	InitPassword         *bool  `yaml:"initPassword,omitempty"`
+	NestedVirtualization *bool  `yaml:"nestedVirtualization,omitempty"`
 }
 
 const HyperVConfigDefaultUser string = "crabbox"
@@ -36,27 +38,29 @@ type HyperVConfigApplied struct {
 	InputAccepted bool
 }
 
-func (cfg *HyperVConfig) applyFile(file *fileHyperVConfig) (HyperVConfigApplied, error) {
+func (cfg *HyperVConfig) applyFile(file *fileHyperVConfig, trusted bool) (HyperVConfigApplied, error) {
 	var applied HyperVConfigApplied
-	err := applyConfigFileOverlay(cfg, file, &applied, true, "hyperv")
+	err := applyConfigFileOverlay(cfg, file, &applied, trusted, "hyperv")
 	return applied, err
 }
 
 func (cfg *HyperVConfig) applyEnv() (HyperVConfigApplied, error) {
 	var applied HyperVConfigApplied
-	err := applyConfigEnvironment(cfg, &applied, 0, 8)
+	err := applyConfigEnvironment(cfg, &applied, 0, 10)
 	return applied, err
 }
 
 // HyperVConfigFlagValues holds parsed values; only visited flags are applied.
 type HyperVConfigFlagValues struct {
-	Image        *string
-	User         *string
-	WorkRoot     *string
-	CPUs         *int
-	Memory       *int
-	Switch       *string
-	InitPassword *bool
+	Image                *string
+	User                 *string
+	WorkRoot             *string
+	CPUs                 *int
+	Memory               *int
+	Switch               *string
+	Storage              *string
+	InitPassword         *bool
+	NestedVirtualization *bool
 }
 
 // RegisterHyperVConfigFlags registers mechanical bindings without selecting a provider.

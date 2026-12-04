@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Fixed
+
+- Tailscale: preserve the FQDN, device ID, version, and exit-node settings when refreshing newline-terminated guest metadata. [PR 3225](https://github.com/openclaw/crabbox/pull/3225). Thanks @KrasimirKralev and @coygeek.
+
+- AWS: recover the account binding for released legacy leases using a CloudTrail-signed archive after event history expires. [PR 3246](https://github.com/openclaw/crabbox/pull/3246).
+- Run: report native runtime preparation, local Git-seed cleanup, sync-fingerprint invalidation, and Actions hydration as named timing phases, including failed preparation. [PR 3243](https://github.com/openclaw/crabbox/pull/3243). Thanks @vincentkoc.
+- NVIDIA Brev: give slow workspaces up to 30 minutes to become ready before refreshing SSH configuration. [PR 3245](https://github.com/openclaw/crabbox/pull/3245). Thanks @jacobtomlinson.
+
+## 0.85.0 - 2026-12-01
+
+### Added
+
+- Hyper-V: choose host-side lease storage with `--hyperv-storage`, and retain each lease's recorded directories for cleanup and checkpoint forks. [PR 3195](https://github.com/openclaw/crabbox/pull/3195). Thanks @paulcam206.
+- Hyper-V: opt in to nested virtualization for Windows guests with `--hyperv-nested-virtualization`, verified before first boot. [PR 3226](https://github.com/openclaw/crabbox/pull/3226). Thanks @TheAngryPit and @RomneyDa.
+- Coordinator: support exact per-owner concurrent-lease caps through runtime policy overrides without changing shared caps or monthly budgets. [PR 3230](https://github.com/openclaw/crabbox/pull/3230). Thanks @vincentkoc.
+
+### Fixed
+
+- Actions: keep native Windows Hyper-V runners alive beyond SSH setup, wait for their online registration, and renew leases during setup while preserving exact-runner cleanup on cancellation. [PR 3031](https://github.com/openclaw/crabbox/pull/3031). Thanks @paulcam206 and @RomneyDa.
+- MXC: use Microsoft's stable executor schema and deny network access by default; report migration guidance for unsupported legacy configuration. [PR 3226](https://github.com/openclaw/crabbox/pull/3226). Thanks @TheAngryPit and @RomneyDa.
+- Inspect: distinguish an unobserved instance in the lease’s recorded AWS account and Region from an inconclusive provider lookup. [PR 3238](https://github.com/openclaw/crabbox/pull/3238). Thanks @vincentkoc.
+- SSH: report canonical cancellation and deadline state alongside process failures, including native runtime cleanup errors, without adding private caller causes. [PR 3235](https://github.com/openclaw/crabbox/pull/3235). Thanks @vincentkoc.
+- Sync: preserve Git coherence and overlay with Apple Git, transfer dangling symlinks with stock macOS rsync, and report idle timeouts promptly. [PR 3233](https://github.com/openclaw/crabbox/pull/3233). Thanks @daniel-lxs.
+- Sync: fit long local Git histories into seed bundles without changing the transferred worktree overlay.
+- Coordinator: continue lease listings when a page ends on a registered lease ID. [Issue 3231](https://github.com/openclaw/crabbox/issues/3231).
+
+### Upgrade notes
+
+- Hyper-V storage is configured on the host through user config, environment, or flags; repository configuration cannot relocate host files. Existing leases retain their recorded locations.
+- MXC configurations using unsupported schemas or containment backends, DNS names in network rules, or the retired DACL fallback must migrate to the documented stable contract. Network access remains denied unless explicitly allowed.
+
 ## 0.84.0 - 2026-11-21
 
 ### Highlights

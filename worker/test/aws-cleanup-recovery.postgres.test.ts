@@ -150,6 +150,7 @@ it("persists atomic AWS scope recovery across real PostgreSQL reopen beside a sc
     const recovered = await active.fleet.fetch(acknowledge(legacy.id, inspection.claimFingerprint));
     expect(recovered.status).toBe(200);
     const { recovery } = (await recovered.json()) as { recovery: AWSLegacyCleanupAudit };
+    expect(recovery).not.toHaveProperty("basis");
     const committedWake = await active.runtime.getAlarm();
     expect(committedWake).toBeTypeOf("number");
     expect(committedWake).toBeLessThanOrEqual(Date.now());
@@ -217,6 +218,24 @@ it("persists atomic AWS scope recovery across real PostgreSQL reopen beside a sc
       await resumed.runtime.storage.get(`aws-cleanup-recovery-audit:${ordinary.id}`),
     ).toBeUndefined();
     expect(await resumed.runtime.storage.get(auditKey)).toEqual(recovery);
+    // Exercise the other persisted audit shape through a fresh runtime and the same API.
+    const archivedRecovery = {
+      ...recovery,
+      basis: "aws-cloudtrail-archive",
+    } satisfies AWSLegacyCleanupAudit;
+    await resumed.runtime.storage.put(auditKey, archivedRecovery);
+    await resumed.runtime.stop();
+    active = coordinator();
+    const archivedInspection = await active.fleet.fetch(request(legacy.id, "cleanup"));
+    expect(archivedInspection.status).toBe(200);
+    await expect(archivedInspection.json()).resolves.toMatchObject({
+      inspection: { recoveryAudit: archivedRecovery },
+    });
+    const archivedReplay = await active.fleet.fetch(
+      acknowledge(legacy.id, inspection.claimFingerprint),
+    );
+    expect(archivedReplay.status).toBe(200);
+    await expect(archivedReplay.json()).resolves.toMatchObject({ recovery: archivedRecovery });
   } finally {
     await active?.runtime.stop();
   }
