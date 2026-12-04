@@ -284,8 +284,39 @@ JSON, or fall back to inference. The response contains only the proposed scope,
 event ID and time, an unchanged-binding indicator, and a claim fingerprint;
 raw event bodies and bootstrap data are never returned or retained.
 
+For older records, an administrator can submit a CloudTrail-signed archive
+through the same cleanup endpoint. Send a POST with
+`action: "inspect-archived-allocation"` and an `archive` object containing
+`digest` and `log` as the exact decompressed UTF-8 S3 object contents and
+`signature` as the digest object's `x-amz-meta-signature` value. Use the log
+that contains the original allocation. Keep its original byte sequence, including
+whitespace. The digest and log are limited to 128 KiB and 2 MiB respectively.
+For a digest whose object key ends in `_backfill.json.gz`, also send
+`backfillGenerationTimestamp` with the digest object's original
+`x-amz-meta-backfill-generation-timestamp` value. Omit it for ordinary digests.
+
+The deployment operator first validates the original archive and reviews the
+allocation search for the lease's AWS account, Region, and lifetime. The review
+must establish exactly one matching allocation, including delayed and backfill
+logs. Then set `CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256` in the coordinator
+runtime to the lower-case SHA-256 hex of the UTF-8
+`JSON.stringify([leaseID, digest, log, signature])` for an ordinary digest.
+For a backfill digest, use
+`JSON.stringify([leaseID, digest, log, signature, backfillGenerationTimestamp])`.
+This setting authorizes a single bundle for a single lease. Remove it after
+recovery finishes.
+
+The coordinator reads the regional signing key through CloudTrail
+`ListPublicKeys`, verifies the digest signature and the archived log hash,
+and checks the same account, Region, instance, tags, and owned key as the
+recent-event path. The coordinator AWS principal needs the read-only
+`cloudtrail:ListPublicKeys` permission. The administrator retrieves the archive
+objects using their existing S3 permissions. See
+[CloudTrail log file validation](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html).
+
 After reviewing an inspection with `claimUnchanged: true`, send the same
 `acknowledge-missing-resource` request shown above with its `claimFingerprint`.
+For an archive inspection, include the same `archive` object in the acknowledgement.
 The administrator acknowledgement selects the recovery; it is not evidence.
 Crabbox rereads authoritative allocation evidence and confirms exact current
 instance absence. Immediately before committing, it rechecks administrator
@@ -355,7 +386,11 @@ lookup; direct inspection uses the local AWS client:
 
 Consumers can use this boolean to fail closed when a workload must not receive
 an IAM instance profile. The field is omitted when the backend cannot attest
-the association state.
+the association state. For a live brokered lease, a complete lookup in the
+recorded AWS account and Region can return HTTP 409 with
+`provider_resource_not_observed`. The lease still exists in the coordinator.
+This inspection supplies no evidence that cleanup of the lease or its resources
+has completed.
 
 ## Flags
 

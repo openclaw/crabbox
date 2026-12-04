@@ -855,6 +855,7 @@ export class EC2SpotClient {
   async legacyAllocationEvidence(
     lease: LeaseRecord,
     account: string,
+    archive?: unknown,
   ): Promise<AWSLegacyAllocationEvidence> {
     if (!this.credentialSnapshot || this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) {
       throw new AWSLeaseAuthorityError(
@@ -862,8 +863,16 @@ export class EC2SpotClient {
       );
     }
     const cloudtrail = new FixedAWSFetchClient(this.credentialSnapshot, "cloudtrail", this.region);
-    return lookupAWSLegacyAllocation(lease, account, (input, init) =>
-      cloudtrail.fetch(input, init),
+    return lookupAWSLegacyAllocation(
+      lease,
+      account,
+      (input, init) => cloudtrail.fetch(input, init),
+      archive === undefined
+        ? undefined
+        : {
+            proof: archive,
+            approvedSHA256: this.env.CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256,
+          },
     );
   }
 
@@ -1934,7 +1943,7 @@ export class EC2SpotClient {
         }
       : Object.fromEntries(ids.map((id, index) => [`InstanceId.${index + 1}`, id]));
     const described = await this.describeInstances(params, options);
-    if (asString(described.root["nextToken"]))
+    if (Object.hasOwn(described.root, "nextToken") && described.root["nextToken"] !== "")
       throw new AWSLeaseObservationError("unexpected pagination in exact instance batch");
     const result = new Map<string, ProviderMachine>();
     for (const reservation of described.reservations) {
