@@ -54,26 +54,12 @@ func (b *backend) checkpointConfig(ctx context.Context, r record, v vm) (cfg che
 	if !strings.EqualFold(cfg.Information.UUID, r.VMID) || cfg.Information.Notes != r.marker() || cfg.Information.Name != v.Name || !strings.EqualFold(cfg.Backend, v.Backend) || cfg.System.Architecture != r.Architecture {
 		return cfg, fmt.Errorf("UTM live and owned bundle identity/backend/architecture disagree")
 	}
-	if err = validateCheckpointBackendBundle(ctx, b, path, r, v); err != nil {
-		return cfg, err
+	if v.Backend == "apple" {
+		if err = b.validateMacOSBundle(ctx, path, r, v); err != nil {
+			return cfg, err
+		}
 	}
 	return cfg, nil
-}
-
-// The Apple acquisition adapter owns its persisted guest-OS and shared-network
-// contract. Keep that same validation at every checkpoint effect, rather than
-// trusting live inventory while a different configuration waits on disk.
-func validateCheckpointBackendBundle(ctx context.Context, adapter any, path string, r record, v vm) error {
-	if v.Backend != "apple" {
-		return nil
-	}
-	validator, ok := adapter.(interface {
-		validateMacOSBundle(context.Context, string, record, vm) error
-	})
-	if !ok {
-		return fmt.Errorf("underlying UTM provider cannot validate the persisted Apple checkpoint source")
-	}
-	return validator.validateMacOSBundle(ctx, path, r, v)
 }
 
 func (b *backend) checkpointDiskScope(ctx context.Context, r record, v vm) (scope checkpointScope, err error) {

@@ -61,9 +61,6 @@ func (b *backend) Acquire(ctx context.Context, req core.AcquireRequest) (lease c
 		return lease, err
 	}
 	arch := "arm64"
-	if template.Configuration.Architecture == "x86_64" {
-		arch = "amd64"
-	}
 	if b.cfg.Architecture != "" && b.cfg.Architecture != arch {
 		return lease, fmt.Errorf("UTM template architecture %s does not satisfy --arch %s", arch, b.cfg.Architecture)
 	}
@@ -225,9 +222,6 @@ func (b *backend) target(r record, vms []vm) core.LeaseTarget {
 	target.TargetOS = core.TargetLinux
 	target.NoControlMaster = true
 	machine := "aarch64"
-	if r.Architecture == "x86_64" {
-		machine = "x86_64"
-	}
 	// A clone retains template host keys, so authentication alone cannot establish
 	// which guest owns a forwarded port. Verify its newly assigned NIC identity.
 	target.ReadyCheck = fmt.Sprintf(`test "$(uname -s)" = Linux && test "$(uname -m)" = %s && command -v bash >/dev/null && command -v rsync >/dev/null && command -v tar >/dev/null && (found=0; for f in /sys/class/net/*/address; do if test "$(cat "$f")" = %s; then found=1; fi; done; test "$found" = 1)`, core.ShellQuote(machine), core.ShellQuote(r.MAC))
@@ -300,6 +294,8 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 	}
 	// Readiness executes guest commands and may repair a local host-key pin.
 	// Keep the resolved claim unchanged through all continuing-access effects.
+	ctx, cancel := context.WithTimeout(ctx, b.cfg.UTM.StartupTimeout)
+	defer cancel()
 	err = core.WithLeaseClaimUnchangedContext(ctx, r.LeaseID, claim, func() error {
 		if r.isMacOS() {
 			if err := b.validateOwnedMacOS(ctx, r, vms, false); err != nil {

@@ -63,6 +63,11 @@ store, which can differ from the location of an imported template. Choose the
 existing directory used by your UTM installation; do not create a separate empty
 store. The provider needs local read/write access to owned clone bundles.
 
+Put host and image settings (`appPath`, `storageRoot`, `template`, `ipsw`,
+`user`, and `sshKey`) in your trusted user configuration, environment, or explicit
+flags. Repository configuration cannot replace them. Repository configuration
+may select acquisition mode, work root, and timeouts.
+
 All fields have corresponding `--utm-*` flags (`appPath` uses `--utm-app`) and
 `CRABBOX_UTM_*` environment variables. Inspect the exact bindings with:
 
@@ -311,7 +316,8 @@ guest readiness.
 
 Execution uses authenticated SSH. It does not depend on `utmctl attach`, whose
 [interactive-help mismatch](https://github.com/utmapp/UTM/issues/7987) remains a
-separate upstream console issue. Starts and stops have bounded deadlines; failed
+separate upstream console issue. Retained access and restore share one startup deadline across address discovery
+and SSH readiness. Starts and stops have bounded deadlines; failed
 readiness or unconfirmed shutdown retains recovery information and never permits
 unconfirmed deletion. The supplied
 [graphical QEMU starting-state incident](https://github.com/utmapp/UTM/issues/7988)

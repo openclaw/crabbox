@@ -42,6 +42,31 @@ the explicit GitHub-runner hydration command with `--repo`, or configure the
 intended `actions.repo`. `--reclaim` alone does not authorize a foreign workspace.
 Automatic local hydration still must produce the invoking repository.
 
+On native Windows, GitHub-runner hydration launches the ephemeral runner as the
+selected guest user through a Scheduled Task so it survives the OpenSSH
+registration session closing. Managed AWS/Azure bootstrap and fresh Hyper-V
+Windows acquisition provide
+`C:\ProgramData\crabbox\windows.password`; Crabbox reads its exact UTF-8 bytes
+without trimming. Hyper-V protects the file with a non-inherited ACL limited to
+the selected user, Builtin Administrators, and LocalSystem. The credential is
+not stored in Crabbox claims or logs. Older retained Hyper-V Windows leases do
+not receive this escrow during resolve or hydration and must be released and
+recreated before `--github-runner` hydration.
+
+Like GitHub-hosted Windows runners, a native Windows runner gets Git Bash for
+workflow steps with `shell: bash`. Runner setup reuses an existing Git for
+Windows Bash: a machine or 32-bit install under Program Files, a per-user
+install under `%LOCALAPPDATA%\Programs\Git`, or the installation whose `git.exe`
+is on `PATH` (portable Git included). The WSL `bash.exe` launcher never counts.
+When none exists (MinGit, which Crabbox installs when git is absent, has no
+Bash), setup installs the pinned, SHA-256-verified Git for Windows without
+changing the machine `PATH`. Either way, that `bin` directory goes first on the
+runner's and the listener's `PATH`. Installing adds a download and about a
+minute to the first hydration on such a guest.
+Antivirus real-time scanning of the runner directory can make toolchain and
+dependency setup several times slower on Windows; budget `--wait-timeout` and
+the lease TTL for it, or apply the exclusions your template policy allows.
+
 ## Supported targets
 
 | Path | Targets |
@@ -93,6 +118,59 @@ remote workspace, and renders its setup script before invalidating markers or
 sync fingerprints. Invalid or unsupported selected steps therefore fail before
 those mutations; source edits during workspace resolution do not change the
 prepared setup.
+
+## GitHub-runner lifecycle and timeout
+
+GitHub-runner hydration follows this lifecycle:
+
+1. Crabbox claims the lease and keeps both coordinator-backed and direct SSH
+   leases alive while hydration is active.
+2. It obtains a short-lived repository runner token and installs the official
+   runner while reporting secret-free stages: release metadata, archive
+   download, checksum verification, extraction, configuration, and
+   service/Scheduled Task startup.
+3. On native Windows, it polls the repository runners API for the exact
+   generated runner name, and workflow dispatch is blocked until GitHub reports
+   that runner `online`.
+4. It clears the old marker, validates supported workflow inputs, dispatches the
+   workflow, and waits for the new hydration marker.
+
+`--wait-timeout` defaults to 20 minutes and bounds the marker wait in step 4,
+starting at dispatch. On native Windows, steps 2 and 3 plus dispatch also share a
+separate setup budget of that length, and `actions register` bounds setup and
+online readiness by 20 minutes; Linux and WSL2 setup keeps its per-call
+deadlines only.
+
+Crabbox keeps the lease alive for the whole hydration, including while the
+runner installs, pacing renewals from the idle timeout saved on the lease rather
+than the current config. Renewal extends idle time, not the TTL (30 minutes by
+default). On native Windows, Crabbox warns before registering a runner when the
+lease expires before `--wait-timeout` ends. Runner download, toolchain
+setup, and dependency installs commonly take 15 to 25 minutes, so warm leases
+meant for GitHub-runner hydration with a longer TTL, for example
+`crabbox warmup --ttl 2h`, and raise `--wait-timeout` to match. Leases whose
+provider supports `crabbox extend` can be extended instead.
+
+A native Windows setup or online-readiness timeout occurs before workflow
+dispatch and reports the last setup stage or runner status. A post-dispatch
+timeout reports the last SSH marker-probe error when one is available. Crabbox
+retains bounded setup and runner diagnostics under `$HOME/actions-runner`
+(including `crabbox-config.log` and `_diag` logs); native Windows diagnostics also
+report Scheduled Task and runner-process state.
+
+Registration tokens and Windows guest passwords are never written to progress
+output. Diagnostic text is bounded and redacts the short-lived registration
+token before it is returned to the host.
+
+On native Windows the runner install script is copied to the guest and executed
+from that file rather than streamed over SSH stdin. Windows OpenSSH
+intermittently wedges its per-connection event loop while forwarding a payload
+of this size, which strands setup before the guest reports its first stage and
+leaves no guest logs to collect. Only the four short base64 credential lines
+still cross stdin, so the short-lived registration token is not embedded in the
+copied script or SSH/SCP arguments. The guest passes it to the official runner's
+configuration command. The copied script is removed on both the success and
+failure paths.
 
 ## Local hydration details
 
@@ -225,9 +303,13 @@ The hydrate job runs on the dynamic runner label (GitHub-runner path):
 runs-on: [self-hosted, "${{ inputs.crabbox_runner_label }}"]
 ```
 
-After setup, write the readiness marker. Map workflow inputs into step
-environment variables such as `CRABBOX_ID` and `CRABBOX_JOB`; do not interpolate
-them directly into shell source:
+After setup, write the readiness marker under `$HOME/.crabbox/actions`.
+On native Windows runners, write the marker files under
+`%ProgramData%\crabbox\actions` instead (`/c/ProgramData/crabbox/actions` in Git
+Bash): native Windows Crabbox reads them there, a directory the runner account
+and the SSH user share. Map workflow inputs into step environment variables
+such as `CRABBOX_ID` and `CRABBOX_JOB`; do not interpolate them directly into
+shell source:
 
 ```sh
 case "$CRABBOX_ID" in
@@ -244,17 +326,31 @@ case "$CRABBOX_JOB" in
 esac
 job="$CRABBOX_JOB"
 [ -n "$job" ] || job=hydrate
-mkdir -p "$HOME/.crabbox/actions"
-state="$HOME/.crabbox/actions/${CRABBOX_ID}.env"
-env_file="$HOME/.crabbox/actions/${CRABBOX_ID}.env.sh"
-services_file="$HOME/.crabbox/actions/${CRABBOX_ID}.services"
+state_dir="$HOME/.crabbox/actions"
+if [ "${RUNNER_OS:-}" = "Windows" ]; then
+  program_data="${PROGRAMDATA:-C:\\ProgramData}"
+  if command -v cygpath >/dev/null 2>&1; then
+    program_data="$(cygpath -u "$program_data")"
+  fi
+  state_dir="${program_data}/crabbox/actions"
+fi
+mkdir -p "$state_dir"
+state="${state_dir}/${CRABBOX_ID}.env"
+env_file="${state_dir}/${CRABBOX_ID}.env.sh"
+services_file="${state_dir}/${CRABBOX_ID}.services"
+env_ref="$env_file"
+services_ref="$services_file"
+if [ "${RUNNER_OS:-}" = "Windows" ] && command -v cygpath >/dev/null 2>&1; then
+  env_ref="$(cygpath -w "$env_file")"
+  services_ref="$(cygpath -w "$services_file")"
+fi
 tmp="${state}.tmp"
 {
   echo "WORKSPACE=${GITHUB_WORKSPACE}"
   echo "RUN_ID=${GITHUB_RUN_ID}"
   echo "JOB=${job}"
-  echo "ENV_FILE=${env_file}"
-  echo "SERVICES_FILE=${services_file}"
+  echo "ENV_FILE=${env_ref}"
+  echo "SERVICES_FILE=${services_ref}"
   echo "READY_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$tmp"
 mv "$tmp" "$state"
@@ -266,8 +362,17 @@ SSH commands need — `GITHUB_WORKSPACE`, `GITHUB_RUN_ID`, `GITHUB_JOB`,
 are step-scoped GitHub material and should stay inside the workflow unless the
 project intentionally persists its own short-lived credentials.
 
+On native Windows runners, Crabbox imports the env file in PowerShell before each
+command: write `export NAME='value'` lines with Windows paths (`cygpath -w`) and a
+`;`-separated `PATH` (`cygpath -w -p "$PATH"`), and write `ENV_FILE` and
+`SERVICES_FILE` in the marker as Windows paths. Crabbox takes the text between the
+outer quotes verbatim, so values may contain apostrophes but not line breaks. A
+Git Bash `PATH` such as `/usr/bin:/c/Windows/system32` would replace the
+command's `PATH` and leave no command resolvable. The repository's
+`.github/workflows/hydrate.yml` shows the complete step.
+
 The final step should keep the job alive while later commands run, exiting when
-`$HOME/.crabbox/actions/${CRABBOX_ID}.stop` appears or when its timeout expires.
+`${CRABBOX_ID}.stop` appears in the same directory as the marker or when its timeout expires.
 Map `CRABBOX_ID` and `CRABBOX_KEEP_ALIVE_MINUTES` through step environment:
 
 ```sh
@@ -279,7 +384,15 @@ case "$CRABBOX_ID" in
 esac
 minutes="$CRABBOX_KEEP_ALIVE_MINUTES"
 case "$minutes" in ''|*[!0-9]*) minutes=90 ;; esac
-stop="$HOME/.crabbox/actions/${CRABBOX_ID}.stop"
+state_dir="$HOME/.crabbox/actions"
+if [ "${RUNNER_OS:-}" = "Windows" ]; then
+  program_data="${PROGRAMDATA:-C:\\ProgramData}"
+  if command -v cygpath >/dev/null 2>&1; then
+    program_data="$(cygpath -u "$program_data")"
+  fi
+  state_dir="${program_data}/crabbox/actions"
+fi
+stop="${state_dir}/${CRABBOX_ID}.stop"
 deadline=$(( $(date +%s) + minutes * 60 ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   [ -f "$stop" ] && exit 0

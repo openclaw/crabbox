@@ -164,6 +164,14 @@ enumeration, or temporary Git metadata is needed. Existing provider-specific
 `--no-sync` restrictions still apply. Unrelated sync settings do not prevent
 `stop` from cleaning up an existing lease.
 
+Directory-source claims use the canonical current directory, so retained leases
+can be reused through equivalent path aliases, including with `run --no-sync`
+and `exec`. Older claims containing a logical path also remain usable when that
+path exactly matches the invoking command's original repository lookup. Crabbox
+never resolves a stored claim path to its current target to establish ownership;
+an older claim reached through another alias can still receive the usual
+claim-owner refusal. Missing or unresolvable invocation paths fail closed.
+
 ### Jujutsu workspaces
 
 Native, Git-backed Jujutsu workspaces are supported by `sync-plan` and ordinary
@@ -633,8 +641,9 @@ Shallow markers alone do not prevent seeding when the complete selected history
 is available locally.
 The combined full file payload and uncompressed Git objects count against ordinary
 sync size guardrails, even when the dirty delta is small. The existing allow-large
-override affects those soft limits only. Separate hard bounds limit each of the
-uncompressed object total and bundle to 512 MiB and selected objects to one million.
+override affects those soft limits only. Crabbox uses Git delta compression for similar
+revisions. Separate hard limits allow up to 4 GiB of uncompressed history, 512 MiB per object, 512 MiB per
+finished bundle, and one million selected objects.
 Object enumeration is streamed as exact object IDs followed by newlines, with at
 most one million records including duplicates and at most 41 million bytes for
 SHA-1 or 65 million bytes for SHA-256. Other control output, tag listings, and

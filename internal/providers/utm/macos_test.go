@@ -101,7 +101,7 @@ func setupMacOS(t *testing.T) (*backend, *macOSFixture) {
 	b.cfg.UTM.Acquisition = "ipsw"
 	b.cfg.TargetOS = core.TargetMacOS
 	b.cfg.UTM.SSHKey = ""
-	b.cfg.UTM.InstallTimeout = time.Second
+	b.cfg.UTM.InstallTimeout = 30 * time.Second
 	b.cfg.UTM.IPSW = filepath.Join(t.TempDir(), "fixture.ipsw")
 	if err := os.WriteFile(b.cfg.UTM.IPSW, []byte("immutable fixture restore image"), 0600); err != nil {
 		t.Fatal(err)

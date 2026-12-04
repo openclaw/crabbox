@@ -91,15 +91,16 @@ func (b *backend) acquireFixed(ctx context.Context, req core.AcquireRequest, cfg
 		pendingLease = lease
 	}
 	acquired, err := core.AcquireFixedResource(ctx, core.FixedAcquireOptions{
-		Kind:         fixedLocalContainerLeaseKind,
-		LeaseID:      leaseID,
-		CheckpointID: req.RequestedCheckpointID,
-		RepoRoot:     req.Repo.Root,
-		Reclaim:      req.Reclaim,
-		TargetOS:     cfg.TargetOS,
-		WindowsMode:  cfg.WindowsMode,
-		TTL:          cfg.TTL,
-		IdleTimeout:  cfg.IdleTimeout,
+		Kind:           fixedLocalContainerLeaseKind,
+		LeaseID:        leaseID,
+		CheckpointID:   req.RequestedCheckpointID,
+		RepoRoot:       req.Repo.Root,
+		LegacyRepoRoot: req.Repo.LegacyRoot,
+		Reclaim:        req.Reclaim,
+		TargetOS:       cfg.TargetOS,
+		WindowsMode:    cfg.WindowsMode,
+		TTL:            cfg.TTL,
+		IdleTimeout:    cfg.IdleTimeout,
 	}, core.FixedLeaseOperations[inspectContainer]{Admission: &core.FixedAdmission{}, DescribeIntent: func(ctx context.Context, _ *core.LeaseClaim, exists bool) (core.FixedLeaseBinding, error) {
 		providerScope := strings.TrimSpace(b.claimScope(ctx))
 		if providerScope == "" {
@@ -226,7 +227,7 @@ func (b *backend) acquireFixed(ctx context.Context, req core.AcquireRequest, cfg
 		containerID := strings.TrimSpace(claim.CloudID)
 		if !container.State.Running {
 			notRunning := core.Exit(4, "lease_id_conflict: fixed local-container lease %s is bound to a non-running container", leaseID)
-			if observedErr := validateObservedContainer(container, containerID, leaseID); observedErr != nil {
+			if observedErr := b.validateObservedContainer(ctx, container, containerID, leaseID); observedErr != nil {
 				if recoveringUnboundAttempt {
 					return core.LeaseTarget{}, errors.Join(notRunning, observedErr)
 				}

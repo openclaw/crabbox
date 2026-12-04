@@ -567,7 +567,7 @@ internal/providers/proxmox              # Proxmox VE SSH lease backend
 internal/providers/parallels            # Parallels macOS VM host SSH lease backend
 internal/providers/localcontainer       # local Docker container SSH backend
 internal/providers/multipass            # Canonical Multipass local Ubuntu VM SSH backend
-internal/providers/utm                  # Local UTM prepared Linux QEMU clone SSH backend
+internal/providers/utm                  # Local UTM Linux template and fresh macOS SSH backend
 internal/providers/ssh                  # static / BYO SSH backend
 internal/providers/daytona              # Daytona SSH lease + delegated SDK backend
 internal/providers/kubevirt             # generic KubeVirt SSH backend
@@ -838,6 +838,11 @@ Acquisition and resolution share mechanics with provider-neutral contracts:
   and reuses stored-key rebinding for ordinary resolution. Release-only resolution
   skips stored-key lookup while preserving the configured endpoint. Adapters retain
   ownership of region selection, host selection, and resource validation.
+  Live release targets must retain the adapter-selected SSH endpoint without
+  requiring key preparation. Hostless absent-resource recovery targets remain
+  hostless. The release caller rebinds stored credentials only for optional guest
+  cleanup, after the provider's ownership gate; preparation failures warn and do
+  not prevent provider release.
 - `shared.ClaimBinding`, `shared.ValidateClaimBinding`,
   `shared.ResolveProviderClaimStrict`, and `shared.ErrStrictClaimMismatch`
   validate structural identity and exact provider/scope-bound claim lookup;

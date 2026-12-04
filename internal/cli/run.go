@@ -17,6 +17,16 @@ import (
 
 var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
 
+func canPrepareNoSyncWithCommand(target SSHTarget, owner *workspaceOwner, script *RunScriptSpec, cfg Config, preflight, doctor bool, env runEnvSelection, artifactChanges []string) bool {
+	for name := range env.Inline {
+		if !IsRunExecutionMetadataEnvName(name) {
+			return false
+		}
+	}
+	return owner != nil && target.TargetOS != targetWindows && script == nil && !preflight && !doctor &&
+		!cfg.Results.Auto && !cfg.Desktop && !cfg.Browser && len(env.Profile) == 0 && len(artifactChanges) == 0
+}
+
 func applyCapacityMarketFlag(cfg *Config, fs *flag.FlagSet, market string) error {
 	if !flagWasSet(fs, "market") {
 		return nil
@@ -79,7 +89,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	if err := applyLeaseCreateFlags(&cfg, fs, leaseFlags); err != nil {
 		return err
 	}
-	repo, err := findRepo()
+	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
 	}
@@ -190,17 +200,17 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 			fmt.Fprintf(a.Stderr, "warning: tailscale metadata wait failed: %v\n", err)
 		}
 	}
-	if resolved, err := resolveNetworkTarget(ctx, cfg, server, target); err != nil {
+	resolved, err := resolveNetworkTarget(ctx, cfg, server, target)
+	if err != nil {
 		a.releaseWarmupLeaseAfterFailure(ctx, sshBackend, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: lease.Coordinator}, retainOnFailure)
 		return err
-	} else {
-		target = resolved.Target
-		refreshRunLeaseClaimEndpoint(leaseID, &server, target)
-		if resolved.FallbackReason != "" {
-			fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
-		}
 	}
-	network := readyNetworkDisplay(cfg, server, target)
+	target = resolved.Target
+	refreshRunLeaseClaimEndpoint(leaseID, &server, target)
+	if resolved.FallbackReason != "" {
+		fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
+	}
+	network := resolved.Network
 	meta := serverTailscaleMetadata(server)
 	tailscaleSummary := ""
 	if meta.Enabled {
@@ -214,7 +224,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 		if err != nil {
 			return err
 		}
-		if err := a.registerGitHubActionsRunner(ctx, cfg, target, leaseID, ServerSlug(server), ghRepo, "", nil); err != nil {
+		if err := a.registerGitHubActionsRunner(ctx, cfg, &server, target, leaseID, ServerSlug(server), ghRepo, "", nil); err != nil {
 			return err
 		}
 	}
@@ -442,6 +452,8 @@ func (a App) runCommand(ctx context.Context, args []string) error {
 }
 
 func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, benchmarkCtx benchmarkRecordContext) (err error) {
+	timeline := newRunTimeline(time.Now())
+	timelineEnabled := false
 	runtimeScope := newNativeRuntimeScope()
 	ctx = context.WithValue(ctx, nativeRuntimeScopeKey{}, runtimeScope)
 	ctx = contextWithoutNativeRuntimeAdmission(context.WithValue(ctx, nativeRuntimeLeaseKey{}, ""))
@@ -567,6 +579,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			}
 		}
 		cleanup.apply(&report)
+		if timelineEnabled {
+			report.RunnerTotalMs, report.RunnerPhases = timeline.snapshot(frozenAt)
+			report.TerminalPending = recorder.runID != "" && !recorder.terminalAttempted && !recorder.finished
+		}
 		if err != nil && report.ExitCode == 0 {
 			report.ExitCode = ExitCodeForError(err, 7)
 			report.RunStatus = ""
@@ -575,6 +591,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return finalizeTimingReport(report), true
 	}
 	defer func() {
+		timeline.advance("local.finalize")
 		if finalizeFailureDigest != nil {
 			finalizeFailureDigest()
 		}
@@ -620,15 +637,17 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			}
 		}
 		if finalizeTerminalRun != nil {
+			timeline.advance("history.finish")
 			finalizeTerminalRun()
 		}
+		timeline.advance("local.finalize")
 		if cleanupErr := recorder.pendingFinishCleanupErr; cleanupErr != nil {
 			fmt.Fprintf(a.Stderr, "terminal committed; pending finish cleanup failed: %s\n", recorder.redactDiagnostic(cleanupErr.Error()))
-			if timingJSONWritten {
+			if timingJSONWritten && !report.TerminalPending {
 				// The first timing write must precede terminal commit so a sink
 				// failure remains part of the original receipt. A late cleanup
-				// warning needs the same frozen report again as the final line,
-				// not another observation, signature, or terminal submission.
+				// warning needs a final report. Reused no-sync runs emit their
+				// completed snapshot below; other routes repeat the frozen one.
 				if writeErr := writeTimingJSON(a.Stderr, report); writeErr != nil {
 					err = errors.Join(err, Exit(7, "write final timing JSON after pending finish cleanup diagnostic: %v", writeErr))
 				}
@@ -636,8 +655,20 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		recorder.Failed(runFailure)
 		if observation != nil {
-			localReport, localHasReport := snapshotFinalTimingReport(frozenAt)
+			observedAt := frozenAt
+			if timelineEnabled {
+				observedAt = time.Now()
+			}
+			localReport, localHasReport := snapshotFinalTimingReport(observedAt)
 			observation.finish(localReport, localHasReport, err, recorder)
+		}
+		if timingJSONWritten && report.TerminalPending {
+			// The first write must succeed before signing the terminal outcome.
+			// This final snapshot also includes durable history confirmation.
+			report, _ = snapshotFinalTimingReport(time.Now())
+			if writeErr := writeTimingJSON(a.Stderr, report); writeErr != nil {
+				err = errors.Join(err, Exit(7, "write final timing JSON: %v", writeErr))
+			}
 		}
 	}()
 	command := fs.Args()
@@ -838,6 +869,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if err != nil {
 		return err
 	}
+	cfg.claimLegacyRoot = repo.LegacyRoot
 	var jjSource jujutsuSource
 	if *applyLocalPatch {
 		boundary, err := nearestRepositoryBoundary(repo.Root, "")
@@ -1140,6 +1172,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if lifecycleOwner == nil && !runtimeScope.hasLease(leaseID) {
 			return
 		}
+		defer timeline.section("cleanup.workspace")()
 		cleanupStartedAt := time.Now()
 		observation.Phase(RunPhaseCleanup)
 		defer func() {
@@ -1420,6 +1453,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if !ok {
 		return Exit(2, "provider=%s does not support run", backend.Spec().Name)
 	}
+	timelineEnabled = *noSync && !*syncOnly && *leaseIDFlag != "" && *readyPool == ""
 	coord = backendCoordinator(backend)
 	var terminalReceiptKey ed25519.PrivateKey
 	if strings.TrimSpace(*attestOut) != "" || (coord != nil && !*syncOnly) {
@@ -1555,6 +1589,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	recordCommand := runScriptRecordCommand(script, command)
 	timingRecordCommand = recordCommand
+	timeline.advance("history.admit")
 	recorder = newRunRecorder(ctx, coord, cfg, recordCommand, runLabelValue, a.Stderr, strings.TrimSpace(*leaseIDFlag) != "", executionRunID)
 	if recorder.createErr != nil && !recorder.createPending && !*syncOnly {
 		return recordFailure(recorder.requireHandle())
@@ -1566,6 +1601,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	leaseStartedAt := endToEndStartedAt
 	var runnerProviderTiming *runnerProviderTiming
 	leasePhase := "provider.acquire"
+	timeline.advance(leasePhase)
 	claimAdmitted := false
 	// A newly acquired retained lease is not safe to keep until its requested
 	// cleanup handle has been written successfully.
@@ -1574,6 +1610,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if !releaseResolvedLease || (!releaseUnreportedLease && !shouldReleaseRunLease(acquired, *keep, keepFailedLease, *stopAfter, runFailure)) {
 			return
 		}
+		defer timeline.section("cleanup.lease")()
 		observation.Phase(RunPhaseCleanup)
 		cleanupStartedAt := time.Now()
 		defer func() {
@@ -1649,14 +1686,17 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}()
 	defer func() {
 		if recorder != nil && recorder.telemetryRequested {
+			defer timeline.section("telemetry.finish")()
 			recorder.CaptureTelemetryEnd(context.WithoutCancel(ctx), target)
 		}
 	}()
 	admitLease := func(lease *LeaseTarget) error {
+		defer timeline.section("history.admit")()
 		server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
 		ctx = context.WithValue(ctx, nativeRuntimeLeaseKey{}, leaseID)
 		observation.BindLease(leaseID, ServerSlug(server))
 		applyResolvedServerConfig(&cfg, server)
+		applyResolvedLeaseConfig(&cfg, server, &target)
 		envSelection.remove(target.ChildEnvDenylist...)
 		if borrowedPool != nil && strings.TrimSpace(borrowedPool.Entry.WorkRoot) != "" {
 			cfg.WorkRoot = strings.TrimSpace(borrowedPool.Entry.WorkRoot)
@@ -1752,6 +1792,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	if *leaseIDFlag != "" {
 		leasePhase = "provider.resolve"
+		timeline.advance(leasePhase)
 		observation.Phase(RunPhaseResolve)
 		var lease LeaseTarget
 		req := ResolveRequest{Repo: identityRepo, Options: options, ID: *leaseIDFlag, Reclaim: *reclaim, Prepare: true}
@@ -1813,10 +1854,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if claimAdmitted {
 		// Registration publishes its own adapter/portal stages; it runs after the
 		// admission lock is released and retains the committed claim snapshot.
+		timeline.advance("lease.claim")
 		lease := LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}
 		err = a.registerCoordinatorLeaseBestEffort(ctx, cfg, &lease)
 		server = lease.Server
 	} else {
+		timeline.advance("lease.claim")
 		err = a.claimRunLeaseTargetForRepoAndRegister(ctx, leaseID, ServerSlug(server), &cfg, &server, target, identityRepo.Root, *reclaim || borrowedPool != nil, *leaseIDFlag != "", runIdleTimeoutOverride)
 	}
 	if err != nil {
@@ -1907,69 +1950,6 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return recordFailure(err)
 		}
 	}
-	var runnerConnectDuration time.Duration
-	prepareRunRuntime := func() error {
-		preparedCtx, prepareErr := runtimeScope.prepareCommandRuntime(ctx, &target, a.Stderr)
-		if prepareErr == nil {
-			ctx = preparedCtx
-		}
-		return prepareErr
-	}
-	// WSL heartbeat collection is a no-op, so keep lease renewal running while
-	// size-bounded runtime setup runs outside short owner/readiness deadlines.
-	if runtimeScope.selected() && isWindowsWSL2Target(target) {
-		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareRunRuntime(); err != nil {
-			return recordFailure(err)
-		}
-	}
-	acquireLifecycleOwner := func() error {
-		if !shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend) {
-			return nil
-		}
-		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareRunRuntime(); err != nil {
-			return recordFailure(err)
-		}
-		connectStartedAt := time.Now()
-		waitErr := a.waitForSSHReady(ctx, &target, "workspace owner", 2*time.Minute)
-		runnerConnectDuration += time.Since(connectStartedAt)
-		if waitErr != nil {
-			return recordFailure(waitErr)
-		}
-		a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
-		refreshRunLeaseClaimEndpoint(leaseID, &server, target)
-		if resolved, resolveErr := resolveNetworkTarget(ctx, cfg, server, target); resolveErr != nil {
-			return recordFailure(resolveErr)
-		} else {
-			target = resolved.Target
-			refreshRunLeaseClaimEndpoint(leaseID, &server, target)
-			if resolved.FallbackReason != "" {
-				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
-			}
-		}
-		if err := prepareRunRuntime(); err != nil {
-			return recordFailure(err)
-		}
-		ownerParentCtx = ctx
-		if a.workspaceOwnerAcquirer != nil {
-			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
-		} else {
-			lifecycleOwner, err = acquireWorkspaceOwner(ctx, target, leaseID, a.Stderr)
-		}
-		if err != nil {
-			return recordFailure(err)
-		}
-		ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
-		return nil
-	}
-	if err := acquireLifecycleOwner(); err != nil {
-		return err
-	}
-
-	if cfg.Sync.BaseRef == "" {
-		cfg.Sync.BaseRef = repo.BaseRef
-	}
 	timings := runTimings{
 		started:           time.Now(),
 		endToEndStartedAt: endToEndStartedAt,
@@ -1977,7 +1957,6 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		lease:             leaseDuration,
 		leasePhase:        leasePhase,
 		providerTiming:    runnerProviderTiming,
-		connect:           runnerConnectDuration,
 	}
 	exitNodeEgressChecked := false
 	workdir = remoteJoin(cfg, leaseID, repo.Name)
@@ -1998,6 +1977,100 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		report.Label = runLabelValue
 		finalTimingReport = &report
 	}()
+	var ownerReadyRoute [32]byte
+	var telemetryReady chan struct{}
+	startInitialTelemetry := func(sampleCtx context.Context, sampleTarget SSHTarget) {
+		if telemetryReady != nil {
+			return
+		}
+		telemetryReady = make(chan struct{})
+		go func() {
+			recorder.CaptureTelemetryStart(sampleCtx, sampleTarget)
+			close(telemetryReady)
+		}()
+	}
+	defer func() {
+		if telemetryReady != nil {
+			<-telemetryReady
+		}
+	}()
+	prepareRunRuntime := func() error {
+		preparedCtx, prepareErr := runtimeScope.prepareCommandRuntime(ctx, &target, a.Stderr)
+		if prepareErr == nil {
+			ctx = preparedCtx
+		}
+		return prepareErr
+	}
+	prepareTimedRunRuntime := func() error {
+		finish := timeline.section("runtime.prepare")
+		defer finish()
+		startedAt := time.Now()
+		defer func() { timings.preparation.runtimePrepare += time.Since(startedAt) }()
+		return prepareRunRuntime()
+	}
+	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
+	if runtimeScope.selected() && nativeSupervisorTarget(target) {
+		target = bootstrapNetworkTarget(cfg, server, target)
+		if err := prepareTimedRunRuntime(); err != nil {
+			return recordFailure(err)
+		}
+	}
+	acquireLifecycleOwner := func() error {
+		if !shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend) {
+			return nil
+		}
+		target = bootstrapNetworkTarget(cfg, server, target)
+		if err := prepareTimedRunRuntime(); err != nil {
+			return recordFailure(err)
+		}
+		connectStartedAt := time.Now()
+		timeline.advance("connect.ssh")
+		waitErr := a.waitForSSHReady(ctx, &target, "workspace owner", 2*time.Minute)
+		timings.connect += time.Since(connectStartedAt)
+		if waitErr != nil {
+			return recordFailure(waitErr)
+		}
+		a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+		refreshRunLeaseClaimEndpoint(leaseID, &server, target)
+		if resolved, resolveErr := resolveNetworkTarget(ctx, cfg, server, target); resolveErr != nil {
+			return recordFailure(resolveErr)
+		} else {
+			target = resolved.Target
+			refreshRunLeaseClaimEndpoint(leaseID, &server, target)
+			if resolved.FallbackReason != "" {
+				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
+			}
+		}
+		if err := prepareTimedRunRuntime(); err != nil {
+			return recordFailure(err)
+		}
+		ownerParentCtx = ctx
+		if timelineEnabled {
+			startInitialTelemetry(ctx, target)
+		}
+		timeline.advance("workspace.acquire")
+		if a.workspaceOwnerAcquirer != nil {
+			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
+		} else {
+			lifecycleOwner, err = acquireWorkspaceOwner(ctx, target, leaseID, a.Stderr)
+		}
+		if err != nil {
+			return recordFailure(err)
+		}
+		ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		ownerReadyRoute = nativeRuntimeRouteKey(target)
+		return nil
+	}
+	if err := acquireLifecycleOwner(); err != nil {
+		return err
+	}
+	timeline.advance("workspace.prepare")
+
+	if cfg.Sync.BaseRef == "" {
+		cfg.Sync.BaseRef = repo.BaseRef
+	}
+	// Preserve the legacy command-path total; end-to-end timing includes setup.
+	timings.started = time.Now()
 	hydratedByActions = false
 	autoHydrateActions := shouldAutoHydrateActions(cfg, *noHydrate, *noSync, freshPR, *syncOnly)
 	var preparedActionsHydration *localActionsHydrationPlan
@@ -2145,6 +2218,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if !supportsLocalActionsHydrateTarget(hydrateTarget) {
 			return nil
 		}
+		startedAt := time.Now()
+		defer func() { timings.preparation.actionsHydrate += time.Since(startedAt) }()
 		fields := actionsHydrateFields(leaseID, githubActionsLeaseLabel(leaseID), cfg.Actions.Job, 0, cfg.Actions.Fields)
 		recorder.Event("actions.hydrate.started", "hydrate", cfg.Actions.Workflow)
 		plan := preparedActionsHydration
@@ -2255,7 +2330,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return true, err
 		}
 		applyResolvedServerConfig(&cfg, server)
-		removeEnvironmentKeys(runReq.Env, target.ChildEnvDenylist...)
+		applyResolvedLeaseConfig(&cfg, server, &target)
+		envSelection.remove(target.ChildEnvDenylist...)
 		if err := enforceManagedLeaseCapabilities(cfg, server, leaseID); err != nil {
 			return true, err
 		}
@@ -2291,15 +2367,13 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if err := a.claimRunLeaseTargetForRepoAndRegister(ctx, leaseID, ServerSlug(server), &cfg, &server, target, identityRepo.Root, *reclaim, false, nil); err != nil {
 			return true, err
 		}
-		if runtimeScope.selected() && isWindowsWSL2Target(target) {
+		if runtimeScope.selected() && nativeSupervisorTarget(target) {
 			target = bootstrapNetworkTarget(cfg, server, target)
-			if err := prepareRunRuntime(); err != nil {
+			if err := prepareTimedRunRuntime(); err != nil {
 				return true, err
 			}
 		}
-		ownerConnectBefore := runnerConnectDuration
 		ownerErr := acquireLifecycleOwner()
-		timings.connect += runnerConnectDuration - ownerConnectBefore
 		if ownerErr != nil {
 			return true, ownerErr
 		}
@@ -2334,6 +2408,7 @@ retrySync:
 		return recordFailure(Exit(2, "--full-resync would invalidate the adopted Actions workspace for %s, but this run cannot rehydrate it; configure actions.workflow and omit --no-hydrate, or use --sync-only", leaseID))
 	}
 	if !*noSync {
+		timeline.advance("workspace.sync")
 		syncStart := time.Now()
 		observation.Phase(RunPhaseSync)
 		if freshPR.Empty() {
@@ -2729,11 +2804,13 @@ retrySync:
 		seededDelta := false
 		if seedSucceeded && !overlayDecision.Requested && cfg.Sync.Delete && !cfg.Sync.Checksum {
 			stepStart = time.Now()
-			if delta, files, size, ok := seededSyncTransfer(ctx, target, repo, manifest, coherence, workdir); ok {
+			if delta, files, size, reason := seededSyncTransfer(ctx, target, repo, manifest, coherence, workdir); reason == "" {
 				transferData, seededDelta = delta, true
 				timings.syncMode = "seeded-delta"
 				timings.syncTransferFiles, timings.syncTransferBytes = files, size
 				fmt.Fprintf(a.Stderr, "seeded sync delta: %d files, %s\n", files, humanBytes(size))
+			} else if *debugSync {
+				fmt.Fprintf(a.Stderr, "seeded sync fallback reason=%s; using full manifest\n", reason)
 			}
 			timings.syncSteps.gitSeed += time.Since(stepStart)
 		}
@@ -2837,7 +2914,7 @@ retrySync:
 			}
 			// The explicit file list also prevents rsync from applying snapshot-root metadata to the workspace.
 			if !usedTar {
-				if err := rsync(ctx, target, syncSourceRoot, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Debug: *debugSync, Delete: cfg.Sync.Delete, Checksum: cfg.Sync.Checksum || seededDelta, UseFilesFrom: true, FilesFrom: transferData, NoTimes: localContainerDockerSocketSync(cfg, server), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
+				if err := rsync(ctx, target, syncSourceRoot, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Debug: *debugSync, Delete: cfg.Sync.Delete, Checksum: cfg.Sync.Checksum || seededDelta, UseFilesFrom: true, HasSymlinks: manifest.hasSymlinks, FilesFrom: transferData, NoTimes: localContainerDockerSocketSync(cfg, server), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
 					return recordFailure(Exit(6, "rsync failed: %v", err))
 				}
 				timings.syncSteps.rsync = time.Since(stepStart)
@@ -2902,12 +2979,18 @@ retrySync:
 	}
 afterSync:
 	if localGitSeed {
-		if cleanupErr := localSeed.cleanup(); cleanupErr != nil {
+		startedAt := time.Now()
+		cleanupErr := localSeed.cleanup()
+		timings.preparation.seedCleanup += time.Since(startedAt)
+		if cleanupErr != nil {
 			return recordFailure(Exit(6, "clean up local Git seed before workload: %v", cleanupErr))
 		}
 	}
 	if !*syncOnly && !*noSync {
-		if _, err := runIdempotentSSHCombinedOutput(ctx, target, remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode), idempotentSSHRetryDelay); err != nil {
+		startedAt := time.Now()
+		_, err := runIdempotentSSHCombinedOutput(ctx, target, remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode), idempotentSSHRetryDelay)
+		timings.preparation.syncInvalidate += time.Since(startedAt)
+		if err != nil {
 			return recordFailure(Exit(7, "invalidate reusable sync fingerprint before execution: %v", err))
 		}
 	}
@@ -2949,11 +3032,17 @@ afterSync:
 	}
 	recorder.Event("bootstrap.waiting", "bootstrap", "waiting for SSH before command")
 	target = bootstrapNetworkTarget(cfg, server, target)
-	if err := prepareRunRuntime(); err != nil {
+	if err := prepareTimedRunRuntime(); err != nil {
 		return recordFailure(err)
 	}
 	bootstrapStartedAt := time.Now()
-	bootstrapErr := a.waitForSSHReady(ctx, &target, "before command", runBeforeCommandSSHReadyTimeout)
+	timeline.advance("connect.ssh")
+	var bootstrapErr error
+	// No intervening workload can invalidate the readiness just established
+	// for this owner. Changed routes and sync/hydration still need their probe.
+	if !(*noSync && lifecycleOwner != nil && ownerReadyRoute == nativeRuntimeRouteKey(target)) {
+		bootstrapErr = a.waitForSSHReady(ctx, &target, "before command", runBeforeCommandSSHReadyTimeout)
+	}
 	connectDuration := time.Since(bootstrapStartedAt)
 	timings.bootstrap += connectDuration
 	timings.connect += connectDuration
@@ -2968,6 +3057,7 @@ afterSync:
 		return recordFailure(bootstrapErr)
 	}
 	commandStart := time.Now()
+	timeline.advance("command.prepare")
 	if !portableBorrowStarted.IsZero() {
 		portableTimings.FirstCommandMs = min(time.Since(portableBorrowStarted).Milliseconds(), int64((30*time.Minute)/time.Millisecond))
 	}
@@ -2993,13 +3083,9 @@ afterSync:
 		exitNodeEgressChecked = true
 	}
 	// The baseline sample and workspace preparation are independent; join before execution.
-	telemetryReady := make(chan struct{})
-	go func(sampleCtx context.Context, sampleTarget SSHTarget) {
-		recorder.CaptureTelemetryStart(sampleCtx, sampleTarget)
-		close(telemetryReady)
-	}(ctx, target)
-	defer func() { <-telemetryReady }()
+	startInitialTelemetry(ctx, target)
 	scriptUploaded := false
+	commandSetup := ""
 	if *noSync {
 		mkdirCommand := remoteMkdir(workdir)
 		if isWindowsNativeTarget(target) {
@@ -3010,7 +3096,9 @@ afterSync:
 		if !isWindowsNativeTarget(target) {
 			mkdirCommand += " && " + remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode)
 		}
-		if script != nil && !isWindowsNativeTarget(target) && !*preflight && !expansion.Profile.Doctor.Enabled && len(envSelection.Profile) == 0 {
+		if canPrepareNoSyncWithCommand(target, lifecycleOwner, script, cfg, *preflight, expansion.Profile.Doctor.Enabled, envSelection, requiredArtifactChanges) {
+			commandSetup = mkdirCommand
+		} else if script != nil && !isWindowsNativeTarget(target) && !*preflight && !expansion.Profile.Doctor.Enabled && len(envSelection.Profile) == 0 {
 			if err := uploadRunScriptAfter(ctx, target, workdir, script, mkdirCommand); err != nil {
 				return recordFailure(err)
 			}
@@ -3221,8 +3309,20 @@ afterSync:
 		beforeArtifacts[i].data = nil
 	}
 	commandExecuting.Store(true)
-	code, streamErr := runSSHStreamResult(ctx, commandTarget, remote, stdout, stderr)
+	timeline.advance("command")
+	commandStart = time.Now()
+	phaseTracker.currentStart = commandStart
+	commandCtx := ctx
+	if commandSetup != "" {
+		commandCtx = context.WithValue(ctx, workspaceCommandSetupKey{}, commandSetup)
+	}
+	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
 	commandExecuting.Store(false)
+	timeline.advance("command.complete")
+	var setupErr *workspaceOwnerSetupError
+	if commandSetup != "" && errors.As(streamErr, &setupErr) && setupErr.phase == "workspace" {
+		return recordFailure(Exit(7, "%v", streamErr))
+	}
 	failureDownloadEligible := false
 	if witness != nil {
 		code, streamErr, failureDownloadEligible = witness.finish(ctx, code, streamErr)
@@ -3360,13 +3460,23 @@ afterSync:
 	stderrPhaseWriter.Flush()
 	timings.command = time.Since(commandStart)
 	timings.commandPhases = phaseTracker.Finish(time.Now())
+	if timelineEnabled && recorder.telemetryRequested {
+		telemetryEndReady := make(chan struct{})
+		go func(sampleTarget SSHTarget) {
+			recorder.CaptureTelemetryEnd(context.WithoutCancel(ctx), sampleTarget)
+			close(telemetryEndReady)
+		}(target)
+		defer func() { <-telemetryEndReady }()
+	}
 	// Later collection failures must not inherit a successful workload's phase.
 	if code != 0 {
 		commandFailurePhases = timings.commandPhases
 	}
+	timeline.advance("workspace.inspect")
 	if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
 		return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
 	}
+	timeline.advance("artifacts")
 	artifactStartedAt := time.Now()
 	artifactTimingDone := false
 	finishArtifactTiming := func() {
@@ -3760,10 +3870,9 @@ func populateRunTimingMetadata(report *timingReport, cfg Config, repo Repo, serv
 	report.MachineType = server.ServerType.Name
 	report.RepoPath = repo.Root
 	report.Workdir = workdir
-	stopID := firstNonBlank(ServerSlug(server), leaseID)
-	if normalizeProviderName(cfg.Provider) == "external" {
-		stopID = leaseID
-	}
+	// A display slug can be shared by several leases (for example, static
+	// slots on one host). Recovery must select the exact lease we ran.
+	stopID := firstNonBlank(leaseID, ServerSlug(server))
 	report.StopCommand = runStopCommand(cfg, stopID)
 	report.IdleTimeout = cfg.IdleTimeout.String()
 	report.Artifacts = artifacts
@@ -3883,6 +3992,7 @@ type runTimings struct {
 	providerTiming        *runnerProviderTiming
 	priorRunnerPhases     []RunnerPhase
 	syncSteps             syncStepTimings
+	preparation           runPreparationTimings
 	commandPhases         []timingPhase
 	syncSkipped           bool
 	syncMode              string
@@ -3894,6 +4004,14 @@ type runTimings struct {
 	resourceExhaustion    ResourceExhaustionReason
 	failureEvidence       RunFailureEvidence
 	retryLikely           string
+}
+
+// Preparation outside sync and command execution has its own runner phases.
+type runPreparationTimings struct {
+	seedCleanup    time.Duration
+	syncInvalidate time.Duration
+	actionsHydrate time.Duration
+	runtimePrepare time.Duration
 }
 
 type syncStepTimings struct {
@@ -4499,19 +4617,6 @@ func applyResolvedServerConfig(cfg *Config, server Server) {
 	}
 }
 
-func readyNetworkDisplay(cfg Config, server Server, target SSHTarget) NetworkMode {
-	if target.NetworkKind != "" {
-		return target.NetworkKind
-	}
-	if cfg.Provider == "daytona" || server.Provider == "daytona" {
-		return NetworkPublic
-	}
-	if target.Host != server.PublicNet.IPv4.IP && target.Host != "" {
-		return NetworkTailscale
-	}
-	return NetworkPublic
-}
-
 func coordinatorFallbackSummary(lease CoordinatorLease) string {
 	if lease.RequestedServerType == "" {
 		return ""
@@ -4880,7 +4985,8 @@ func (a App) releaseBackendLeaseWithOutcomeBestEffort(ctx context.Context, backe
 		}
 	}
 	if connectionCleanupSafe {
-		a.cleanupBackendLeaseConnectionsBestEffort(ctx, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, lease.LeaseID)
 	}
 	outcome, err := a.releaseBackendLease(ctx, backend, cfg, lease)
 	if err != nil {
@@ -4911,10 +5017,21 @@ func (a App) cleanupBackendLeaseLocalConnectionsBestEffort(ctx context.Context, 
 	}
 }
 
-func (a App) cleanupBackendLeaseConnectionsBestEffort(ctx context.Context, lease LeaseTarget) {
-	// Keep mediated outbound connections alive while the guest winds down.
+func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context, backend SSHLeaseBackend, lease LeaseTarget) {
+	if lease.SSH.Host == "" {
+		return
+	}
+	// Release-only resolution must not require local keys. Bind them only for
+	// optional guest cleanup, inside the provider's guard when it requires one.
+	if backendCoordinator(backend) == nil {
+		if rebinder, ok := backend.(ResolvedLeaseTargetRebinder); ok {
+			if err := rebinder.RebindResolvedLeaseTarget(&lease, lease.LeaseID); err != nil {
+				fmt.Fprintf(a.Stderr, "warning: could not prepare guest SSH before release for %s: %v\n", lease.LeaseID, err)
+				return
+			}
+		}
+	}
 	a.cleanupBackendLeaseRemoteConnectionsBestEffort(ctx, lease)
-	a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, lease.LeaseID)
 }
 
 const remoteConnectionCleanupTimeout = 35 * time.Second
@@ -4939,7 +5056,9 @@ func (a App) releaseBackendLease(ctx context.Context, backend SSHLeaseBackend, c
 	fmt.Fprintf(a.Stderr, "releasing %s server=%s\n", lease.LeaseID, lease.Server.DisplayID())
 	request := ReleaseLeaseRequest{Lease: lease, Force: true, DeferProviderCleanupObservation: true}
 	if !releaseLeaseConnectionCleanupSafe(backend) {
-		request.GuardedRemoteCleanup = a.cleanupBackendLeaseRemoteConnectionsBestEffort
+		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+		}
 	}
 	var outcome ReleaseLeaseOutcome
 	var err error
@@ -5126,6 +5245,13 @@ func coordinatorLeaseStillActive(ctx context.Context, coord *CoordinatorClient, 
 			fmt.Fprintf(stderr, "warning: lease watch failed for %s: %v\n", leaseID, err)
 		}
 		return true
+	}
+	if _, fixedWait := checkpointReadinessFromContext(ctx); fixedWait {
+		server, _, _ := leaseToServerTarget(lease, Config{})
+		if err := CheckCheckpointReadinessLifetime(ctx, server); err != nil {
+			cancel(err)
+			return false
+		}
 	}
 	if lease.State != "" && lease.State != "active" {
 		cancel(Exit(5, "lease %s became %s while waiting for SSH; another process may have released it", leaseID, lease.State))
@@ -5374,6 +5500,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 			return Exit(4, "coordinator registration binding changed before confirmed-absence cleanup")
 		}
 	}
+	var currentRepoIdentity Repo
 	if *currentRepo {
 		capabilities, err := execCapabilitiesForConfig(cfg)
 		if err != nil {
@@ -5382,6 +5509,11 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 		if !capabilities.CurrentRepoStop {
 			return Exit(2, "provider=%s does not support stop --current-repo", capabilities.Provider)
 		}
+		currentRepoIdentity, err = findExecRepo(cfg)
+		if err != nil {
+			return err
+		}
+		cfg.claimLegacyRoot = currentRepoIdentity.LegacyRoot
 	}
 	backend, err := loadBackend(cfg, runtimeForApp(a))
 	if err != nil {
@@ -5395,11 +5527,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 		if !ok {
 			return Exit(2, "provider=%s does not support stop --current-repo", backend.Spec().Name)
 		}
-		boundary, err := findRepositoryBoundary()
-		if err != nil {
-			return err
-		}
-		return scoped.StopForRepository(ctx, StopRequest{Options: leaseOptionsFromConfig(cfg), ID: *id}, boundary.root)
+		return scoped.StopForRepository(ctx, StopRequest{Options: leaseOptionsFromConfig(cfg), ID: *id}, currentRepoIdentity.Root)
 	}
 	if *confirmedAbsentLocalCleanup {
 		// Validate the immutable local identity before the network mutation, but
@@ -5501,7 +5629,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 	}
 	connectionCleanupSafe := releaseLeaseConnectionCleanupSafe(sshBackend)
 	if connectionCleanupSafe {
-		a.cleanupBackendLeaseRemoteConnectionsBestEffort(ctx, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
 		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, *id, lease.LeaseID)
 	}
 	request := ReleaseLeaseRequest{
@@ -5511,7 +5639,9 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 		DeferProviderCleanupObservation: !*wait,
 	}
 	if !connectionCleanupSafe {
-		request.GuardedRemoteCleanup = a.cleanupBackendLeaseRemoteConnectionsBestEffort
+		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
+		}
 	}
 	var outcome ReleaseLeaseOutcome
 	if reporter, ok := sshBackend.(ReleaseLeaseOutcomeBackend); ok {

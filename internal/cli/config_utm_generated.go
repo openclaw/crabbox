@@ -43,9 +43,9 @@ type UTMConfigApplied struct {
 	InputAccepted bool
 }
 
-func (cfg *UTMConfig) applyFile(file *fileUTMConfig) (UTMConfigApplied, error) {
+func (cfg *UTMConfig) applyFile(file *fileUTMConfig, trusted bool) (UTMConfigApplied, error) {
 	var applied UTMConfigApplied
-	err := applyConfigFileOverlay(cfg, file, &applied, true, "utm")
+	err := applyConfigFileOverlay(cfg, file, &applied, trusted, "utm")
 	return applied, err
 }
 

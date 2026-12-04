@@ -133,6 +133,7 @@ SSH-lease providers:
 - Canonical Multipass local Ubuntu VM: `internal/providers/multipass`
 - Cirrus Labs tart local macOS VM: `internal/providers/tart`
 - Lume local macOS VM cloned from a stopped golden image: `internal/providers/lume`
+- Experimental UTM local Linux and macOS guests with lease-bound native snapshots: `internal/providers/utm`
 - Microsoft Hyper-V local Windows VM: `internal/providers/hyperv`
 - Daytona, Morph, exe.dev, KubeVirt, Sealos DevBox, External, Tenki, Namespace devbox, RunPod, Semaphore, Sprites, Lambda, Vast:
   `internal/providers/daytona`, `internal/providers/morph`, `internal/providers/exedev`, `internal/providers/kubevirt`, `internal/providers/sealosdevbox`, `internal/providers/external`, `internal/providers/tenki`, `internal/providers/namespace`,
@@ -154,6 +155,7 @@ Delegated-run providers (no SSH lease):
   `internal/providers/opencomputer`, `internal/providers/cloudrunsandbox`,
   `internal/providers/anthropicsandboxruntime`,
   `internal/providers/tensorlake`, `internal/providers/upstashbox`,
+  `internal/providers/warpbuild`,
   `internal/providers/blacksmith`, `internal/providers/wandb`
 - Superserve delegated lifecycle, archive sync, data-plane file upload, exec,
   and live smoke: `internal/providers/superserve`, `scripts/live-superserve-smoke.sh`

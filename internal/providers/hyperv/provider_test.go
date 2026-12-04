@@ -29,20 +29,22 @@ func TestMain(m *testing.M) {
 func TestHyperVConfigShowSection(t *testing.T) {
 	for _, selected := range []string{"", "hyperv", "multipass"} {
 		for _, tc := range []struct {
-			name         string
-			raw          string
-			cpus, memory int
-			initPassword bool
+			name                 string
+			raw                  string
+			cpus, memory         int
+			initPassword         bool
+			nestedVirtualization bool
 		}{
 			{name: "empty"},
 			{name: "raw", raw: " padded ", cpus: -2, memory: -7},
-			{name: "configured", raw: "configured", cpus: 4, memory: 8192, initPassword: true},
+			{name: "configured", raw: "configured", cpus: 4, memory: 8192, initPassword: true, nestedVirtualization: true},
 		} {
 			t.Run(selected+"/"+tc.name, func(t *testing.T) {
 				cfg := core.Config{Provider: selected, HyperV: core.HyperVConfig{
-					Image: tc.raw, User: tc.raw, WorkRoot: tc.raw, Switch: tc.raw,
+					Image: tc.raw, User: tc.raw, WorkRoot: tc.raw, Switch: tc.raw, Storage: tc.raw,
 					CPUs: tc.cpus, Memory: tc.memory, InitPassword: tc.initPassword,
-					GuestPassword: "synthetic-omission-marker",
+					NestedVirtualization: tc.nestedVirtualization,
+					GuestPassword:        "synthetic-omission-marker",
 				}}
 				before := cfg
 				section := (Provider{}).ConfigShowSection(cfg)
@@ -52,9 +54,9 @@ func TestHyperVConfigShowSection(t *testing.T) {
 					got[field.JSONName] = field.JSONValue
 					text = append(text, field.TextName+"="+field.TextValue)
 				}
-				want := map[string]any{"image": tc.raw, "user": tc.raw, "workRoot": tc.raw, "cpus": tc.cpus, "memory": tc.memory, "switch": tc.raw, "initPassword": tc.initPassword}
-				wantText := fmt.Sprintf("image=%s user=%s work_root=%s cpus=%d memory=%d switch=%s init_password=%t", tc.raw, tc.raw, tc.raw, tc.cpus, tc.memory, tc.raw, tc.initPassword)
-				if section.JSONKey != "hyperv" || section.TextLabel != "hyperv" || !reflect.DeepEqual(section.Providers, []string{"hyperv"}) || len(section.Fields) != 7 || !reflect.DeepEqual(got, want) || strings.Join(text, " ") != wantText {
+				want := map[string]any{"image": tc.raw, "user": tc.raw, "workRoot": tc.raw, "cpus": tc.cpus, "memory": tc.memory, "switch": tc.raw, "storage": tc.raw, "initPassword": tc.initPassword, "nestedVirtualization": tc.nestedVirtualization}
+				wantText := fmt.Sprintf("image=%s user=%s work_root=%s cpus=%d memory=%d switch=%s storage=%s init_password=%t nested_virtualization=%t", tc.raw, tc.raw, tc.raw, tc.cpus, tc.memory, tc.raw, tc.raw, tc.initPassword, tc.nestedVirtualization)
+				if section.JSONKey != "hyperv" || section.TextLabel != "hyperv" || !reflect.DeepEqual(section.Providers, []string{"hyperv"}) || len(section.Fields) != len(want) || !reflect.DeepEqual(got, want) || strings.Join(text, " ") != wantText {
 					t.Fatal("unexpected Hyper-V projection roster, types, or values")
 				}
 				encoded, err := json.Marshal(section)
@@ -140,11 +142,12 @@ func TestProviderSpecAndAliases(t *testing.T) {
 		t.Fatalf("Name=%q want %s", p.Spec().Name, providerName)
 	}
 	want := core.ProviderSpec{
-		Authentication:   core.DirectProviderAuthentication(core.ProviderAuthenticationLocalContext),
-		ClassDisposition: core.ProviderClassDispositionUnmapped,
-		Name:             providerName,
-		Family:           "local-vm",
-		Kind:             core.ProviderKindSSHLease,
+		Authentication:               core.DirectProviderAuthentication(core.ProviderAuthenticationLocalContext),
+		ClassDisposition:             core.ProviderClassDispositionUnmapped,
+		DesktopLoginPasswordSeparate: true,
+		Name:                         providerName,
+		Family:                       "local-vm",
+		Kind:                         core.ProviderKindSSHLease,
 		Targets: []core.TargetSpec{
 			{OS: core.TargetWindows, WindowsMode: core.WindowsModeNormal},
 		},
@@ -162,8 +165,13 @@ func TestProviderFeaturesAreWindowsOnly(t *testing.T) {
 	for _, feature := range []core.Feature{
 		core.FeatureSSH,
 		core.FeatureCrabboxSync,
+		core.FeatureDesktop,
+		core.FeatureBrowser,
 		core.FeatureCleanup,
 		core.FeaturePauseResume,
+		core.FeatureCheckpoint,
+		core.FeatureFork,
+		core.FeatureRestore,
 	} {
 		if !windows.Has(feature) {
 			t.Fatalf("feature %s missing from windows=%v", feature, windows)
@@ -333,7 +341,7 @@ func TestCleanupScopedToCrabboxPrefix(t *testing.T) {
 
 func TestRemoveVMRefuseNonCrabbox(t *testing.T) {
 	b := testBackend(&recordingRunner{})
-	err := b.removeVM(context.Background(), "my-personal-vm")
+	err := b.removeVM(context.Background(), "my-personal-vm", legacyHyperVStorage())
 	if err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("removeVM should refuse non-crabbox VM, err=%v", err)
 	}
@@ -353,7 +361,7 @@ func TestRemoveVMStorageRefusesMalformedCrabboxNames(t *testing.T) {
 		"crabbox-blue-1234 ",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := b.removeVMStorage(name, nil); err == nil || !strings.Contains(err.Error(), "refusing") {
+			if err := b.removeVMStorage(name, legacyHyperVStorage(), nil); err == nil || !strings.Contains(err.Error(), "refusing") {
 				t.Fatalf("removeVMStorage(%q) err=%v, want refusal", name, err)
 			}
 		})
@@ -624,7 +632,7 @@ func TestCreateVMUsesDifferencingDisk(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	err := b.createVM(context.Background(), cfg, "crabbox-blue-1234")
+	err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage())
 	if err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
@@ -678,7 +686,7 @@ func TestCreateVMDoesNotCopyOrResizeTemplate(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234"); err != nil {
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
 	for _, call := range runner.calls {
@@ -702,7 +710,7 @@ func TestCreateVMPlacesVMFilesUnderHypervVMDir(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234"); err != nil {
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
 
@@ -731,7 +739,7 @@ func TestCreateVMInitPasswordInjectsRunOnceBeforeBoot(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234"); err != nil {
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
 
@@ -798,7 +806,7 @@ func TestCreateVMNoInitPasswordByDefault(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234"); err != nil {
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
 	for _, call := range runner.calls {
@@ -1138,7 +1146,7 @@ func TestPersistLeaseFailureLeavesNoStaleClaim(t *testing.T) {
 func TestResolveStatusOnlyAllowsRetainedLeaseWithoutIP(t *testing.T) {
 	testutil.IsolateUserDirs(t)
 	name := "crabbox-retained-no-ip"
-	queryScript := fmt.Sprintf(`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq '%s' } | Select-Object Name, State | ConvertTo-Json -Compress`, name)
+	queryScript := fmt.Sprintf(`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq '%s' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`, name)
 	runner := &recordingRunner{responses: map[string]core.LocalCommandResult{
 		queryScript: {Stdout: `{"Name":"crabbox-retained-no-ip","State":2}`},
 	}}
@@ -1187,7 +1195,7 @@ func TestQueryVMParsesSingle(t *testing.T) {
 	runner := &recordingRunner{
 		responses: map[string]core.LocalCommandResult{
 			commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-				`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`}): {
+				`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`}): {
 				Stdout: `{"Name":"crabbox-blue-1234","State":3}`,
 			},
 		},
@@ -1706,10 +1714,10 @@ func TestResolveInstancePropagatesQueryError(t *testing.T) {
 		errors:    map[string]error{},
 	}
 	runner.errors[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`})] =
+		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`})] =
 		fmt.Errorf("powershell exec failed")
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`})] =
+		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`})] =
 		core.LocalCommandResult{Stderr: "VM not found"}
 
 	b := testBackend(runner)
@@ -1732,13 +1740,13 @@ func TestRemoveVMQueriesActualVHDPaths(t *testing.T) {
 		responses: map[string]core.LocalCommandResult{},
 	}
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`})] =
+		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`})] =
 		core.LocalCommandResult{Stdout: `{"Name":"crabbox-blue-1234","State":2}`}
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
 		`Get-VMHardDiskDrive -VMName 'crabbox-blue-1234' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path`})] =
 		core.LocalCommandResult{Stdout: customPath + "\n"}
 	b := testBackend(runner)
-	_ = b.removeVM(context.Background(), "crabbox-blue-1234")
+	_ = b.removeVM(context.Background(), "crabbox-blue-1234", legacyHyperVStorage())
 
 	var foundVHDQuery bool
 	for _, call := range runner.calls {
@@ -1759,7 +1767,7 @@ func TestCreateVMDisablesAutomaticCheckpoints(t *testing.T) {
 	cfg := b.configForRun()
 	cfg.HyperV.Image = `C:\Images\windows.vhdx`
 
-	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234"); err != nil {
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
 		t.Fatalf("createVM: %v", err)
 	}
 
@@ -1772,6 +1780,30 @@ func TestCreateVMDisablesAutomaticCheckpoints(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("createVM should disable automatic checkpoints on lease VMs")
+	}
+}
+
+// createVM must request TurnOff so a running lease VM does not keep a
+// runtime-state file the size of its assigned memory on the VM drive.
+func TestCreateVMRequestsTurnOffAutomaticStopAction(t *testing.T) {
+	testutil.IsolateUserDirs(t)
+	runner := &recordingRunner{responses: map[string]core.LocalCommandResult{}}
+	b := testBackend(runner)
+	cfg := b.configForRun()
+	cfg.HyperV.Image = `C:\Images\windows.vhdx`
+
+	if err := b.createVM(context.Background(), cfg, "crabbox-blue-1234", legacyHyperVStorage()); err != nil {
+		t.Fatalf("createVM: %v", err)
+	}
+	var found bool
+	for _, call := range runner.calls {
+		script := call.Args[len(call.Args)-1]
+		if strings.Contains(script, "Set-VM") && strings.Contains(script, "-AutomaticStopAction TurnOff") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("createVM did not issue Set-VM -AutomaticStopAction TurnOff")
 	}
 }
 
@@ -1803,7 +1835,7 @@ func TestRemoveVMCleansBaseDiskAndDirDespiteCheckpoint(t *testing.T) {
 
 	runner := &recordingRunner{responses: map[string]core.LocalCommandResult{}}
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`})] =
+		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`})] =
 		core.LocalCommandResult{Stdout: `{"Name":"crabbox-blue-1234","State":2}`}
 	// The attached disk reported by Hyper-V is the checkpoint .avhdx, not the base.
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
@@ -1811,7 +1843,7 @@ func TestRemoveVMCleansBaseDiskAndDirDespiteCheckpoint(t *testing.T) {
 		core.LocalCommandResult{Stdout: checkpoint + "\n" + dataDisk + "\n"}
 	b := testBackend(runner)
 
-	if err := b.removeVM(context.Background(), name); err != nil {
+	if err := b.removeVM(context.Background(), name, legacyHyperVStorage()); err != nil {
 		t.Fatalf("removeVM: %v", err)
 	}
 	for _, p := range []string{baseVHD, checkpoint, vmDir} {
@@ -1844,11 +1876,11 @@ func TestRemoveVMPreservesDataDiskInsideVMDirectory(t *testing.T) {
 
 	runner := &recordingRunner{responses: map[string]core.LocalCommandResult{}}
 	runner.responses[commandKey([]string{"-NoProfile", "-NonInteractive", "-Command",
-		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State | ConvertTo-Json -Compress`})] =
+		`Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq 'crabbox-blue-1234' } | Select-Object Name, State, @{Name='Id';Expression={[string]$_.Id}} | ConvertTo-Json -Compress`})] =
 		core.LocalCommandResult{Stdout: `{"Name":"crabbox-blue-1234","State":2}`}
 	b := testBackend(runner)
 
-	if err := b.removeVM(context.Background(), name); err != nil {
+	if err := b.removeVM(context.Background(), name, legacyHyperVStorage()); err != nil {
 		t.Fatalf("removeVM: %v", err)
 	}
 	if _, err := os.Stat(dataDisk); err != nil {
@@ -2057,6 +2089,7 @@ func TestWindowsBootstrapReportsAuthenticatedProgressOnlyAfterGuestProbe(t *test
 				}
 				for _, stage := range []string{
 					"stage=powershell-direct state=authenticated",
+					"stage=credential-escrow state=complete",
 					"stage=ssh-lockdown state=complete",
 					"stage=network-connect state=complete",
 				} {
@@ -2403,7 +2436,7 @@ func TestHyperVCreateVMRejectsMiBOverflowBeforeNative(t *testing.T) {
 	cfg := b.configForRun()
 	var size int64 = 17592186052608
 	cfg.HyperV.Memory = int(size)
-	err := b.createVM(t.Context(), cfg, "crabbox-overflow")
+	err := b.createVM(t.Context(), cfg, "crabbox-overflow", legacyHyperVStorage())
 	if err == nil {
 		for _, call := range runner.calls {
 			if script := call.Args[len(call.Args)-1]; strings.Contains(script, "New-VM") {
@@ -2525,6 +2558,8 @@ func TestHyperVBindingFlagRegistration(t *testing.T) {
 	}
 }
 
+const lifecycleVMID = "3d6c1f0a-9e2b-4a7d-b5c8-1f2e3d4c5b6a"
+
 type lifecycleClock struct{ now time.Time }
 
 func (c lifecycleClock) Now() time.Time { return c.now }
@@ -2539,7 +2574,7 @@ func lifecycleFixture(t *testing.T, ttl ...time.Duration) (*backend, core.LeaseT
 			return core.LocalCommandResult{Stdout: `["192.0.2.10"]`}, nil, true
 		}
 		if strings.HasPrefix(script, "Get-VM ") {
-			return core.LocalCommandResult{Stdout: `{"Name":"crabbox-lifecycle-test","State":2}`}, nil, true
+			return core.LocalCommandResult{Stdout: `{"Name":"crabbox-lifecycle-test","State":2,"Id":"` + lifecycleVMID + `"}`}, nil, true
 		}
 		t.Errorf("unexpected lifecycle command: %s", script)
 		return core.LocalCommandResult{}, nil, true
@@ -2555,7 +2590,7 @@ func lifecycleFixture(t *testing.T, ttl ...time.Duration) (*backend, core.LeaseT
 	for k, v := range map[string]string{"instance": name, "state": "ready", "image": "original.vhdx", "ssh_user": "original", "work_root": `C:\original`, "ssh_port": sshPort} {
 		labels[k] = v
 	}
-	server := core.Server{Provider: providerName, CloudID: name, Name: name, Status: "ready", Labels: labels}
+	server := core.Server{Provider: providerName, CloudID: name, ImmutableID: lifecycleVMID, Name: name, Status: "ready", Labels: labels}
 	target := core.SSHTargetFromConfig(b.configForRun(), "192.0.2.10")
 	if err := core.ClaimLeaseForRepoProviderScopePondEndpoint(id, "lifecycle", providerName, instanceScope(name), "", t.TempDir(), b.cfg.IdleTimeout, false, server, target); err != nil {
 		t.Fatal(err)

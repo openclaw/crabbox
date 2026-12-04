@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"io"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,21 @@ import (
 )
 
 type nativeRestoreContractProvider struct {
-	testAWSProvider
-	restore func(context.Context, NativeCheckpointRestoreRequest) (LeaseTarget, error)
+	restore func(context.Context, NativeCheckpointRestoreRequest) (NativeCheckpointRestoreResult, error)
 }
 
-func (p nativeRestoreContractProvider) RestoreNativeCheckpoint(ctx context.Context, req NativeCheckpointRestoreRequest) (LeaseTarget, error) {
+func (nativeRestoreContractProvider) Spec() ProviderSpec { return testAWSProvider{}.Spec() }
+func (nativeRestoreContractProvider) RegisterFlags(fs *flag.FlagSet, cfg Config) any {
+	return testAWSProvider{}.RegisterFlags(fs, cfg)
+}
+func (nativeRestoreContractProvider) ApplyFlags(cfg *Config, fs *flag.FlagSet, values any) error {
+	return testAWSProvider{}.ApplyFlags(cfg, fs, values)
+}
+func (nativeRestoreContractProvider) Configure(cfg Config, rt Runtime) (Backend, error) {
+	return testAWSProvider{}.Configure(cfg, rt)
+}
+
+func (p nativeRestoreContractProvider) RestoreNativeCheckpoint(ctx context.Context, req NativeCheckpointRestoreRequest) (NativeCheckpointRestoreResult, error) {
 	return p.restore(ctx, req)
 }
 
@@ -62,13 +73,12 @@ func nativeRestoreContractSetup(t *testing.T) (checkpointStore, checkpointRecord
 	testAWSBackendOverride = backend
 	return store, record, backend
 }
-func TestNativeCheckpointRestoreOptionalHookUsesStatusOnlyAndSerializesDeletion(t *testing.T) {
+func TestNativeCheckpointRestoreOptionalHookSerializesDeletion(t *testing.T) {
 	store, record, backend := nativeRestoreContractSetup(t)
 	calls := 0
-	providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(ctx context.Context, req NativeCheckpointRestoreRequest) (LeaseTarget, error) {
+	providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(ctx context.Context, req NativeCheckpointRestoreRequest) (NativeCheckpointRestoreResult, error) {
 		calls++
-		claim, exists, set := ServerLeaseClaimSnapshot(req.Lease.Server)
-		if !set || !exists || claim.CloudID != "i-123" || claim.RepoRoot != req.Repo.Root || req.Resource.Image.ID != "native-exact" || !req.Resource.CaptureEstablished {
+		if req.LeaseID != backend.leaseID || req.Record.Resource != "i-123" || req.Repo.Root == "" || req.Resource.Image.ID != "native-exact" || !req.Resource.CaptureEstablished {
 			t.Fatalf("lost source/capture authority: %+v", req)
 		}
 		blocked := make(chan error, 1)
@@ -79,14 +89,14 @@ func TestNativeCheckpointRestoreOptionalHookUsesStatusOnlyAndSerializesDeletion(
 		if err := <-blocked; !errors.As(err, &busy) {
 			t.Fatalf("restore did not exclude deletion: %v", err)
 		}
-		return req.Lease, nil
+		return NativeCheckpointRestoreResult{Lease: LeaseTarget{LeaseID: req.LeaseID}}, nil
 	}}
 	var stdout bytes.Buffer
 	app := App{Stdout: &stdout, Stderr: io.Discard}
 	if err := app.checkpointRestore(t.Context(), []string{record.ID, "--provider", "aws", "--id", backend.leaseID}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || backend.acquireCalls != 0 || backend.releaseCount != 0 || len(backend.requests) != 1 || !backend.requests[0].StatusOnly || !backend.requests[0].NoLocalStateMutations {
+	if calls != 1 || backend.acquireCalls != 0 || backend.releaseCount != 0 || len(backend.requests) != 0 {
 		t.Fatalf("restore unexpectedly acquired, booted or mutated a claim: %+v calls=%d", backend, calls)
 	}
 	if !strings.Contains(stdout.String(), "checkpoint restored") {
@@ -103,15 +113,15 @@ func TestNativeCheckpointRestoreFailureAndDryRunPreserveUsage(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(_ context.Context, req NativeCheckpointRestoreRequest) (LeaseTarget, error) {
+			providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(_ context.Context, req NativeCheckpointRestoreRequest) (NativeCheckpointRestoreResult, error) {
 				calls++
 				if req.DryRun != (mode == "dry-run") {
 					t.Fatal("dry-run missing")
 				}
 				if mode == "failed" {
-					return req.Lease, errors.New("verified workload transport unavailable")
+					return NativeCheckpointRestoreResult{}, errors.New("verified workload transport unavailable")
 				}
-				return req.Lease, nil
+				return NativeCheckpointRestoreResult{Lease: LeaseTarget{LeaseID: req.LeaseID}}, nil
 			}}
 			args := []string{record.ID, "--provider", "aws", "--id", backend.leaseID}
 			if mode == "dry-run" {
@@ -132,32 +142,19 @@ func TestNativeCheckpointRestoreFailureAndDryRunPreserveUsage(t *testing.T) {
 		})
 	}
 }
-func TestNativeCheckpointRestoreRejectsForeignClaimAndReclaimBeforeHook(t *testing.T) {
-	for _, scenario := range []string{"foreign", "reclaim", "workdir"} {
-		t.Run(scenario, func(t *testing.T) {
+func TestNativeCheckpointRestoreRejectsConflictingFlagsBeforeHook(t *testing.T) {
+	for _, flags := range [][]string{{"--workdir", "/other"}, {"--clear=false"}, {"--provider", "tart"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
 			_, record, backend := nativeRestoreContractSetup(t)
 			calls := 0
-			providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(_ context.Context, r NativeCheckpointRestoreRequest) (LeaseTarget, error) {
+			providerRegistry["aws"] = nativeRestoreContractProvider{restore: func(_ context.Context, r NativeCheckpointRestoreRequest) (NativeCheckpointRestoreResult, error) {
 				calls++
-				return r.Lease, nil
+				return NativeCheckpointRestoreResult{Lease: LeaseTarget{LeaseID: r.LeaseID}}, nil
 			}}
-			args := []string{record.ID, "--provider", "aws", "--id", backend.leaseID}
-			switch scenario {
-			case "foreign":
-				if err := WithDurableLeaseClaimLock(backend.leaseID, func(claim *LeaseClaim, _ bool, persist func() error) error {
-					claim.RepoRoot = filepath.Join(t.TempDir(), "different-repo")
-					return persist()
-				}); err != nil {
-					t.Fatal(err)
-				}
-			case "reclaim":
-				args = append(args, "--reclaim")
-			case "workdir":
-				args = append(args, "--workdir", "/other")
-			}
+			args := append([]string{record.ID, "--id", backend.leaseID}, flags...)
 			err := (App{Stdout: io.Discard, Stderr: io.Discard}).checkpointRestore(t.Context(), args)
 			if err == nil || calls != 0 || backend.acquireCalls != 0 {
-				t.Fatalf("unsafe restore scenario=%s calls=%d err=%v", scenario, calls, err)
+				t.Fatalf("unsafe flags=%v calls=%d err=%v", flags, calls, err)
 			}
 		})
 	}

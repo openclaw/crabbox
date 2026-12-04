@@ -275,7 +275,8 @@ to make artifacts collect.
 If SSH Automation is denied, execute the boot helper in the approved GUI context
 on that same runner and retain its separate manifest. Record that limitation;
 a remote build pass must not be reported as an end-to-end remote runtime pass.
-See [the result record](RESULTS.md) for the current observed acceptance status.
+Keep workload receipts outside the source tree. Historical acceptance evidence is
+linked from [PR 2893](https://github.com/openclaw/crabbox/pull/2893).
 
 ## Check the helper
 

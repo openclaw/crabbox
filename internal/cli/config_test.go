@@ -5565,18 +5565,34 @@ anthropicSandboxRuntime:
 func TestAsciiBoxConfigDefaultsFileAndEnv(t *testing.T) {
 	clearConfigEnv(t)
 	cfg := baseConfig()
+	if cfg.AsciiBox.NoEnv {
+		t.Fatal("noEnv must default to false")
+	}
+	noEnv := true
 	applyFileConfig(&cfg, fileConfig{
 		Provider: "ascii-box",
 		AsciiBox: &fileAsciiBoxConfig{
+			NoEnv:   &noEnv,
 			BaseURL: "https://box.example.test",
 			CLIPath: "/tmp/box",
 			Workdir: "/home/user/project",
 		},
 	})
-	if cfg.Provider != "ascii-box" || cfg.AsciiBox.BaseURL != "https://box.example.test" || cfg.AsciiBox.CLIPath != "/tmp/box" || cfg.AsciiBox.Workdir != "/home/user/project" {
+	if !cfg.AsciiBox.NoEnv || cfg.Provider != "ascii-box" || cfg.AsciiBox.BaseURL != "https://box.example.test" || cfg.AsciiBox.CLIPath != "/tmp/box" || cfg.AsciiBox.Workdir != "/home/user/project" {
 		t.Fatalf("file asciiBox config not applied: %#v", cfg.AsciiBox)
 	}
 
+	if got := configShowView(cfg)["asciiBox"].(map[string]any)["noEnv"]; got != true {
+		t.Fatalf("config show noEnv=%v, want true", got)
+	}
+	var shown bytes.Buffer
+	if err := writeConfigShowText(&shown, cfg); err != nil || !strings.Contains(shown.String(), "no_env=true") {
+		t.Fatalf("text config show lost noEnv: %v", err)
+	}
+	noEnv = false
+	if err := applyFileConfig(&cfg, fileConfig{AsciiBox: &fileAsciiBoxConfig{NoEnv: &noEnv}}); err != nil || cfg.AsciiBox.NoEnv {
+		t.Fatalf("explicit false did not override noEnv: %v", err)
+	}
 	t.Setenv("ASCII_BOX_API_KEY", "fallback-key")
 	t.Setenv("ASCII_BOX_BASE_URL", "https://fallback.example.test")
 	t.Setenv("CRABBOX_ASCII_BOX_API_KEY", "override-key")
@@ -15213,7 +15229,7 @@ func TestLumeBindingEnvironmentContract(t *testing.T) {
 }
 
 func TestRunpodBindingFileContract(t *testing.T) {
-	wantDefaults := RunpodConfig{APIURL: "https://rest.runpod.io/v1", CloudType: "SECURE", InstanceID: "NVIDIA L4,NVIDIA RTX 4000 Ada Generation,NVIDIA RTX A4000,NVIDIA GeForce RTX 3090,NVIDIA GeForce RTX 4090,NVIDIA RTX A5000,NVIDIA RTX A4500", Image: "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04", DiskGB: 20}
+	wantDefaults := RunpodConfig{APIURL: "https://api.runpod.io/v2", CloudType: "SECURE", InstanceID: "NVIDIA L4,NVIDIA RTX 4000 Ada Generation,NVIDIA RTX A4000,NVIDIA GeForce RTX 3090,NVIDIA GeForce RTX 4090,NVIDIA RTX A5000,NVIDIA RTX A4500", Image: "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04", DiskGB: 20}
 	if got := baseConfig().Runpod; got != wantDefaults {
 		t.Fatalf("defaults=%#v want=%#v", got, wantDefaults)
 	}
@@ -19388,7 +19404,7 @@ func TestSuperserveBindingListStorageAndFacts(t *testing.T) {
 }
 
 func TestMXCBindingDefaultsAndFile(t *testing.T) {
-	wantDefaults := MXCConfig{CLIPath: "wxc-exec.exe", Version: "0.6.0-alpha", Containment: "processcontainer", Network: "block"}
+	wantDefaults := MXCConfig{CLIPath: "wxc-exec.exe", Version: "1.0.0", Containment: "processcontainer", Network: "block"}
 	if !reflect.DeepEqual(baseConfig().MXC, wantDefaults) {
 		t.Fatalf("defaults=%#v", baseConfig().MXC)
 	}

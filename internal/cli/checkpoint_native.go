@@ -719,6 +719,9 @@ func nativeCheckpointResourceRequest(record checkpointRecord) NativeCheckpointRe
 	return NativeCheckpointResourceRequest{
 		CaptureEstablished: record.CaptureEstablished,
 		LoadConfig:         loadConfig,
+		Config:             Config{Provider: record.nativeProvider()},
+		Runtime:            RuntimeForProviderOperation(io.Discard),
+		ArtifactDir:        record.artifactDir,
 		Image: NativeCheckpointImage{
 			ID:               record.Native.ImageID,
 			Name:             record.Native.Name,
@@ -758,6 +761,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindCloudflare
 	case checkpointKindUTM:
 		return checkpointKindUTM
+	case checkpointKindHyperV:
+		return checkpointKindHyperV
 	}
 	switch image.Provider {
 	case "azure":
@@ -781,7 +786,7 @@ func checkpointStrategyForKind(kind string) string {
 	switch kind {
 	case checkpointKindAWSAMI, checkpointKindAzure, checkpointKindGCP, checkpointKindMachine0, checkpointKindDockerCommit:
 		return checkpointStrategyImage
-	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindUTM:
+	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV, checkpointKindUTM:
 		return checkpointStrategyDiskSnapshot
 	default:
 		return ""
@@ -908,6 +913,7 @@ func nativeCoordinatorImageRef(record checkpointRecord) CoordinatorImageRef {
 
 func nativeCheckpointForkRecord(record checkpointRecord) NativeCheckpointForkRecord {
 	return NativeCheckpointForkRecord{
+		ArtifactDir:  record.artifactDir,
 		Kind:         record.Kind,
 		ImageID:      record.Native.ImageID,
 		Name:         record.Native.Name,

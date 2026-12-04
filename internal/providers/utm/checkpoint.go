@@ -431,14 +431,31 @@ func (b *backend) deleteCheckpoint(ctx context.Context, req core.NativeCheckpoin
 		return nil
 	})
 }
-func (Provider) RestoreNativeCheckpoint(ctx context.Context, req core.NativeCheckpointRestoreRequest) (core.LeaseTarget, error) {
-	b, err := checkpointBackend(req.Config, req.Stderr)
-	if err != nil {
-		return req.Lease, err
+func (Provider) RestoreNativeCheckpoint(ctx context.Context, req core.NativeCheckpointRestoreRequest) (core.NativeCheckpointRestoreResult, error) {
+	if req.Reclaim {
+		return core.NativeCheckpointRestoreResult{}, core.Exit(2, "UTM native restore requires the existing repository claim; --reclaim is unsupported")
 	}
-	return b.restoreCheckpoint(ctx, req)
+	configured, err := (Provider{}).Configure(req.Config, req.Runtime)
+	if err != nil {
+		return core.NativeCheckpointRestoreResult{}, err
+	}
+	b := configured.(*backend)
+	lease, err := b.Resolve(ctx, core.ResolveRequest{ID: req.LeaseID, Repo: req.Repo, StatusOnly: true, NoLocalStateMutations: true})
+	if err != nil {
+		return core.NativeCheckpointRestoreResult{}, err
+	}
+	lease, err = b.restoreCheckpoint(ctx, restoreRequest{Repo: req.Repo, Lease: lease, Resource: req.Resource, DryRun: req.DryRun})
+	return core.NativeCheckpointRestoreResult{Lease: lease}, err
 }
-func (b *backend) restoreCheckpoint(ctx context.Context, req core.NativeCheckpointRestoreRequest) (lease core.LeaseTarget, err error) {
+
+type restoreRequest struct {
+	Repo     core.Repo
+	Lease    core.LeaseTarget
+	Resource core.NativeCheckpointResourceRequest
+	DryRun   bool
+}
+
+func (b *backend) restoreCheckpoint(ctx context.Context, req restoreRequest) (lease core.LeaseTarget, err error) {
 	lease = req.Lease
 	m, err := checkpointMetadataFrom(req.Resource)
 	if err != nil {
@@ -504,6 +521,8 @@ func (b *backend) restoreCheckpoint(ctx context.Context, req core.NativeCheckpoi
 		if _, _, err = b.checkpointSource(ctx, r, true); err != nil {
 			return err
 		}
+		ctx, cancel := context.WithTimeout(ctx, b.cfg.UTM.StartupTimeout)
+		defer cancel()
 		// Restore explicitly includes boot/resume and a fresh authenticated transport.
 		// Acquisition, source sync and guest credential installation are never rerun.
 		if err = b.control(ctx, "start", r.VMID); err != nil {
@@ -523,13 +542,8 @@ func (b *backend) restoreCheckpoint(ctx context.Context, req core.NativeCheckpoi
 		if v.Backend == "apple" {
 			// The Apple acquisition adapter owns DHCP discovery. Retain the
 			// current claim fence and refresh the endpoint without provisioning.
-			refresher, ok := any(b).(interface {
-				refreshMacOSAddress(context.Context, *record) error
-			})
-			if !ok {
-				return fmt.Errorf("underlying UTM provider cannot refresh a restored Apple guest address")
-			}
-			if err = refresher.refreshMacOSAddress(ctx, &r); err != nil {
+
+			if err = b.refreshMacOSAddress(ctx, &r); err != nil {
 				return err
 			}
 		}

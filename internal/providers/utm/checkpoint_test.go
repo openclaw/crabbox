@@ -185,8 +185,8 @@ func captureFixture(t *testing.T, b *backend, lease core.LeaseTarget) (core.Nati
 func resourceFixture(r core.NativeCheckpointCreateResult) core.NativeCheckpointResourceRequest {
 	return core.NativeCheckpointResourceRequest{Image: r.Image, Metadata: r.Metadata, CaptureEstablished: r.CaptureEstablished}
 }
-func restoreFixture(b *backend, lease core.LeaseTarget, repo core.Repo, result core.NativeCheckpointCreateResult) core.NativeCheckpointRestoreRequest {
-	return core.NativeCheckpointRestoreRequest{Config: b.cfg, Repo: repo, Lease: lease, Resource: resourceFixture(result)}
+func restoreFixture(b *backend, lease core.LeaseTarget, repo core.Repo, result core.NativeCheckpointCreateResult) restoreRequest {
+	return restoreRequest{Repo: repo, Lease: lease, Resource: resourceFixture(result)}
 }
 func TestUTMCheckpointCaptureRestoreDeleteExactOwnedState(t *testing.T) {
 	b, f, lease, repo := checkpointSetup(t)
@@ -595,44 +595,5 @@ func TestUTMCheckpointDeleteMissingDataStillTargetsExactSnapshot(t *testing.T) {
 	}
 	if len(f.snapshots) != 1 || f.snapshots[0].ID != unrelatedSnapshotUUID {
 		t.Fatal("orphan cleanup affected unrelated snapshot")
-	}
-}
-
-type checkpointBundleValidationProbe struct {
-	path   string
-	record record
-	vm     vm
-	err    error
-}
-
-func (p *checkpointBundleValidationProbe) validateMacOSBundle(_ context.Context, path string, r record, v vm) error {
-	p.path = path
-	p.record = r
-	p.vm = v
-	return p.err
-}
-func TestUTMCheckpointRequiresUnderlyingPersistedAppleValidation(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "owned.utm", "config.plist")
-	r := record{VMID: sourceUUID, Token: "owned-token", BundlePath: filepath.Dir(path)}
-	v := vm{ID: sourceUUID, Backend: "apple", Name: "current display name"}
-	if err := validateCheckpointBackendBundle(ctx, struct{}{}, path, r, v); err == nil {
-		t.Fatal("Apple source admitted without underlying persisted OS/network validator")
-	}
-	failure := errors.New("persisted guest OS or shared NIC differs from owned lease")
-	probe := &checkpointBundleValidationProbe{err: failure}
-	if err := validateCheckpointBackendBundle(ctx, probe, path, r, v); !errors.Is(err, failure) {
-		t.Fatalf("persisted validation failure ignored: %v", err)
-	}
-	if probe.path != path || probe.record.VMID != r.VMID || probe.record.Token != r.Token || probe.vm.Name != v.Name {
-		t.Fatalf("validator lost exact owned path/identity: %+v", probe)
-	}
-	probe.err = nil
-	if err := validateCheckpointBackendBundle(ctx, probe, path, r, v); err != nil {
-		t.Fatal(err)
-	}
-	v.Backend = "qemu"
-	if err := validateCheckpointBackendBundle(ctx, struct{}{}, path, r, v); err != nil {
-		t.Fatalf("QEMU unexpectedly requires Apple adapter: %v", err)
 	}
 }

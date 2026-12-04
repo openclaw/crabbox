@@ -262,11 +262,12 @@ identity through errors and persist it before any observation or readiness wait.
 
 Providers with lease-bound snapshots may implement the optional
 `NativeCheckpointRestoreProvider` independently of `NativeCheckpointForkProvider`.
-Core resolves an existing claimed lease without booting it, holds the checkpoint
-operation lock against deletion, and supplies the current claim snapshot. The
-adapter must fence that claim, check exact source/snapshot/backend/storage identity
-and eligible VM state before mutation, and reestablish verified workload transport
-before returning success. `DryRun` performs admission without VM mutation.
+Core holds the checkpoint operation lock against deletion and supplies the
+recorded resource, capture attestation, target lease ID and runtime. The adapter
+must resolve the existing lease without booting it, fence its current claim,
+check exact source/snapshot/backend/storage identity and eligible VM state before
+mutation, and reestablish verified workload transport before returning success.
+`DryRun` performs admission without VM mutation.
 `NativeCheckpointResourceRequest.CaptureEstablished` carries the owner's capture
 attestation; a pending identity alone permits cleanup, never restoration. Leave
 `NativeCheckpointCapability.RetireSource` false for a snapshot whose source

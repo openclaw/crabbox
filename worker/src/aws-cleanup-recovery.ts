@@ -1,3 +1,4 @@
+import { readAWSCloudTrailJSON, verifyAWSCloudTrailArchive } from "./aws-cloudtrail-archive";
 import { sanitizeAWSRegion } from "./aws-region";
 import { validAWSRootDiskIdentity } from "./aws-root-disk";
 import { sha256Hex } from "./encoding";
@@ -8,6 +9,7 @@ import { ProviderResourceUnresolvedError } from "./provider-provisioning";
 import type { AWSRootDiskIdentity, LeaseRecord } from "./types";
 
 export interface AWSLegacyCleanupAudit {
+  basis?: "aws-cloudtrail-archive";
   leaseID: string;
   region: string;
   providerScope: string;
@@ -23,6 +25,11 @@ export type AWSLegacyAllocationEvidence = Pick<
   AWSLegacyCleanupAudit,
   "region" | "providerScope" | "eventID" | "eventTime"
 >;
+
+export interface AWSArchivedCleanupInput {
+  proof: unknown;
+  approvedSHA256: string | undefined;
+}
 
 const eventHistoryMs = 90 * 24 * 60 * 60_000;
 const maxLookupPages = 10;
@@ -124,6 +131,7 @@ export async function awsCleanupAuditMatchesLease(
 
 export function awsCleanupAuditView(audit: AWSLegacyCleanupAudit): AWSLegacyCleanupAudit {
   return {
+    ...(audit.basis ? { basis: audit.basis } : {}),
     leaseID: audit.leaseID,
     region: audit.region,
     providerScope: audit.providerScope,
@@ -140,9 +148,10 @@ export async function lookupAWSLegacyAllocation(
   lease: LeaseRecord,
   account: string,
   fetch: (input: string, init: RequestInit) => Promise<Response>,
+  archive?: AWSArchivedCleanupInput,
 ): Promise<AWSLegacyAllocationEvidence> {
   requireAWSLegacyCleanupLease(lease);
-  return lookupAllocation(lease, account, fetch);
+  return lookupAllocation(lease, account, fetch, false, archive);
 }
 
 export interface AWSOriginalRootEvidence extends AWSLegacyAllocationEvidence {
@@ -184,6 +193,7 @@ async function lookupAllocation(
   account: string,
   fetch: (input: string, init: RequestInit) => Promise<Response>,
   requireRootDisk = false,
+  archive?: AWSArchivedCleanupInput,
 ): Promise<AWSLegacyAllocationEvidence & { disk?: AWSRootDiskIdentity }> {
   const start = Math.floor(Date.parse(lease.createdAt) / 1000) * 1000;
   const end = Date.parse(
@@ -193,12 +203,38 @@ async function lookupAllocation(
     !/^\d{12}$/.test(account) ||
     !Number.isFinite(start) ||
     !Number.isFinite(end) ||
-    start < Date.now() - eventHistoryMs ||
+    (archive === undefined && start < Date.now() - eventHistoryMs) ||
     end < start ||
     end > Date.now()
   ) {
     throw new ProviderResourceUnresolvedError(
       "AWS scope recovery requires an original allocation interval within CloudTrail's 90-day event history",
+    );
+  }
+  if (archive !== undefined) {
+    const records = await verifyAWSCloudTrailArchive(
+      archive.proof,
+      { leaseID: lease.id, sha256: archive.approvedSHA256 },
+      lease.region!,
+      account,
+      fetch,
+    );
+    const allocations = records.map(record).filter((event) => {
+      if (event["eventName"] !== "RunInstances") return false;
+      const instances = record(record(event["responseElements"])["instancesSet"])["items"];
+      return (
+        Array.isArray(instances) &&
+        instances.some((instance) => record(instance)["instanceId"] === lease.cloudID)
+      );
+    });
+    if (allocations.length !== 1) invalidEvidence();
+    return allocationEvidenceFromEvent(
+      allocations[0]!,
+      lease,
+      account,
+      start,
+      end,
+      requireRootDisk,
     );
   }
   const body = {
@@ -234,7 +270,7 @@ async function lookupAllocation(
       );
     }
     // oxlint-disable-next-line eslint/no-await-in-loop -- Each response is bounded before its next page is admitted.
-    const payload = await readLookupResponse(response, remainingBytes);
+    const payload = await readAWSCloudTrailJSON(response, remainingBytes, invalidEvidence);
     remainingBytes -= payload.bytes;
     const result = record(payload.value);
     if (!Array.isArray(result["Events"]) || result["Events"].length > 50) invalidEvidence();
@@ -285,7 +321,7 @@ async function lookupErrorCode(response: Response): Promise<string | undefined> 
       await waitForProviderSignal(signal, async () => cancellation).catch(() => undefined);
       return knownLookupErrorCode(header);
     }
-    const { value } = await readLookupResponse(response, 4_096, signal);
+    const { value } = await readAWSCloudTrailJSON(response, 4_096, invalidEvidence, signal);
     const body = record(value);
     // Emit only fixed enums, never raw messages, request IDs, events, or unknown strings.
     return knownLookupErrorCode(body["code"] ?? body["__type"]);
@@ -309,11 +345,32 @@ function allocationEvidence(
   } catch {
     return invalidEvidence();
   }
+  if (summary["EventId"] !== event["eventID"] || summary["EventSource"] !== event["eventSource"]) {
+    invalidEvidence();
+  }
+  return allocationEvidenceFromEvent(event, lease, account, start, end, requireRootDisk);
+}
+
+function allocationEvidenceFromEvent(
+  event: Record<string, unknown>,
+  lease: LeaseRecord,
+  account: string,
+  start: number,
+  end: number,
+  requireRootDisk: boolean,
+): AWSLegacyAllocationEvidence & { disk?: AWSRootDiskIdentity } {
   const eventTime = typeof event["eventTime"] === "string" ? Date.parse(event["eventTime"]) : NaN;
   const response = record(event["responseElements"]);
   const instances = record(response["instancesSet"])["items"];
   const request = record(event["requestParameters"]);
   const specifications = record(request["tagSpecificationSet"])["items"];
+  const requestedInstances = record(request["instancesSet"])["items"];
+  const nestedKey =
+    Array.isArray(requestedInstances) && requestedInstances.length === 1
+      ? record(requestedInstances[0])["keyName"]
+      : undefined;
+  // EC2's Query API puts the requested key on the single instancesSet item.
+  const requestedKey = request["keyName"] ?? nestedKey;
   if (
     event["eventName"] !== "RunInstances" ||
     event["eventSource"] !== "ec2.amazonaws.com" ||
@@ -324,15 +381,14 @@ function allocationEvidence(
     event["awsRegion"] !== lease.region ||
     typeof event["eventID"] !== "string" ||
     !/^[a-f0-9-]{36}$/.test(event["eventID"]) ||
-    summary["EventId"] !== event["eventID"] ||
-    summary["EventSource"] !== event["eventSource"] ||
     !Number.isFinite(eventTime) ||
     eventTime < start ||
     eventTime > end ||
     !Array.isArray(instances) ||
     instances.length !== 1 ||
     record(instances[0])["instanceId"] !== lease.cloudID ||
-    request["keyName"] !== lease.providerKey ||
+    requestedKey !== lease.providerKey ||
+    (nestedKey !== undefined && nestedKey !== lease.providerKey) ||
     !Array.isArray(specifications)
   )
     invalidEvidence();
@@ -400,46 +456,4 @@ function invalidEvidence(): never {
   throw new ProviderResourceUnresolvedError(
     "AWS CloudTrail allocation evidence is incomplete or conflicts with the retained lease; no scope was recovered",
   );
-}
-
-async function readLookupResponse(
-  response: Response,
-  limit: number,
-  signal?: AbortSignal,
-): Promise<{ value: unknown; bytes: number }> {
-  if (!response.body || limit <= 0) invalidEvidence();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- Bound the streamed CloudTrail response before JSON parsing.
-      const chunk = await (signal
-        ? waitForProviderSignal(signal, () => reader.read())
-        : reader.read());
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > limit) invalidEvidence();
-      chunks.push(chunk.value);
-    }
-  } finally {
-    if (signal) {
-      const cancellation = reader.cancel().catch(() => undefined);
-      await waitForProviderSignal(signal, () => cancellation).catch(() => undefined);
-    } else {
-      await reader.cancel();
-    }
-    reader.releaseLock();
-  }
-  const data = new Uint8Array(bytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    data.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return { value: JSON.parse(new TextDecoder().decode(data)), bytes };
-  } catch {
-    return invalidEvidence();
-  }
 }

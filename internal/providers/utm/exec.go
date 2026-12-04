@@ -49,6 +49,8 @@ func (b *backend) ResolveExecLeaseUnderClaim(ctx context.Context, req core.Resol
 	if err = validateClone(v, r); err != nil {
 		return empty, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, b.cfg.UTM.StartupTimeout)
+	defer cancel()
 	lease, err := b.execLeaseTarget(ctx, r, vms)
 	if err != nil {
 		return empty, err
@@ -76,13 +78,8 @@ func (b *backend) execLeaseTarget(ctx context.Context, r record, vms []vm) (core
 		return core.LeaseTarget{}, fmt.Errorf("UTM exec owned VM is absent")
 	}
 	if v.Backend == "apple" {
-		native, ok := any(b).(interface {
-			macOSExecLeaseTarget(context.Context, record, []vm) (core.LeaseTarget, error)
-		})
-		if !ok {
-			return core.LeaseTarget{}, fmt.Errorf("UTM Apple guest exec requires the macOS continuing-access adapter")
-		}
-		return native.macOSExecLeaseTarget(ctx, r, vms)
+
+		return b.macOSExecLeaseTarget(ctx, r, vms)
 	}
 	if v.Backend != "qemu" {
 		return core.LeaseTarget{}, fmt.Errorf("UTM exec backend %q is unsupported", v.Backend)

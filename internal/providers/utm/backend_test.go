@@ -163,7 +163,7 @@ func setup(t *testing.T) (*backend, *controlFixture) {
 	cfg.Architecture = "arm64"
 	cfg.UTM.Template = sourceUUID
 	cfg.UTM.StorageRoot = t.TempDir()
-	cfg.UTM.StartupTimeout = time.Second
+	cfg.UTM.StartupTimeout = 30 * time.Second
 	cfg.UTM.SSHKey = filepath.Join(t.TempDir(), "guest-key")
 	if err := os.WriteFile(cfg.UTM.SSHKey, []byte("test credential placeholder"), 0600); err != nil {
 		t.Fatal(err)

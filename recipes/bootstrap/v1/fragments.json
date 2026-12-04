@@ -32,8 +32,20 @@
       "parameters": {}
     },
     {
+      "name": "linuxAptWait",
+      "file": "linuxAptWait.sh",
+      "literal": true,
+      "parameters": {}
+    },
+    {
       "name": "linuxBootstrapPrelude",
       "file": "linuxBootstrapPrelude.sh",
+      "parameters": {}
+    },
+    {
+      "name": "linuxAptQuiesce",
+      "file": "linuxAptQuiesce.sh",
+      "literal": true,
       "parameters": {}
     },
     {
@@ -46,6 +58,14 @@
       "name": "linuxSSHRestart",
       "file": "linuxSSHRestart.sh",
       "parameters": {}
+    },
+    {
+      "name": "linuxOwnershipRepair",
+      "file": "linuxOwnershipRepair.sh",
+      "parameters": {
+        "user": "sh-string",
+        "roots": "sh-strings"
+      }
     },
     {
       "name": "linuxOptionalPackages",
