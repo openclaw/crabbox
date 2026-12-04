@@ -395,7 +395,9 @@ if [ -n "${CRABBOX_FAKE_SSH_FILESYSTEM_PATH:-}" ]; then
     *"uname -m"*|*"/tmp/crabbox-runtime-"*)
       case "$match" in
         *"__filesystem"*)
-          /usr/bin/tee "$CRABBOX_FAKE_SSH_FILESYSTEM_REQUEST" | PATH="$CRABBOX_FAKE_SSH_FILESYSTEM_PATH" /bin/sh -c "$match"
+          # Finish recording before a fast runner reply can close the pipeline.
+          /bin/cat > "$CRABBOX_FAKE_SSH_FILESYSTEM_REQUEST" || exit $?
+          PATH="$CRABBOX_FAKE_SSH_FILESYSTEM_PATH" /bin/sh -c "$match" < "$CRABBOX_FAKE_SSH_FILESYSTEM_REQUEST"
           ;;
         *) PATH="$CRABBOX_FAKE_SSH_FILESYSTEM_PATH" /bin/sh -c "$match" ;;
       esac
@@ -422,6 +424,30 @@ exit 0
 	t.Setenv("PATH", dir)
 	t.Setenv("CRABBOX_FAKE_SSH_LOG", logPath)
 	return logPath
+}
+
+func TestRecordingSSHCompletesFilesystemCaptureBeforeReply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX recording SSH fixture")
+	}
+	nativePath := os.Getenv("PATH")
+	dir := t.TempDir()
+	installRecordingSSH(t, dir)
+	requestPath := filepath.Join(dir, "filesystem.request")
+	t.Setenv("CRABBOX_FAKE_SSH_FILESYSTEM_PATH", nativePath)
+	t.Setenv("CRABBOX_FAKE_SSH_FILESYSTEM_REQUEST", requestPath)
+	// An early reply must not leave a pipeline writer recording after SSH exits.
+	payload := strings.Repeat("synthetic-request", 1<<18)
+	command := "# /tmp/crabbox-runtime-fixture __filesystem\n/usr/bin/head -c 1 >/dev/null"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, "ssh"), "fixture-host", command)
+	cmd.Stdin = strings.NewReader(payload)
+	err := cmd.Run()
+	captured, readErr := os.ReadFile(requestPath)
+	if err != nil || readErr != nil || string(captured) != payload {
+		t.Fatalf("filesystem capture incomplete at reply: process=%v read=%v got=%d want=%d", err, readErr, len(captured), len(payload))
+	}
 }
 
 func installWorkspaceOwnerAwareSSH(t *testing.T, sshPath, commandScript string) {
