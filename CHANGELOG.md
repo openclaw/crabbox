@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- macOS: reject unusable Python and Git installation shims, preserving Perl sync fallback and accurate runtime checks without Command Line Tools. [PR 3253](https://github.com/openclaw/crabbox/pull/3253). Thanks @malpern.
 - AWS: recover the account binding for released legacy leases using a CloudTrail-signed archive after event history expires. [PR 3246](https://github.com/openclaw/crabbox/pull/3246).
 - Run: report native runtime preparation, local Git-seed cleanup, sync-fingerprint invalidation, and Actions hydration as named timing phases, including failed preparation. [PR 3243](https://github.com/openclaw/crabbox/pull/3243). Thanks @vincentkoc.
 - NVIDIA Brev: give slow workspaces up to 30 minutes to become ready before refreshing SSH configuration. [PR 3245](https://github.com/openclaw/crabbox/pull/3245). Thanks @jacobtomlinson.
