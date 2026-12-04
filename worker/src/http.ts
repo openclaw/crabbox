@@ -9,6 +9,45 @@ export async function readJson<T>(request: Request): Promise<T> {
   return value as T;
 }
 
+export async function readBoundedRequestText(
+  request: Request,
+  maxBytes: number,
+  label: string,
+): Promise<string | undefined> {
+  if (!request.body) {
+    return undefined;
+  }
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new RangeError(`${label} is too large`);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    // eslint-disable-next-line no-await-in-loop -- a bounded stream must be consumed in order.
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      void reader.cancel();
+      throw new RangeError(`${label} is too large`);
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body);
+  } catch {
+    throw new TypeError(`${label} must be valid UTF-8`);
+  }
+}
+
 export function bearerToken(request: Request): string {
   const header = request.headers.get("authorization") ?? "";
   const [scheme, token] = header.split(" ", 2);

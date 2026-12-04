@@ -42,6 +42,7 @@ type SSHJump struct {
 }
 
 type SSHTarget struct {
+	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
 	relayCoordinator        *CoordinatorClient
 	SSHJump                 *SSHJump
@@ -1135,6 +1136,15 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	defer func() {
+		// Keep the existing cause when cancellation follows a zero exit. Failed
+		// commands need canonical state only; caller causes can contain private details.
+		if err == nil {
+			err = context.Cause(ctx)
+		} else if state := ctx.Err(); state != nil {
+			err = errors.Join(err, state)
+		}
+	}()
 	args := sshArgsNoInputWithOptions(target, p.command, connectTimeout, connectionAttempts)
 	if p.direct != nil || p.replay != nil {
 		args = sshArgsWithOptions(target, p.command, connectTimeout, connectionAttempts)
@@ -1738,6 +1748,7 @@ type rsyncOptions struct {
 	Checksum          bool
 	FullResync        bool
 	UseFilesFrom      bool
+	HasSymlinks       bool
 	FilesFrom         []byte
 	NoTimes           bool
 	Timeout           time.Duration
@@ -1780,8 +1791,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	if opts.Checksum {
 		args = append(args, "--checksum")
 	}
+	var fileList io.Reader
 	if opts.UseFilesFrom {
-		args = append(args, "--files-from=-", "--from0")
+		args, fileList = rsyncFileList(args, opts.FilesFrom, opts.HasSymlinks)
 	}
 	owner := workspaceOwnerFromContext(ctx)
 	if isWindowsWSL2Target(target) {
@@ -1805,7 +1817,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		args = append(args, "--stats", "--itemize-changes", "--progress")
 	}
 	args = append(args, "--", ensureTrailingSlash(rsyncLocalPath(src)), session.host()+":"+dst+"/")
-	handle, err := resolvedRsyncCommand(ctx, target, args, wslExe, mountRoot)
+	transferCtx, cancelTransfer := context.WithCancelCause(ctx)
+	defer cancelTransfer(nil)
+	handle, err := resolvedRsyncCommand(transferCtx, target, args, wslExe, mountRoot)
 	if err != nil {
 		return err
 	}
@@ -1825,11 +1839,17 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		guardStarted = true
 	}
 	start := time.Now()
-	if opts.UseFilesFrom {
-		cmd.Stdin = bytes.NewReader(opts.FilesFrom)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = fileList, stdout, stderr
+	if runtime.GOOS == "darwin" && opts.Timeout > 0 {
+		// The heartbeat and both process streams may share one output buffer.
+		output := &synchronizedFanoutWriter{writers: []io.Writer{stderr}}
+		if sameCommandStreamWriter(stdout, stderr) {
+			cmd.Stdout = output
+		}
+		stderr = output
+		watch := &openRsyncTimeoutWriter{cmd: cmd, cancel: cancelTransfer, tail: "\n"}
+		cmd.Stderr = io.MultiWriter(watch, output)
 	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	stopHeartbeat := startSyncHeartbeat(stderr, start, opts.HeartbeatInterval)
 	err = handle.Start()
 	if err == nil {
@@ -1838,7 +1858,7 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	stopHeartbeat()
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())
-	} else if opts.Timeout > 0 && exitCode(err) == 30 {
+	} else if opts.Timeout > 0 && (exitCode(err) == 30 || errors.Is(context.Cause(transferCtx), errOpenRsyncTimeout)) {
 		err = Exit(6, "rsync stalled with no I/O progress for %s; next_action=retry with --full-resync, then use a fresh lease if sync still stalls", opts.Timeout)
 	}
 	if guardStarted {
@@ -2549,7 +2569,7 @@ origin_git -C "$tmp" remote add origin "$expected_origin"
 	}
 	script := `set -e
 printf 'crabbox-git-seed phase=prerequisite\n' >&2
-command -v git >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
+git --version </dev/null >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
 printf 'crabbox-git-seed phase=prepare\n' >&2
 workdir=` + shellAbsolutePath(workdir) + `
 # Keep clone publication and cleanup anchored across directory changes.
@@ -2737,8 +2757,10 @@ func remoteSyncInterpreterCommand(python, perl, args string) string {
 	if args != "" && !strings.HasPrefix(args, " ") {
 		args = " " + args
 	}
-	return "if command -v python3 >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
-		"; elif command -v python >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
+	// A discoverable macOS Python may be a Command Line Tools install shim.
+	// Probe startup separately: failure while processing manifests stays fatal.
+	return "if command -v python3 >/dev/null 2>&1 && python3 -c pass </dev/null >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
+		"; elif command -v python >/dev/null 2>&1 && python -c pass </dev/null >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
 		"; elif command -v perl >/dev/null 2>&1; then perl -e " + shellQuote(perl) + args +
 		"; else echo " + shellQuote("missing required sync interpreter: need python3, python, or perl") + " >&2; exit 127; fi"
 }

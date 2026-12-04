@@ -1453,31 +1453,150 @@ describe("aws provider", () => {
     },
   );
 
-  it("bounds the wait when an addressed instance never exposes its original root disk", async () => {
+  it.each([false, true])(
+    "acquires after 60 seconds without a root mapping (private=%s)",
+    async (privateAddress) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+        "us-east-1",
+      );
+      const reads: number[] = [];
+      vi.spyOn(client, "findServer").mockImplementation(async () => {
+        reads.push(Date.now());
+        return {
+          id: "i-0123456789abcdef0",
+          cloudID: "i-0123456789abcdef0",
+          name: "blue-lobster",
+          provider: "aws",
+          host: privateAddress ? "" : "203.0.113.10",
+          privateHost: "10.0.2.15",
+          status: "running",
+          serverType: "m7i.large",
+          labels: {},
+        };
+      });
+      const resolved = vi.fn<(value: ProviderMachine) => void>();
+      const result = client.waitForServerIP("i-0123456789abcdef0", privateAddress);
+      void result.then(resolved);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(resolved).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({
+        host: privateAddress ? "10.0.2.15" : "203.0.113.10",
+      });
+      expect((await result).awsRootVolumeID).toBeUndefined();
+      expect(reads).toEqual([
+        0, 250, 750, 1750, 3750, 7750, 12750, 17750, 22750, 27750, 32750, 37750, 42750, 47750,
+        52750, 57750,
+      ]);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "aws acquisition instance=i-0123456789abcdef0: original root disk mapping unavailable after bounded wait; continuing without original root identity",
+      );
+    },
+  );
+
+  it("records a root mapping delayed until near the end of the extra window", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     const client = new EC2SpotClient(
       { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
       "us-east-1",
     );
-    vi.spyOn(client, "findServer").mockResolvedValue({
-      id: "i-0123456789abcdef0",
-      cloudID: "i-0123456789abcdef0",
-      name: "blue-lobster",
+    vi.spyOn(client, "findServer").mockImplementation(async () => ({
+      id: "i-test",
+      cloudID: "i-test",
+      name: "test",
       provider: "aws",
       host: "203.0.113.10",
       status: "running",
       serverType: "m7i.large",
       labels: {},
+      ...(Date.now() >= 55_000
+        ? { awsRootVolumeID: "vol-0123456789abcdef0", awsRootDeviceName: "/dev/sda1" }
+        : {}),
+    }));
+    const result = client.waitForServerIP("i-test");
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({
+      awsRootVolumeID: "vol-0123456789abcdef0",
+      awsRootDeviceName: "/dev/sda1",
     });
-    const result = client.waitForServerIP("i-0123456789abcdef0").then(
-      () => "unexpected success",
-      (error: Error) => error.message,
-    );
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(await result).toBe(
-      "timed out waiting for AWS instance network address and original root disk: i-0123456789abcdef0",
-    );
+    expect(Date.now()).toBe(57_750);
+    expect(warning).not.toHaveBeenCalled();
   });
+
+  it("caps the root window at the existing deadline without failing acquisition", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "us-east-1",
+    );
+    const reads: number[] = [];
+    vi.spyOn(client, "findServer").mockImplementation(async () => {
+      reads.push(Date.now());
+      return {
+        id: "i-test",
+        cloudID: "i-test",
+        name: "test",
+        provider: "aws",
+        host: Date.now() >= 590_000 ? "203.0.113.10" : "",
+        status: "running",
+        serverType: "m7i.large",
+        labels: {},
+      };
+    });
+    const result = client.waitForServerIP("i-test");
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({ host: "203.0.113.10" });
+    expect(Date.now()).toBe(600_000);
+    expect(reads.at(-1)).toBe(597_750);
+  });
+
+  it.each(["cancelled", "authority lost", "terminal", "cancelled at handoff"])(
+    "preserves %s checks during the root window",
+    async (failure) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+        "us-east-1",
+      );
+      vi.spyOn(client, "findServer").mockImplementation(async () => ({
+        id: "i-test",
+        cloudID: "i-test",
+        name: "test",
+        provider: "aws",
+        host: "203.0.113.10",
+        status: failure === "terminal" && Date.now() >= 250 ? "terminated" : "running",
+        serverType: "m7i.large",
+        labels: {},
+      }));
+      const checkReadiness = async () => {
+        if (
+          failure !== "terminal" &&
+          Date.now() >= (failure === "cancelled at handoff" ? 60_000 : 250)
+        ) {
+          throw new Error(failure);
+        }
+      };
+      const result = client
+        .waitForServerIP("i-test", false, checkReadiness)
+        .catch((error: Error) => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toBeInstanceOf(Error);
+      expect(((await result) as Error).message).toContain(
+        failure === "terminal" ? "terminated" : failure,
+      );
+      expect(warning).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps empty visibility reads bounded and fails closed", async () => {
     const delays: number[] = [];

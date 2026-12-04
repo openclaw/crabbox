@@ -119,7 +119,12 @@ the retained root disk is permanently deleted when its separate deadline passes.
 
 ### Original root disk readback
 
-When AWS returns an explicit, unique EBS root mapping during acquisition, the
+After the instance address becomes ready, the coordinator waits up to 60 seconds
+for an explicit, unique EBS root mapping, within the existing ten-minute acquisition
+deadline. If the mapping remains unavailable, acquisition succeeds with a coordinator
+warning and without a recorded original root identity.
+
+When AWS returns that mapping during acquisition, the
 coordinator persists an exact lease, instance, root volume, root device, account,
 and Region binding before handing the ready machine to the caller. Missing or
 ambiguous root mappings do not establish an original identity. A later acquisition
@@ -512,7 +517,7 @@ readiness preflight, API, AWS-GO gate, and live canary are in
 | macOS | Non-root SSH commands, portable workspace ownership, and Node/npm baseline. Requires an available EC2 Mac Dedicated Host in the region; On-Demand only. Admin-authenticated broker requests can pin any host with `CRABBOX_HOST_ID` / `aws.macHostId` (`CRABBOX_AWS_MAC_HOST_ID` is a legacy alias); normal broker users can pin a host with an exact coordinator allocation record for that host, their current org, and the requested region. See the host ownership rules below. |
 
 Managed macOS commands use the image's SSH user (normally `ec2-user`) and its
-writable work root. Bootstrap installs Node 24.22.1, matching the Linux developer
+writable work root. Bootstrap installs Node 24.22.3, matching the Linux developer
 recipe's LTS baseline, when Node or npm is missing. Both Intel and Apple Silicon
 use checksum-pinned official `nodejs.org` archives, with versioned installations
 under `/usr/local/lib/crabbox` and command links in `/usr/local/bin`; Homebrew is
@@ -534,7 +539,7 @@ workspace ownership share one identity. Root is used only for distro setup;
 the Windows SSH transport account is unchanged. Existing leases need
 reprovisioning to receive this setup.
 
-Managed native Windows bootstrap installs checksum-pinned Node 24.22.1 and npm
+Managed native Windows bootstrap installs checksum-pinned Node 24.22.3 and npm
 in `C:\Program Files\nodejs` on the machine PATH when either is missing or
 broken, retaining healthy installations. Bootstrap restarts OpenSSH after the
 machine PATH updates, and client-side completion waits for stable readiness on
@@ -550,7 +555,7 @@ logging, and lifetime. Lease destruction terminates detached processes.
 Managed WSL2 bootstrap runs the Node-only entrypoint of
 `scripts/install-linux-developer-tools.sh`, bundled in the CLI/coordinator rather
 than downloaded at boot. It uses the same Node major policy and, on the managed
-amd64 distro, the same checksum-pinned Node 24.22.1 archive as Linux developer
+amd64 distro, the same checksum-pinned Node 24.22.3 archive as Linux developer
 images. Node and npm are on the default command PATH and required by readiness.
 Re-bootstrap verifies the cached archive and reinstalls the owned version slot.
 The installer logs the Node step's elapsed seconds during warmup.
