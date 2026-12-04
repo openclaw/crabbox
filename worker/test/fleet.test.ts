@@ -109,6 +109,7 @@ import { leaseIsLive } from "../src/lease-state";
 import { MISSING_ORG_KEY, isCurrentOrgKey, orgKeyForLabel } from "../src/org-identity";
 import { portalCode, portalVNC, webVNCCredentialsFromHistoryState } from "../src/portal";
 import {
+  ProviderRequestTimeoutError,
   providerRequestSignal,
   waitForProviderSignal,
   withProviderOperationDeadline,
@@ -128,6 +129,7 @@ import { ProvisioningAttemptsError } from "../src/provisioning-attempts";
 import { ReadyPoolAccess, portablePoolReservationKey } from "../src/ready-pool-access";
 import { setPoolWake } from "../src/ready-pool-wake";
 import * as retainedReconcile from "../src/retained-lease-reconcile";
+import { RunLogStorage, runLogBudget } from "../src/run-log-storage";
 import { verifyTerminalReceipt } from "../src/run-receipt";
 import {
   runtimeAdapterDesktopRelayTimeoutMs,
@@ -400,6 +402,10 @@ function workspaceFixtureKey(
 class FleetDurableObject extends ProductionFleetDurableObject {
   private readonly initialized: Promise<unknown>;
   private readonly tasks: Set<Promise<unknown>>;
+
+  override startCapacityIndexRecovery(): void {
+    // Isolate request/maintenance accounting here; capacity.test.ts covers real startup recovery.
+  }
 
   constructor(...args: ConstructorParameters<typeof ProductionFleetDurableObject>) {
     const [state, env, ...rest] = args;
@@ -12577,6 +12583,7 @@ describe("fleet lease identity and idle", () => {
           onRecoverUnboundProvisioningResource(lease) {
             unboundReads += 1;
             if (unboundReads === 2) {
+              // oxlint-disable-next-line vitest/no-conditional-expect -- inspect the second recovery attempt.
               expect(lease.providerResourceID).toBe(captured.providerResourceID);
             }
             return captured;
@@ -15146,6 +15153,9 @@ describe("fleet lease identity and idle", () => {
             if (url.origin !== "https://daytona.example") {
               throw new Error(`unexpected provider origin: ${url.origin}`);
             }
+            if (operation === "GET /api/snapshots/test-ready") {
+              return jsonResponse({ id: "snapshot-one", name: "test-ready", state: "active" });
+            }
             if (operation === "POST /api/sandbox") {
               createBody = (await providerRequest.json()) as Record<string, unknown>;
               const ttlMinutes = createBody["ttlMinutes"];
@@ -15301,6 +15311,9 @@ describe("fleet lease identity and idle", () => {
         expect.soft(Boolean(finalLease?.failureError)).toBe(responseLost);
         expect.soft(storage.alarm()).toBeUndefined();
         expect.soft(providerRequests).not.toContain("GET /api/sandbox");
+        expect(
+          providerRequests.filter((operation) => operation === "GET /api/snapshots/test-ready"),
+        ).toHaveLength(1);
         expect
           .soft(providerRequests.filter((operation) => operation === "POST /api/sandbox"))
           .toHaveLength(1);
@@ -19102,7 +19115,7 @@ describe("fleet lease identity and idle", () => {
     storage.beforeGet = undefined;
     list.mockRestore();
     await logs.deleteTerminalRun(id, Date.now());
-    expect(storage.value(`run:${id}`)).toBeUndefined();
+    expect(storage.value<RunRecord>(`run:${id}`)?.logEvicted).toBe("retention");
   });
 
   it("defers terminal run pruning until every log reader closes", async () => {
@@ -19145,7 +19158,7 @@ describe("fleet lease identity and idle", () => {
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("second\n");
     expect((await reader.read()).done).toBe(true);
     await prune();
-    expect(storage.value(`run:${id}`)).toBeUndefined();
+    expect(storage.value<RunRecord>(`run:${id}`)?.logEvicted).toBe("retention");
     expect(storage.value(`runlog:${id}:chunk:000000`)).toBeUndefined();
     expect(storage.value(`runlog:${id}:chunk:000001`)).toBeUndefined();
   });
@@ -23262,6 +23275,74 @@ describe("fleet lease identity and idle", () => {
       }),
     );
     expect(revokedPage.status).toBe(404);
+  });
+
+  it.each(["released", "expired", "failed", "active"] as const)(
+    "rejects late Tailscale metadata after confirmed cleanup in %s state",
+    async (state) => {
+      const storage = new MemoryStorage();
+      const fleet = testFleet(storage);
+      const lease = testLease({
+        id: "cbx_abcdef123456",
+        owner: "alice@example.com",
+        org: "example-org",
+        state,
+        host: "",
+        cleanupCompletedAt: new Date().toISOString(),
+        provisioningResourceMayExist: false,
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const currentRequest = () =>
+        request("GET", "/v1/leases?view=current", {
+          headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+        });
+      const before = (await (await fleet.fetch(currentRequest())).json()) as {
+        leases: LeaseRecord[];
+      };
+      const response = await fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/tailscale`, {
+          headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+          body: { enabled: true, ipv4: "100.64.0.9", state: "failed" },
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect((await storage.get<LeaseRecord>(`lease:${lease.id}`))?.tailscale).toBeUndefined();
+      const stored = await storage.get<LeaseRecord>(`lease:${lease.id}`);
+      expect(stored?.cleanupCompletedAt).toBe(lease.cleanupCompletedAt);
+      const after = (await (await fleet.fetch(currentRequest())).json()) as {
+        leases: LeaseRecord[];
+      };
+      expect(after.leases.map((entry) => entry.id)).toEqual(before.leases.map((entry) => entry.id));
+    },
+  );
+
+  it("fences Tailscale metadata against a replaced lease generation", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const lease = testLease({
+      id: "cbx_abcdef123456",
+      owner: "alice@example.com",
+      org: "example-org",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const stale = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/tailscale`, {
+        headers,
+        body: { expectedCreatedAt: "2020-01-01T00:00:00.000Z", ipv4: "100.64.0.9" },
+      }),
+    );
+    expect(stale.status).toBe(409);
+    expect((await storage.get<LeaseRecord>(`lease:${lease.id}`))?.tailscale).toBeUndefined();
+    const current = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/tailscale`, {
+        headers,
+        body: { expectedCreatedAt: lease.createdAt, ipv4: "100.64.0.5" },
+      }),
+    );
+    expect(current.status).toBe(200);
   });
 
   it("requires manage access for shared lease heartbeat and Tailscale metadata updates", async () => {
@@ -27554,6 +27635,46 @@ describe("fleet lease identity and idle", () => {
     });
   });
 
+  it.each(["tag:bad!", "ci", "tag:foo_bar", "tag:1foo", "tag:-foo", ""])(
+    "rejects malformed explicit Tailscale tag %j before minting or provisioning",
+    async (tag) => {
+      const fetch = vi.fn<() => Promise<Response>>(async () =>
+        jsonResponse({ access_token: "oauth-fixture", key: "tskey-fixture" }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const created = vi.fn<(config: LeaseConfig) => void>();
+      const storage = new MemoryStorage();
+      const fleet = testFleet(
+        storage,
+        { hetzner: fakeProvider(created) },
+        {
+          CRABBOX_TAILSCALE_CLIENT_ID: "client-id",
+          CRABBOX_TAILSCALE_CLIENT_SECRET: "client-secret",
+          CRABBOX_TAILSCALE_TAGS: "tag:ci,tag:staging",
+        },
+      );
+      const response = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          body: {
+            leaseID: "cbx_abcdef123456",
+            provider: "hetzner",
+            tailscale: true,
+            tailscaleTags: ["tag:ci", tag],
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error: "invalid_tailscale_tags",
+        message: expect.stringContaining("invalid Tailscale tag"),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(created).not.toHaveBeenCalled();
+      expect(storage.value("lease:cbx_abcdef123456")).toBeUndefined();
+    },
+  );
+
   it("rejects brokered Tailscale tags outside the coordinator allowlist", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(
@@ -27583,6 +27704,70 @@ describe("fleet lease identity and idle", () => {
     });
     expect(storage.value("lease:cbx_abcdef123456")).toBeUndefined();
   });
+
+  it.each([
+    {
+      name: "omitted",
+      tailscaleTags: undefined,
+      defaults: "tag:ci,tag:staging",
+      tags: ["tag:ci", "tag:staging"],
+    },
+    {
+      name: "omitted with built-in tag allowed",
+      tailscaleTags: undefined,
+      defaults: "tag:crabbox,tag:ci",
+      tags: ["tag:crabbox", "tag:ci"],
+    },
+    { name: "empty", tailscaleTags: [], tags: ["tag:ci", "tag:staging"] },
+    { name: "allowed", tailscaleTags: ["tag:ci"], tags: ["tag:ci"] },
+  ])(
+    "resolves $name brokered Tailscale tags against the coordinator defaults",
+    async ({ tailscaleTags, defaults, tags }) => {
+      const storage = new MemoryStorage();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === "https://api.tailscale.com/api/v2/oauth/token") {
+            return jsonResponse({ access_token: "oauth-token" });
+          }
+          if (url === "https://api.tailscale.com/api/v2/tailnet/-/keys") {
+            return jsonResponse({ key: "tskey-oneoff" });
+          }
+          return jsonResponse({ message: `unexpected ${url}` }, 500);
+        }),
+      );
+      const fleet = testFleet(
+        storage,
+        { hetzner: fakeProvider() },
+        {
+          CRABBOX_TAILSCALE_CLIENT_ID: "client-id",
+          CRABBOX_TAILSCALE_CLIENT_SECRET: "client-secret",
+          CRABBOX_TAILSCALE_TAGS: defaults ?? "tag:ci,tag:staging",
+        },
+      );
+      const create = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          body: {
+            leaseID: "cbx_abcdef123456",
+            provider: "hetzner",
+            tailscale: true,
+            tailscaleTags,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(create.status).toBe(201);
+      const { lease } = (await create.json()) as { lease: LeaseRecord };
+      expect(lease.tailscale?.tags).toEqual(tags);
+      const keyCall = vi
+        .mocked(fetch)
+        .mock.calls.find(([input]) => String(input).endsWith("/tailnet/-/keys"));
+      expect(keyCall).toBeDefined();
+      const keyBody = JSON.parse(String(keyCall?.[1]?.body));
+      expect(keyBody.capabilities.devices.create.tags).toEqual(tags);
+    },
+  );
 
   it("returns Tailscale OAuth failures before provisioning and preserves the unbound create attempt", async () => {
     const storage = new MemoryStorage();
@@ -37713,6 +37898,9 @@ describe("fleet lease identity and idle", () => {
   it("resolves owner-scoped slugs and heartbeat extends idle expiry", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
+    const owner = "alice@example.com";
+    const org = "example-org";
+    const headers = { "x-crabbox-owner": owner, "x-crabbox-org": org };
     const touchedAt = new Date(Date.now() - 10 * 60 * 1000);
     const expiresAt = new Date(touchedAt.getTime() + 1800 * 1000);
     storage.seed(
@@ -37720,8 +37908,8 @@ describe("fleet lease identity and idle", () => {
       testLease({
         id: "cbx_000000000001",
         slug: "blue-lobster",
-        owner: "peter@example.com",
-        org: "openclaw",
+        owner,
+        org,
         createdAt: touchedAt.toISOString(),
         updatedAt: touchedAt.toISOString(),
         lastTouchedAt: touchedAt.toISOString(),
@@ -37733,10 +37921,7 @@ describe("fleet lease identity and idle", () => {
 
     const heartbeat = await fleet.fetch(
       request("POST", "/v1/leases/blue-lobster/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           idleTimeoutSeconds: 2400,
           telemetry: {
@@ -37771,10 +37956,7 @@ describe("fleet lease identity and idle", () => {
 
     const secondHeartbeat = await fleet.fetch(
       request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           telemetry: {
             capturedAt: "2026-05-05T01:03:03Z",
@@ -37797,6 +37979,29 @@ describe("fleet lease identity and idle", () => {
       "2026-05-05T01:02:03.000Z",
       "2026-05-05T01:03:03.000Z",
     ]);
+    const late = await fleet.fetch(
+      request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
+        headers,
+        body: { telemetry: { capturedAt: "2026-05-05T01:02:33Z", load1: 0.1 } },
+      }),
+    );
+    const afterLate = (await late.json()) as { lease: LeaseRecord };
+    expect(afterLate.lease.telemetry).toEqual(second.lease.telemetry);
+    expect(afterLate.lease.telemetryHistory?.map((sample) => sample.load1)).toEqual([
+      0.42, 0.1, 0.84,
+    ]);
+    const clockSkewed = {
+      ...afterLate.lease,
+      telemetry: { capturedAt: "2099-01-01T00:00:00.000Z", load1: 0 },
+    };
+    storage.seed(`lease:${lease.id}`, clockSkewed);
+    const recovered = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/heartbeat`, {
+        headers,
+        body: { telemetry: second.lease.telemetry },
+      }),
+    );
+    expect(await recovered.json()).toMatchObject({ lease: { telemetry: second.lease.telemetry } });
   });
 
   it("keeps lease telemetry history bounded to the latest samples", async () => {
@@ -39436,7 +39641,9 @@ describe("fleet lease identity and idle", () => {
         override async list<T>(options: Parameters<CoordinatorStorageView["list"]>[0] = {}) {
           const page = await super.list<T>(options);
           if (options.prefix === "runner:") {
+            // oxlint-disable-next-line vitest/no-conditional-expect -- runner scans require these storage options.
             expect(options.noCache).toBe(true);
+            // oxlint-disable-next-line vitest/no-conditional-expect -- runner scans require these storage options.
             expect(options.limit).toBe(128);
             this.pages.push(page.size);
             this.scanComplete = page.size < 128;
@@ -50933,7 +51140,7 @@ describe("fleet run history", () => {
     expect(next.status).toBe(404);
   });
 
-  it("keeps reads, heartbeats and release available during a stalled run upload", async () => {
+  it("keeps live telemetry, reads, heartbeats and release available during a stalled run upload", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, { hetzner: fakeProvider() });
     const lease = testLease({
@@ -50945,6 +51152,8 @@ describe("fleet run history", () => {
     });
     storage.seed(`lease:${lease.id}`, lease);
     const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+    const run = testRun({ leaseID: lease.id, owner: lease.owner, org: lease.org });
+    storage.seed(`run:${run.id}`, run);
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const body = new ReadableStream<Uint8Array>(
@@ -50971,6 +51180,17 @@ describe("fleet run history", () => {
       expect((await fleet.fetch(request("GET", "/v1/runs/run_example", { headers }))).status).toBe(
         404,
       );
+      const sample = { capturedAt: new Date().toISOString(), load1: 5 };
+      const appended = fleet.fetch(
+        request("POST", `/v1/runs/${run.id}/telemetry`, { headers, body: { telemetry: sample } }),
+      );
+      await vi.waitFor(async () => {
+        const live = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
+        expect(await live.json()).toMatchObject({
+          run: { state: "running", telemetry: { samples: [sample] } },
+        });
+      });
+      expect((await appended).status).toBe(200);
       expect(
         (
           await fleet.fetch(
@@ -51057,71 +51277,38 @@ describe("fleet run history", () => {
     ]);
   });
 
-  it("prunes expired terminal runs and artifacts in resumable batches", async () => {
+  it("prunes 128 expired terminal log payloads per pass while preserving records and events", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
-    const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60_000).toISOString();
-    const recentAt = new Date(Date.now() - 2 * 24 * 60 * 60_000).toISOString();
-    for (let index = 0; index < 20; index += 1) {
+    const expiredAt = new Date(Date.now() - 31 * 86400_000).toISOString();
+    for (let index = 0; index < 260; index++) {
       const id = `run_${index.toString().padStart(12, "0")}`;
       storage.seed(
         `run:${id}`,
-        testRun({
-          id,
-          state: "succeeded",
-          startedAt: expiredAt,
-          lastEventAt: expiredAt,
-          endedAt: expiredAt,
-        }),
+        testRun({ id, state: "succeeded", endedAt: expiredAt, logBytes: 1 }),
       );
+      storage.seed(`runlog:${id}`, "x");
     }
-    storage.seed(
-      "run:run_recent",
-      testRun({
-        id: "run_recent",
-        state: "succeeded",
-        startedAt: recentAt,
-        endedAt: recentAt,
-      }),
-    );
-    storage.seed(
-      "run:run_still_running",
-      testRun({ id: "run_still_running", state: "running", startedAt: expiredAt }),
-    );
-    storage.seed("runlog:run_000000000000", "legacy log");
-    storage.seed("runlog:run_000000000000:chunk:000000", "chunk");
     storage.seed("runevent:run_000000000000:000000000001", { seq: 1 });
-    storage.seed("runevent-id:run_000000000000:abc", { seq: 1, fingerprint: "test" });
-
-    storage.resetListOptions();
+    storage.seed(
+      "run:run_running",
+      testRun({ id: "run_running", startedAt: expiredAt, logBytes: 1 }),
+    );
+    storage.seed("runlog:run_running", "y");
+    storage.seed("lease:cbx_000000000001", testLease({ id: "cbx_000000000001" }));
     await fleet.alarm();
-
-    for (let index = 0; index < 16; index += 1) {
-      expect(storage.value(`run:run_${index.toString().padStart(12, "0")}`)).toBeUndefined();
-    }
-    expect(storage.value("run:run_000000000016")).toBeDefined();
-    expect(storage.value("run:run_recent")).toBeDefined();
-    expect(storage.value("run:run_still_running")).toBeDefined();
-    expect(storage.value("runlog:run_000000000000")).toBeUndefined();
-    expect(storage.value("runlog:run_000000000000:chunk:000000")).toBeUndefined();
-    expect(storage.value("runevent:run_000000000000:000000000001")).toBeUndefined();
-    expect(storage.value("runevent-id:run_000000000000:abc")).toBeUndefined();
-    expect(storage.value("maintenance:run-prune-cursor")).toBe("run:run_000000000015");
-    expect(storage.alarm()).toBeGreaterThan(Date.now());
+    expect((await storage.list({ prefix: "run:" })).size).toBe(261);
+    expect((await storage.list({ prefix: "runlog:" })).size).toBe(133);
+    expect(storage.value("maintenance:run-prune-cursor")).toBe("run:run_000000000127");
     expect(storage.alarm()).toBeLessThanOrEqual(Date.now() + 1500);
-    expect(storage.listOptions.findLast((options) => options.prefix === "run:")).toEqual({
-      prefix: "run:",
-      limit: 128,
-    });
-
     await fleet.alarm();
-
-    for (let index = 0; index < 20; index += 1) {
-      expect(storage.value(`run:run_${index.toString().padStart(12, "0")}`)).toBeUndefined();
-    }
-    expect(storage.value("maintenance:run-prune-cursor")).toBeUndefined();
-    expect(storage.value("run:run_recent")).toBeDefined();
-    expect(storage.value("run:run_still_running")).toBeDefined();
+    expect((await storage.list({ prefix: "runlog:" })).size).toBe(5);
+    await fleet.alarm();
+    expect((await storage.list({ prefix: "runlog:" })).size).toBe(1);
+    expect(storage.value("runlog:run_running")).toBe("y");
+    expect(storage.value("runevent:run_000000000000:000000000001")).toEqual({ seq: 1 });
+    expect(storage.value("lease:cbx_000000000001")).toBeDefined();
+    expect(storage.value<RunRecord>("run:run_000000000000")?.logEvicted).toBe("retention");
   });
 
   it("recovers a caller-known run admission without restarting its history", async () => {
@@ -52998,6 +53185,13 @@ describe("fleet run history", () => {
     const sampled = (await firstSample.json()) as { run: RunRecord };
     expect(sampled.run.telemetry?.start).toMatchObject({ load1: 0.4, memoryPercent: 40 });
     expect(sampled.run.telemetry?.samples).toHaveLength(1);
+    const oversized = await fleet.fetch(
+      request("POST", `/v1/runs/${run.id}/telemetry`, {
+        headers: ownerHeaders,
+        body: { telemetry: { load1: 9, padding: "x".repeat(4096) } },
+      }),
+    );
+    expect(oversized.status).toBe(413);
 
     await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/telemetry`, {
@@ -53371,7 +53565,7 @@ describe("fleet run history", () => {
         })
       ).size,
     ).toBe(3);
-    expect(storage.transactionPutCounts.at(-1)).toBe(2);
+    expect(storage.transactionPutCounts.at(-1)).toBe(4);
 
     const logs = await fleet.fetch(request("GET", `/v1/runs/${run.id}/logs`));
     const logText = await logs.text();
@@ -54828,6 +55022,9 @@ describe("fleet identity", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const daytonaRequest = input instanceof Request ? input : new Request(input, init);
         daytonaRequests.push(daytonaRequest.clone());
+        if (new URL(daytonaRequest.url).pathname === "/api/snapshots/crabbox-ready") {
+          return Response.json({ id: "snapshot-one", name: "crabbox-ready", state: "active" });
+        }
         return Response.json({
           items: [
             {
@@ -54866,16 +55063,131 @@ describe("fleet identity", () => {
             control_plane: "coordinator",
             data_plane: "ssh-rsync",
             snapshot: "configured",
+            snapshot_state: "active",
             leases: "1",
           },
         },
       ],
     });
-    expect(daytonaRequests).toHaveLength(1);
+    expect(daytonaRequests).toHaveLength(2);
+    expect(daytonaRequests.every((providerRequest) => providerRequest.method === "GET")).toBe(true);
     expect(daytonaRequests[0]?.method).toBe("GET");
     expect(daytonaRequests[0]?.headers.get("authorization")).toBe("Bearer live-key");
     expect(new URL(daytonaRequests[0]!.url).pathname).toBe("/api/sandbox");
+    expect(new URL(daytonaRequests[1]!.url).pathname).toBe("/api/snapshots/crabbox-ready");
   });
+
+  it("reports the Daytona account-default snapshot as unverified without a lookup", async () => {
+    const operations: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const providerRequest = new Request(input, init);
+        operations.push(`${providerRequest.method} ${new URL(providerRequest.url).pathname}`);
+        return Response.json({ items: [] });
+      }),
+    );
+    const fleet = testFleet(
+      undefined,
+      {},
+      {
+        DAYTONA_CRABBOX_KEY: "synthetic-daytona-key",
+        CRABBOX_DAYTONA_API_URL: "https://daytona.example/api",
+        CRABBOX_DAYTONA_SNAPSHOT: "  ",
+      },
+    );
+
+    const response = await fleet.fetch(request("GET", "/v1/providers/daytona/readiness"));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      checks: [
+        {
+          status: "warning",
+          check: "daytona-fallback",
+          message: expect.stringContaining("snapshot=account-default-unverified"),
+          details: { snapshot: "account-default", snapshot_state: "unverified" },
+        },
+      ],
+    });
+    expect(operations).toEqual(["GET /api/sandbox"]);
+  });
+
+  it.each(
+    ["inactive", "missing", "unknown", "unreadable", "network"].flatMap((failure) =>
+      (["PUT", "POST"] as const).map((method) => ({ failure, method })),
+    ),
+  )(
+    "rejects a $failure Daytona snapshot before $method provider dispatch",
+    async ({ failure, method }) => {
+      const storage = new MemoryStorage();
+      const operations: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const providerRequest = new Request(input, init);
+          const operation = `${providerRequest.method} ${new URL(providerRequest.url).pathname}`;
+          operations.push(operation);
+          if (operation === "GET /api/sandbox") return Response.json({ items: [] });
+          if (operation !== "GET /api/snapshots/test-ready") {
+            throw new Error(`unexpected provider operation: ${operation}`);
+          }
+          if (failure === "missing") return new Response("not found", { status: 404 });
+          if (failure === "unreadable") return new Response("invalid JSON");
+          if (failure === "network") throw new TypeError("snapshot request failed");
+          return Response.json({
+            id: "snapshot-one",
+            name: "test-ready",
+            ...(failure === "inactive" ? { state: "inactive" } : {}),
+          });
+        }),
+      );
+      const fleet = testFleet(
+        storage,
+        {},
+        {
+          DAYTONA_CRABBOX_KEY: "synthetic-daytona-key",
+          CRABBOX_DAYTONA_API_URL: "https://daytona.example/api",
+          CRABBOX_DAYTONA_SNAPSHOT: "  test-ready  ",
+        },
+      );
+      const readiness = await fleet.fetch(request("GET", "/v1/providers/daytona/readiness"));
+      await expect(readiness.json()).resolves.toMatchObject({
+        checks: [{ status: "failed", check: "daytona-fallback" }],
+      });
+
+      const leaseID = "cbx_abcdef123499";
+      const response = await fleet.fetch(
+        request(method, method === "PUT" ? `/v1/leases/${leaseID}` : "/v1/leases", {
+          headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+          body: {
+            leaseID,
+            slug: "snapshot-check",
+            provider: "daytona",
+            sshPublicKey: "ssh-ed25519 test",
+            ttlSeconds: 600,
+            idleTimeoutSeconds: 600,
+          },
+        }),
+      );
+      expect(response.status).toBe(500);
+      expect(await response.text()).not.toContain("creation unresolved");
+      expect(storage.value(`lease:${leaseID}`)).toBeUndefined();
+      const attempt = storage.value<CreateAttemptRecord>(`create-attempt:${leaseID}`);
+      expect(attempt).toMatchObject({
+        requestedLeaseID: leaseID,
+        version: method === "PUT" ? 2 : 1,
+        state: "pending",
+      });
+      expect(attempt?.canonicalLeaseID).toBeUndefined();
+      expect(attempt?.cloudID).toBeUndefined();
+      expect(attempt?.generation).toBeUndefined();
+      expect(operations).toEqual([
+        "GET /api/sandbox",
+        "GET /api/snapshots/test-ready",
+        "GET /api/snapshots/test-ready",
+      ]);
+    },
+  );
 
   it("reports AWS capacity quota readiness before a lease is requested", async () => {
     const ec2Actions: Array<string | null> = [];
@@ -55137,6 +55449,10 @@ describe("fleet identity", () => {
 });
 
 describe("authoritative lease provider metadata", () => {
+  function metadataProvider(inspect: () => ProviderMachine) {
+    return { ...fakeProvider(), inspectLeaseServer: async () => inspect() };
+  }
+
   const headers = {
     "x-crabbox-owner": "peter@example.com",
     "x-crabbox-org": "openclaw",
@@ -55155,7 +55471,7 @@ describe("authoritative lease provider metadata", () => {
       serverType: "c7a.8xlarge",
     });
     storage.seed(`lease:${id}`, lease);
-    const getServer = vi.fn<() => ProviderMachine>(() => ({
+    const inspectServer = vi.fn<() => ProviderMachine>(() => ({
       provider: "aws" as const,
       id: 0,
       cloudID: lease.cloudID,
@@ -55175,13 +55491,13 @@ describe("authoritative lease provider metadata", () => {
     }));
     const fleet = testFleet(
       storage,
-      { aws: fakeProvider(undefined, { provider: "aws" }, undefined, getServer) },
+      { aws: metadataProvider(inspectServer) },
       { CRABBOX_DEFAULT_ORG: "openclaw" },
     );
 
     const ordinary = await fleet.fetch(request("GET", `/v1/leases/${id}`, { headers }));
     await expect(ordinary.json()).resolves.not.toHaveProperty("lease.providerMetadata");
-    expect(getServer).not.toHaveBeenCalled();
+    expect(inspectServer).not.toHaveBeenCalled();
 
     const attested = await fleet.fetch(
       request("GET", `/v1/leases/${id}?providerMetadata=authoritative`, { headers }),
@@ -55189,7 +55505,7 @@ describe("authoritative lease provider metadata", () => {
     await expect(attested.json()).resolves.toMatchObject({
       lease: { providerMetadata: { instanceProfileAttached: attached } },
     });
-    expect(getServer).toHaveBeenCalledOnce();
+    expect(inspectServer).toHaveBeenCalledOnce();
   });
 
   it("fails closed when the fresh AWS instance does not match lease ownership", async () => {
@@ -55204,7 +55520,7 @@ describe("authoritative lease provider metadata", () => {
     const fleet = testFleet(
       storage,
       {
-        aws: fakeProvider(undefined, { provider: "aws" }, undefined, () => ({
+        aws: metadataProvider(() => ({
           provider: "aws",
           id: 0,
           cloudID: lease.cloudID,
@@ -55237,7 +55553,7 @@ describe("authoritative lease provider metadata", () => {
     const fleet = testFleet(
       storage,
       {
-        aws: fakeProvider(undefined, { provider: "aws" }, undefined, () => ({
+        aws: metadataProvider(() => ({
           provider: "aws",
           id: 0,
           cloudID: lease.cloudID,
@@ -55264,6 +55580,139 @@ describe("authoritative lease provider metadata", () => {
     expect(response.status).toBe(500);
   });
 
+  const awsEnv = { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as Env;
+  function inspectionLease(overrides: Partial<LeaseRecord> = {}): LeaseRecord {
+    return testLease({
+      id: "cbx_abcdef123456",
+      cloudID: "i-0123456789abcdef0",
+      provider: "aws",
+      owner: "alice@example.com",
+      org: "example-org",
+      providerScope: "aws:account:123456789012",
+      region: "eu-west-1",
+      ...overrides,
+    });
+  }
+
+  function stubMetadataLookup(reply: (params: URLSearchParams) => Response): void {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const params = new URLSearchParams(await requestBodyForTest(input, init));
+      if (params.get("Action") === "GetCallerIdentity") return awsIdentityResponse("123456789012");
+      if (params.get("Action") === "DescribeInstances") return reply(params);
+      throw new Error("unexpected provider operation");
+    });
+  }
+
+  it.each([
+    { label: "recorded account and Region", expected: 409 },
+    {
+      label: "matching instance without recorded account",
+      scope: undefined,
+      page: "present",
+      expected: 200,
+    },
+    { label: "legacy account", scope: undefined, expected: 500 },
+    { label: "malformed scope", scope: "", noLookup: true, expected: 500 },
+    {
+      label: "different account",
+      scope: "aws:account:210987654321",
+      noLookup: true,
+      expected: 500,
+    },
+    { label: "different Region", region: "us-east-1", noLookup: true, expected: 500 },
+    { label: "incomplete page", page: "partial", expected: 500 },
+    { label: "malformed pagination", page: "malformedToken", expected: 500 },
+    { label: "malformed response", page: "malformed", expected: 500 },
+    { label: "provider error", page: "error", expected: 500 },
+    { label: "provider deadline", page: "timeout", expected: 503 },
+  ])("distinguishes scoped AWS observations from unresolved lookups: $label", async (scenario) => {
+    const { page, expected } = scenario;
+    const storage = new MemoryStorage();
+    const lease = inspectionLease({
+      ...("scope" in scenario ? { providerScope: scenario.scope } : {}),
+      ...("region" in scenario ? { region: scenario.region } : {}),
+      providerKeyCleanupPending: true,
+    });
+    const key = `lease:${lease.id}`;
+    storage.seed(key, lease);
+    const queryIDs: string[] = [];
+    stubMetadataLookup((params) => {
+      queryIDs.push(
+        params.get("Filter.1.Name") === "instance-id" ? (params.get("Filter.1.Value.1") ?? "") : "",
+      );
+      if (page === "timeout") throw new ProviderRequestTimeoutError("aws", "DescribeInstances");
+      if (page === "present") return awsOwnedInstanceResponse(lease.cloudID);
+      if (page === "error")
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
+          400,
+        );
+      if (page === "malformed")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId></DescribeInstancesResponse>",
+        );
+      if (page === "malformedToken")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId><reservationSet/><nextToken><item>more</item></nextToken></DescribeInstancesResponse>",
+        );
+      if (page === "partial")
+        return ec2XMLResponse(
+          "<DescribeInstancesResponse><requestId>req</requestId><reservationSet/><nextToken>more</nextToken></DescribeInstancesResponse>",
+        );
+      return awsEmptyDescribeInstancesResponse();
+    });
+    const fleet = testFleet(storage, { aws: new AWSProvider(awsEnv, "eu-west-1", storage) });
+    const response = await fleet.fetch(
+      request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, {
+        headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+      }),
+    );
+    expect(response.status).toBe(expected);
+    const body = await response.json();
+    expect(body.error === "provider_resource_not_observed").toBe(expected === 409);
+    expect(body.error ?? "").not.toMatch(/123456789012|210987654321/);
+    expect(body.lease?.providerMetadata).toEqual(
+      expected === 200 ? { instanceProfileAttached: false } : undefined,
+    );
+    expect(queryIDs).toEqual(scenario.noLookup ? [] : [lease.cloudID]);
+    expect(storage.value<LeaseRecord>(key)).toEqual(lease);
+  });
+
+  it.each([
+    { change: "share revoked", status: 404, result: { error: "not_found" } },
+    {
+      change: "instance rebound",
+      status: 409,
+      result: {
+        error: "lease_state_changed",
+        message: expect.stringContaining("Run inspect again"),
+      },
+    },
+    { change: "lease released", status: 200, result: { lease: { state: "released" } } },
+  ])("rechecks the lease after EC2 replies: $change", async ({ change, status, result }) => {
+    const storage = new MemoryStorage();
+    const lease = inspectionLease({ share: { users: { "reader@example.com": "use" } } });
+    const key = `lease:${lease.id}`;
+    storage.seed(key, lease);
+    stubMetadataLookup(() => {
+      if (change === "share revoked") storage.seed(key, { ...lease, share: undefined });
+      if (change === "instance rebound")
+        storage.seed(key, { ...lease, cloudID: "i-aaaaaaaaaaaaaaaaa" });
+      if (change === "lease released") storage.seed(key, { ...lease, state: "released" });
+      return awsOwnedInstanceResponse(lease.cloudID);
+    });
+    const fleet = testFleet(storage, {}, awsEnv);
+    const response = await fleet.fetch(
+      request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, {
+        headers: { "x-crabbox-owner": "reader@example.com", "x-crabbox-org": "example-org" },
+      }),
+    );
+    expect(response.status).toBe(status);
+    const body = await response.json();
+    expect(body).not.toHaveProperty("lease.providerMetadata");
+    expect(body).toMatchObject(result);
+  });
+
   it("omits authoritative metadata for terminal AWS leases without a provider lookup", async () => {
     const storage = new MemoryStorage();
     const lease = testLease({
@@ -55274,12 +55723,12 @@ describe("authoritative lease provider metadata", () => {
       state: "released",
     });
     storage.seed(`lease:${lease.id}`, lease);
-    const getServer = vi.fn<() => ProviderMachine>(() => {
+    const inspectServer = vi.fn<() => ProviderMachine>(() => {
       throw new Error("terminal lease must not query AWS");
     });
     const fleet = testFleet(
       storage,
-      { aws: fakeProvider(undefined, { provider: "aws" }, undefined, getServer) },
+      { aws: metadataProvider(inspectServer) },
       { CRABBOX_DEFAULT_ORG: "openclaw" },
     );
 
@@ -55287,7 +55736,7 @@ describe("authoritative lease provider metadata", () => {
       request("GET", `/v1/leases/${lease.id}?providerMetadata=authoritative`, { headers }),
     );
     await expect(response.json()).resolves.not.toHaveProperty("lease.providerMetadata");
-    expect(getServer).not.toHaveBeenCalled();
+    expect(inspectServer).not.toHaveBeenCalled();
   });
 });
 
@@ -58099,7 +58548,7 @@ describe("synthetic acknowledgement reliability", () => {
     try {
       const storage = new MemoryStorage();
       const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60_000).toISOString();
-      for (let index = 0; index < 49; index++) {
+      for (let index = 0; index < 385; index++) {
         const id = `run_${index.toString().padStart(12, "0")}`;
         storage.seed(
           `run:${id}`,
@@ -58110,20 +58559,22 @@ describe("synthetic acknowledgement reliability", () => {
             state: "succeeded",
             startedAt: expiredAt,
             endedAt: expiredAt,
+            logBytes: 1,
           }),
         );
+        storage.seed(`runlog:${id}`, "x");
       }
       const fleet = testFleet(storage);
-      for (const remaining of [33, 17, 1]) {
+      for (const remaining of [257, 129, 1]) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each pass must advance its cursor without escalating.
         await fleet.alarm();
         // oxlint-disable-next-line eslint/no-await-in-loop -- verify the actual batch before delivering another alarm.
-        expect(await storage.list({ prefix: "run:" })).toHaveLength(remaining);
+        expect(await storage.list({ prefix: "runlog:" })).toHaveLength(remaining);
         expect(storage.alarm()).toBe(Date.now() + 1000);
         vi.setSystemTime(storage.alarm()!);
       }
       await fleet.alarm();
-      expect(await storage.list({ prefix: "run:" })).toHaveLength(0);
+      expect(await storage.list({ prefix: "runlog:" })).toHaveLength(0);
       expect(storage.alarm()).toBeUndefined();
       expect(warn).not.toHaveBeenCalled();
     } finally {
@@ -63198,6 +63649,66 @@ describe("current lease index and indexed listings", () => {
     }
   });
 
+  it.each([false, true])(
+    "continues a registered lease cursor after state changes (indexed=%s)",
+    async (indexed) => {
+      const storage = new BoundedObservedMemoryStorage();
+      const fleet = testFleet(storage, {}, { CRABBOX_SESSION_SECRET: "synthetic-list-secret" });
+      await fleet.ready();
+      storage.seed(leaseCurrentIndex.stateKey, { version: 1, complete: indexed });
+      const owner = "alice@example.com";
+      const org = "example-org";
+      const headers = { "x-crabbox-owner": owner, "x-crabbox-org": org };
+      const idFor = (i: number) => `cbx_${i.toString(16).padStart(12, "0")}`;
+      const registeredID = `${idFor(99)}feedfacecafe`;
+      for (let i = 0; i < 125; i++) {
+        if (i === 99) continue;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- populate each lease and its indexes together.
+        await putLeaseRecord(
+          storage,
+          testLease({ id: idFor(i), owner, org, provider: "aws", keep: false }),
+        );
+      }
+      const registered = await fleet.fetch(
+        request("PUT", `/v1/leases/${registeredID}/registration`, {
+          headers,
+          body: { provider: "aws", target: "linux", host: "192.0.2.1" },
+        }),
+      );
+      expect(registered.status).toBe(201);
+
+      const query = "/v1/leases?pagination=keyset-v1&limit=100&provider=aws&view=current";
+      const first = await fleet.fetch(request("GET", query, { headers }));
+      expect(first.status).toBe(200);
+      const page = (await first.json()) as { leases: LeaseRecord[]; nextCursor: string };
+      expect(page.leases).toHaveLength(100);
+      expect(page.leases.at(-1)?.id).toBe(registeredID);
+      expect(page.nextCursor).toBeTruthy();
+
+      for (const id of [registeredID, idFor(102)]) {
+        const row = storage.value<LeaseRecord>(`lease:${id}`)!;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- remove the cursor key and a future result through the lease writer.
+        await putLeaseRecord(storage, { ...row, state: "released", keep: false });
+      }
+      await putLeaseRecord(
+        storage,
+        testLease({ id: idFor(125), owner, org, provider: "aws", keep: false }),
+      );
+
+      const second = await fleet.fetch(
+        request("GET", `${query}&cursor=${encodeURIComponent(page.nextCursor)}`, { headers }),
+      );
+      expect(second.status).toBe(200);
+      const tail = (await second.json()) as { leases: LeaseRecord[]; nextCursor?: string };
+      expect(tail.leases.map(({ id }) => id)).toEqual(
+        Array.from({ length: 26 }, (_, i) => i + 100)
+          .filter((i) => i !== 102)
+          .map(idFor),
+      );
+      expect(tail.nextCursor).toBeUndefined();
+    },
+  );
+
   it("rejects index mode changes and expired readiness but continues raw cursors after readiness", async () => {
     const { storage, fleet } = await listingFixture();
     const headers = { "x-crabbox-admin": "true" };
@@ -63337,6 +63848,80 @@ describe("coordinator lease lifetime policy", () => {
     expect(((await response.json()) as { lease: LeaseRecord }).lease.ttlSeconds).toBe(14400);
     const again = await fleet.fetch(
       request("POST", `/v1/leases/${lease.id}/extend`, { headers, body: { extendBySeconds: 600 } }),
+    );
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ error: "lease_extension_not_advancing" });
+  });
+  it("loads an existing AWS record after a policy-only upgrade without rewriting TTL or activity", async () => {
+    const { fleet: before, storage, lease } = fixture({ provider: "aws", ttlSeconds: 14400 });
+    const previous = await before.fetch(request("GET", `/v1/leases/${lease.id}`, { headers }));
+    expect(await previous.json()).toMatchObject({
+      lease: { ttlSeconds: 14400, leasePolicy: { maxTTLSeconds: 14400 } },
+    });
+    const recorded = structuredClone(storage.value<LeaseRecord>(`lease:${lease.id}`));
+    const after = testFleet(
+      storage,
+      {},
+      {
+        CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
+          owners: {
+            [lease.owner]: { maxTTLSeconds: 43200 },
+          },
+        }),
+      },
+    );
+    const current = await after.fetch(request("GET", `/v1/leases/${lease.id}`, { headers }));
+    expect(current.status).toBe(200);
+    expect(await current.json()).toMatchObject({
+      lease: {
+        ttlSeconds: 14400,
+        idleTimeoutSeconds: lease.idleTimeoutSeconds,
+        createdAt: lease.createdAt,
+        lastTouchedAt: lease.lastTouchedAt,
+        leasePolicy: { maxTTLSeconds: 43200, runtimeExtension: true },
+      },
+    });
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)).toEqual(recorded);
+  });
+  it("extends only the scoped owner to twelve hours without changing the idle clock", async () => {
+    const { fleet, lease, storage } = fixture(
+      { provider: "aws", ttlSeconds: 14400 },
+      {
+        CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
+          owners: {
+            [headers["x-crabbox-owner"]]: { maxTTLSeconds: 43200 },
+          },
+        }),
+      },
+    );
+    const denied = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/extend`, {
+        headers: { ...headers, "x-crabbox-owner": "bob@example.com" },
+        body: { ttlSeconds: 43200 },
+      }),
+    );
+    expect([403, 404]).toContain(denied.status);
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.ttlSeconds).toBe(14400);
+    const extended = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/extend`, {
+        headers,
+        body: { ttlSeconds: 86400 },
+      }),
+    );
+    expect(extended.status).toBe(200);
+    expect(await extended.json()).toMatchObject({
+      lease: {
+        ttlSeconds: 43200,
+        idleTimeoutSeconds: lease.idleTimeoutSeconds,
+        lastTouchedAt: lease.lastTouchedAt,
+        leasePolicy: { maxTTLSeconds: 43200, runtimeExtension: true },
+      },
+    });
+    const again = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/extend`, {
+        headers,
+        body: { ttlSeconds: 86400 },
+      }),
     );
     expect(again.status).toBe(409);
     expect(await again.json()).toMatchObject({ error: "lease_extension_not_advancing" });
@@ -63763,6 +64348,48 @@ describe("coordinator lease lifetime policy", () => {
 
 describe("lease policy creation", () => {
   const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  it.each([
+    ["alice@example.com", 43200],
+    ["bob@example.com", 14400],
+  ] as const)(
+    "applies only the scoped maximum before AWS creation for %s",
+    async (owner, maximum) => {
+      let allocated: LeaseConfig | undefined;
+      const fleet = testFleet(
+        new MemoryStorage(),
+        {
+          aws: fakeProvider(
+            (config) => {
+              allocated = config;
+            },
+            { provider: "aws" },
+          ),
+        },
+        {
+          CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
+            owners: {
+              [headers["x-crabbox-owner"]]: { maxTTLSeconds: 43200 },
+            },
+          }),
+        },
+      );
+      const response = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: { ...headers, "x-crabbox-owner": owner },
+          body: { provider: "aws", sshPublicKey: "ssh-ed25519 test", ttlSeconds: 86400 },
+        }),
+      );
+      expect(response.status).toBe(201);
+      expect(allocated).toMatchObject({ ttlSeconds: maximum, idleTimeoutSeconds: 1800 });
+      expect(await response.json()).toMatchObject({
+        lease: {
+          ttlSeconds: maximum,
+          idleTimeoutSeconds: 1800,
+          leasePolicy: { maxTTLSeconds: maximum, runtimeExtension: true },
+        },
+      });
+    },
+  );
   it.each(["hetzner", "daytona"] as const)(
     "clamps %s create before provider allocation",
     async (provider) => {
@@ -64282,5 +64909,293 @@ describe("control credential continuation", () => {
     await internal.closeBridgesForPortalSession(f.attachment.portalSessionHash as string);
     expect(f.socket.closeCode).toBe(1008);
     expect(f.socket.closeReason).toBe("portal session ended");
+  });
+});
+
+describe("AWS quote failure diagnostics", () => {
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  it.each([
+    {
+      error: "UnauthorizedOperation: ec2:DescribeSpotPriceHistory denied",
+      reason: "permission_denied",
+    },
+    { error: "upstream unavailable", reason: "quote_error" },
+  ])("persists and reports fallback after $reason", async ({ error, reason }) => {
+    const storage = new MemoryStorage();
+    const env = { AWS_ACCESS_KEY_ID: "fixture", AWS_SECRET_ACCESS_KEY: "fixture" } as Env;
+    const provider = fakeProvider(undefined, { provider: "aws", serverType: "c7a.2xlarge" });
+    provider.hourlyPriceUSD = (type, config) =>
+      new AWSProvider(env, "eu-west-1", storage).hourlyPriceUSD(type, config);
+    const quote = vi
+      .spyOn(EC2SpotClient.prototype, "hourlySpotPriceUSD")
+      .mockRejectedValue(new Error(error));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fleet = testFleet(storage, { aws: provider }, env);
+      const create = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers,
+          body: {
+            provider: "aws",
+            serverType: "c7a.2xlarge",
+            ttlSeconds: 3600,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(create.status).toBe(201);
+      const body = (await create.json()) as {
+        lease: { id: string; pricingFallback: { reason: string }; estimatedHourlyUSD: number };
+      };
+      expect(body.lease).toMatchObject({ estimatedHourlyUSD: 3, pricingFallback: { reason } });
+      expect(storage.value<LeaseRecord>(`lease:${body.lease.id}`)).toMatchObject({
+        pricingFallback: { reason },
+      });
+      const usage = await fleet.fetch(request("GET", "/v1/usage", { headers }));
+      expect(await usage.json()).toMatchObject({
+        usage: {
+          pricingFallbacks: [{ provider: "aws", serverType: "c7a.2xlarge", reason, leases: 1 }],
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"pricing_fallback"'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason));
+    } finally {
+      quote.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    "CRABBOX_MAX_MONTHLY_USD",
+    "CRABBOX_MAX_MONTHLY_USD_PER_OWNER",
+    "CRABBOX_MAX_MONTHLY_USD_PER_ORG",
+  ] as const)("fails closed for %s but honors an explicit rate", async (limit) => {
+    const storage = new MemoryStorage();
+    const env = {
+      AWS_ACCESS_KEY_ID: "fixture",
+      AWS_SECRET_ACCESS_KEY: "fixture",
+      [limit]: "100",
+    } as Env;
+    let creates = 0;
+    const provider = fakeProvider(
+      () => {
+        creates++;
+      },
+      { provider: "aws", serverType: "c7a.2xlarge" },
+    );
+    provider.hourlyPriceUSD = (type, config) =>
+      new AWSProvider(env, "eu-west-1", storage).hourlyPriceUSD(type, config);
+    const quote = vi
+      .spyOn(EC2SpotClient.prototype, "hourlySpotPriceUSD")
+      .mockRejectedValue(new Error("UnauthorizedOperation"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fleet = testFleet(storage, { aws: provider }, env);
+      const body = {
+        provider: "aws",
+        serverType: "c7a.2xlarge",
+        ttlSeconds: 3600,
+        sshPublicKey: "ssh-ed25519 test",
+      };
+      const denied = await fleet.fetch(request("POST", "/v1/leases", { headers, body }));
+      expect(denied.status).toBe(429);
+      expect(await denied.json()).toMatchObject({
+        error: "cost_limit_exceeded",
+        message: expect.stringContaining("provider pricing permission denied"),
+      });
+      expect(creates).toBe(0);
+      env.CRABBOX_COST_RATES_JSON = '{"aws:c7a.2xlarge":0.5}';
+      // testFleet snapshots env, so use a new coordinator with the override.
+      const configured = testFleet(storage, { aws: provider }, env);
+      const allowed = await configured.fetch(request("POST", "/v1/leases", { headers, body }));
+      expect(allowed.status).toBe(201);
+      expect(((await allowed.json()) as { lease: unknown }).lease).toMatchObject({
+        estimatedHourlyUSD: 0.5,
+      });
+      expect(creates).toBe(1);
+    } finally {
+      quote.mockRestore();
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("bounded run log storage", () => {
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+
+  function seedLog(storage: MemoryStorage, id: string, log: string, day: number, running = false) {
+    storage.seed(
+      `run:${id}`,
+      testRun({
+        id,
+        owner: "alice@example.com",
+        org: "example-org",
+        state: running ? "running" : "succeeded",
+        logBytes: Buffer.byteLength(log),
+        startedAt: `2026-11-${String(day).padStart(2, "0")}T00:00:00.000Z`,
+        ...(running ? {} : { endedAt: `2026-11-${String(day).padStart(2, "0")}T00:00:00.000Z` }),
+      }),
+    );
+    storage.seed(`runlog:${id}`, log);
+  }
+
+  it("defaults invalid budgets safely", () => {
+    for (const value of [undefined, "0", "-1", "Infinity", "bad", "1.5"]) {
+      expect(runLogBudget(value)).toBe(512 * 1024 * 1024);
+    }
+    expect(runLogBudget("42")).toBe(42);
+  });
+
+  it.each([testFleet, testCoordinator])(
+    "evicts by terminal time, protects running logs, and exposes readback on %s",
+    async (makeFleet) => {
+      const storage = new MemoryStorage();
+      seedLog(storage, "run_z_old", "aaaa", 1);
+      seedLog(storage, "run_a_middle", "bbbb", 2);
+      seedLog(storage, "run_b_new", "cccc", 3);
+      seedLog(storage, "run_running", "ddd", 1, true);
+      const logs = new RunLogStorage(storage, 7, () => false);
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await logs.maintain();
+      expect(storage.value<RunRecord>("run:run_z_old")?.logEvicted).toBe("storage_pressure");
+      expect(storage.value<RunRecord>("run:run_a_middle")?.logEvicted).toBe("storage_pressure");
+      expect(storage.value("runlog:run_b_new")).toBe("cccc");
+      expect(storage.value("runlog:run_running")).toBe("ddd");
+      expect((await storage.list({ prefix: "run:" })).size).toBe(4);
+      expect(await logs.capacity()).toEqual({
+        storedBytes: 7,
+        budgetBytes: 7,
+        accountingComplete: true,
+        pressure: true,
+      });
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"coordinator.run_log_storage_pressure"'),
+      );
+      const fleet = makeFleet(storage, {}, { CRABBOX_RUN_LOG_BUDGET_BYTES: "7" });
+      const capacity = await fleet.fetch(request("GET", "/v1/capacity/run-logs", { headers }));
+      expect(capacity.status).toBe(200);
+      expect(await capacity.json()).toEqual(await logs.capacity());
+      const response = await fleet.fetch(request("GET", "/v1/runs/run_z_old/logs", { headers }));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("log evicted under storage pressure\n");
+      const record = await fleet.fetch(request("GET", "/v1/runs/run_z_old", { headers }));
+      expect(await record.json()).toMatchObject({
+        run: { logEvicted: "storage_pressure", logBytes: 4 },
+      });
+      const portal = await fleet.fetch(request("GET", "/portal/runs/run_z_old", { headers }));
+      expect(await portal.text()).toContain("log evicted under storage pressure");
+      warning.mockRestore();
+    },
+  );
+
+  it("converges legacy accounting in bounded pages while finishes continue", async () => {
+    const storage = new ObservedMemoryStorage();
+    for (let i = 0; i < 260; i++) seedLog(storage, `run_${String(i).padStart(3, "0")}`, "old", 1);
+    const logs = new RunLogStorage(storage, 1000, () => false);
+    expect(await logs.maintain()).toBe(true);
+    expect(await logs.capacity()).toMatchObject({ storedBytes: 384, accountingComplete: false });
+    const fleet = testFleet(storage);
+    storage.seed(
+      "run:run_new",
+      testRun({ id: "run_new", owner: "alice@example.com", org: "example-org" }),
+    );
+    const response = await fleet.fetch(
+      request("POST", "/v1/runs/run_new/finish", { headers, body: { exitCode: 0, log: "new" } }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: { state: "succeeded", logEvicted: "storage_pressure" },
+    });
+    expect(await logs.maintain()).toBe(true);
+    expect(await logs.maintain()).toBe(false);
+    expect(await logs.capacity()).toMatchObject({ storedBytes: 780, accountingComplete: true });
+    await logs.maintain();
+    expect(await logs.capacity()).toMatchObject({ storedBytes: 780 });
+    expect(
+      storage.listOptions.filter((o) => o.prefix === "run:").every((o) => o.limit === 128),
+    ).toBe(true);
+  });
+
+  it("accounts reservations, duplicate finishes, and failed writes without exceeding the budget", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage, {}, { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" });
+    for (const id of ["run_first", "run_second", "run_failed"]) {
+      storage.seed(`run:${id}`, testRun({ id, owner: "alice@example.com", org: "example-org" }));
+    }
+    const finish = (id: string, log = "123456") =>
+      fleet.fetch(
+        request("POST", `/v1/runs/${id}/finish`, { headers, body: { exitCode: 0, log } }),
+      );
+    expect((await finish("run_first")).status).toBe(200);
+    expect((await finish("run_first")).status).toBe(200);
+    const logs = new RunLogStorage(storage, 8, () => false);
+    expect((await logs.capacity()).storedBytes).toBe(6);
+    expect((await finish("run_second")).status).toBe(200);
+    expect(storage.value<RunRecord>("run:run_first")?.logEvicted).toBe("storage_pressure");
+    expect((await logs.capacity()).storedBytes).toBe(6);
+    storage.beforePut = async (key) => {
+      if (key === "run:run_failed") throw new Error("injected write failure");
+    };
+    expect((await finish("run_failed", "x")).status).toBe(500);
+    storage.beforePut = undefined;
+    expect((await logs.capacity()).storedBytes).toBe(6);
+    expect((await storage.list({ prefix: "run-log-storage:reservation:" })).size).toBe(0);
+    expect((await storage.list({ prefix: "runlog:run_failed:" })).size).toBe(0);
+    expect(storage.value<RunRecord>("run:run_failed")?.state).toBe("running");
+  });
+
+  it("never evicts running logs even when they exceed the budget", async () => {
+    const storage = new MemoryStorage();
+    seedLog(storage, "run_running", "running output", 1, true);
+    const logs = new RunLogStorage(storage, 1, () => false);
+    expect(await logs.maintain()).toBe(true);
+    expect(await logs.reserve("runlog:run_new:finish:attempt:", 1)).toBe(false);
+    expect(storage.value("runlog:run_running")).toBe("running output");
+    expect(storage.value<RunRecord>("run:run_running")?.logEvicted).toBeUndefined();
+  });
+});
+
+describe("run-log capacity regression", () => {
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  it("keeps payload admission within budget and lease cleanup writable", async () => {
+    const storage = new MemoryStorage();
+    let deletes = 0;
+    const fleet = testFleet(
+      storage,
+      {
+        aws: fakeProvider(undefined, { provider: "aws" }, async () => {
+          deletes++;
+        }),
+      },
+      { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" },
+    );
+    for (const id of ["run_budget_first", "run_budget_second"]) {
+      storage.seed(`run:${id}`, testRun({ id, owner: "alice@example.com", org: "example-org" }));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- accumulate stored output across sequential finishes.
+      const result = await fleet.fetch(
+        request("POST", `/v1/runs/${id}/finish`, { headers, body: { exitCode: 0, log: "123456" } }),
+      );
+      expect(result.status).toBe(200);
+    }
+    const payloads = await storage.list<string>({ prefix: "runlog:" });
+    expect(
+      [...payloads.values()].reduce((bytes, value) => bytes + Buffer.byteLength(value), 0),
+    ).toBeLessThanOrEqual(8);
+    const read = await fleet.fetch(request("GET", "/v1/runs/run_budget_first/logs", { headers }));
+    expect(await read.text()).toBe("log evicted under storage pressure\n");
+    expect(storage.value("run:run_budget_first")).toBeDefined();
+    await storage.put(
+      "lease:cbx_000000000001",
+      testLease({
+        id: "cbx_000000000001",
+        provider: "aws",
+        cloudID: "i-000000000001",
+        region: "eu-west-1",
+        expiresAt: "2026-05-01T00:00:01.000Z",
+      }),
+    );
+    await fleet.alarm();
+    expect(deletes).toBe(1);
+    expect(storage.value<LeaseRecord>("lease:cbx_000000000001")?.state).toBe("expired");
   });
 });

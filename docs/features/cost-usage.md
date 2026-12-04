@@ -144,6 +144,28 @@ own lifecycle rules. An OVHcloud catalog above 16 MiB is not read and uses the s
 fallback, so quotes cannot exhaust coordinator memory during admission. The quote aborts its HTTP requests; already-running credential
 resolution or authority RPCs remain with their existing owners.
 
+AWS Spot pricing requires `ec2:DescribeSpotPriceHistory` in the coordinator's IAM
+policy. Reprint `crabbox admin providers policy --provider aws` to update an older
+policy. If a quote fails, the coordinator logs `pricing_fallback` with a safe
+reason (`permission_denied`, `timeout`, `quote_unavailable`, or `quote_error`)
+and the fallback hourly rate. The lease includes `pricingFallback`, and
+`crabbox usage` prints a warning for affected leases. Its JSON output includes
+`usage.pricingFallbacks`, grouped by provider, server type, and reason. Raw
+provider error bodies are not exposed. Successful explicit rate overrides take
+precedence and do not carry a fallback warning.
+
+With monthly spend limits disabled, a quote failure does not prevent a run.
+With a monthly limit enabled, admission or extension rejects a decision that
+depends on a failed quote, including recorded fallback cost already committed
+in that budget scope. A static fallback cannot prove that the limit is safe.
+Restore provider pricing or configure a verified `CRABBOX_COST_RATES_JSON` rate
+before retrying a failed candidate quote. Changing IAM or rate configuration
+does not reprice existing records; recorded fallbacks contributing committed
+cost require accounting review before approving additional spend in that scope.
+Intentional static estimates for providers or markets without
+a live quote retain their existing behavior. Historical leases created before
+fallback diagnostics were recorded are not relabeled or repriced automatically.
+
 ## Budget guardrails
 
 Budgets are enforced on lease creation. Exceeding any active-lease limit or monthly
@@ -157,6 +179,24 @@ The deployed and preview coordinator configuration sets the fleet-wide, per-org,
 and capacity-admin active-lease caps to 50. The ordinary per-owner cap is 10.
 Monthly committed-USD budgets are $100,000 fleet-wide, $50,000 per owner, and
 $100,000 per org.
+
+Individual owners can have an exact concurrent-lease cap in the runtime-owned
+`CRABBOX_LEASE_POLICY_OVERRIDES` document:
+
+```json
+{"owners":{"github:1000000001":{"maxActiveLeases":20}}}
+```
+
+Use the authenticated immutable owner ID, not a GitHub login. `maxActiveLeases`
+must be an integer from 1 to 2147483647 and is supported only under `owners`.
+It replaces that owner's ordinary or capacity-admin cap, including when lower.
+It does not grant capacity-admin membership, bypass fleet/org caps, or change
+monthly budgets. Omitting the field restores the owner's normal tier. Existing
+lifetime fields in the same document remain unchanged. Keep individual policy
+exceptions out of source control and use the reviewed policy-replacement workflow
+in [Operations](../operations.md#deployment), preserving all unrelated fields.
+Deploy support for this field before adding it to live policy; older validators
+reject it, so remove it with the guarded workflow before rolling back to one.
 
 Active-lease checks run in fleet → owner → org order, before monthly budgets.
 The capacity response's `admissible` and `blockedBy` use that same order, with
