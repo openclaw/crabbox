@@ -152,10 +152,54 @@ in that budget scope. A static fallback cannot prove that the limit is safe.
 Restore provider pricing or configure a verified `CRABBOX_COST_RATES_JSON` rate
 before retrying a failed candidate quote. Changing IAM or rate configuration
 does not reprice existing records; recorded fallbacks contributing committed
-cost require accounting review before approving additional spend in that scope.
+cost require an explicit admin accounting resolution before approving additional spend in that scope.
 Intentional static estimates for providers or markets without
 a live quote retain their existing behavior. Historical leases created before
 fallback diagnostics were recorded are not relabeled or repriced automatically.
+
+## Resolving recorded pricing fallbacks
+
+A coordinator admin can resolve a lease's recorded uncertainty without changing
+its original rates, reservation, fallback diagnostics, or lifecycle timestamps:
+
+```sh
+crabbox usage resolve cbx_0123456789ab --cost 12.34 --reason "Verified provider invoice line"
+crabbox usage resolve cbx_0123456789ab --accept-estimate --reason "Reviewed and accepted the recorded estimate"
+```
+
+Use exactly one of `--cost` (a finite, non-negative USD amount, including zero) or
+`--accept-estimate`, and a non-empty reason of at most 2000 characters. The command
+uses the existing coordinator admin authorization; ordinary user and shared-token
+credentials cannot resolve accounting. It only accepts leases with a recorded
+`pricingFallback`.
+
+`--cost` records the verified total budget amount for that lease. `--accept-estimate`
+explicitly accepts its current recorded committed estimate, including the full
+reservation when the lease still owns compute. Resolve finished leases when the
+final cost is available; accepting a live lease's estimate is an explicit accounting
+decision, not a provider invoice verification. The accepted amount is a snapshot
+and does not change automatically with elapsed runtime or later lifecycle events.
+
+The latest resolution replaces that lease's `committedUSD` in usage summaries and
+fleet, owner, and org budget checks. Estimated and reserved columns retain their
+original meaning. Resolved leases no longer produce an unresolved-fallback warning
+or block new admissions on pricing uncertainty. Dollar limits and unresolved
+fallbacks on other leases remain enforced. A new candidate with a failed quote
+still needs restored pricing or an explicit rate before admission.
+
+Each resolution appends its kind, amount, reason, authenticated actor, and server
+timestamp to the lease's `accountingResolutions` audit history. A later correction
+supersedes the earlier amount while preserving all prior entries. `--json` returns
+the complete history; admins can also read it without changing accounting via
+`GET /v1/admin/leases/<lease-id>/usage-resolution`. Records without this additive
+field retain their existing accounting behavior; no migration or backfill is needed.
+The POST endpoint at the same path accepts `kind` (`verified-cost` or
+`accept-estimate`), `reason`, and `amountUSD` only for `verified-cost`; actor and
+timestamp always come from the coordinator.
+
+Budget uncertainty errors identify up to five blocking lease IDs in the affected
+scope, report how many remain, and show the exact resolution command. Resolve those
+leases and retry to discover any remaining blockers.
 
 ## Budget guardrails
 

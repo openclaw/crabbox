@@ -392,6 +392,25 @@ type CoordinatorLeaseCloudAudit struct {
 	Message         string `json:"message,omitempty"`
 }
 
+type CoordinatorUsageResolutionRequest struct {
+	Kind      string   `json:"kind"`
+	AmountUSD *float64 `json:"amountUSD,omitempty"`
+	Reason    string   `json:"reason"`
+}
+
+type CoordinatorUsageResolution struct {
+	Kind      string  `json:"kind"`
+	AmountUSD float64 `json:"amountUSD"`
+	Reason    string  `json:"reason"`
+	Actor     string  `json:"actor"`
+	Timestamp string  `json:"timestamp"`
+}
+
+type CoordinatorUsageResolutionResponse struct {
+	LeaseID     string                       `json:"leaseID"`
+	Resolutions []CoordinatorUsageResolution `json:"resolutions"`
+}
+
 type CoordinatorUsageResponse struct {
 	Usage  CoordinatorUsageSummary `json:"usage"`
 	Limits CoordinatorCostLimits   `json:"limits"`
@@ -1818,6 +1837,12 @@ func (c *CoordinatorClient) Capacity(ctx context.Context) (CoordinatorCapacityRe
 		EffectiveLimit: *payload.EffectiveLimit, ObservedAt: payload.ObservedAt,
 		CoordinatorCapacityAdmission: payload.CoordinatorCapacityAdmission,
 	}, nil
+}
+
+func (c *CoordinatorClient) ResolveUsage(ctx context.Context, leaseID string, input CoordinatorUsageResolutionRequest) (CoordinatorUsageResolutionResponse, error) {
+	var res CoordinatorUsageResolutionResponse
+	err := c.do(ctx, http.MethodPost, "/v1/admin/leases/"+url.PathEscape(leaseID)+"/usage-resolution", input, &res)
+	return res, err
 }
 
 func (c *CoordinatorClient) Usage(ctx context.Context, scope, owner, org, month string) (CoordinatorUsageResponse, error) {

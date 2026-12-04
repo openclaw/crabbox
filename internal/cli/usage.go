@@ -4,12 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
 
 func (a App) usage(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "resolve" {
+		return a.usageResolve(ctx, args[1:])
+	}
 	fs := newFlagSet("usage", a.Stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(a.Stderr, "Usage: crabbox usage [flags]\n       crabbox usage resolve <lease-id> (--cost <usd> | --accept-estimate) --reason <text> [--json]\n\nresolve requires coordinator admin authorization.")
+		fs.PrintDefaults()
+	}
 	scope := fs.String("scope", "user", "scope: user, org, or all")
 	owner := fs.String("user", "", "owner identity")
 	org := fs.String("org", "", "org name")
@@ -41,6 +49,52 @@ func (a App) usage(ctx context.Context, args []string) error {
 	}
 	printUsageSummary(a.Stdout, res.Usage)
 	printCostLimits(a.Stdout, res.Limits)
+	return nil
+}
+
+func (a App) usageResolve(ctx context.Context, args []string) error {
+	fs := newFlagSet("usage resolve <lease-id>", a.Stderr)
+	cost := fs.Float64("cost", 0, "verified lease cost in USD (including zero)")
+	accept := fs.Bool("accept-estimate", false, "explicitly accept the recorded committed estimate")
+	reason := fs.String("reason", "", "required accounting resolution reason (1-2000 characters)")
+	jsonOut := fs.Bool("json", false, "print the resolution audit history as JSON")
+	args, leaseID := extractFirstPositionalArg(args, map[string]bool{"cost": true, "reason": true})
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if leaseID == "" || fs.NArg() != 0 {
+		return Exit(2, "usage: crabbox usage resolve <lease-id> (--cost <usd> | --accept-estimate) --reason <text>")
+	}
+	if flagWasSet(fs, "cost") == *accept {
+		return Exit(2, "usage resolve requires exactly one of --cost or --accept-estimate")
+	}
+	if math.IsNaN(*cost) || math.IsInf(*cost, 0) || *cost < 0 {
+		return Exit(2, "usage resolve --cost must be a finite non-negative USD amount")
+	}
+	if strings.TrimSpace(*reason) == "" || len([]rune(*reason)) > 2000 {
+		return Exit(2, "usage resolve requires --reason with 1-2000 characters")
+	}
+	input := CoordinatorUsageResolutionRequest{Kind: "accept-estimate", Reason: strings.TrimSpace(*reason)}
+	if !*accept {
+		input.Kind = "verified-cost"
+		input.AmountUSD = cost
+	}
+	coord, err := configuredAdminCoordinator()
+	if err != nil {
+		return err
+	}
+	res, err := coord.ResolveUsage(ctx, leaseID, input)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(a.Stdout).Encode(res)
+	}
+	if len(res.Resolutions) == 0 {
+		return fmt.Errorf("coordinator returned no accounting resolution")
+	}
+	resolution := res.Resolutions[len(res.Resolutions)-1]
+	fmt.Fprintf(a.Stdout, "resolved lease=%s kind=%s amount=$%.2f actor=%s at=%s reason=%s\n", res.LeaseID, resolution.Kind, resolution.AmountUSD, resolution.Actor, resolution.Timestamp, resolution.Reason)
 	return nil
 }
 
