@@ -297,6 +297,10 @@ Without an endpoint, Crabbox falls back to the reported IP on port 22.
    path. Reuse requires a matching endpoint, organization, Box ID, and creation
    timestamp within ±5 seconds. `--reclaim` may transfer repository ownership of an already owned
    lease; it does not adopt an unclaimed sandbox.
+   Native runtime setup allows the same five-second SSH connection timeout as
+   Linux readiness, including each fresh connection when reusing a warm Box.
+   Setup and transfer deadlines remain bounded, and failures include redacted
+   SSH diagnostics without replaying a possibly completed setup command.
 3. `crabbox status` resolves the local lease claim or raw Box id and reads native
    state through `box info --json`.
 4. `crabbox stop` requires the exact, unchanged local claim and freshly matching
