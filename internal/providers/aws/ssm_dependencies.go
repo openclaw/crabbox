@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -14,28 +17,61 @@ import (
 
 var checkAWSSSMDependencies = verifyAWSSSMDependencies
 
+type awsSSMExecutables struct {
+	aws, plugin, searchPath string
+}
+
+func resolveAWSSSMExecutables() (awsSSMExecutables, error) {
+	if runtime.GOOS == "windows" {
+		return awsSSMExecutables{}, core.NewSSHReadinessTerminalError("Session Manager SSH is not supported on Windows clients yet")
+	}
+	paths := awsSSMExecutables{searchPath: os.Getenv("PATH")}
+	for _, tool := range []struct {
+		name    string
+		path    *string
+		message string
+	}{
+		{"aws", &paths.aws, "AWS SSM SSH transport requires AWS CLI v2 >= 2.27.0 in PATH"},
+		{"session-manager-plugin", &paths.plugin, "AWS SSM SSH transport requires the Session Manager plugin >= 1.2.764.0 in PATH"},
+	} {
+		path, err := exec.LookPath(tool.name)
+		if err == nil {
+			path, err = filepath.Abs(path)
+		}
+		if err != nil {
+			return awsSSMExecutables{}, core.NewSSHReadinessTerminalError(tool.message)
+		}
+		*tool.path = path
+	}
+	return paths, nil
+}
+
 // Older clients/plugins pass the StartSession response (including TokenValue)
 // on argv. These versions use an environment variable for that handoff.
 func verifyAWSSSMDependencies(ctx context.Context) error {
+	paths, err := resolveAWSSSMExecutables()
+	if err != nil {
+		return err
+	}
+	return paths.verify(ctx)
+}
+
+func (paths awsSSMExecutables) verify(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	runner := core.RuntimeForProviderOperation(io.Discard).Exec
 	for _, tool := range []struct {
-		name, prefix, minimum, message string
+		name, path, prefix, minimum, message string
 	}{
-		{"aws", "aws-cli/", "2.27.0", "AWS SSM SSH transport requires AWS CLI v2 >= 2.27.0 in PATH"},
-		{"session-manager-plugin", "", "1.2.764.0", "AWS SSM SSH transport requires the Session Manager plugin >= 1.2.764.0 in PATH"},
+		{"aws", paths.aws, "aws-cli/", "2.27.0", "AWS SSM SSH transport requires AWS CLI v2 >= 2.27.0 in PATH"},
+		{"session-manager-plugin", paths.plugin, "", "1.2.764.0", "AWS SSM SSH transport requires the Session Manager plugin >= 1.2.764.0 in PATH"},
 	} {
 		failure := core.NewSSHReadinessTerminalError(tool.message)
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failure, err)
 		}
-		path, err := exec.LookPath(tool.name)
-		if err != nil {
-			return failure
-		}
 		result, err := runner.Run(ctx, core.LocalCommandRequest{
-			Name: path, Args: []string{"--version"},
+			Name: tool.path, Args: []string{"--version"},
 			MaxCapturedOutputBytes: 4096, CancelGracePeriod: 250 * time.Millisecond,
 		})
 		if err != nil || result.ExitCode != 0 {

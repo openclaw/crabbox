@@ -59,11 +59,14 @@ func TestAWSSSMProviderTargetReadinessUsesOpenSSHProxy(t *testing.T) {
 	proxy := fmt.Sprintf(`#!/usr/bin/env python3
 import os
 import select
+import subprocess
 import socket
 import sys
 if sys.argv[1:] == ["--version"]:
     print("aws-cli/2.27.0 Python/3.13")
     sys.exit(0)
+if subprocess.check_output(["session-manager-plugin", "--version"], text=True).strip() != "1.2.764.0":
+    sys.exit("wrong plugin selected")
 with open(os.environ["AWS_ARGS_PATH"], "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[1:]) + "\n")
 stream = socket.create_connection(("127.0.0.1", %d), timeout=5)
@@ -98,6 +101,12 @@ while True:
 	server := core.Server{CloudID: "127.0.0.1"}
 	target := awsSSHTarget(cfg, server, "203.0.113.10")
 	target.DisableHostKeyChecking = true
+	// A later PATH change must affect neither dependency verification nor
+	// the binaries selected by the real OpenSSH ProxyCommand shell.
+	decoy := t.TempDir()
+	writeSSMVersionTool(t, decoy, "aws", "aws-cli/1.0.0")
+	writeSSMVersionTool(t, decoy, "session-manager-plugin", "1.2.497.0")
+	t.Setenv("PATH", decoy+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

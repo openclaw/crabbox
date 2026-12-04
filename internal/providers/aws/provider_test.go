@@ -27,6 +27,9 @@ func TestAWSSSHTransportValidation(t *testing.T) {
 		{value: "SSM", want: core.AWSSSHTransportSSM},
 		{value: "custom", fail: true},
 	} {
+		if runtime.GOOS == "windows" && test.want == core.AWSSSHTransportSSM {
+			test.fail = true
+		}
 		cfg := core.Config{AWSSSHTransport: test.value}
 		err := (Provider{}).ApplyFlags(&cfg, nil, nil)
 		if test.fail {
@@ -42,6 +45,9 @@ func TestAWSSSHTransportValidation(t *testing.T) {
 }
 
 func TestAWSSSMTargetUsesDocumentedCLIArgv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SSM SSH requires a POSIX client")
+	}
 	dir := t.TempDir()
 	argsPath := filepath.Join(dir, "args")
 	awsPath := filepath.Join(dir, "aws")
@@ -51,7 +57,7 @@ func TestAWSSSMTargetUsesDocumentedCLIArgv(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("ARGS_PATH", argsPath)
 	region := "region with ' quote"
-	if output, err := exec.Command("sh", "-c", awsSSMProxyCommand(region)).CombinedOutput(); err != nil {
+	if output, err := exec.Command("sh", "-c", awsSSMProxyCommand(region, awsSSMExecutables{aws: awsPath, plugin: filepath.Join(dir, "session-manager-plugin"), searchPath: os.Getenv("PATH")})).CombinedOutput(); err != nil {
 		t.Fatalf("proxy command: %v: %s", err, output)
 	}
 	data, err := os.ReadFile(argsPath)
@@ -69,6 +75,9 @@ func TestAWSSSMTargetUsesDocumentedCLIArgv(t *testing.T) {
 		t.Fatalf("aws argv=%q want=%q", data, want)
 	}
 
+	if err := os.WriteFile(filepath.Join(dir, "session-manager-plugin"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	server := core.Server{CloudID: "i-0123456789abcdef0"}
 	server.PublicNet.IPv4.IP = "203.0.113.10"
 	target := awsSSHTarget(core.Config{Provider: "aws", AWSSSHTransport: core.AWSSSHTransportSSM, AWSRegion: "eu-west-1"}, server, server.PublicNet.IPv4.IP)
@@ -419,5 +428,19 @@ func TestAWSReadinessStatusUsesExistingBootOwners(t *testing.T) {
 				t.Fatalf("observer=%q error=%v want %q", out, err, tc.expected)
 			}
 		})
+	}
+}
+
+func TestAWSSSMWindowsClientRejected(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows client contract")
+	}
+	_, err := resolveAWSSSMExecutables()
+	if err == nil || err.Error() != "Session Manager SSH is not supported on Windows clients yet" {
+		t.Fatalf("dependency check: %v", err)
+	}
+	cfg := core.Config{AWSSSHTransport: core.AWSSSHTransportSSM}
+	if err := (Provider{}).ApplyFlags(&cfg, nil, nil); err == nil || !strings.Contains(err.Error(), "Session Manager SSH is not supported on Windows clients yet") {
+		t.Fatalf("configuration check: %v", err)
 	}
 }

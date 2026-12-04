@@ -68,6 +68,7 @@ func TestAWSSSMDependencyFailurePrecedesProvisioning(t *testing.T) {
 
 func TestAWSSSMDependencyCheckHonorsCancellation(t *testing.T) {
 	dir := t.TempDir()
+	writeSSMVersionTool(t, dir, "session-manager-plugin", "1.2.764.0")
 	if err := os.WriteFile(filepath.Join(dir, "aws"), []byte("#!/bin/sh\nwhile :; do :; done\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}

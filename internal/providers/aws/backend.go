@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -860,8 +861,19 @@ func awsSSHTarget(cfg core.Config, server core.Server, directHost string) core.S
 	target := core.SSHTargetFromConfig(cfg, server.CloudID)
 	target.NoControlMaster = true
 	target.SSHConfigProxy = true
-	target.PrepareConnection = checkAWSSSMDependencies
-	target.ProxyCommand = awsSSMProxyCommand(cfg.AWSRegion)
+	paths, dependencyErr := resolveAWSSSMExecutables()
+	target.PrepareConnection = func(ctx context.Context) error {
+		if dependencyErr != nil {
+			return dependencyErr
+		}
+		return paths.verify(ctx)
+	}
+	if dependencyErr == nil {
+		target.ProxyCommand = awsSSMProxyCommand(cfg.AWSRegion, paths)
+	} else {
+		// Every SSH entry point must fail closed, including command renderers.
+		target.ProxyCommand = core.SSHProxyCommand("/bin/sh", "-c", "exit 1")
+	}
 	target.ReadinessErrorPatterns = []core.SSHReadinessErrorPattern{
 		{Fragment: "aws: not found", Message: "AWS SSM SSH transport requires the AWS CLI in PATH"},
 		{Fragment: "SessionManagerPlugin is not found", Message: "AWS SSM SSH transport requires the Session Manager plugin"},
@@ -870,17 +882,22 @@ func awsSSHTarget(cfg core.Config, server core.Server, directHost string) core.S
 	return target
 }
 
-func awsSSMProxyCommand(region string) string {
+func awsSSMProxyCommand(region string, paths awsSSMExecutables) string {
 	words := []string{
-		"aws", "ssm", "start-session",
+		strings.ReplaceAll(paths.aws, "%", "%%"), "ssm", "start-session",
 		"--target", "%h",
 		"--document-name", "AWS-StartSSHSession",
 		"--parameters", "portNumber=%p",
 	}
 	if region = strings.TrimSpace(region); region != "" {
-		words = append(words, "--region", region)
+		words = append(words, "--region", strings.ReplaceAll(region, "%", "%%"))
 	}
-	return core.SSHProxyCommand(words...)
+	// AWS CLI discovers the plugin by name. Pin its directory before the
+	// original PATH inside a POSIX shell, after the login shell's startup.
+	// Credentials remain inherited environment; none are serialized here.
+	searchPath := filepath.Dir(paths.plugin) + ":" + paths.searchPath
+	command := "PATH=" + core.SSHProxyCommand(strings.ReplaceAll(searchPath, "%", "%%")) + " exec " + core.SSHProxyCommand(words...)
+	return core.SSHProxyCommand("/bin/sh", "-c", command)
 }
 
 var bootstrapAWSWindowsDesktop = core.BootstrapAWSWindowsDesktop

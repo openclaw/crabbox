@@ -395,7 +395,11 @@ aws:
 
 The local machine must have an OpenSSH client, **AWS CLI v2 2.27.0 or later**,
 and **Session Manager plugin 1.2.764.0 or later**, both available in `PATH`.
-Crabbox checks their versions before acquisition and before each connection,
+Session Manager SSH is not supported on Windows clients yet. POSIX clients
+resolve both executables to absolute paths and pin those paths for each SSH
+target, including the plugin search path used by AWS CLI. Shell startup PATH
+changes cannot substitute different executables. Crabbox checks their versions
+before acquisition and before each connection,
 with a five-second deadline and bounded output. These minimum versions ensure
 the AWS CLI passes the session response to the plugin through an environment
 variable: older combinations can expose the session token in process arguments.
