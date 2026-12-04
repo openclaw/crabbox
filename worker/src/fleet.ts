@@ -56,6 +56,7 @@ import {
   retainedReconcileDue,
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
+import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
 import { SSHHostCoordinator } from "./ssh-host";
@@ -87,6 +88,7 @@ import {
 } from "./lease-list";
 import {
   leaseMaintenanceIndexReady,
+  maintainLeaseIndex,
   maintainLeaseIndexes,
   type LeaseMaintenanceState,
 } from "./lease-maintenance-index";
@@ -109,7 +111,7 @@ import {
   putLeaseRecord,
   type LeaseIndexDescriptor,
 } from "./lease-record-store";
-import { isRegisteredLease, leaseIsLive } from "./lease-state";
+import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
 import type { ProviderResumableProvisioning } from "./provider-provisioning";
 import { ProvisioningAttemptHistory } from "./provisioning-attempts";
 import {
@@ -186,10 +188,12 @@ import {
   CheckpointError,
   abortCheckpointProvisioningForLease,
   acquireCheckpointUse,
+  backfillCheckpointImageRefresh,
   backfillFailedCheckpointCreateRecovery,
   bindCheckpointUseProvisioningInTransaction,
   cancelFailedCheckpointCreate,
   checkpointDuePrefix,
+  checkpointImageBackfillKey,
   checkpointEventKey,
   checkpointKey,
   checkpointLeaseSourceIdentity,
@@ -197,6 +201,7 @@ import {
   checkpointUseKey,
   checkpointVisibleTo,
   claimCheckpointDeletion,
+  deferCheckpointImageRefresh,
   expireCheckpointClaims,
   failCheckpointCreateDefinitively,
   finalizeCheckpointDeletion,
@@ -214,6 +219,7 @@ import {
   recordCheckpointCreateRecoveryFailure,
   recordCheckpointDeletionFailure,
   recordCheckpointExpiryDue,
+  recordCheckpointImageObservation,
   recordCheckpointProviderAbsence,
   resolveRejectedCheckpointProvisioning,
   renewCheckpointUse,
@@ -224,6 +230,7 @@ import {
   validCheckpointID,
   validCheckpointRetention,
   validateCheckpointUse,
+  type CheckpointImageBackfill,
   type CheckpointPrincipal,
 } from "./checkpoints";
 import {
@@ -316,6 +323,7 @@ import {
   errorMessage,
   json,
   pathParts,
+  readBoundedRequestText,
   readJson,
   redactDiagnosticSecrets,
   requestOwner,
@@ -552,6 +560,7 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
+  quotedLeaseCost,
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
@@ -598,7 +607,7 @@ const defaultAWSOrphanSweepIntervalSeconds = 60 * 60;
 const defaultAWSOrphanSweepGraceSeconds = 15 * 60;
 const defaultAzureOrphanSweepIntervalSeconds = 60 * 60;
 const defaultAzureOrphanSweepGraceSeconds = 15 * 60;
-const terminalRunPruneBatchSize = 16;
+const terminalRunPruneBatchSize = 128;
 const runtimeAdapterDeleteBatchSize = 16;
 const defaultTerminalRunRetentionDays = 30;
 const runPruneCursorKey = "maintenance:run-prune-cursor";
@@ -1265,6 +1274,15 @@ export class FleetCoordinator {
   private currentAdminGrantVersion: string | undefined;
   private bridgeRestoreReady: Promise<boolean> | undefined;
   private readonly readyPoolBorrowLock = new AsyncMutex();
+  private logStorage?: RunLogStorage;
+
+  private runLogStorage(): RunLogStorage {
+    return (this.logStorage ??= new RunLogStorage(
+      this.state.storage,
+      runLogBudget(this.env.CRABBOX_RUN_LOG_BUDGET_BYTES),
+      (id) => this.activeRunLogReaders.has(id),
+    ));
+  }
   private readonly poolAccess: ReadyPoolAccess;
   private readonly bridgeTicketLock = new AsyncMutex();
   private readonly bridgeTickets: BridgeTickets;
@@ -1272,6 +1290,8 @@ export class FleetCoordinator {
   private readonly providerMaintenanceLock = new AsyncMutex();
   private readonly webVNCCredentialHandoffs: WebVNCCredentialHandoffs;
   private readonly leaseProvisioning: LeaseProvisioningController;
+  private capacityIndexRecovery = Promise.resolve();
+  private capacityIndexRecoveryStarted = false;
   private maintenanceRun: Promise<void> | undefined;
   private alarmArmRevision = 0;
   private maintenanceAlarmStreak: { source: string; key: string; delayMs: number } | undefined;
@@ -1377,6 +1397,45 @@ export class FleetCoordinator {
     this.restoreBridgeWebSockets();
   }
 
+  startCapacityIndexRecovery(): void {
+    if (this.capacityIndexRecoveryStarted) return;
+    this.capacityIndexRecoveryStarted = true;
+    this.capacityIndexRecovery = this.recoverCapacityIndex().catch(() => {
+      console.error("capacity lease index recovery failed; scheduled maintenance will retry");
+    });
+    this.state.provisioning?.ownMaintenance(this.capacityIndexRecovery);
+  }
+
+  private async recoverCapacityIndex(): Promise<void> {
+    const storage = this.state.storage;
+    let state = await storage.get<LeaseMaintenanceState>(leaseMaintenanceIndex.stateKey, {
+      noCache: true,
+    });
+    if (!state) {
+      const leases = await storage.list({ prefix: "lease:", limit: 1, noCache: true });
+      if (leases.size === 0) return;
+    }
+    // Finish the restart audit here, outside request snapshots and the lifecycle
+    // mutex. Each pass is bounded; retained history must not impose a total cap.
+    while (
+      !leaseMaintenanceIndexReady(state) ||
+      state?.generation !== this.coordinatorGeneration ||
+      state.auditStartAfter !== undefined
+    ) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- complete consecutive bounded audit passes before capacity reads.
+      await maintainLeaseIndex(
+        storage,
+        leaseMaintenanceIndex,
+        Date.now(),
+        this.coordinatorGeneration,
+      );
+      // oxlint-disable-next-line eslint/no-await-in-loop -- observe the completed pass before advancing recovery.
+      state = await storage.get<LeaseMaintenanceState>(leaseMaintenanceIndex.stateKey, {
+        noCache: true,
+      });
+    }
+  }
+
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
     // Capacity reads must not trigger restoration or unrelated maintenance.
     if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") return;
@@ -1411,6 +1470,9 @@ export class FleetCoordinator {
       // This read must not trigger bridge reconciliation or other maintenance.
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") {
         return await this.capacity(request);
+      }
+      if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity/run-logs") {
+        return json(await this.runLogStorage().capacity());
       }
       const bridgeFailure = await this.prepareBridgeRequest(request);
       if (bridgeFailure) return bridgeFailure;
@@ -3515,6 +3577,7 @@ export class FleetCoordinator {
     forwardedAdminGrantVersion?: string,
     preserveForwardedVersion = false,
   ): Promise<void> {
+    await this.capacityIndexRecovery;
     const alarmArmRevision = this.alarmArmRevision;
     if (!(await this.restoredBridgesReady())) {
       throw new Error("restored bridge lease state is temporarily unavailable");
@@ -3565,6 +3628,9 @@ export class FleetCoordinator {
     await this.maintainWorkspacePrewarm();
     await this.pruneTerminalWorkspaces();
     await this.pruneTerminalRuns();
+    const logsPending = await this.runLogStorage().maintain();
+    if (logsPending) await this.state.storage.put("maintenance:run-log-pending", true);
+    else await this.state.storage.delete("maintenance:run-log-pending");
     await this.pruneExternalRunners();
     await this.maintainCheckpoints();
     await this.runAzureDeferredCleanups();
@@ -4572,9 +4638,11 @@ export class FleetCoordinator {
         withSSHHostKey(config, `crabbox-${leaseID}`),
       );
     }
-    const providerHourlyUSD = await measureCreationStep("admission.pricing", () =>
-      provider.hourlyPriceUSD(config.serverType, config),
-    ).catch(() => undefined);
+    const cost = await measureCreationStep("admission.pricing", () =>
+      quotedLeaseCost(this.env, config.provider, config.serverType, config.ttlSeconds, () =>
+        provider.hourlyPriceUSD(config.serverType, config),
+      ),
+    );
     admissionFence.assertActive();
     if (
       createAttempt &&
@@ -4582,13 +4650,6 @@ export class FleetCoordinator {
     ) {
       return createCanceledResponse();
     }
-    const cost = leaseCost(
-      this.env,
-      config.provider,
-      config.serverType,
-      config.ttlSeconds,
-      providerHourlyUSD,
-    );
     const continuation =
       !workspaceID && !checkpointAuthorization && !reservationGuard
         ? provider.resumableProvisioning?.()
@@ -4753,6 +4814,7 @@ export class FleetCoordinator {
         idleTimeoutSeconds: config.idleTimeoutSeconds,
         estimatedHourlyUSD: cost.hourlyUSD,
         maxEstimatedUSD: cost.maxUSD,
+        ...(cost.pricingFallback ? { pricingFallback: cost.pricingFallback } : {}),
         state: "provisioning",
         provisioningResourceMayExist: false,
         provisioningCoordinatorVersion: this.coordinatorGeneration,
@@ -5285,18 +5347,17 @@ export class FleetCoordinator {
       config = finalized.config;
       record = finalized.lease;
     }
-    const finalProviderHourlyUSD = await provider
-      .hourlyPriceUSD(serverType, config)
-      .catch(() => undefined);
-    const finalCost = leaseCost(
+    const finalCost = await quotedLeaseCost(
       this.env,
       config.provider,
       serverType,
       config.ttlSeconds,
-      finalProviderHourlyUSD,
+      () => provider.hourlyPriceUSD(serverType, config),
     );
     record.estimatedHourlyUSD = finalCost.hourlyUSD;
     record.maxEstimatedUSD = finalCost.maxUSD;
+    if (finalCost.pricingFallback) record.pricingFallback = finalCost.pricingFallback;
+    else delete record.pricingFallback;
     const finalization = await this.state.runExclusive(async () => {
       type Publication = { committed: false } | { committed: true; record: LeaseRecord };
       let published: LeaseRecord | undefined;
@@ -5524,6 +5585,7 @@ export class FleetCoordinator {
         idleTimeoutSeconds: config.idleTimeoutSeconds,
         estimatedHourlyUSD: cost.hourlyUSD,
         maxEstimatedUSD: cost.maxUSD,
+        ...(cost.pricingFallback ? { pricingFallback: cost.pricingFallback } : {}),
         state: "provisioning",
         provisioningResourceMayExist: false,
         createdAt: now.toISOString(),
@@ -6699,15 +6761,12 @@ export class FleetCoordinator {
         }
         return failed;
       }
-      const providerHourlyUSD = await provider
-        .hourlyPriceUSD(recoveredServer.serverType, recoveryConfig)
-        .catch(() => undefined);
-      const recoveredCost = leaseCost(
+      const recoveredCost = await quotedLeaseCost(
         this.env,
         workspace.provider,
         recoveredServer.serverType,
         lease.ttlSeconds,
-        providerHourlyUSD,
+        () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
       );
       const recovered = await this.state.runExclusive(async () => {
         const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(
@@ -6737,6 +6796,8 @@ export class FleetCoordinator {
         applyRecoveredServerIdentity(current, recoveredServer);
         current.estimatedHourlyUSD = recoveredCost.hourlyUSD;
         current.maxEstimatedUSD = recoveredCost.maxUSD;
+        if (recoveredCost.pricingFallback) current.pricingFallback = recoveredCost.pricingFallback;
+        else delete current.pricingFallback;
         if (
           workspaceCapability
             ? workspaceCapability.recoveredReady(recoveredServer)
@@ -7985,14 +8046,20 @@ export class FleetCoordinator {
           { status: 403 },
         );
       }
-      const input = await readJson<{ action?: unknown; expectedClaimFingerprint?: unknown }>(
-        request,
-      );
+      const input = await readJson<{
+        action?: unknown;
+        expectedClaimFingerprint?: unknown;
+        archive?: unknown;
+      }>(request);
+      const archiveInspection = input?.action === "inspect-archived-allocation";
+      const claimFingerprint = input?.expectedClaimFingerprint;
       if (
         !input ||
-        input.action !== "acknowledge-missing-resource" ||
-        typeof input.expectedClaimFingerprint !== "string" ||
-        !/^[a-f0-9]{64}$/.test(input.expectedClaimFingerprint)
+        (archiveInspection
+          ? input.archive === undefined
+          : input.action !== "acknowledge-missing-resource" ||
+            typeof claimFingerprint !== "string" ||
+            !/^[a-f0-9]{64}$/.test(claimFingerprint))
       ) {
         return json({ error: "invalid_cleanup_recovery_request" }, { status: 400 });
       }
@@ -8009,6 +8076,9 @@ export class FleetCoordinator {
           { status: 403 },
         );
       }
+      if (input.archive !== undefined && (!provider.supportsCleanupScopeRecovery || !admin)) {
+        return json({ error: "archived_cleanup_recovery_unsupported" }, { status: 400 });
+      }
       if (
         !this.cleanupRecoveryLeaseEligible(lease) ||
         (await provisioningOwnsLease(this.state.storage, lease.id))
@@ -8024,12 +8094,26 @@ export class FleetCoordinator {
           observation,
           prepareAudit,
         );
-      const scopeRecoveryArgs: [] | [ProviderScopeRecoveryCommit] =
-        provider.supportsCleanupScopeRecovery ? [commitScopeRecovery] : [];
+      const scopeRecoveryArgs: [ProviderScopeRecoveryCommit?, unknown?] =
+        !provider.supportsCleanupScopeRecovery
+          ? []
+          : input.archive === undefined
+            ? [commitScopeRecovery]
+            : [commitScopeRecovery, input.archive];
       try {
+        if (archiveInspection && provider.inspectCleanup) {
+          return json({
+            leaseID: lease.id,
+            provider: providerID,
+            inspection: await provider.inspectCleanup(lease, input.archive),
+          });
+        }
+        if (typeof claimFingerprint !== "string") {
+          return json({ error: "invalid_cleanup_recovery_request" }, { status: 400 });
+        }
         const recovery = await provider.recoverCleanup(
           lease,
-          input.expectedClaimFingerprint,
+          claimFingerprint,
           requestOwner(request),
           <T>(commit: () => Promise<T>) =>
             this.state.runExclusive(async () => {
@@ -8104,14 +8188,15 @@ export class FleetCoordinator {
       if (!refreshed) {
         return notFound();
       }
-      const visible = this.leaseForRequest(refreshed, request, admin);
-      if (new URL(request.url).searchParams.get("providerMetadata") !== "authoritative") {
-        return json({ lease: visible });
+      if (
+        new URL(request.url).searchParams.get("providerMetadata") === "authoritative" &&
+        leaseIsLive(refreshed) &&
+        managedLeaseProvider(refreshed) === "aws" &&
+        refreshed.cloudID
+      ) {
+        return this.authoritativeLeaseProviderMetadata(refreshed, request, admin);
       }
-      const providerMetadata = await this.authoritativeLeaseProviderMetadata(refreshed);
-      return json({
-        lease: providerMetadata ? { ...visible, providerMetadata } : visible,
-      });
+      return json({ lease: this.leaseForRequest(refreshed, request, admin) });
     }
     if (method === "GET" && action === "events") {
       const lease = await this.resolveLease(leaseID, request, false);
@@ -8124,9 +8209,12 @@ export class FleetCoordinator {
       return this.heartbeatLease(request, leaseID);
     }
     if (method === "POST" && action === "tailscale") {
-      const input = await readJson<Partial<TailscaleMetadata> & { expectedProvider?: unknown }>(
-        request,
-      );
+      const input = await readJson<
+        Partial<TailscaleMetadata> & { expectedProvider?: unknown; expectedCreatedAt?: unknown }
+      >(request);
+      const observed = await this.resolveLease(leaseID, request, isAdminRequest(request));
+      if (!observed) return notFound();
+      const binding = this.cleanupRecoveryLeaseBinding(observed);
       return await this.state.runExclusive(async () => {
         const admin = isAdminRequest(request);
         const lease = await this.resolveLease(leaseID, request, admin);
@@ -8142,6 +8230,31 @@ export class FleetCoordinator {
         const providerError = mutationExpectedProviderError(input.expectedProvider, lease);
         if (providerError) {
           return providerError;
+        }
+        if (
+          this.cleanupRecoveryLeaseBinding(lease) !== binding ||
+          (input.expectedCreatedAt !== undefined && input.expectedCreatedAt !== lease.createdAt)
+        ) {
+          return json(
+            {
+              error: "lease_generation_changed",
+              message: "lease generation changed before metadata update",
+            },
+            { status: 409 },
+          );
+        }
+        if (
+          lease.state === "released" ||
+          lease.state === "expired" ||
+          leaseProviderCleanupConfirmed(lease)
+        ) {
+          return json(
+            {
+              error: "lease_ended",
+              message: "lease has ended or its provider cleanup is confirmed",
+            },
+            { status: 409 },
+          );
         }
         lease.tailscale = mergeTailscaleMetadata(lease.tailscale, input);
         lease.updatedAt = new Date().toISOString();
@@ -8663,7 +8776,15 @@ export class FleetCoordinator {
       }
       const telemetry = sanitizeLeaseTelemetry(input.telemetry, now);
       if (telemetry) {
-        lease.telemetry = telemetry;
+        // A delayed heartbeat may add history, but must not rewind the current sample.
+        // A collector clock ahead of the coordinator must not pin the snapshot in the future.
+        if (
+          !lease.telemetry ||
+          lease.telemetry.capturedAt > now.toISOString() ||
+          telemetry.capturedAt >= lease.telemetry.capturedAt
+        ) {
+          lease.telemetry = telemetry;
+        }
         lease.telemetryHistory = appendLeaseTelemetryHistory(lease.telemetryHistory, telemetry);
       }
       lease.updatedAt = now.toISOString();
@@ -8752,7 +8873,11 @@ export class FleetCoordinator {
       });
     } catch (error) {
       const message = coordinatorErrorMessage(this.env, error);
-      if (message.includes("tags not allowed") || message.includes("requires at least one")) {
+      if (
+        message.includes("invalid Tailscale tag") ||
+        message.includes("tags not allowed") ||
+        message.includes("requires at least one")
+      ) {
         return json({ error: "invalid_tailscale_tags", message }, { status: 400 });
       }
       const tagOwnershipMessage = tailscaleTagOwnershipErrorMessage(error);
@@ -16146,8 +16271,15 @@ export class FleetCoordinator {
     if (!run || !this.runWritableByRequest(run, request)) {
       return notFound();
     }
-    const input = await readJson<RunTelemetryRequest>(request);
-    const telemetry = sanitizeLeaseTelemetry(input.telemetry, new Date());
+    let input: RunTelemetryRequest | null;
+    try {
+      input = JSON.parse((await readBoundedRequestText(request, 4096, "telemetry sample")) ?? "");
+    } catch (error) {
+      if (error instanceof RangeError) return json({ error: "request_too_large" }, { status: 413 });
+      if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+      return json({ error: "invalid_telemetry" }, { status: 400 });
+    }
+    const telemetry = sanitizeLeaseTelemetry(input?.telemetry, new Date());
     if (!telemetry) {
       return json({ error: "invalid_telemetry" }, { status: 400 });
     }
@@ -16286,8 +16418,9 @@ export class FleetCoordinator {
       | { kind: "duplicate"; run: RunRecord }
       | { kind: "conflict"; run: RunRecord }
       | { kind: "committed"; run: RunRecord; event: RunEventRecord };
+    const retained = await this.runLogStorage().reserve(terminalLogPrefix, logInput.bytes);
     try {
-      await writeTerminalRunLog(this.state.storage, terminalLogPrefix, logInput.log);
+      if (retained) await writeTerminalRunLog(this.state.storage, terminalLogPrefix, logInput.log);
       committed = await this.state.storage.transaction(async (storage) => {
         let current = await storage.get<RunRecord>(runKey(runID));
         if (admissionFingerprint) {
@@ -16327,6 +16460,7 @@ export class FleetCoordinator {
         if (!admissionFingerprint && !sameTerminalRunBinding(current, run)) {
           return { kind: "conflict" as const, run: current };
         }
+        await this.runLogStorage().account(storage, current);
         const next = { ...current };
         if (admissionFingerprint) next.admissionFailedBeforeWork = true;
         next.exitCode = exitCode;
@@ -16350,6 +16484,7 @@ export class FleetCoordinator {
         if (receipt) next.terminalReceipt = receipt;
         next.terminalFinishSHA256 = requestedFingerprint;
         next.terminalLogPrefix = terminalLogPrefix;
+        await this.runLogStorage().commit(storage, next, terminalLogPrefix, retained);
         const seq = (next.eventCount ?? 0) + 1;
         const event = boundedRunEvent(next.id, seq, endedAt, {
           type: admissionFingerprint ? "run.failed" : "command.finished",
@@ -16371,7 +16506,9 @@ export class FleetCoordinator {
           throw error;
         });
       if (current?.terminalLogPrefix !== terminalLogPrefix) {
-        await this.deleteStoragePrefix(terminalLogPrefix).catch(() => undefined);
+        await this.runLogStorage()
+          .discard(terminalLogPrefix)
+          .catch(() => undefined);
         throw error;
       }
       if (
@@ -16385,12 +16522,16 @@ export class FleetCoordinator {
         throw error;
       }
       committed = { kind: "duplicate", run: current };
+    } finally {
+      this.runLogStorage().release(terminalLogPrefix);
     }
     if (
       committed.kind !== "committed" &&
       (committed.kind === "missing" || committed.run.terminalLogPrefix !== terminalLogPrefix)
     ) {
-      await this.deleteStoragePrefix(terminalLogPrefix).catch(() => undefined);
+      await this.runLogStorage()
+        .discard(terminalLogPrefix)
+        .catch(() => undefined);
     }
     if (committed.kind === "missing") return notFound();
     if (committed.kind === "conflict") {
@@ -16399,11 +16540,18 @@ export class FleetCoordinator {
     if (committed.kind === "committed") {
       await this.broadcastRunEvent(committed.run, committed.event);
     }
+    await this.runLogStorage().warn();
     return json({ run: publicRunRecord(committed.run) });
   }
 
   private async *runLogChunks(runID: string, reverse = false): AsyncGenerator<string> {
     const run = await this.getRun(runID);
+    if (run?.logEvicted) {
+      yield run.logEvicted === "storage_pressure"
+        ? "log evicted under storage pressure\n"
+        : "log expired under retention policy\n";
+      return;
+    }
     const terminalPrefix = run?.terminalLogPrefix?.startsWith(runTerminalLogRoot(runID))
       ? run.terminalLogPrefix
       : undefined;
@@ -16749,6 +16897,7 @@ export class FleetCoordinator {
     if (new URL(request.url).searchParams.size > 0) {
       return json({ error: "capacity does not accept query parameters" }, { status: 400 });
     }
+    await this.capacityIndexRecovery;
     const now = new Date();
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
@@ -16949,22 +17098,14 @@ export class FleetCoordinator {
             current.scope.project,
           );
           const image = await provider.getImage(current.image.id, current.image.kind);
-          if (
-            image.id !== current.image.id ||
-            image.resourceID !== current.image.resourceID ||
-            image.immutableID !== current.image.immutableID ||
-            image.region !== current.scope.region ||
-            (current.provider === "gcp" && image.project !== current.scope.project) ||
-            (current.provider === "aws" &&
-              image.accountID &&
-              image.accountID !== current.scope.accountID)
-          ) {
-            throw new CheckpointError(
-              "checkpoint_source_mismatch",
-              "provider resource no longer matches checkpoint ownership",
-            );
-          }
-          return json({ checkpoint: publicCheckpointRecord(current), image });
+          const updated = await recordCheckpointImageObservation(
+            this.state.storage,
+            current,
+            image,
+            provider.checkpointImageNeedsRefresh?.(image) ?? false,
+          );
+          await this.scheduleCheckpointAlarm();
+          return json({ checkpoint: publicCheckpointRecord(updated), image });
         }
         return json({ checkpoint: publicCheckpointRecord(current) });
       }
@@ -17088,7 +17229,12 @@ export class FleetCoordinator {
           }
           const recovered = await provider.recoverCheckpointImage(current);
           if (recovered) {
-            await publishRecoveredCheckpoint(this.state.storage, checkpointID, recovered);
+            await publishRecoveredCheckpoint(
+              this.state.storage,
+              checkpointID,
+              recovered,
+              provider.checkpointImageNeedsRefresh?.(recovered) ?? false,
+            );
             return await this.deleteManagedCheckpoint(checkpointID, principal, "create-recovery");
           }
           const observed = await recordCheckpointProviderAbsence(this.state.storage, checkpointID);
@@ -17283,6 +17429,7 @@ export class FleetCoordinator {
         reservation.id,
         ownershipToken,
         image,
+        provider.checkpointImageNeedsRefresh?.(image) ?? false,
       );
       await this.scheduleCheckpointAlarm();
       return json({ checkpoint: publicCheckpointRecord(checkpoint), image }, { status: 201 });
@@ -17727,6 +17874,15 @@ export class FleetCoordinator {
   }
 
   private async maintainCheckpoints(): Promise<void> {
+    await backfillCheckpointImageRefresh(
+      this.state.storage,
+      (checkpoint) =>
+        this.provider(
+          checkpoint.provider,
+          checkpoint.scope.region,
+          checkpoint.scope.project,
+        ).checkpointImageNeedsRefresh?.(checkpoint.image!) ?? false,
+    );
     await backfillFailedCheckpointCreateRecovery(this.state.storage, checkpointLimits(this.env));
     const due = await this.state.storage.list<CoordinatorCheckpointDueIndex>({
       prefix: checkpointDuePrefix,
@@ -17777,7 +17933,12 @@ export class FleetCoordinator {
         }
         const image = await provider.recoverCheckpointImage(checkpoint);
         if (image) {
-          await publishRecoveredCheckpoint(this.state.storage, checkpoint.id, image);
+          await publishRecoveredCheckpoint(
+            this.state.storage,
+            checkpoint.id,
+            image,
+            provider.checkpointImageNeedsRefresh?.(image) ?? false,
+          );
         } else {
           await recordCheckpointProviderAbsence(this.state.storage, checkpoint.id);
         }
@@ -17801,6 +17962,29 @@ export class FleetCoordinator {
       ) {
         await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
         await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        return;
+      }
+      if (
+        checkpoint?.state === "ready" &&
+        checkpoint.image &&
+        Date.parse(checkpoint.imageRefreshAt ?? "") <= now
+      ) {
+        const provider = this.provider(
+          checkpoint.provider,
+          checkpoint.scope.region,
+          checkpoint.scope.project,
+        );
+        try {
+          const image = await provider.getImage(checkpoint.image.id, checkpoint.image.kind);
+          await recordCheckpointImageObservation(
+            this.state.storage,
+            checkpoint,
+            image,
+            provider.checkpointImageNeedsRefresh?.(image) ?? false,
+          );
+        } catch {
+          await deferCheckpointImageRefresh(this.state.storage, checkpoint);
+        }
       }
       return;
     }
@@ -19303,6 +19487,17 @@ export class FleetCoordinator {
       prefix: checkpointDuePrefix,
       limit: 1,
     });
+    const imageBackfill = await this.state.storage.get<CheckpointImageBackfill>(
+      checkpointImageBackfillKey,
+    );
+    // Scheduled maintenance starts the migration; only unfinished pages need an extra wakeup.
+    if (imageBackfill && !imageBackfill.complete) {
+      retainAlarm(
+        now + 1000,
+        "checkpoint",
+        `${checkpointImageBackfillKey}:${imageBackfill?.startAfter ?? ""}`,
+      );
+    }
     const checkpoint = [...nextCheckpoint][0];
     if (checkpoint) {
       // Tombstone pruning advances audit rows while retaining the same due marker.
@@ -19319,6 +19514,9 @@ export class FleetCoordinator {
     const runPruneCursor = await this.state.storage.get<string>(runPruneCursorKey);
     if (runPruneCursor !== undefined) {
       retainAlarm(now + 1000, "run-prune", runPruneCursor, now);
+    }
+    if (await this.state.storage.get("maintenance:run-log-pending")) {
+      retainAlarm(now + 1000, "run-log-storage", "maintenance:run-log-pending", now);
     }
     const runnerPrune =
       await this.state.storage.get<ExternalRunnerPruneProgress>(externalRunnerPruneKey);
@@ -20816,6 +21014,7 @@ export class FleetCoordinator {
       return;
     }
     let deleted = 0;
+    let prunedBytes = 0;
     let lastScanned: string | undefined;
     for (const [key, run] of page) {
       lastScanned = key;
@@ -20824,7 +21023,8 @@ export class FleetCoordinator {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each run and its artifacts are removed before advancing the maintenance cursor.
         await this.deleteTerminalRun(run.id, cutoff);
         deleted += 1;
-        if (deleted >= terminalRunPruneBatchSize) {
+        prunedBytes += run.storedLogBytes ?? run.logBytes;
+        if (deleted >= terminalRunPruneBatchSize || prunedBytes >= 16 * 1024 * 1024) {
           break;
         }
       }
@@ -20838,26 +21038,7 @@ export class FleetCoordinator {
   }
 
   private async deleteTerminalRun(runID: string, cutoff: number): Promise<void> {
-    await this.state.runExclusive(async () => {
-      const current = await this.getRun(runID);
-      const terminalAt = current ? terminalRunTimestamp(current) : undefined;
-      if (
-        !current ||
-        terminalAt === undefined ||
-        terminalAt > cutoff ||
-        this.activeRunLogReaders.has(runID)
-      ) {
-        return;
-      }
-      await this.deleteStoragePrefix(runEventPrefix(runID));
-      await this.deleteStoragePrefix(`runevent-id:${runID}:`);
-      if (current.terminalLogPrefix?.startsWith(runTerminalLogRoot(runID))) {
-        await this.deleteStoragePrefix(current.terminalLogPrefix);
-      }
-      await this.deleteStoragePrefix(runLogChunkPrefix(runID));
-      await this.state.storage.delete(runLogKey(runID));
-      await this.state.storage.delete(runKey(runID));
-    });
+    await this.runLogStorage().evict(runID, "retention", cutoff);
   }
 
   private async deleteStoragePrefix(prefix: string): Promise<void> {
@@ -21059,6 +21240,7 @@ export class FleetCoordinator {
       idleTimeoutSeconds: lease.idleTimeoutSeconds,
       estimatedHourlyUSD: lease.estimatedHourlyUSD,
       maxEstimatedUSD: lease.maxEstimatedUSD,
+      ...(lease.pricingFallback ? { pricingFallback: lease.pricingFallback } : {}),
       state: lease.state,
       createdAt: lease.createdAt,
       updatedAt: lease.updatedAt,
@@ -21087,22 +21269,63 @@ export class FleetCoordinator {
 
   private async authoritativeLeaseProviderMetadata(
     lease: LeaseRecord,
-  ): Promise<{ instanceProfileAttached: boolean } | undefined> {
-    if (!leaseIsLive(lease) || managedLeaseProvider(lease) !== "aws" || !lease.cloudID) {
-      return undefined;
-    }
+    request: Request,
+    admin: boolean,
+  ): Promise<Response> {
     const provider = this.provider("aws", lease.region, lease.providerProject);
-    if (!provider.getServer) {
+    if (!provider.inspectLeaseServer) {
       throw new Error("AWS provider cannot attest instance metadata");
     }
-    const server = await provider.getServer(lease.cloudID);
-    if (!providerMachineOwnedByLease(server, lease, "aws")) {
+    const observation = await provider.inspectLeaseServer(lease).then(
+      (server) => ({ server }),
+      (error: unknown) => ({ error }),
+    );
+    const current = await this.resolveLease(lease.id, request, false);
+    if (!current) return notFound();
+    const visible = this.leaseForRequest(current, request, admin);
+    if (!leaseIsLive(current)) return json({ lease: visible });
+    if (!sameProviderObservationLease(current, lease)) {
+      return json(
+        {
+          error: "lease_state_changed",
+          message:
+            "The lease changed during inspection. Run inspect again to read the current lease.",
+        },
+        { status: 409 },
+      );
+    }
+    if ("error" in observation) {
+      if (observation.error instanceof ProviderResourceUnresolvedError) {
+        return json(
+          { error: "AWS could not verify the lease scope or instance identity" },
+          { status: 500 },
+        );
+      }
+      throw observation.error;
+    }
+    const { server } = observation;
+    if (!server) {
+      return json(
+        {
+          error: "provider_resource_not_observed",
+          message:
+            "AWS did not report the instance in the lease's recorded account and Region. Lease cleanup is unconfirmed.",
+        },
+        { status: 409 },
+      );
+    }
+    if (!providerMachineOwnedByLease(server, current, "aws")) {
       throw new Error("AWS instance metadata does not match the lease owner");
     }
     if (typeof server.awsInstanceProfileAttached !== "boolean") {
       throw new Error("AWS provider returned incomplete instance-profile metadata");
     }
-    return { instanceProfileAttached: server.awsInstanceProfileAttached };
+    return json({
+      lease: {
+        ...visible,
+        providerMetadata: { instanceProfileAttached: server.awsInstanceProfileAttached },
+      },
+    });
   }
 
   private runtimeAdapterDeletePendingResponse(
@@ -21412,6 +21635,7 @@ export class FleetCoordinator {
       const event = boundedRunEvent(runID, seq, now, input);
       const previousLeaseID = run.leaseID;
       applyRunEventSummary(run, event);
+      await this.runLogStorage().index(storage, run);
       if (
         validLeaseID(run.leaseID) &&
         (run.leaseID !== previousLeaseID || !run.leaseIDs?.includes(run.leaseID))
@@ -22153,6 +22377,7 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     const runtime = new CloudflareCoordinatorRuntime(state);
     super(runtime, env, testProviders, {}, coordinatorGeneration, admissionDeadlineMs);
     this.runtime = runtime;
+    this.startCapacityIndexRecovery();
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -24014,7 +24239,7 @@ function sameLeaseReleaseIdentity(left: LeaseRecord, right: LeaseRecord): boolea
   );
 }
 
-function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
+function sameProviderObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
   return (
     sameLeaseReleaseIdentity(left, right) &&
     left.createAttemptID === right.createAttemptID &&
@@ -24033,9 +24258,12 @@ function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): b
     left.lifecycle === right.lifecycle &&
     left.target === right.target &&
     left.architecture === right.architecture &&
-    left.state === right.state &&
-    left.expiresAt === right.expiresAt
+    left.state === right.state
   );
+}
+
+function sameReadyPoolObservationLease(left: LeaseRecord, right: LeaseRecord): boolean {
+  return sameProviderObservationLease(left, right) && left.expiresAt === right.expiresAt;
 }
 
 function sameLeaseImageIdentity(left: LeaseImageIdentity, right: LeaseImageIdentity): boolean {
@@ -25511,10 +25739,6 @@ function validLeaseID(value: string | undefined): value is string {
 
 function validCreateAttemptID(value: string | undefined): value is string {
   return typeof value === "string" && /^cat_[a-f0-9]{32}$/.test(value);
-}
-
-function validRegisteredLeaseID(value: string | undefined): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}$/.test(value);
 }
 
 function validWebVNCPortalViewerTicket(value: string | undefined): value is string {
@@ -29303,6 +29527,8 @@ export interface CloudProvider {
   ): Promise<ProviderMachine>;
   findServerByLease?(leaseID: string): Promise<ProviderMachine | undefined>;
   getServer?(id: string): Promise<ProviderMachine>;
+  // A missing result requires a complete exact lookup in the lease's recorded provider scope.
+  inspectLeaseServer?(lease: LeaseRecord): Promise<ProviderMachine | undefined>;
   prepareLeaseConfig?(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>>;
@@ -29357,7 +29583,7 @@ export interface CloudProvider {
   releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void>;
   deleteServer(id: string): Promise<void>;
   deleteOwnedServer?(lease: LeaseRecord): Promise<void>;
-  inspectCleanup?(lease: LeaseRecord): Promise<unknown>;
+  inspectCleanup?(lease: LeaseRecord, archive?: unknown): Promise<unknown>;
   // Scope repair requires admin authorization and its own lifecycle commit capability.
   supportsCleanupScopeRecovery?: true;
   // Revalidate the lease after provider reads, before committing any recovery writes.
@@ -29367,6 +29593,7 @@ export interface CloudProvider {
     actor: string,
     commitGuard: <T>(commit: () => Promise<T>) => Promise<T>,
     commitScopeRecovery?: ProviderScopeRecoveryCommit,
+    archive?: unknown,
   ): Promise<unknown>;
   supportsNativeImages(): boolean;
   nativeImagesUnsupportedMessage(): string;
@@ -29396,6 +29623,7 @@ export interface CloudProvider {
     checkpoint: CoordinatorCheckpointRecord,
   ): Promise<ProviderImage | undefined>;
   deleteCheckpointImage?(checkpoint: CoordinatorCheckpointRecord): Promise<void>;
+  checkpointImageNeedsRefresh?(image: Pick<ProviderImage, "kind" | "state">): boolean;
   getImage(imageID: string, kind?: string): Promise<ProviderImage>;
   deleteImage(imageID: string, kind?: string, metadata?: ProviderImage): Promise<void>;
   retireCatalogImage?(imageID: string, region?: string): Promise<number>;
@@ -30845,12 +31073,17 @@ export class DaytonaProvider implements CloudProvider {
     };
     try {
       const servers = await this.client.listCrabboxServers();
+      const snapshotReady = await this.client.validateConfiguredSnapshot();
       return [
         {
-          status: "ok",
+          status: snapshotReady ? "ok" : "warning",
           check: "daytona-fallback",
-          message: `auth=ready control_plane=ready inventory=ready leases=${servers.length} mutation=false`,
-          details: { ...details, leases: String(servers.length) },
+          message: `auth=ready control_plane=ready inventory=ready leases=${servers.length} snapshot=${snapshotReady ? "active" : "account-default-unverified"} mutation=false`,
+          details: {
+            ...details,
+            leases: String(servers.length),
+            snapshot_state: snapshotReady ? "active" : "unverified",
+          },
         },
       ];
     } catch (error) {
@@ -30858,7 +31091,7 @@ export class DaytonaProvider implements CloudProvider {
         {
           status: "failed",
           check: "daytona-fallback",
-          message: `auth_or_control_plane=failed mutation=false ${coordinatorErrorMessage(this.env, error)}`,
+          message: `daytona_readiness=failed mutation=false ${coordinatorErrorMessage(this.env, error)}`,
           details,
         },
       ];
@@ -30886,6 +31119,8 @@ export class DaytonaProvider implements CloudProvider {
     config: LeaseConfig,
     lease: LeaseRecord,
   ): Promise<ProviderLeaseCreatePreparation> {
+    // Read failures here precede provider dispatch and cannot imply an uncertain allocation.
+    await this.client.validateConfiguredSnapshot();
     const providerScope = await this.client.providerScope();
     return { config, lease: { ...lease, providerScope } };
   }
@@ -31222,6 +31457,15 @@ export class AWSProvider implements CloudProvider {
     return config.target === "linux" && !config.awsPrivate;
   }
 
+  inspectLeaseServer(lease: LeaseRecord): Promise<ProviderMachine | undefined> {
+    return this.withLeaseOperation((session) =>
+      this.observeLeaseServer(lease, session, async () => {
+        const servers = await session.findServersByIDFilter([lease.cloudID]);
+        return servers.get(lease.cloudID);
+      }),
+    );
+  }
+
   getServer(id: string): Promise<ProviderMachine> {
     return this.client.getServer(id);
   }
@@ -31244,7 +31488,7 @@ export class AWSProvider implements CloudProvider {
     return audit ? awsCleanupAuditView(audit) : undefined;
   }
 
-  private async observeLegacyCleanupScope(lease: LeaseRecord) {
+  private async observeLegacyCleanupScope(lease: LeaseRecord, archive?: unknown) {
     requireAWSLegacyCleanupLease(lease);
     return this.withLeaseOperation(async (session) => {
       if (session.region !== lease.region) {
@@ -31253,7 +31497,11 @@ export class AWSProvider implements CloudProvider {
         );
       }
       const identity = await session.verifiedIdentity();
-      const evidence = await session.client.legacyAllocationEvidence(lease, identity.account);
+      const evidence = await session.client.legacyAllocationEvidence(
+        lease,
+        identity.account,
+        archive,
+      );
       if (await session.findServer(lease.cloudID)) {
         throw new ProviderResourceUnresolvedError(
           "AWS instance is still visible; use normal owned-resource cleanup instead of scope recovery",
@@ -31263,11 +31511,11 @@ export class AWSProvider implements CloudProvider {
     });
   }
 
-  async inspectCleanup(lease: LeaseRecord): Promise<unknown> {
+  async inspectCleanup(lease: LeaseRecord, archive?: unknown): Promise<unknown> {
     const recoveryAudit = await this.recordedCleanupRecovery(lease);
     if (recoveryAudit) return { recoveryAudit };
     const claimFingerprint = await awsCleanupRecoveryFingerprint(lease);
-    const evidence = await this.observeLegacyCleanupScope(lease);
+    const evidence = await this.observeLegacyCleanupScope(lease, archive);
     const current = await this.storage.get<LeaseRecord>(leaseKey(lease.id));
     const claimUnchanged = Boolean(
       current &&
@@ -31277,7 +31525,7 @@ export class AWSProvider implements CloudProvider {
       (await awsCleanupRecoveryFingerprint(current)) === claimFingerprint,
     );
     return {
-      basis: "aws-cloudtrail-run-instances",
+      basis: archive === undefined ? "aws-cloudtrail-run-instances" : "aws-cloudtrail-archive",
       ...evidence,
       resourceAbsent: true,
       remainingCleanup: ["owned-key", "provider-access"],
@@ -31292,6 +31540,7 @@ export class AWSProvider implements CloudProvider {
     actor: string,
     commitGuard: <T>(commit: () => Promise<T>) => Promise<T>,
     commitScopeRecovery?: ProviderScopeRecoveryCommit,
+    archive?: unknown,
   ): Promise<AWSLegacyCleanupAudit> {
     const existing = await this.recordedCleanupRecovery(lease);
     if (existing) {
@@ -31312,7 +31561,7 @@ export class AWSProvider implements CloudProvider {
         "AWS recovery binding changed; inspect cleanup again",
       );
     }
-    const evidence = await this.observeLegacyCleanupScope(lease);
+    const evidence = await this.observeLegacyCleanupScope(lease, archive);
     const audit: AWSLegacyCleanupAudit = {
       leaseID: lease.id,
       region: evidence.region,
@@ -31323,6 +31572,7 @@ export class AWSProvider implements CloudProvider {
       actor,
       recoveredAt: new Date().toISOString(),
       claimFingerprint: expectedClaimFingerprint,
+      ...(archive === undefined ? {} : { basis: "aws-cloudtrail-archive" }),
     };
     return commitScopeRecovery(
       { providerScope: evidence.providerScope, resourceAbsent: true },
@@ -32509,6 +32759,13 @@ export class AWSProvider implements CloudProvider {
       );
     }
     return { region, accountID: identity.account };
+  }
+
+  checkpointImageNeedsRefresh(image: Pick<ProviderImage, "kind" | "state">): boolean {
+    return (
+      (image.kind === "aws-ebs-snapshot" || image.kind === "aws-ami") &&
+      image.state.toLowerCase() === "pending"
+    );
   }
 
   async validateCheckpointLeaseScope(checkpoint: CoordinatorCheckpointRecord): Promise<void> {

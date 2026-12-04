@@ -183,7 +183,7 @@ Acquire flow:
 
 1. list existing workspaces to allocate a Crabbox slug;
 2. run `brev create <name> --detached` with the configured Brev selectors;
-3. wait for the workspace to report ready;
+3. poll for workspace readiness for up to 30 minutes;
 4. run `brev refresh`;
 5. read the Brev SSH config from `~/.brev/ssh_config`;
 6. resolve the configured target alias;
