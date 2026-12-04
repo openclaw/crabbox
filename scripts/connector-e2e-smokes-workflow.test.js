@@ -94,8 +94,8 @@ for (const scenario of [
   test(`rsync download: ${scenario.name}`, (t) => {
     const step = workflow.split("      - name: Install security-current rsync\n")[1]
       .split("\n      - name:")[0];
-    assert.match(step, /RSYNC_VERSION: 3\.4\.4\n/);
-    assert.match(step, /RSYNC_SHA256: bd88cf82fa653da32314fb229136407c5c90f80d1758d8f4b091767877d8fa96\n/);
+    assert.match(step, /RSYNC_VERSION: 3\.5\.2\n/);
+    assert.match(step, /RSYNC_SHA256: a10d591825251e070f74c98df3daad195def4ed81b4a2de16169026aea33f6c8\n/);
     const script = runScript(step);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-rsync-download-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -105,7 +105,7 @@ for (const scenario of [
     if (process.platform === "darwin") {
       fs.writeFileSync(path.join(bin, "sha256sum"), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n', { mode: 0o755 });
     }
-    fs.mkdirSync(path.join(dir, "rsync-3.4.4"));
+    fs.mkdirSync(path.join(dir, "rsync-3.5.2"));
     const calls = path.join(dir, "calls.jsonl");
     const payload = "verified fixture bytes\n";
     fs.writeFileSync(path.join(bin, "curl"), `#!${process.execPath}
@@ -113,7 +113,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({tool:'curl', args})+'\\n');
 const url = args.at(-1);
-const sources = ['https://download.samba.org/pub/rsync/src/rsync-3.4.4.tar.gz', 'https://github.com/RsyncProject/rsync/releases/download/v3.4.4/rsync-3.4.4.tar.gz'];
+const sources = ['https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz', 'https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz'];
 if (!sources.includes(url)) process.exit(99);
 const outcome = url === sources[0] ? process.env.FIXTURE_PRIMARY : process.env.FIXTURE_FALLBACK;
 const output = args[args.indexOf('--output')+1];
@@ -125,14 +125,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 fs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({tool:path.basename(process.argv[1]), args:process.argv.slice(2)})+'\\n');
 `;
-    for (const file of [path.join(bin, "tar"), path.join(bin, "make"), path.join(dir, "rsync-3.4.4", "configure")]) {
+    for (const file of [path.join(bin, "tar"), path.join(bin, "make"), path.join(dir, "rsync-3.5.2", "configure")]) {
       fs.writeFileSync(file, effect, { mode: 0o755 });
     }
     const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
       encoding: "utf8", timeout: 10000,
       env: {
         PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir,
-        GITHUB_PATH: path.join(dir, "github-path"), RSYNC_VERSION: "3.4.4",
+        GITHUB_PATH: path.join(dir, "github-path"), RSYNC_VERSION: "3.5.2",
         RSYNC_SHA256: createHash("sha256").update(payload).digest("hex"),
         FIXTURE_CALLS: calls, FIXTURE_PRIMARY: scenario.primary,
         FIXTURE_FALLBACK: scenario.fallback ?? "unexpected",
@@ -148,17 +148,18 @@ fs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({tool:path.basename(
     const observed = fs.readFileSync(calls, "utf8").trim().split("\n").map(JSON.parse);
     const downloads = observed.filter((call) => call.tool === "curl");
     assert.equal(downloads.length, scenario.calls);
-    const urls = ["https://download.samba.org/pub/rsync/src/rsync-3.4.4.tar.gz", "https://github.com/RsyncProject/rsync/releases/download/v3.4.4/rsync-3.4.4.tar.gz"];
+    const urls = ["https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz", "https://github.com/RsyncProject/rsync/releases/download/v3.5.2/rsync-3.5.2.tar.gz"];
     for (let i = 0; i < downloads.length; i++) {
       assert.deepEqual(downloads[i].args, [
         "--disable", "--fail", "--location", "--silent", "--show-error",
         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60",
-        "--output", path.join(dir, "rsync-3.4.4.tar.gz"), urls[i],
+        "--output", path.join(dir, "rsync-3.5.2.tar.gz"), urls[i],
       ]);
     }
     assert.deepEqual(observed.filter((call) => call.tool !== "curl").map((call) => call.tool),
       scenario.succeeds ? ["tar", "configure", "make", "make"] : []);
-    if (scenario.succeeds) assert.equal(fs.readFileSync(path.join(dir, "rsync-3.4.4.tar.gz"), "utf8"), payload);
+    if (scenario.succeeds) assert.ok(observed.find((call) => call.tool === "configure").args.includes("--disable-idn"));
+    if (scenario.succeeds) assert.equal(fs.readFileSync(path.join(dir, "rsync-3.5.2.tar.gz"), "utf8"), payload);
     else assert.equal(fs.existsSync(path.join(dir, "github-path")), false);
   });
 }

@@ -126,8 +126,8 @@ jobs:
       - name: Install security-current rsync
         if: matrix.name == 'ssh-localhost'
         env:
-          RSYNC_VERSION: 3.4.4
-          RSYNC_SHA256: bd88cf82fa653da32314fb229136407c5c90f80d1758d8f4b091767877d8fa96
+          RSYNC_VERSION: 3.5.2
+          RSYNC_SHA256: a10d591825251e070f74c98df3daad195def4ed81b4a2de16169026aea33f6c8
         run: |
           archive="$RUNNER_TEMP/rsync-$RSYNC_VERSION.tar.gz"
           prefix="$RUNNER_TEMP/rsync-install"
@@ -149,6 +149,7 @@ jobs:
             --disable-xxhash \
             --disable-zstd \
             --disable-lz4 \
+            --disable-idn \
             --disable-iconv \
             --disable-acl-support \
             --disable-xattr-support
