@@ -1,3 +1,5 @@
+import { readBoundedRequestText } from "./http";
+
 const runtimeAdapterIDPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export const runtimeAdapterRelayBodyLimit = 64 * 1024;
@@ -106,39 +108,12 @@ export function runtimeAdapterRelayContentType(
   return Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === "content-type")?.[1];
 }
 
-export async function readRuntimeAdapterRelayBody(request: Request): Promise<string | undefined> {
-  if (!request.body) {
-    return undefined;
-  }
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > runtimeAdapterRelayBodyLimit) {
-    throw new RangeError("runtime adapter request body is too large");
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    // eslint-disable-next-line no-await-in-loop -- a bounded stream must be consumed in order.
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > runtimeAdapterRelayBodyLimit) {
-      void reader.cancel();
-      throw new RangeError("runtime adapter request body is too large");
-    }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body);
-  } catch {
-    throw new TypeError("runtime adapter request body must be valid UTF-8");
-  }
+export function readRuntimeAdapterRelayBody(request: Request): Promise<string | undefined> {
+  return readBoundedRequestText(
+    request,
+    runtimeAdapterRelayBodyLimit,
+    "runtime adapter request body",
+  );
 }
 
 export function validRuntimeAdapterRelayResponse(

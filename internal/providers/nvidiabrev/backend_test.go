@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -387,6 +388,35 @@ func TestNvidiaBrevDoctorRejectsMalformedInventoryJSON(t *testing.T) {
 	if _, err := backend.Doctor(context.Background(), core.DoctorRequest{}); err == nil || !strings.Contains(err.Error(), "missing workspaces field") {
 		t.Fatalf("Doctor err=%v, want missing workspaces field", err)
 	}
+}
+
+func TestNvidiaBrevWaitForSlowWorkspaceReady(t *testing.T) {
+	isolateNvidiaBrevState(t)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		runner := &fakeRunner{run: func(req core.LocalCommandRequest) (core.LocalCommandResult, error) {
+			if got := strings.Join(req.Args, " "); got != "ls --json --all" {
+				t.Fatalf("unexpected command: %s", got)
+			}
+			status := "STARTING"
+			if time.Since(start) >= 29*time.Minute {
+				status = "RUNNING"
+			}
+			return core.LocalCommandResult{Stdout: fmt.Sprintf(`{"workspaces":[{"id":"ws-slow","status":%q}]}`, status)}, nil
+		}}
+		backend := &nvidiaBrevBackend{rt: core.Runtime{Exec: runner}}
+		client, err := backend.client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		workspace, orgID, err := backend.waitForWorkspaceReady(t.Context(), client, "ws-slow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if workspace.ID != "ws-slow" || orgID != "org-test" || !brevWorkspaceReady(workspace) {
+			t.Fatalf("unexpected workspace: %+v, org=%q", workspace, orgID)
+		}
+	})
 }
 
 func TestNvidiaBrevAcquireCreatesRefreshesParsesSSHAndClaims(t *testing.T) {

@@ -1942,7 +1942,33 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return recordFailure(err)
 		}
 	}
-	var runnerConnectDuration time.Duration
+	timings := runTimings{
+		started:           time.Now(),
+		endToEndStartedAt: endToEndStartedAt,
+		borrow:            runnerBorrowDuration,
+		lease:             leaseDuration,
+		leasePhase:        leasePhase,
+		providerTiming:    runnerProviderTiming,
+	}
+	exitNodeEgressChecked := false
+	workdir = remoteJoin(cfg, leaseID, repo.Name)
+	actionsEnvFile := ""
+	profileEnvFile := ""
+	actionsURL := ""
+	defer func() {
+		if finalTimingReport != nil || (!*timingJSON && !timingRecordEnabled && observation == nil) {
+			return
+		}
+		report := timingReportFromRunWithActionsURL(cfg.Provider, leaseID, ServerSlug(server), timings, time.Since(timings.started), ExitCodeForError(err, 7), actionsURL)
+		// This fallback has no recorded workload outcome; its synthetic exit code
+		// must not classify an operational failure as a workload command exit.
+		if err != nil {
+			report = TimingReportWithRunResult(report, RunResult{}, err)
+		}
+		populateRunTimingMetadata(&report, cfg, identityRepo, server, leaseID, executionRunID, workdir, nil)
+		report.Label = runLabelValue
+		finalTimingReport = &report
+	}()
 	var ownerReadyRoute [32]byte
 	var telemetryReady chan struct{}
 	startInitialTelemetry := func(sampleCtx context.Context, sampleTarget SSHTarget) {
@@ -1967,10 +1993,17 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		return prepareErr
 	}
+	prepareTimedRunRuntime := func() error {
+		finish := timeline.section("runtime.prepare")
+		defer finish()
+		startedAt := time.Now()
+		defer func() { timings.preparation.runtimePrepare += time.Since(startedAt) }()
+		return prepareRunRuntime()
+	}
 	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
 	if runtimeScope.selected() && nativeSupervisorTarget(target) {
 		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareRunRuntime(); err != nil {
+		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
 		}
 	}
@@ -1979,13 +2012,13 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return nil
 		}
 		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareRunRuntime(); err != nil {
+		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
 		}
 		connectStartedAt := time.Now()
 		timeline.advance("connect.ssh")
 		waitErr := a.waitForSSHReady(ctx, &target, "workspace owner", 2*time.Minute)
-		runnerConnectDuration += time.Since(connectStartedAt)
+		timings.connect += time.Since(connectStartedAt)
 		if waitErr != nil {
 			return recordFailure(waitErr)
 		}
@@ -2000,7 +2033,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
 			}
 		}
-		if err := prepareRunRuntime(); err != nil {
+		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
 		}
 		ownerParentCtx = ctx
@@ -2028,34 +2061,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if cfg.Sync.BaseRef == "" {
 		cfg.Sync.BaseRef = repo.BaseRef
 	}
-	timings := runTimings{
-		started:           time.Now(),
-		endToEndStartedAt: endToEndStartedAt,
-		borrow:            runnerBorrowDuration,
-		lease:             leaseDuration,
-		leasePhase:        leasePhase,
-		providerTiming:    runnerProviderTiming,
-		connect:           runnerConnectDuration,
-	}
-	exitNodeEgressChecked := false
-	workdir = remoteJoin(cfg, leaseID, repo.Name)
-	actionsEnvFile := ""
-	profileEnvFile := ""
-	actionsURL := ""
-	defer func() {
-		if finalTimingReport != nil || (!*timingJSON && !timingRecordEnabled && observation == nil) {
-			return
-		}
-		report := timingReportFromRunWithActionsURL(cfg.Provider, leaseID, ServerSlug(server), timings, time.Since(timings.started), ExitCodeForError(err, 7), actionsURL)
-		// This fallback has no recorded workload outcome; its synthetic exit code
-		// must not classify an operational failure as a workload command exit.
-		if err != nil {
-			report = TimingReportWithRunResult(report, RunResult{}, err)
-		}
-		populateRunTimingMetadata(&report, cfg, identityRepo, server, leaseID, executionRunID, workdir, nil)
-		report.Label = runLabelValue
-		finalTimingReport = &report
-	}()
+	// Preserve the legacy command-path total; end-to-end timing includes setup.
+	timings.started = time.Now()
 	hydratedByActions = false
 	autoHydrateActions := shouldAutoHydrateActions(cfg, *noHydrate, *noSync, freshPR, *syncOnly)
 	var preparedActionsHydration *localActionsHydrationPlan
@@ -2203,6 +2210,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if !supportsLocalActionsHydrateTarget(hydrateTarget) {
 			return nil
 		}
+		startedAt := time.Now()
+		defer func() { timings.preparation.actionsHydrate += time.Since(startedAt) }()
 		fields := actionsHydrateFields(leaseID, githubActionsLeaseLabel(leaseID), cfg.Actions.Job, 0, cfg.Actions.Fields)
 		recorder.Event("actions.hydrate.started", "hydrate", cfg.Actions.Workflow)
 		plan := preparedActionsHydration
@@ -2352,13 +2361,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		if runtimeScope.selected() && nativeSupervisorTarget(target) {
 			target = bootstrapNetworkTarget(cfg, server, target)
-			if err := prepareRunRuntime(); err != nil {
+			if err := prepareTimedRunRuntime(); err != nil {
 				return true, err
 			}
 		}
-		ownerConnectBefore := runnerConnectDuration
 		ownerErr := acquireLifecycleOwner()
-		timings.connect += runnerConnectDuration - ownerConnectBefore
 		if ownerErr != nil {
 			return true, ownerErr
 		}
@@ -2899,7 +2906,7 @@ retrySync:
 			}
 			// The explicit file list also prevents rsync from applying snapshot-root metadata to the workspace.
 			if !usedTar {
-				if err := rsync(ctx, target, syncSourceRoot, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Debug: *debugSync, Delete: cfg.Sync.Delete, Checksum: cfg.Sync.Checksum || seededDelta, UseFilesFrom: true, FilesFrom: transferData, NoTimes: localContainerDockerSocketSync(cfg, server), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
+				if err := rsync(ctx, target, syncSourceRoot, workdir, excludes.patterns(), a.Stdout, a.Stderr, rsyncOptions{Compression: effectiveSyncCompression(cfg), Debug: *debugSync, Delete: cfg.Sync.Delete, Checksum: cfg.Sync.Checksum || seededDelta, UseFilesFrom: true, HasSymlinks: manifest.hasSymlinks, FilesFrom: transferData, NoTimes: localContainerDockerSocketSync(cfg, server), Timeout: cfg.Sync.Timeout, HeartbeatInterval: 15 * time.Second}); err != nil {
 					return recordFailure(Exit(6, "rsync failed: %v", err))
 				}
 				timings.syncSteps.rsync = time.Since(stepStart)
@@ -2964,12 +2971,18 @@ retrySync:
 	}
 afterSync:
 	if localGitSeed {
-		if cleanupErr := localSeed.cleanup(); cleanupErr != nil {
+		startedAt := time.Now()
+		cleanupErr := localSeed.cleanup()
+		timings.preparation.seedCleanup += time.Since(startedAt)
+		if cleanupErr != nil {
 			return recordFailure(Exit(6, "clean up local Git seed before workload: %v", cleanupErr))
 		}
 	}
 	if !*syncOnly && !*noSync {
-		if _, err := runIdempotentSSHCombinedOutput(ctx, target, remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode), idempotentSSHRetryDelay); err != nil {
+		startedAt := time.Now()
+		_, err := runIdempotentSSHCombinedOutput(ctx, target, remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode), idempotentSSHRetryDelay)
+		timings.preparation.syncInvalidate += time.Since(startedAt)
+		if err != nil {
 			return recordFailure(Exit(7, "invalidate reusable sync fingerprint before execution: %v", err))
 		}
 	}
@@ -3011,7 +3024,7 @@ afterSync:
 	}
 	recorder.Event("bootstrap.waiting", "bootstrap", "waiting for SSH before command")
 	target = bootstrapNetworkTarget(cfg, server, target)
-	if err := prepareRunRuntime(); err != nil {
+	if err := prepareTimedRunRuntime(); err != nil {
 		return recordFailure(err)
 	}
 	bootstrapStartedAt := time.Now()
@@ -3971,6 +3984,7 @@ type runTimings struct {
 	providerTiming        *runnerProviderTiming
 	priorRunnerPhases     []RunnerPhase
 	syncSteps             syncStepTimings
+	preparation           runPreparationTimings
 	commandPhases         []timingPhase
 	syncSkipped           bool
 	syncMode              string
@@ -3982,6 +3996,14 @@ type runTimings struct {
 	resourceExhaustion    ResourceExhaustionReason
 	failureEvidence       RunFailureEvidence
 	retryLikely           string
+}
+
+// Preparation outside sync and command execution has its own runner phases.
+type runPreparationTimings struct {
+	seedCleanup    time.Duration
+	syncInvalidate time.Duration
+	actionsHydrate time.Duration
+	runtimePrepare time.Duration
 }
 
 type syncStepTimings struct {
