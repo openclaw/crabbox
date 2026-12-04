@@ -5117,9 +5117,8 @@ func TestRunCommandTerminalReceiptPreservesOriginalAfterCoordinatorFinishFailure
 		"--attest", receiptPath,
 		"--", "true",
 	})
-	var exitErr ExitError
-	if !AsExitError(err, &exitErr) || exitErr.Code != 7 {
-		t.Fatalf("error=%v, want coordinator finish exit 7\nstdout=%s\nstderr=%s", err, stdout.String(), stderr.String())
+	if err != nil || !strings.Contains(stderr.String(), "command exit 0; coordinator recording pending") || !strings.Contains(stderr.String(), "pending signed finish:") {
+		t.Fatalf("error=%v, want original exit and pending recovery diagnostic\nstderr=%s", err, stderr.String())
 	}
 	data, readErr := os.ReadFile(receiptPath)
 	if readErr != nil {

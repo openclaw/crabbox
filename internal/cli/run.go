@@ -583,6 +583,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			report.RunnerTotalMs, report.RunnerPhases = timeline.snapshot(frozenAt)
 			report.TerminalPending = recorder.runID != "" && !recorder.terminalAttempted && !recorder.finished
 		}
+		if recorder.finishDeferred {
+			report.TerminalPending = true
+		}
 		if err != nil && report.ExitCode == 0 {
 			report.ExitCode = ExitCodeForError(err, 7)
 			report.RunStatus = ""
@@ -662,7 +665,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			localReport, localHasReport := snapshotFinalTimingReport(observedAt)
 			observation.finish(localReport, localHasReport, err, recorder)
 		}
-		if timingJSONWritten && report.TerminalPending {
+		if timingJSONWritten && (report.TerminalPending || recorder.finishDeferred) {
 			// The first write must succeed before signing the terminal outcome.
 			// This final snapshot also includes durable history confirmation.
 			report, _ = snapshotFinalTimingReport(time.Now())
@@ -3423,12 +3426,14 @@ afterSync:
 			}
 		}
 		if finishErr := recorder.Finish(ctx, target, preparedTerminalReceipt.ExitCode, timings.sync, timings.command, terminalLog.Log, terminalLog.Truncated, results, classification, &preparedTerminalReceipt); finishErr != nil {
-			err = errors.Join(err, finishErr)
-			recordRunFailure(&runFailure, finishErr)
-			// A transport failure is not a different task result. Keep --attest and
-			// the pending outbox's original signature; report CLI failure separately.
-			if a.runOutcome != nil {
-				a.runOutcome.Recorded = false
+			if recorder.finishDeferred {
+				recorder.warnRunHistory("command exit %d; coordinator recording pending: %v", preparedTerminalReceipt.ExitCode, finishErr)
+			} else {
+				err = errors.Join(err, finishErr)
+				recordRunFailure(&runFailure, finishErr)
+				if a.runOutcome != nil {
+					a.runOutcome.Recorded = false
+				}
 			}
 		} else if a.runOutcome != nil {
 			a.runOutcome.ExitCode = preparedTerminalReceipt.ExitCode
