@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Azure: refuse direct coordinator creates against outstanding cleanup for the same resource name, preserving strict immutable-identity checks during cleanup. [PR 3050](https://github.com/openclaw/crabbox/pull/3050).
 - Parallels: tolerate macOS Screen Sharing activation warnings only after required access setup and listener readiness succeed. [PR 3252](https://github.com/openclaw/crabbox/pull/3252). Thanks @malpern.
 - macOS: reject unusable Python and Git installation shims, preserving Perl sync fallback and accurate runtime checks without Command Line Tools. [PR 3253](https://github.com/openclaw/crabbox/pull/3253). Thanks @malpern.
 - AWS: recover the account binding for released legacy leases using a CloudTrail-signed archive after event history expires. [PR 3246](https://github.com/openclaw/crabbox/pull/3246).
