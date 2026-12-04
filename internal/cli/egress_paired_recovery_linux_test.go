@@ -33,7 +33,7 @@ func TestPairedEgressRunReset(t *testing.T) {
 			t.Run(side+"/"+boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, side, boundary) })
 		}
 	}
-	for _, boundary := range []string{"stop-connected", "exited", "deleted", "replaced", "unavailable"} {
+	for _, boundary := range []string{"stop-connected", "exited", "deleted", "replaced", "unavailable", "mint-failed"} {
 		t.Run("terminal/"+boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, "client", boundary) })
 	}
 }
@@ -48,7 +48,7 @@ func testPairedEgressRunReset(t *testing.T, runtime, side, boundary string) {
 	// The guest can see its reset long before the host sees the broker close.
 	delayedHost := side == "client" && boundary == "recover"
 	timeout := 22 * time.Second
-	if boundary == "exited" {
+	if boundary == "exited" || boundary == "unavailable" {
 		timeout += egressRunReconnectWait
 	}
 	if delayedHost {
@@ -94,7 +94,8 @@ os.execv('/bin/sh',cmd)
 	tickets := map[string]string{}
 	var seq, hosts int
 	var faultTCP *net.TCPConn
-	var resetHostNotice, droppedStatus atomic.Bool
+	var resetHostNotice atomic.Bool
+	var statusReads atomic.Int32
 	lateOpen := make(chan bool, 1)
 	lateDetached := make(chan struct{})
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +105,16 @@ os.execv('/bin/sh',cmd)
 			return
 		}
 		if role == "status" {
-			if side == "host" && boundary == "recover" && droppedStatus.CompareAndSwap(false, true) {
-				// The status read, unlike a ticket handoff, is safe to repeat.
+			attempt := statusReads.Add(1)
+			overloadFirstRead := (side == "host" && boundary == "recover") || boundary == "replaced"
+			if boundary == "unavailable" || (overloadFirstRead && attempt == 1) {
+				if boundary == "unavailable" {
+					w.Header().Set("Retry-After", "12") // only two waits fit the original 30-second budget
+				}
+				http.Error(w, "coordinator_overloaded", http.StatusServiceUnavailable)
+				return
+			}
+			if delayedHost && attempt == 1 {
 				w.Header().Set("Content-Length", "100")
 				_, _ = io.WriteString(w, "{")
 				return
@@ -116,9 +125,6 @@ os.execv('/bin/sh',cmd)
 				id = "replacement"
 			case "deleted":
 				http.NotFound(w, r)
-				return
-			case "unavailable":
-				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			mu.Lock()
@@ -139,6 +145,11 @@ os.execv('/bin/sh',cmd)
 			}
 			mu.Lock()
 			seq++
+			if seq > 2 && boundary == "mint-failed" {
+				mu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			ticket := fmt.Sprintf("egress_%032x", seq)
 			tickets[ticket] = b.Role
 			mu.Unlock()
@@ -441,6 +452,12 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 	} else if e == nil || !canceledByBridge || ctx.Err() != nil {
 		t.Fatalf("%s did not cancel the run before its independent deadline: %v", boundary, e)
 	}
+	if boundary == "replaced" && statusReads.Load() != 2 {
+		t.Fatalf("replacement must be rejected on the authoritative read after overload: %d reads", statusReads.Load())
+	}
+	if boundary == "unavailable" && (statusReads.Load() != 3 || !strings.Contains(e.Error(), context.DeadlineExceeded.Error())) {
+		t.Fatalf("persistent overload did not exhaust the recovery window: %d reads, %v", statusReads.Load(), e)
+	}
 	if !stopWindow && boundary != "stop-connected" {
 		if err := stopRemoteEgressClientSession(ctx, target, lease, session); err != nil {
 			t.Fatal(err)
@@ -471,6 +488,9 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 	if boundary != "recover" {
 		if connected != 0 || got != "A" || len(runModuleRuntimeTestRequests) != 1 || reset.Load() != 1 {
 			t.Fatalf("after %s: peers=%d requests=%q starts=%d faults=%d", boundary, connected, got, len(runModuleRuntimeTestRequests), reset.Load())
+		}
+		if boundary == "mint-failed" && !slices.Equal(counts, []int{1, 3, 0}) {
+			t.Fatalf("failed recovery ticket was retried: %v", counts)
 		}
 		if boundary == "deleted" || boundary == "replaced" || boundary == "unavailable" {
 			if !slices.Equal(counts, []int{1, 2, 0}) {

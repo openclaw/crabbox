@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -105,6 +106,12 @@ func coordinatorTransientUnavailableReason(err error) string {
 }
 
 func coordinatorReadBackoff(attempt int, err error) time.Duration {
+	return min(coordinatorReadDelay(attempt, err), coordinatorReadBackoffCap)
+}
+
+// Keep the server's minimum wait separate from the ordinary read policy's cap.
+// Recovery must not probe an overloaded coordinator before its Retry-After.
+func coordinatorReadDelay(attempt int, err error) time.Duration {
 	delay := min(time.Second<<(attempt-1), coordinatorReadBackoffCap)
 	// Positive jitter avoids synchronized retries without shortening Retry-After.
 	delay = min(delay+time.Duration(rand.Int64N(int64(delay/4))), coordinatorReadBackoffCap)
@@ -112,16 +119,16 @@ func coordinatorReadBackoff(attempt int, err error) time.Duration {
 	if errors.As(err, &response) {
 		delay = max(delay, response.retryAfter)
 	}
-	return min(delay, coordinatorReadBackoffCap)
+	return delay
 }
 
 func coordinatorReadRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
-		return time.Duration(min(max(seconds, 0), int64(coordinatorReadBackoffCap/time.Second))) * time.Second
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(min(seconds, uint64(math.MaxInt64/time.Second))) * time.Second
 	}
 	if date, err := http.ParseTime(value); err == nil {
-		return min(max(date.Sub(now), 0), coordinatorReadBackoffCap)
+		return max(date.Sub(now), 0)
 	}
 	return 0
 }

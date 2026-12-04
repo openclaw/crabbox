@@ -282,14 +282,17 @@ func TestCoordinatorReadRetryAfterParsingAndConnectionReset(t *testing.T) {
 		value string
 		want  time.Duration
 	}{
-		{"2", 2 * time.Second}, {"9223372036854775807", 8 * time.Second}, {"-1", 0}, {"invalid", 0}, {"", 0},
+		{"2", 2 * time.Second}, {"9223372036854775807", (time.Duration(1<<63-1) / time.Second) * time.Second}, {"-1", 0}, {"invalid", 0}, {"", 0},
 		{now.Add(3 * time.Second).Format(http.TimeFormat), 3 * time.Second},
-		{now.Add(time.Hour).Format(http.TimeFormat), 8 * time.Second},
+		{now.Add(time.Hour).Format(http.TimeFormat), time.Hour},
 		{now.Add(-time.Hour).Format(http.TimeFormat), 0},
 	} {
 		if got := coordinatorReadRetryAfter(tc.value, now); got != tc.want {
 			t.Errorf("Retry-After %q=%s want=%s", tc.value, got, tc.want)
 		}
+	}
+	if got := coordinatorReadBackoff(1, CoordinatorHTTPError{retryAfter: time.Hour}); got != coordinatorReadBackoffCap {
+		t.Fatalf("ordinary read backoff = %s, want %s", got, coordinatorReadBackoffCap)
 	}
 	if got := coordinatorReadRetryReason(&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}); got != "connection_reset" {
 		t.Fatalf("reset reason=%q", got)

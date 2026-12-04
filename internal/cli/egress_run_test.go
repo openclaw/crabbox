@@ -75,32 +75,33 @@ func TestEgressRunHostCredentialIsExcludedFromRunEnvironment(t *testing.T) {
 
 func TestEgressRunReconnectRefusesTerminalOrOccupiedSession(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
+		name, lease      string
 		status           int
 		active, occupied bool
 		id               string
 	}{
-		{"unauthorized", 401, false, false, ""}, {"access revoked", 403, false, false, ""}, {"deleted", 404, false, false, ""},
-		{"expired", 410, false, false, ""}, {"no active broker session", 200, false, false, "job"}, {"replaced", 200, true, false, "new-job"},
-		{"other host connected", 200, true, true, "job"},
+		{"unauthorized", "", 401, false, false, ""}, {"access revoked", "", 403, false, false, ""}, {"deleted", "", 404, false, false, ""},
+		{"expired", "", 410, false, false, ""}, {"no active broker session", "lease", 200, false, false, "job"}, {"replaced", "lease", 200, true, false, "new-job"},
+		{"wrong lease", "other", 200, true, false, "job"}, {"missing lease", "", 200, true, false, "job"}, {"other host connected", "lease", 200, true, true, "job"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var mint atomic.Int32
+			var reads, mint atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" {
 					mint.Add(1)
 					w.WriteHeader(403)
 					return
 				}
+				reads.Add(1)
 				w.WriteHeader(tc.status)
-				_ = json.NewEncoder(w).Encode(CoordinatorEgressStatus{Active: tc.active, SessionID: tc.id, HostConnected: &tc.occupied, ClientConnected: &tc.occupied})
+				_ = json.NewEncoder(w).Encode(CoordinatorEgressStatus{LeaseID: tc.lease, Active: tc.active, SessionID: tc.id, HostConnected: &tc.occupied, ClientConnected: &tc.occupied})
 			}))
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 350*time.Millisecond)
 			defer cancel()
 			_, e := (App{}).reconnectRunEgress(ctx, &CoordinatorClient{BaseURL: srv.URL, Client: srv.Client()}, SSHTarget{}, "lease", "job", "", []string{"example.com"})
-			if e == nil || mint.Load() != 0 {
-				t.Fatalf("err=%v tickets=%d", e, mint.Load())
+			if e == nil || mint.Load() != 0 || (!tc.occupied && (reads.Load() != 1 || ctx.Err() != nil)) || (tc.occupied && ctx.Err() == nil) {
+				t.Fatalf("err=%v ctx=%v reads=%d tickets=%d", e, ctx.Err(), reads.Load(), mint.Load())
 			}
 		})
 	}

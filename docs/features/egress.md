@@ -247,7 +247,10 @@ If either endpoint loses its transport, the original guest closes its proxy and
 waits for the host on its session socket until scoped cleanup or lease teardown.
 The 30-second host recovery window starts when the host observes the disconnect,
 not when the guest first sees it. Once ticket delivery begins, the guest also
-bounds that exchange to 30 seconds. Both use the original session.
+bounds that exchange to 30 seconds. Both use the original session. Within the
+host window, only the status read is retried after a transient failure, honoring
+`Retry-After`. The host must verify the original lease and session with both
+peers disconnected before it requests new tickets. Ticket requests are not retried.
 A broker peer-disconnect notice alone is not proof of transport loss: scoped
 Stop blocks delivery, and the host serves no tunnels without guest acknowledgment.
 In-flight tunnels close; Crabbox does not replay requests or relaunch the workload

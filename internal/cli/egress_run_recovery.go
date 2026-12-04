@@ -43,17 +43,24 @@ func (a App) reconnectRunEgress(ctx context.Context, coord *CoordinatorClient, t
 	// Wait for the broker to observe both disconnects. Minting into a
 	// different or still-connected session would be a cutover, not repair.
 	for {
-		status, err := coord.EgressStatus(ctx, leaseID)
-		if err != nil {
-			// Only the read can be retried. An HTTP response, including a 503,
-			// remains terminal; never replay a ticket mint or handoff.
-			reason := coordinatorReadRetryReason(err)
-			if reason != "connection_reset" && reason != "timeout" {
-				return nil, fmt.Errorf("read original egress session status: %w", err)
+		var status CoordinatorEgressStatus
+		err := retryCoordinatorRequest(ctx, coordinatorReadAttempts, coordinatorControlTimeout, func(ctx context.Context) error {
+			var err error
+			status, err = coord.EgressStatus(ctx, leaseID)
+			return err
+		}, func(attempt int, err error) (time.Duration, bool) {
+			if coordinatorReadRetryReason(err) == "" {
+				return 0, false
 			}
-		} else if !status.Active || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
+			return coordinatorReadDelay(attempt, err), true
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read original egress session status: %w", err)
+		}
+		if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
 			return nil, errors.New("original egress session unavailable")
-		} else if !*status.HostConnected && !*status.ClientConnected {
+		}
+		if !*status.HostConnected && !*status.ClientConnected {
 			break
 		}
 		if err := sleepContext(ctx, 250*time.Millisecond); err != nil {
