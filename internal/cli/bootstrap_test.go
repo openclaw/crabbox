@@ -987,6 +987,8 @@ func TestAWSUserDataWindowsWSL2Profile(t *testing.T) {
 		"VirtualMachinePlatform",
 		"HypervisorPlatform",
 		"bcdedit.exe /set hypervisorlaunchtype auto",
+		wslX64MSIURL,
+		wslX64MSISHA256,
 		"wsl.exe --update --web-download",
 		"wsl.exe --set-default-version 2",
 		ubuntuWSLRootFSURL,
