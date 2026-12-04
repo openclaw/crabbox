@@ -30,6 +30,7 @@ import (
 // SSHJump describes an authenticated SSH transport hop; the destination still
 // has its own end-to-end SSH host key and authentication.
 type SSHJump struct {
+	RelayOnly    bool `json:"relayOnly,omitempty"`
 	Relay        bool `json:"relay,omitempty"`
 	useRelay     bool
 	Candidates   []SSHJumpCandidate `json:"candidates,omitempty"`
@@ -41,6 +42,7 @@ type SSHJump struct {
 }
 
 type SSHTarget struct {
+	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
 	relayCoordinator        *CoordinatorClient
 	SSHJump                 *SSHJump
@@ -58,16 +60,19 @@ type SSHTarget struct {
 	TargetOS                string
 	WindowsMode             string
 	ReadyCheck              string
-	AuthSecret              bool
-	NoControlMaster         bool
-	ownerControlPath        string // Private foreground master with an explicit local lifetime owner.
-	DisableHostKeyChecking  bool
-	NetworkKind             NetworkMode
-	SSHConfigProxy          bool
-	SSHConfigFile           string // Provider-owned IdentitiesOnly route; bypass ambient SSH config.
-	SSHConfigData           []byte `json:"-"` // Captured provider config; keep resolution and transport on the same bytes.
-	ProxyCommand            string
-	ChildEnvDenylist        []string
+	// ReadinessStatus is an optional provider-owned, observational command.
+	// It may report pending/failed phases; it can never establish readiness.
+	ReadinessStatus        string
+	AuthSecret             bool
+	NoControlMaster        bool
+	ownerControlPath       string // Private foreground master with an explicit local lifetime owner.
+	DisableHostKeyChecking bool
+	NetworkKind            NetworkMode
+	SSHConfigProxy         bool
+	SSHConfigFile          string // Provider-owned IdentitiesOnly route; bypass ambient SSH config.
+	SSHConfigData          []byte `json:"-"` // Captured provider config; keep resolution and transport on the same bytes.
+	ProxyCommand           string
+	ChildEnvDenylist       []string
 	// Transport-only overrides can contain credentials; never serialize them.
 	ChildEnv          map[string]string `json:"-"`
 	DiagnosticSecrets []string          `json:"-"` // Provider credentials echoed by local authentication hooks.
@@ -304,6 +309,7 @@ func sshCommandContext(ctx context.Context, target SSHTarget, args ...string) *e
 	// drain so cancellation cannot strand the caller in Cmd.Wait.
 	cmd.WaitDelay = sshCommandWaitDelay
 	applyTargetChildEnvironment(cmd, target)
+	applyNativeSSHChildEnvironment(cmd)
 	return cmd
 }
 
@@ -357,11 +363,54 @@ func sshReadinessProfileForTarget(target SSHTarget) sshReadinessProfile {
 }
 
 func waitForSSHReady(ctx context.Context, target *SSHTarget, stderr io.Writer, phase string, timeout time.Duration) error {
+	scope, _ := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope)
+	cache := scope != nil && scope.selected() && target.TargetOS == targetLinux
+	owner := workspaceOwnerFromContext(ctx)
+	key := func() nativeRuntimeReadinessKey {
+		return nativeRuntimeReadinessKey{nativeRuntimeInstallKey{nativeRuntimeLease(ctx), nativeRuntimeRouteKey(*target)}, owner}
+	}
+	if cache {
+		if err := scope.validateLocal(ctx, *target); err != nil {
+			return err
+		}
+		if owner != nil {
+			if err := owner.Err(); err != nil {
+				return err
+			}
+		}
+		scope.mu.Lock()
+		ready := scope.readiness[key()]
+		scope.mu.Unlock()
+		if ready {
+			target.recordPreparedEndpoint(target.Port)
+			return context.Cause(ctx)
+		}
+	}
+	if policy, ok := checkpointReadinessFromContext(ctx); ok {
+		timeout = policy.Timeout
+	}
 	start := time.Now()
-	deadline := time.Now().Add(timeout)
+	deadline := start.Add(timeout)
+	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	return waitForSSHReadyWithProbeContext(ctx, probeCtx, target, stderr, phase, start, deadline)
+	err := waitForSSHReadyWithProbeContext(ctx, probeCtx, target, stderr, phase, start, deadline)
+	if err != nil && context.Cause(ctx) != nil {
+		if policy, ok := checkpointReadinessFromContext(ctx); ok {
+			return fmt.Errorf("checkpoint readiness stopped lease=%s checkpoint=%s elapsed=%s wait_deadline=%s%s; fixed identity retained, replay the same fork with --lease-id %s: %w", policy.LeaseID, policy.CheckpointID, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary(), policy.LeaseID, err)
+		}
+	}
+	if cache && err == nil {
+		scope.mu.Lock()
+		if scope.readiness == nil {
+			scope.readiness = make(map[nativeRuntimeReadinessKey]bool)
+		}
+		scope.readiness[key()] = true
+		scope.mu.Unlock()
+	}
+	return err
 }
 
 func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHTarget, stderr io.Writer, phase string, start, deadline time.Time) error {
@@ -372,6 +421,9 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 	// reachability and authentication. Recording that keeps a readiness-only
 	// failure from being reported as an unknown-authentication timeout.
 	authenticated := false
+	blocking := "unknown"
+	policy, checkpointWait := checkpointReadinessFromContext(ctx)
+	statusTarget := *target
 	retryDelay := 250 * time.Millisecond
 	check := func(probeErr error) error {
 		if stopped := sshReadinessProbeContextError(ctx, lastProbe); stopped != nil {
@@ -390,6 +442,13 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 			if authenticated {
 				authentication = "ok"
 			}
+			if checkpointWait {
+				state := "transport_failure"
+				if lastProbe == "readiness" && authenticated {
+					state = "pending"
+				}
+				return policy.failure(state, blocking, time.Since(start), deadline)
+			}
 			return Exit(5, "timed out waiting for SSH on %s during %s probe=%s cause=deadline_exceeded authentication=%s%s; %s", target.Host, phase, lastProbe, authentication, ports, sshWaitNextAction(phase))
 		}
 		return nil
@@ -397,6 +456,19 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 	for {
 		if err := check(nil); err != nil {
 			return err
+		}
+		if checkpointWait && target.ReadinessStatus != "" {
+			status, stage := observeReadinessStatus(probeCtx, statusTarget)
+			if err := check(nil); err != nil {
+				return err
+			}
+			if status != "" {
+				blocking = stage
+				if status == "failed" {
+					return policy.failure("bootstrap_failed", blocking, time.Since(start), deadline)
+				}
+				fmt.Fprintf(stderr, "provisioning lease=%s state=pending phase=%s elapsed=%s wait_deadline=%s%s\n", policy.LeaseID, blocking, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary())
+			}
 		}
 		if isWindowsWSL2Target(*target) {
 			lastProbe = "transport"
@@ -518,6 +590,10 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 				// stage rather than the probe that just succeeded.
 				authenticated = true
 				lastProbe = "readiness"
+				// Observe the route that just proved transport, without admitting
+				// the target as ready or changing the normal port selection.
+				statusTarget.Port = probe.Port
+				statusTarget.FallbackPorts = []string{}
 				probes = append(probes, port+":ready")
 				if canWaitForLinuxReadiness(probe) {
 					lastPorts = strings.Join(probes, ",")
@@ -767,11 +843,11 @@ func probeSSHTransport(ctx context.Context, target *SSHTarget, timeout time.Dura
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if scope, _ := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope); scope != nil && scope.selected() && isWindowsWSL2Target(*target) {
+	if scope, _ := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope); scope != nil && scope.selected() && nativeSupervisorTarget(*target) {
 		if err := scope.validateLocal(ctx, *target); err != nil {
 			return false
 		}
-		// Route selection precedes admission. Probe only SSH/WSL transport;
+		// Route selection precedes admission. Probe only raw transport;
 		// staging here would require an installation on the unselected route.
 		for _, port := range resolvedSSHPortCandidates(*target) {
 			if context.Cause(ctx) != nil {
@@ -779,7 +855,10 @@ func probeSSHTransport(ctx context.Context, target *SSHTarget, timeout time.Dura
 			}
 			probe := *target
 			probe.Port, probe.FallbackPorts, probe.NoControlMaster = port, []string{}, true
-			command := wsl2ProbeCommand("exit 0", "/usr/bin/env BASH_ENV=/dev/null ENV=/dev/null /bin/sh -c")
+			command := remotePOSIXControlCommand("exit 0")
+			if isWindowsWSL2Target(probe) {
+				command = wsl2ProbeCommand("exit 0", "/usr/bin/env BASH_ENV=/dev/null ENV=/dev/null /bin/sh -c")
+			}
 			err := runWSLReadinessTransport(ctx, probe, command, "2", "1")
 			if err == nil {
 				target.recordPreparedEndpoint(port)
@@ -931,10 +1010,13 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 type sshTransportPreparation struct {
 	// retirementUnconfirmed records dispatch evidence independently of joined errors.
 	retirementUnconfirmed bool
+	dispatched            bool
 	command               string
 	setupMarker           string
 	direct                io.ReadSeeker
 	stage                 *wslStageSpool
+	native                *remoteNativeRuntime
+	nativeNonce           string
 	// replay borrows a finite input owner; its caller closes it after dispatch.
 	replay *replayableSSHInput
 }
@@ -1004,6 +1086,17 @@ func prepareSSHTransport(ctx context.Context, target SSHTarget, command string, 
 		}
 		return sshTransportPreparation{stage: spool}, err
 	}
+	// Finite owner metadata already has its own control lifetime. Do not turn
+	// renewals or cleanup into another supervised workload on Linux.
+	if target.TargetOS == targetLinux && !limit.control {
+		native, err := admittedNativeRuntime(ctx, target)
+		if err != nil {
+			return sshTransportPreparation{}, err
+		}
+		if native != nil {
+			return native.prepareCommand(command, input, size, limit)
+		}
+	}
 	return sshTransportPreparation{command: wrapRemoteForTarget(target, command), direct: input}, nil
 }
 
@@ -1013,6 +1106,9 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 		return err
 	}
 	*target = preparedTarget
+	if p.native != nil {
+		return p.runNative(ctx, *target, connectTimeout, connectionAttempts, stdout, stderr)
+	}
 	if p.stage != nil {
 		p.retirementUnconfirmed = true
 		p.stage.setupMarker = p.setupMarker
@@ -1040,6 +1136,15 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	defer func() {
+		// Keep the existing cause when cancellation follows a zero exit. Failed
+		// commands need canonical state only; caller causes can contain private details.
+		if err == nil {
+			err = context.Cause(ctx)
+		} else if state := ctx.Err(); state != nil {
+			err = errors.Join(err, state)
+		}
+	}()
 	args := sshArgsNoInputWithOptions(target, p.command, connectTimeout, connectionAttempts)
 	if p.direct != nil || p.replay != nil {
 		args = sshArgsWithOptions(target, p.command, connectTimeout, connectionAttempts)
@@ -1064,12 +1169,20 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		return false, err
 	}
 	cmd.Stdin = input
+	if p.native != nil {
+		closeInput, inputErr := nativeCommandInput(cmd, input)
+		if inputErr != nil {
+			return false, inputErr
+		}
+		defer func() { err = errors.Join(err, closeInput()) }()
+	}
 	p.retirementUnconfirmed = true
 	defer func() {
 		// Inspect the command we own, never an arbitrary ExitError found in a
 		// joined error. OpenSSH reserves 255 for transport failure; a normal
 		// exit below that reports remote command completion. Cancellation and
 		// signaled termination cannot establish remote retirement.
+		p.dispatched = cmd.Process != nil
 		if cmd.Process == nil {
 			p.retirementUnconfirmed = false // local Start failed: no dispatch
 		} else if ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() >= 0 && cmd.ProcessState.ExitCode() < 255 {
@@ -1108,6 +1221,9 @@ func (p *sshTransportPreparation) close() error {
 	if p.stage != nil {
 		err = errors.Join(err, p.stage.close())
 	}
+	if p.native != nil {
+		err = errors.Join(err, p.replay.close())
+	}
 	return err
 }
 
@@ -1138,13 +1254,13 @@ func (e sshPreparationError) Unwrap() error { return e.error }
 // executeSSH owns workspace preparation; executePreparedSSH is the lower,
 // generic transport boundary and has no knowledge of workspace ownership.
 func executeSSH(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit time.Duration, connectTimeout, attempts string, stdout, stderr io.Writer) (err error) {
-	_, err = executeSSHWithRetirement(ctx, target, remote, input, size, limit, connectTimeout, attempts, stdout, stderr)
+	_, err = executeSSHWithRetirement(ctx, target, remote, input, size, sshCommandLimit{execution: limit}, connectTimeout, attempts, stdout, stderr)
 	return err
 }
 
 // executeSSHWithRetirement keeps remote lifetime evidence separate from local
 // diagnostics and spool errors. An owner cleanup failure remains conservative.
-func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit time.Duration, connectTimeout, attempts string, stdout, stderr io.Writer) (retirementUnconfirmed bool, err error) {
+func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer) (retirementUnconfirmed bool, err error) {
 	var inputSize *int64
 	if input != nil {
 		inputSize = &size
@@ -1160,13 +1276,12 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	commandLimit := sshCommandLimit{execution: limit}
-	transport, err := prepareSSHTransport(ctx, *target, prepared.command, input, size, commandLimit)
+	transport, err := prepareSSHTransport(ctx, *target, prepared.command, input, size, limit)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
 	transport.setupMarker = prepared.setupMarker
-	err = transport.execute(ctx, target, commandLimit, connectTimeout, attempts, stdout, stderr)
+	err = transport.execute(ctx, target, limit, connectTimeout, attempts, stdout, stderr)
 	return transport.retirementUnconfirmed, err
 }
 
@@ -1304,7 +1419,18 @@ func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, st
 	if errors.As(err, &preparation) {
 		return 7, err
 	}
-	return exitCode(err), err
+	code = exitCode(err)
+	// SSH stream results enter terminal receipts, which require a nonnegative
+	// status. Local provider commands still retain their raw process status.
+	if code < 0 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				code = 128 + int(status.Signal())
+			}
+		}
+	}
+	return code, err
 }
 
 func runSSHCommand(cmd *exec.Cmd, stdout, stderr io.Writer) error {
@@ -1622,6 +1748,7 @@ type rsyncOptions struct {
 	Checksum          bool
 	FullResync        bool
 	UseFilesFrom      bool
+	HasSymlinks       bool
 	FilesFrom         []byte
 	NoTimes           bool
 	Timeout           time.Duration
@@ -1664,8 +1791,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	if opts.Checksum {
 		args = append(args, "--checksum")
 	}
+	var fileList io.Reader
 	if opts.UseFilesFrom {
-		args = append(args, "--files-from=-", "--from0")
+		args, fileList = rsyncFileList(args, opts.FilesFrom, opts.HasSymlinks)
 	}
 	owner := workspaceOwnerFromContext(ctx)
 	if isWindowsWSL2Target(target) {
@@ -1689,7 +1817,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		args = append(args, "--stats", "--itemize-changes", "--progress")
 	}
 	args = append(args, "--", ensureTrailingSlash(rsyncLocalPath(src)), session.host()+":"+dst+"/")
-	handle, err := resolvedRsyncCommand(ctx, target, args, wslExe, mountRoot)
+	transferCtx, cancelTransfer := context.WithCancelCause(ctx)
+	defer cancelTransfer(nil)
+	handle, err := resolvedRsyncCommand(transferCtx, target, args, wslExe, mountRoot)
 	if err != nil {
 		return err
 	}
@@ -1709,11 +1839,17 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		guardStarted = true
 	}
 	start := time.Now()
-	if opts.UseFilesFrom {
-		cmd.Stdin = bytes.NewReader(opts.FilesFrom)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = fileList, stdout, stderr
+	if runtime.GOOS == "darwin" && opts.Timeout > 0 {
+		// The heartbeat and both process streams may share one output buffer.
+		output := &synchronizedFanoutWriter{writers: []io.Writer{stderr}}
+		if sameCommandStreamWriter(stdout, stderr) {
+			cmd.Stdout = output
+		}
+		stderr = output
+		watch := &openRsyncTimeoutWriter{cmd: cmd, cancel: cancelTransfer, tail: "\n"}
+		cmd.Stderr = io.MultiWriter(watch, output)
 	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	stopHeartbeat := startSyncHeartbeat(stderr, start, opts.HeartbeatInterval)
 	err = handle.Start()
 	if err == nil {
@@ -1722,7 +1858,7 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	stopHeartbeat()
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())
-	} else if opts.Timeout > 0 && exitCode(err) == 30 {
+	} else if opts.Timeout > 0 && (exitCode(err) == 30 || errors.Is(context.Cause(transferCtx), errOpenRsyncTimeout)) {
 		err = Exit(6, "rsync stalled with no I/O progress for %s; next_action=retry with --full-resync, then use a fresh lease if sync still stalls", opts.Timeout)
 	}
 	if guardStarted {
@@ -1780,29 +1916,68 @@ try {
 exit $code`)
 }
 
+// gitSeedHeartbeatInterval spaces progress lines while a remote Git seed runs
+// with captured output.
+const gitSeedHeartbeatInterval = 15 * time.Second
+
+// startSyncHeartbeat prints periodic "still syncing" progress lines to stderr
+// until the returned stop function is called.
 func startSyncHeartbeat(stderr io.Writer, start time.Time, interval time.Duration) func() {
+	return startProgressHeartbeat(stderr, start, interval, "syncing", " watchdog=sync-quiet next_action=wait, or cancel and retry with --full-resync/fresh lease if no progress")
+}
+
+// startGitSeedHeartbeat prints periodic progress lines while a remote Git
+// seed runs, because the seed's own output is captured until it finishes.
+func startGitSeedHeartbeat(stderr io.Writer, start time.Time, interval time.Duration) func() {
+	return startProgressHeartbeat(stderr, start, interval, "seeding remote Git metadata", "")
+}
+
+// startProgressHeartbeat prints "still <label> after <elapsed>..." every
+// interval, appending quietHint once the step has run for four minutes.
+// A nonpositive interval disables the heartbeat. The returned stop function
+// waits for the heartbeat goroutine to exit, so no progress line is printed
+// after it returns.
+func startProgressHeartbeat(stderr io.Writer, start time.Time, interval time.Duration, label, quietHint string) func() {
 	if interval <= 0 {
 		return func() {}
 	}
+	ticker := time.NewTicker(interval)
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(interval)
+		defer close(exited)
 		defer ticker.Stop()
-		for {
+		writeProgressHeartbeats(stderr, start, ticker.C, done, label, quietHint)
+	}()
+	return func() {
+		close(done)
+		<-exited
+	}
+}
+
+// writeProgressHeartbeats prints one progress line per tick until done is
+// closed. A closed done wins over a tick that is ready at the same time.
+func writeProgressHeartbeats(stderr io.Writer, start time.Time, ticks <-chan time.Time, done <-chan struct{}, label, quietHint string) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticks:
+			// select picks randomly among ready cases; recheck done so a
+			// stop that raced with this tick suppresses the line.
 			select {
 			case <-done:
 				return
-			case <-ticker.C:
-				elapsed := time.Since(start).Round(time.Second)
-				if elapsed >= 4*time.Minute {
-					fmt.Fprintf(stderr, "still syncing after %s... watchdog=sync-quiet next_action=wait, or cancel and retry with --full-resync/fresh lease if no progress\n", elapsed)
-				} else {
-					fmt.Fprintf(stderr, "still syncing after %s...\n", elapsed)
-				}
+			default:
 			}
+			elapsed := time.Since(start).Round(time.Second)
+			hint := ""
+			if elapsed >= 4*time.Minute {
+				hint = quietHint
+			}
+			fmt.Fprintf(stderr, "still %s after %s...%s\n", label, elapsed, hint)
 		}
-	}()
-	return func() { close(done) }
+	}
 }
 
 func ensureTrailingSlash(path string) string {
@@ -2058,8 +2233,9 @@ func PowershellCommand(script string) string {
 	return "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded
 }
 
-// Win32-OpenSSH inherits an overlapped pipe. Use its asynchronous handle contract
-// so a pending SSH write can complete before the server closes stdin at EOF.
+// Win32-OpenSSH inherits an overlapped pipe; managed endpoints inherit a
+// synchronous pipe. Select the matching FileStream before reading any bytes.
+// Overlapped input must retain async reads so pending SSH writes can complete.
 func windowsPowerShellCopyExactInput(destination string, inputSize int64) string {
 	// An empty frame must not bind stdin, which may already be at EOF.
 	// Disable FileStream read-ahead so bytes after this frame remain on stdin.
@@ -2071,7 +2247,11 @@ if ($remaining -gt 0) {
 	$stdinHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new([Cbx.SshStdin]::GetStdHandle(-10), $false)
 	$stdin = $null
 	try {
-		$stdin = [IO.FileStream]::new($stdinHandle, [IO.FileAccess]::Read, 1, $true)
+		try { $stdin = [IO.FileStream]::new($stdinHandle, [IO.FileAccess]::Read, 1, $true) }
+		catch {
+			if ($_.Exception.InnerException -isnot [ArgumentException]) { throw }
+			$stdin = [IO.FileStream]::new($stdinHandle, [IO.FileAccess]::Read, 1, $false)
+		}
 		$buffer = New-Object byte[] 65536
 		while ($remaining -gt 0) {
 			$readSize = [int][Math]::Min([Int64]$buffer.Length, $remaining)
@@ -2093,7 +2273,48 @@ const windowsPowerShellPathRefresh = `$env:Path = [Environment]::GetEnvironmentV
 `
 
 func windowsPowerShellStdinScriptCommand(inputSize int) string {
-	return PowershellCommand(windowsPowerShellPathRefresh + `$ErrorActionPreference = "Stop"
+	return windowsPowerShellStdinScriptCommandMode(inputSize, false)
+}
+
+// windowsPowerShellRawStdoutStdinScriptCommand preserves the script's stdout bytes exactly.
+func windowsPowerShellRawStdoutStdinScriptCommand(inputSize int) string {
+	return windowsPowerShellStdinScriptCommandMode(inputSize, true)
+}
+
+// A nested native command's stdout is decoded to text by the outer PowerShell host,
+// which corrupts binary payloads; copy the child's raw stdout stream instead.
+const windowsPowerShellRawFileInvoker = `function Invoke-CrabboxRawPowerShellFile([string]$File) {
+	$psi = New-Object System.Diagnostics.ProcessStartInfo
+	$psi.FileName = 'powershell.exe'
+	$psi.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $File + '"'
+	$psi.UseShellExecute = $false
+	$psi.RedirectStandardOutput = $true
+	$process = [System.Diagnostics.Process]::Start($psi)
+	$stdout = [Console]::OpenStandardOutput()
+	try {
+		$process.StandardOutput.BaseStream.CopyTo($stdout)
+		$stdout.Flush()
+	} finally {
+		$stdout.Dispose()
+	}
+	$process.WaitForExit()
+	return $process.ExitCode
+}
+`
+
+func windowsPowerShellFileInvocation(path string, rawStdout bool) string {
+	if rawStdout {
+		return "$code = Invoke-CrabboxRawPowerShellFile " + path + "\n"
+	}
+	return "& powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + path + "\n\t$code = $LASTEXITCODE\n"
+}
+
+func windowsPowerShellStdinScriptCommandMode(inputSize int, rawStdout bool) string {
+	prelude := ""
+	if rawStdout {
+		prelude = windowsPowerShellRawFileInvoker
+	}
+	return PowershellCommand(windowsPowerShellPathRefresh + prelude + `$ErrorActionPreference = "Stop"
 $path = Join-Path $env:TEMP ("crabbox-stdin-command-" + [Guid]::NewGuid().ToString("N") + ".ps1")
 try {
 	$scriptFile = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -2104,9 +2325,7 @@ try {
 	} finally {
 		$scriptFile.Dispose()
 	}
-	& powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $path
-	$code = $LASTEXITCODE
-} finally {
+	` + windowsPowerShellFileInvocation("$path", rawStdout) + `} finally {
 	Remove-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue
 }
 if ($null -eq $code) { $code = 0 }
@@ -2408,7 +2627,8 @@ if ! { ` + seed + `; } >/dev/null 2>"$transport_error"; then
   exit ` + strconv.Itoa(gitOriginRuntimeFallbackExitCode) + `
 fi
 printf 'crabbox-git-seed phase=checkout\n' >&2
-` + checkoutGit + ` -C "$tmp" checkout --quiet --detach ` + shellQuote(plan.Target) + `
+# Use Git baseline modes; the later sync preserves explicit local permissions.
+(umask 022; ` + checkoutGit + ` -C "$tmp" checkout --quiet --detach ` + shellQuote(plan.Target) + `)
 printf 'crabbox-git-seed phase=verify\n' >&2
 [ "$(git -C "$tmp" rev-parse --verify HEAD^{commit})" = ` + shellQuote(plan.Target) + ` ]
 cd "$tmp"

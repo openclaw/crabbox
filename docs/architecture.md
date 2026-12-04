@@ -321,6 +321,8 @@ POST /v1/images/{id}/promote
 GET  /v1/images/{id}/fast-snapshot-restore
 POST /v1/artifacts/uploads
 GET  /v1/admin/leases
+GET  /v1/admin/leases/{id}/retire-create
+POST /v1/admin/leases/{id}/retire-create
 GET  /v1/admin/lease-audit
 POST /v1/admin/leases/{id-or-slug}/release | delete
 GET  /v1/admin/hosts
@@ -426,7 +428,12 @@ overload returns HTTP 503 `coordinator_overloaded` with `retryable: true` and
 `Retry-After: 5`; runtime resets and known availability failures return HTTP 503
 `coordinator_unavailable` with `retryable: true` and `Retry-After: 2`. Unknown or
 application exceptions return HTTP 500 `coordinator_internal_error` without a
-retry hint. Responses never expose the underlying exception text.
+retry hint. The same classification applies to errors caught inside Fleet when
+an actual Cloudflare storage operation failed. Application and provider callback
+errors, and Node storage errors, keep their existing behavior. The storage adapter
+preserves error identity and does not replay operations, including a write whose
+commit acknowledgement was lost. Responses never expose the underlying exception
+text for classified transient failures.
 
 CLI reads retry interrupted connections (including EOF, socket resets/aborts,
 closed sockets/pipes, and native HTTP idle-connection closes), timeouts,

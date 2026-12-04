@@ -1,11 +1,44 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestHyperVNestedVirtualizationConfigPrecedence(t *testing.T) {
+	cfg := baseConfig()
+	if cfg.HyperV.NestedVirtualization {
+		t.Fatal("nested virtualization must be off by default")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("hyperv:\n  nestedVirtualization: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := readFileConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFileConfig(&cfg, file); err != nil || !cfg.HyperV.NestedVirtualization {
+		t.Fatalf("YAML opt-in: value=%t err=%v", cfg.HyperV.NestedVirtualization, err)
+	}
+	t.Setenv("CRABBOX_HYPERV_NESTED_VIRTUALIZATION", "false")
+	if err := applyEnv(&cfg); err != nil || cfg.HyperV.NestedVirtualization {
+		t.Fatalf("env false override: value=%t err=%v", cfg.HyperV.NestedVirtualization, err)
+	}
+	for _, want := range []bool{true, false} {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		flags := RegisterHyperVConfigFlags(fs, cfg.HyperV)
+		if err := fs.Set("hyperv-nested-virtualization", fmt.Sprint(want)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := flags.Apply(&cfg.HyperV, fs); err != nil || cfg.HyperV.NestedVirtualization != want {
+			t.Fatalf("flag override: value=%t want=%t err=%v", cfg.HyperV.NestedVirtualization, want, err)
+		}
+	}
+}
 
 func TestApplyFileHyperVConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -16,6 +49,7 @@ func TestApplyFileHyperVConfig(t *testing.T) {
   cpus: 6
   memory: 4096
   switch: Lab Switch
+  storage: E:\crabbox-hyperv
   guestPassword: file-secret
   initPassword: true
 `
@@ -32,7 +66,7 @@ func TestApplyFileHyperVConfig(t *testing.T) {
 	}
 	if cfg.HyperV.Image != `D:\images\win11.vhdx` || cfg.HyperV.User != "Administrator" ||
 		cfg.HyperV.WorkRoot != `D:\crabbox-work` || cfg.HyperV.CPUs != 6 || cfg.HyperV.Memory != 4096 ||
-		cfg.HyperV.Switch != "Lab Switch" || cfg.HyperV.GuestPassword != "file-secret" {
+		cfg.HyperV.Switch != "Lab Switch" || cfg.HyperV.Storage != `E:\crabbox-hyperv` || cfg.HyperV.GuestPassword != "file-secret" {
 		t.Fatalf("hyperv=%#v", cfg.HyperV)
 	}
 	if !cfg.HyperV.InitPassword {
@@ -67,6 +101,7 @@ func TestHyperVEnvConfig(t *testing.T) {
 	t.Setenv("CRABBOX_HYPERV_CPUS", "8")
 	t.Setenv("CRABBOX_HYPERV_MEMORY", "2048")
 	t.Setenv("CRABBOX_HYPERV_SWITCH", "Env Switch")
+	t.Setenv("CRABBOX_HYPERV_STORAGE", `E:\env-hyperv`)
 	t.Setenv("CRABBOX_HYPERV_GUEST_PASSWORD", "env-secret")
 	t.Setenv("CRABBOX_HYPERV_INIT_PASSWORD", "true")
 	cfg := baseConfig()
@@ -75,11 +110,30 @@ func TestHyperVEnvConfig(t *testing.T) {
 	}
 	if cfg.HyperV.Image != `E:\img\base.vhdx` || cfg.HyperV.User != "EnvUser" ||
 		cfg.HyperV.WorkRoot != `E:\work` || cfg.HyperV.CPUs != 8 || cfg.HyperV.Memory != 2048 ||
-		cfg.HyperV.Switch != "Env Switch" || cfg.HyperV.GuestPassword != "env-secret" {
+		cfg.HyperV.Switch != "Env Switch" || cfg.HyperV.Storage != `E:\env-hyperv` || cfg.HyperV.GuestPassword != "env-secret" {
 		t.Fatalf("hyperv=%#v", cfg.HyperV)
 	}
 	if !cfg.HyperV.InitPassword {
 		t.Fatal("CRABBOX_HYPERV_INIT_PASSWORD=true not applied")
+	}
+}
+
+// Lease disks and VM configuration are host-side writes, so only trusted
+// sources may move them; repository config keeps its existing reach.
+func TestRepositoryConfigCannotRedirectHyperVStorage(t *testing.T) {
+	cfg := baseConfig()
+	cfg.HyperV.Storage = `E:\trusted-hyperv`
+	if err := applyFileConfigWithTrust(&cfg, fileConfig{HyperV: &fileHyperVConfig{
+		Image:   `D:\repo\template.vhdx`,
+		Storage: `C:\Windows\Temp\repo-hyperv`,
+	}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HyperV.Image != `D:\repo\template.vhdx` {
+		t.Fatalf("repository image=%q, want repository override", cfg.HyperV.Image)
+	}
+	if cfg.HyperV.Storage != `E:\trusted-hyperv` {
+		t.Fatalf("repository config redirected Hyper-V storage to %q", cfg.HyperV.Storage)
 	}
 }
 

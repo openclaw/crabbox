@@ -106,10 +106,10 @@ are forwarded. Other SSH origins remain ineligible for remote origin seeding.
 
 Use `sync.source: directory` to sync an include-only working set from a directory
 without creating a repository. There is no automatic fallback when Git discovery
-fails. The source root is the effective current working directory, including when
-that directory is inside an outer Git checkout; `run --workdir` selects that
-current directory before loading configuration. A nonempty `sync.include`
-allowlist is required:
+fails. The source root is the directory you run `crabbox` from, including when
+that directory is inside an outer Git checkout. To sync a different directory,
+change into it before `crabbox run` or `crabbox sync-plan`; `run` has no
+`--workdir` flag. A nonempty `sync.include` allowlist is required:
 
 ```yaml
 sync:
@@ -163,6 +163,14 @@ With `--no-sync`, a valid directory selection is inactive: no include requiremen
 enumeration, or temporary Git metadata is needed. Existing provider-specific
 `--no-sync` restrictions still apply. Unrelated sync settings do not prevent
 `stop` from cleaning up an existing lease.
+
+Directory-source claims use the canonical current directory, so retained leases
+can be reused through equivalent path aliases, including with `run --no-sync`
+and `exec`. Older claims containing a logical path also remain usable when that
+path exactly matches the invoking command's original repository lookup. Crabbox
+never resolves a stored claim path to its current target to establish ownership;
+an older claim reached through another alias can still receive the usual
+claim-owner refusal. Missing or unresolvable invocation paths fail closed.
 
 ### Jujutsu workspaces
 
@@ -280,6 +288,12 @@ relative to a retained parent descriptor, rather than opening the leaf or
 enumerating sibling files. This also supports Unix socket and FIFO entries
 without opening them, while preserving object-identity and namespace checks.
 Crowded temporary directories do not block sync preparation.
+
+On Windows, managed-state path spelling compares handle-based file identities,
+including the volume and full file ID, so case aliases work when
+`XDG_STATE_HOME` is set. Inspection reads metadata without requiring file-content
+access, preserves symlink and junction identities, and rejects a path replaced
+between metadata observations.
 
 Native transports without subtree filtering require the selected managed
 namespace to be outside their shared source scope. This includes Blacksmith's
@@ -627,9 +641,14 @@ Shallow markers alone do not prevent seeding when the complete selected history
 is available locally.
 The combined full file payload and uncompressed Git objects count against ordinary
 sync size guardrails, even when the dirty delta is small. The existing allow-large
-override affects those soft limits only. Separate hard bounds limit each of the
-uncompressed object total and bundle to 512 MiB, control output to 16 MiB, and
-selected objects to one million; a control-output limit may be reached first.
+override affects those soft limits only. Crabbox uses Git delta compression for similar
+revisions. Separate hard limits allow up to 4 GiB of uncompressed history, 512 MiB per object, 512 MiB per
+finished bundle, and one million selected objects.
+Object enumeration is streamed as exact object IDs followed by newlines, with at
+most one million records including duplicates and at most 41 million bytes for
+SHA-1 or 65 million bytes for SHA-256. Other control output, tag listings, and
+individual graph metadata remain limited to 16 MiB. Enumeration does not buffer
+the complete ID list or bypass object validation and uncompressed-byte accounting.
 Metadata preparation and import each have a five-minute deadline. `sync-plan`
 reports selected identities, object count, object bytes, bundle bytes, and digest;
 timing JSON adds `syncMode: "git-local"` and `syncSeedBytes`.

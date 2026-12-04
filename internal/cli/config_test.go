@@ -605,7 +605,7 @@ func TestLocalContainerOrdinarySourceLayering(t *testing.T) {
 	settings := func(text string, cpus int, enabled bool) LocalContainerConfig {
 		return LocalContainerConfig{
 			Runtime: text, Image: text, User: text, WorkRoot: text,
-			CPUs: cpus, Memory: text, Network: text, DockerSocket: enabled, NoHostname: enabled,
+			CPUs: cpus, Memory: text, Network: text, DockerSocket: enabled, NoHostname: enabled, OCIRuntime: text,
 		}
 	}
 	for _, source := range []string{"file", "env"} {
@@ -645,13 +645,13 @@ func TestLocalContainerOrdinarySourceLayering(t *testing.T) {
 					}
 					if err := applyFileConfig(&cfg, fileConfig{LocalContainer: &fileLocalContainerConfig{
 						Runtime: tc.text, Image: tc.text, User: tc.text, WorkRoot: tc.text,
-						CPUs: cpu, Memory: tc.text, Network: tc.text, DockerSocket: boolean, NoHostname: boolean,
+						CPUs: cpu, Memory: tc.text, Network: tc.text, DockerSocket: boolean, NoHostname: boolean, OCIRuntime: tc.text,
 					}}); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					wantCPU = tc.envCPU
-					for _, key := range []string{"RUNTIME", "IMAGE", "USER", "WORK_ROOT", "MEMORY", "NETWORK"} {
+					for _, key := range []string{"RUNTIME", "IMAGE", "USER", "WORK_ROOT", "MEMORY", "NETWORK", "OCI_RUNTIME"} {
 						t.Setenv("CRABBOX_LOCAL_CONTAINER_"+key, tc.text)
 					}
 					t.Setenv("CRABBOX_LOCAL_CONTAINER_CPUS", tc.cpu)
@@ -740,6 +740,7 @@ func clearConfigEnv(t *testing.T) {
 		"CRABBOX_COORDINATOR_TOKEN_COMMAND",
 		"CRABBOX_STATIC_START_COMMAND",
 		"CRABBOX_STATIC_STOP_COMMAND",
+		"CRABBOX_STATIC_NO_CONTROL_MASTER",
 		"CRABBOX_WEBVNC_AGENT_BASE_URL",
 		"CRABBOX_COORDINATOR_ADMIN_TOKEN",
 		"CRABBOX_ADMIN_TOKEN",
@@ -4221,7 +4222,7 @@ func TestOVHConfigShowRedactsEnvCredentials(t *testing.T) {
 	cfg := Config{
 		Provider: "ovh",
 		OVH: OVHConfig{
-			Endpoint:  "https://user:pass@api.us.ovhcloud.com/1.0",
+			Endpoint:  "" + syntheticConfigHTTPS + "user:pass@api.us.ovhcloud.com/1.0",
 			ProjectID: "project-test",
 			Region:    "GRA11",
 			Image:     "Ubuntu 24.04",
@@ -5572,18 +5573,34 @@ anthropicSandboxRuntime:
 func TestAsciiBoxConfigDefaultsFileAndEnv(t *testing.T) {
 	clearConfigEnv(t)
 	cfg := baseConfig()
+	if cfg.AsciiBox.NoEnv {
+		t.Fatal("noEnv must default to false")
+	}
+	noEnv := true
 	applyFileConfig(&cfg, fileConfig{
 		Provider: "ascii-box",
 		AsciiBox: &fileAsciiBoxConfig{
+			NoEnv:   &noEnv,
 			BaseURL: "https://box.example.test",
 			CLIPath: "/tmp/box",
 			Workdir: "/home/user/project",
 		},
 	})
-	if cfg.Provider != "ascii-box" || cfg.AsciiBox.BaseURL != "https://box.example.test" || cfg.AsciiBox.CLIPath != "/tmp/box" || cfg.AsciiBox.Workdir != "/home/user/project" {
+	if !cfg.AsciiBox.NoEnv || cfg.Provider != "ascii-box" || cfg.AsciiBox.BaseURL != "https://box.example.test" || cfg.AsciiBox.CLIPath != "/tmp/box" || cfg.AsciiBox.Workdir != "/home/user/project" {
 		t.Fatalf("file asciiBox config not applied: %#v", cfg.AsciiBox)
 	}
 
+	if got := configShowView(cfg)["asciiBox"].(map[string]any)["noEnv"]; got != true {
+		t.Fatalf("config show noEnv=%v, want true", got)
+	}
+	var shown bytes.Buffer
+	if err := writeConfigShowText(&shown, cfg); err != nil || !strings.Contains(shown.String(), "no_env=true") {
+		t.Fatalf("text config show lost noEnv: %v", err)
+	}
+	noEnv = false
+	if err := applyFileConfig(&cfg, fileConfig{AsciiBox: &fileAsciiBoxConfig{NoEnv: &noEnv}}); err != nil || cfg.AsciiBox.NoEnv {
+		t.Fatalf("explicit false did not override noEnv: %v", err)
+	}
 	t.Setenv("ASCII_BOX_API_KEY", "fallback-key")
 	t.Setenv("ASCII_BOX_BASE_URL", "https://fallback.example.test")
 	t.Setenv("CRABBOX_ASCII_BOX_API_KEY", "override-key")
@@ -6333,7 +6350,7 @@ func TestAppleVMNumericSettingsRejectInvalidEnvironmentValues(t *testing.T) {
 
 func TestAppleVMConfigDefaultsRedactSignedImageServerType(t *testing.T) {
 	for _, image := range []string{
-		"https://alice:secret@example.test/images/ubuntu.img?token=private#fragment",
+		"" + syntheticConfigHTTPS + "alice:secret@example.test/images/ubuntu.img?token=private#fragment",
 		"HTTPS://alice:secret@example.test/images/ubuntu.img?token=private#fragment",
 	} {
 		cfg := baseConfig()
@@ -11081,6 +11098,7 @@ results:
     - junit.xml
 shard:
   maxCount: 12
+  maxConcurrency: 4
 run:
   preflightTools:
     - node
@@ -11255,7 +11273,7 @@ ssh:
 	if len(cfg.Results.JUnit) != 1 || cfg.Results.JUnit[0] != "junit.xml" || !cfg.Results.Auto || !cfg.Results.FailOnFailures {
 		t.Fatalf("results config not loaded: %#v", cfg.Results)
 	}
-	if cfg.Shard.MaxCount != 12 {
+	if cfg.Shard.MaxCount != 12 || cfg.Shard.MaxConcurrency != 4 {
 		t.Fatalf("shard config not loaded: %#v", cfg.Shard)
 	}
 	if len(cfg.Run.PreflightTools) != 2 || cfg.Run.PreflightTools[0] != "node" || cfg.Run.PreflightTools[1] != "bun" {
@@ -15219,7 +15237,7 @@ func TestLumeBindingEnvironmentContract(t *testing.T) {
 }
 
 func TestRunpodBindingFileContract(t *testing.T) {
-	wantDefaults := RunpodConfig{APIURL: "https://rest.runpod.io/v1", CloudType: "SECURE", InstanceID: "NVIDIA L4,NVIDIA RTX 4000 Ada Generation,NVIDIA RTX A4000,NVIDIA GeForce RTX 3090,NVIDIA GeForce RTX 4090,NVIDIA RTX A5000,NVIDIA RTX A4500", Image: "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04", DiskGB: 20}
+	wantDefaults := RunpodConfig{APIURL: "https://api.runpod.io/v2", CloudType: "SECURE", InstanceID: "NVIDIA L4,NVIDIA RTX 4000 Ada Generation,NVIDIA RTX A4000,NVIDIA GeForce RTX 3090,NVIDIA GeForce RTX 4090,NVIDIA RTX A5000,NVIDIA RTX A4500", Image: "runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04", DiskGB: 20}
 	if got := baseConfig().Runpod; got != wantDefaults {
 		t.Fatalf("defaults=%#v want=%#v", got, wantDefaults)
 	}
@@ -17483,6 +17501,8 @@ func TestConfigInputGenericFileGroups(t *testing.T) {
 		{"results-clear", "results: {junit: []}", true, false},
 		{"results-false", "results: {auto: false}", true, false},
 		{"shard-zero", "shard: {maxCount: 0}", true, false},
+		{"shard-concurrency-zero", "shard: {maxConcurrency: 0}", true, false},
+		{"shard-concurrency", "shard: {maxConcurrency: 4}", true, false},
 		{"cache-false", "cache: {pnpm: false}", true, false},
 		{"cache-clear", "cache: {volumes: []}", true, false},
 		{"cache-invalid", "cache: {volumes: [{key: fixture}]}", false, true},
@@ -19392,7 +19412,7 @@ func TestSuperserveBindingListStorageAndFacts(t *testing.T) {
 }
 
 func TestMXCBindingDefaultsAndFile(t *testing.T) {
-	wantDefaults := MXCConfig{CLIPath: "wxc-exec.exe", Version: "0.6.0-alpha", Containment: "processcontainer", Network: "block"}
+	wantDefaults := MXCConfig{CLIPath: "wxc-exec.exe", Version: "1.0.0", Containment: "processcontainer", Network: "block"}
 	if !reflect.DeepEqual(baseConfig().MXC, wantDefaults) {
 		t.Fatalf("defaults=%#v", baseConfig().MXC)
 	}

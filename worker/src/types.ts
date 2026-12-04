@@ -1,5 +1,6 @@
 import type { AWSQualificationTransportBinding } from "./aws-qualification-contract";
 import type { LeaseLifetimePolicy } from "./lease-lifetime";
+import type { PricingFallback } from "./provider-pricing";
 import type { ServeRelayBackend } from "./serve-relay";
 
 export interface AWSCredentials {
@@ -25,6 +26,7 @@ export interface Env {
   CRABBOX_RETAINED_RECONCILE_LOOKUP_BUDGET?: string;
   CRABBOX_RETAINED_RECONCILE_INTERVAL_SECONDS?: string;
   CRABBOX_RETAINED_RECONCILE_AWS_LEGACY_ACCOUNT?: string;
+  CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256?: string;
 
   CRABBOX_LEASE_LIFETIME_MODE?: string;
   CRABBOX_BATCH_MAX_AGE_SECONDS?: string;
@@ -127,6 +129,7 @@ export interface Env {
   CRABBOX_DURABLE_PROVISIONING_ADMISSION?: string;
   CRABBOX_USER_TOKEN_TTL_SECONDS?: string;
   CRABBOX_RUN_RETENTION_DAYS?: string;
+  CRABBOX_RUN_LOG_BUDGET_BYTES?: string;
   CRABBOX_GITHUB_CLIENT_ID?: string;
   CRABBOX_GITHUB_CLIENT_SECRET?: string;
   CRABBOX_GITHUB_ALLOWED_ORG?: string;
@@ -220,6 +223,8 @@ export interface CapacityRequirements {
 
 export interface LeaseRequest {
   serveMachine?: string;
+  sshHost?: string;
+  hostCapabilities?: string[];
   lifetimePolicy?: import("./lease-lifetime").LeaseLifetimeRequest;
   leaseID?: string;
   createAttemptID?: string;
@@ -326,6 +331,7 @@ export interface CreateAttemptRecord {
   checkpointUseClaimHash?: string;
   createdAt: string;
   updatedAt: string;
+  retirement?: { at: string; actor: string; reason: string; createdBefore: string };
 }
 
 export interface ImageCapabilities {
@@ -381,6 +387,14 @@ export interface LeaseRegistrationRequest {
 }
 
 export const coordinatorProviderRegistry = [
+  {
+    runtimeExtension: true,
+    provider: "ssh-host",
+    label: "Managed SSH hosts",
+    requiredSecrets: [],
+    adminAudit: false,
+    supportsCapacityMarket: false,
+  },
   {
     runtimeExtension: true,
     provider: "serve",
@@ -533,6 +547,7 @@ export interface LeaseRecord {
   cleanupConfirmedBy?: "retained-reconcile" | "retained-reconcile-legacy-attested";
   serve?: import("./serve").ServeAssignment;
   serveIntent?: string;
+  sshHostAllocation?: import("./ssh-host").HostAllocation;
   serveUsageRecordedAt?: string;
   sshHostKeyFingerprint?: string;
   imageEvidence?: {
@@ -611,6 +626,7 @@ export interface LeaseRecord {
   sshFallbackPorts?: string[];
   serveRelaySessions?: string[];
   sshJump?: {
+    relayOnly?: boolean;
     host: string;
     port: number;
     hostKey: string;
@@ -627,6 +643,7 @@ export interface LeaseRecord {
   idleTimeoutSeconds?: number;
   estimatedHourlyUSD: number;
   maxEstimatedUSD: number;
+  pricingFallback?: PricingFallback;
   state: "provisioning" | "active" | "released" | "expired" | "failed";
   createdAt: string;
   updatedAt: string;
@@ -1023,6 +1040,7 @@ export interface CoordinatorCheckpointRecord {
   updatedAt: string;
   lastUsedAt: string;
   nextSweepAt?: string;
+  imageRefreshAt?: string;
   createClaim?: CoordinatorCheckpointCreateClaim;
   deleteClaim?: CoordinatorCheckpointDeleteClaim;
   deleteRequestedAt?: string;
@@ -1142,6 +1160,8 @@ export interface RunRecord {
   durationMs?: number;
   logBytes: number;
   logTruncated: boolean;
+  logEvicted?: "storage_pressure" | "retention";
+  storedLogBytes?: number;
   blockedStage?: string;
   retryLikely?: string;
   results?: TestResultSummary;

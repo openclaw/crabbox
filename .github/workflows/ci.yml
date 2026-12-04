@@ -49,9 +49,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -78,9 +78,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -115,6 +115,9 @@ jobs:
           packages=$(go list ./...)
           mapfile -t packages < <(printf '%s\n' "$packages" | sed '\|^github.com/openclaw/crabbox/internal/cli$|d')
           go test -race -count=1 -timeout=10m "${packages[@]}"
+
+      - name: Test Hyper-V restore claim loss between effects
+        run: go test -race -count=1 -timeout=2m -tags=crabbox_claim_fence_probe ./internal/providers/hyperv -run '^TestRestoreNativeCheckpointStopsAtInterFenceClaimChanges$'
 
       - name: Require executed Linux supervision fixtures
         shell: bash
@@ -164,6 +167,45 @@ jobs:
 
   go-modules:
     name: Go modules
+    needs: [go-modules-core, go-modules-cli]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require all normal module tests
+        shell: bash
+        env:
+          CORE_RESULT: ${{ needs['go-modules-core'].result }}
+          CLI_RESULT: ${{ needs['go-modules-cli'].result }}
+        run: |
+          printf 'Go non-CLI and nested modules: %s\nGo normal CLI shards: %s\n' "${CORE_RESULT:-missing}" "${CLI_RESULT:-missing}"
+          [[ "${CORE_RESULT:-}" == success && "${CLI_RESULT:-}" == success ]]
+
+  go-modules-cli:
+    name: Go normal CLI shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Test normal CLI shard
+        run: python3 scripts/test-go-shard.py ${{ matrix.shard }} 4 --normal
+
+  go-modules-core:
+    name: Go normal non-CLI and nested modules
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -172,15 +214,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
 
-      - name: Test all Go modules
-        run: scripts/test-go-modules.sh
+      - name: Test non-CLI root and all nested modules
+        run: scripts/test-go-modules.sh --exclude-root-cli
 
   go-coverage-cli:
     name: Go CLI coverage shard ${{ matrix.shard }}
@@ -195,9 +237,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -206,7 +248,7 @@ jobs:
         run: python3 scripts/test-go-shard.py ${{ matrix.shard }} 3 --coverprofile "${{ runner.temp }}/cli-${{ matrix.shard }}.out"
 
       - name: Upload coverage profile
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage-cli-${{ matrix.shard }}
           path: ${{ runner.temp }}/cli-${{ matrix.shard }}.out
@@ -224,9 +266,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -239,7 +281,7 @@ jobs:
           go test -count=1 -timeout=20m -covermode=atomic -coverprofile="${{ runner.temp }}/core.out" "${packages[@]}"
 
       - name: Upload coverage profile
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-coverage-core
           path: ${{ runner.temp }}/core.out
@@ -267,15 +309,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
 
       - name: Download coverage profiles
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: go-coverage-*
           path: ${{ runner.temp }}/go-coverage
@@ -313,9 +355,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
 
@@ -349,9 +391,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -380,9 +422,9 @@ jobs:
 
       - name: Set up Go
         id: windows_go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: true
           cache-dependency-path: '**/go.sum'
@@ -439,6 +481,9 @@ jobs:
       - name: Test native Windows archive preparation ownership
         run: go test ./internal/providers/blaxel -run '^TestRunPreparesArchiveBeforeCreate$' -count=1 -v
 
+      - name: Test managed Windows endpoint launch through CMD
+        run: go test ./internal/providers/sshhost -run '^TestMXCEndpointCommandThroughCMD$' -count=1 -v
+
       - name: Test native Windows local history store, readers, and observation
         run: go test ./internal/cli/ -run '^(TestLocalHistory|TestRunObservation(DelegatedAppRoundTrip|DisabledHasNoLedger|CapturesOnlyCommandWriters|AdoptsExistingCaptureOmissions|FinalFailureOnlyWarns|NeverEntersWireRequest|CoordinatorReferenceExcludesCredentials|CoordinatorTerminalAcknowledgment|PolicyIgnoresRepositoryFiles)$)' -count=1 -timeout=5m -v
 
@@ -454,6 +499,11 @@ jobs:
             'TestManagedStateArchiveRejectsSuppliedMarker',
             'TestManagedStateTransferWindowsDirectoryAlias',
             'TestManagedStateTransferWindowsShortName',
+            'TestWindowsFileSnapshotManagedTransferPath',
+            'TestWindowsFileSnapshotHandleMetadata',
+            'TestWindowsFileSnapshotDoesNotFollowJunction',
+            'TestManagedStateEntrySpellingRejectsReplacedPath',
+            'TestFileSnapshotPathInfoOpensContentDeniedFileForMetadata',
             'TestLeaseSSHRootSelection',
             'TestLeaseSSHOptionalDefaultCompatibility',
             'TestLeaseSSHImportedFilePrivacy',
@@ -474,7 +524,7 @@ jobs:
             'TestSSHControlPathIsScopedByKey'
           )
           # POSIX mode tests are excluded; the native Windows ACL equivalents above must pass.
-          $events = @(go test ./internal/cli -run '^(Test(LeaseSSH|SelectedLeaseSSH|ManagedState)|Test(EnsureTestboxLeaseDirectoryCreatesPrivateWindowsComponents|EnsureLeaseSSHDirectoriesToleratesConcurrentCreation|WalkDirectoryPathToleratesConcurrentCreation|TestboxKeyPathAllowsSafeCustomIDs|UseLeaseKnownHostsScopesAndEnforcesHostVerification|SSHControlPathIsScopedByKey)$)' -skip '^TestSelectedLeaseSSH(RootDoesNotRepairCallerDirectory|ExistingKeyRequiresPrivateMode)$' -count=1 -timeout=5m -json)
+          $events = @(go test ./internal/cli -run '^(Test(LeaseSSH|SelectedLeaseSSH|ManagedState)|Test(EnsureTestboxLeaseDirectoryCreatesPrivateWindowsComponents|EnsureLeaseSSHDirectoriesToleratesConcurrentCreation|WalkDirectoryPathToleratesConcurrentCreation|TestboxKeyPathAllowsSafeCustomIDs|UseLeaseKnownHostsScopesAndEnforcesHostVerification|SSHControlPathIsScopedByKey|WindowsFileSnapshotManagedTransferPath|WindowsFileSnapshotHandleMetadata|WindowsFileSnapshotDoesNotFollowJunction|FileSnapshotPathInfoOpensContentDeniedFileForMetadata)$)' -skip '^TestSelectedLeaseSSH(RootDoesNotRepairCallerDirectory|ExistingKeyRequiresPrivateMode)$' -count=1 -timeout=5m -json)
           $code = $LASTEXITCODE
           $events | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) { exit $code }
@@ -507,6 +557,7 @@ jobs:
             'TestRemoteActionsWorkspaceOriginNativeWindows',
             'TestReadActionsWorkspaceStateNativeWindows',
             'TestWindowsNativeStdinRuntime',
+            'TestWindowsNativeStdinSynchronousPipe',
             'TestWindowsNativeRemoteCommandProcessStreamsAndArgv',
             'TestWindowsRemoteRunScriptProcessArgv',
             'TestWindowsNativeRemoteCommandInterpreterPaths',
@@ -574,9 +625,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
 
@@ -611,9 +662,9 @@ jobs:
         run: test "$(uname -m)" = arm64
 
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
 
       - name: Test macOS script compatibility
         run: PATH="/usr/bin:/bin:$PATH" node --test scripts/mint-aws-devtools-image.test.js
@@ -623,9 +674,9 @@ jobs:
         run: node scripts/native-node-bootstrap-proof.mjs
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
 
@@ -701,9 +752,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           cache: npm
           cache-dependency-path: worker/package-lock.json
 
@@ -750,9 +801,19 @@ jobs:
         run: docker build -f worker/Dockerfile.node worker
 
   worker-postgres-recovery:
-    name: AWS recovery PostgreSQL integration
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AWS recovery PostgreSQL integration
+            config: vitest.postgres.config.ts
+            cli: false
+          - name: Create retirement PostgreSQL integration
+            config: vitest.retire-postgres.config.ts
+            cli: true
     services:
       postgres:
         # Docker Official Image; PostgreSQL 17 satisfies the supported 13+ runtime contract.
@@ -774,16 +835,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - name: Install existing dependencies
         run: npm ci
         working-directory: worker
-      - name: Prove recovery rollback, reopen, and scoped-lease coexistence
-        run: npm exec -- vitest run --config vitest.postgres.config.ts
+      - name: Set up Go for CLI integration
+        if: matrix.cli
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          go-version-file: go.mod
+          cache: false
+      - name: Build CLI for integration
+        if: matrix.cli
+        run: go build -trimpath -o bin/crabbox ./cmd/crabbox
+      - name: Prove isolated PostgreSQL recovery
+        run: npm exec -- vitest run --config ${{ matrix.config }}
         working-directory: worker
 
   scripts:
@@ -799,14 +870,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
 
@@ -833,6 +904,9 @@ jobs:
           CRABBOX_TEST_RUST_UV_DOWNLOAD: "1"
         run: node --test --test-name-pattern='^reviewed Linux Rust and uv archives' scripts/linux-rust-uv.test.js
 
+      - name: Install pinned coordinator deployment tooling
+        run: npm ci --prefix worker --ignore-scripts
+
       - name: Test
         run: node --test scripts/*.test.js scripts/*.test.mjs
 
@@ -849,14 +923,14 @@ jobs:
         run: node scripts/check-docs-i18n.mjs
 
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
 
