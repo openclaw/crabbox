@@ -460,7 +460,7 @@ requirements in [Infrastructure](docs/infrastructure.md).
 | You need the command's output files | Use `--download remote=local`, repeatable for several files. |
 | Output needs to go straight to a file | Use `--capture-stdout <path>` and `--capture-stderr <path>`. |
 | A local container exits before SSH is ready | Re-run with `--keep` and read `docker logs <container>` (or `podman logs <container>`). If the `apt-get` bootstrap failed, restore container network access or use `--local-container-image` with the tools preinstalled. Follow the printed cleanup command when finished. |
-| A local container has no published SSH port | Check the selected container network: Crabbox needs a published SSH port, which `host` networking does not provide. Use the default bridge or create a bridge network and pass `--local-container-network <name>` (or set `localContainer.network`). |
+| A local container has no published SSH port | Check the selected container network: the default transport needs a published SSH port, which `host` networking does not provide. Use a bridge network, or explicitly select [internal-network SSH](docs/providers/local-container.md#internal-network-ssh) on a colocated Linux Docker host with an internal bridge. |
 
 Failed SSH-backed and Blacksmith delegated runs save local failure bundles by
 default. Follow the printed `failure-bundle local=…` path and review the contents

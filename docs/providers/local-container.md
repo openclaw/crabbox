@@ -9,7 +9,7 @@ Read this when you:
 
 Local Container is an SSH-lease provider that runs leases as Linux containers on
 the local machine. Crabbox starts a labeled container through the configured
-Docker-compatible CLI, publishes the container's SSH port on loopback, syncs the
+Docker-compatible CLI, publishes the container's SSH port on loopback by default, syncs the
 current checkout into the container over SSH, runs the command with the normal
 SSH executor, and removes the container on `stop`. Everything stays on the
 machine running the CLI — there is no coordinator involvement.

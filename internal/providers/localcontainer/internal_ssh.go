@@ -144,6 +144,8 @@ func validateInternalBridge(addrs []net.Addr, prefix netip.Prefix, gateway netip
 }
 
 func (b *backend) internalSSHNetwork(ctx context.Context, cfg core.Config, reference string) (inspectInternalNetwork, error) {
+	ctx, cancel := context.WithTimeout(ctx, readinessInspectionTimeout)
+	defer cancel()
 	var network inspectInternalNetwork
 	scope, err := b.captureRuntimeScope(ctx, cfg)
 	if err != nil {

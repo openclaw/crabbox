@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
 )
@@ -300,5 +301,20 @@ func TestInternalSSHRefusalIncludesExactLeaseRecovery(t *testing.T) {
 				t.Fatalf("CLI exit diagnostic omits recovery: %#v", diagnostic)
 			}
 		})
+	}
+}
+
+func TestInternalSSHAdmissionHasBoundedDeadline(t *testing.T) {
+	b := testBackend(&recordingRunner{})
+	denied := errors.New("stop after checking deadline")
+	b.captureRuntimeScope = func(ctx context.Context, _ core.Config) (checkpointScope, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > readinessInspectionTimeout {
+			t.Fatalf("internal SSH inspection has no bounded deadline: %v %t", deadline, ok)
+		}
+		return checkpointScope{}, denied
+	}
+	if _, err := b.internalSSHNetwork(context.Background(), b.configForRun(), "private"); !errors.Is(err, denied) {
+		t.Fatalf("lost admission failure: %v", err)
 	}
 }
