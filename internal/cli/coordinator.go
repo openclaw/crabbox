@@ -676,6 +676,7 @@ type CoordinatorRunLeaseOwner struct {
 }
 
 type CoordinatorRun struct {
+	LeaseBinding              bool                       `json:"leaseBinding,omitempty"`
 	EventAppendIdempotent     bool                       `json:"eventAppendIdempotent,omitempty"`
 	AdmissionFailedBeforeWork bool                       `json:"admissionFailedBeforeWork,omitempty"`
 	ID                        string                     `json:"id"`
@@ -2454,13 +2455,14 @@ func imagePath(imageID, action string, refs ...CoordinatorImageRef) string {
 
 func runAdmissionBody(leaseID string, cfg Config, command []string, label string) map[string]any {
 	body := map[string]any{
-		"leaseID":     leaseID,
-		"provider":    cfg.Provider,
-		"target":      cfg.TargetOS,
-		"windowsMode": cfg.WindowsMode,
-		"class":       cfg.Class,
-		"serverType":  cfg.ServerType,
-		"command":     command,
+		"leaseBinding": true,
+		"leaseID":      leaseID,
+		"provider":     cfg.Provider,
+		"target":       cfg.TargetOS,
+		"windowsMode":  cfg.WindowsMode,
+		"class":        cfg.Class,
+		"serverType":   cfg.ServerType,
+		"command":      command,
 	}
 	if strings.TrimSpace(label) != "" {
 		body["label"] = strings.TrimSpace(label)
@@ -2503,6 +2505,9 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 			}
 			if res.Run.ID != runID || res.Run.State != "running" || res.Run.Phase != "starting" || !slices.Equal(res.Run.Command, command) {
 				return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched or already-started run admission for %s", runID)
+			}
+			if res.Run.LeaseBinding && (res.Run.LeaseID != leaseID || res.Run.EventCount != 1 || (leaseID != "" && !slices.Contains(res.Run.LeaseIDs, leaseID))) {
+				return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched lease admission for %s", runID)
 			}
 			return res.Run, nil
 		}
@@ -2601,6 +2606,17 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	err := c.do(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/telemetry", map[string]any{
 		"telemetry": telemetry,
 	}, &res)
+	return res.Run, err
+}
+
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string) (CoordinatorRun, error) {
+	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
+	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
+	var res CoordinatorRunResponse
+	err := retryRunWrite(ctx, runEventAppendAttempts, func(ctx context.Context) error {
+		res = CoordinatorRunResponse{}
+		return c.do(ctx, http.MethodPut, path, nil, &res)
+	})
 	return res.Run, err
 }
 

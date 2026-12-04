@@ -51327,6 +51327,118 @@ describe("fleet run history", () => {
     expect(storage.value<RunRecord>("run:run_000000000000")?.logEvicted).toBe("retention");
   });
 
+  it("binds real leases and preserves owner audits without any event append", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const actor = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "test-org" };
+    const owner = { ...actor, "x-crabbox-owner": "bob@example.com" };
+    const first = "cbx_000000000001",
+      next = "cbx_000000000002";
+    const path = `/v1/runs/run_${"a".repeat(32)}`;
+    const bind = (previous: string, leaseID: string, headers = actor) =>
+      fleet.fetch(
+        request("PUT", `${path}/lease?previousLeaseID=${previous}&leaseID=${leaseID}`, { headers }),
+      );
+    const body = { leaseBinding: true, command: ["echo", "ok"] };
+    expect((await fleet.fetch(request("PUT", path, { headers: actor, body }))).status).toBe(201);
+    expect((await bind("", first)).status).toBe(404);
+    const lease = testLease({
+      id: first,
+      slug: "first",
+      provider: "aws",
+      target: "windows",
+      windowsMode: "wsl2",
+      owner: owner["x-crabbox-owner"],
+      org: "test-org",
+      share: { users: { "alice@example.com": "use" } },
+    });
+    storage.seed(`lease:${first}`, lease);
+    expect((await bind("", first)).status).toBe(404); // Use-share cannot retag an unrelated run.
+    storage.seed(`lease:${first}`, {
+      ...lease,
+      share: { users: { "alice@example.com": "manage" } },
+    });
+    storage.seed(
+      `lease:${next}`,
+      testLease({
+        id: next,
+        owner: actor["x-crabbox-owner"],
+        org: "test-org",
+        provider: "gcp",
+        slug: "next",
+      }),
+    );
+    expect((await bind("", first, owner)).status).toBe(404); // A lease owner cannot write someone else's run.
+    const bound = await bind("", first);
+    expect(bound.status).toBe(200);
+    const ack = await bound.json();
+    expect(ack).toMatchObject({
+      run: {
+        ...body,
+        owner: "alice@example.com",
+        leaseID: first,
+        leaseIDs: [first],
+        provider: "aws",
+        windowsMode: "wsl2",
+        phase: "leased",
+        eventCount: 1,
+      },
+    });
+    expect(await (await bind("", first)).json()).toEqual(ack);
+    expect((await bind("", next)).status).toBe(409);
+    const replaced = await bind(first, next);
+    expect(replaced.status).toBe(200);
+    const replacement = ((await replaced.json()) as { run: RunRecord }).run;
+    expect(replacement).toMatchObject({
+      leaseID: next,
+      leaseIDs: [first, next],
+      slug: "next",
+      provider: "gcp",
+      target: "linux",
+      leaseOwners: [
+        { owner: "bob@example.com", org: "test-org" },
+        { owner: "alice@example.com", org: "test-org" },
+      ],
+      eventCount: 1,
+    });
+    expect(replacement).not.toHaveProperty("windowsMode");
+    expect((await bind("", first)).status).toBe(409);
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/events", {
+            headers: actor,
+            body: { type: "lease.created", leaseID: first },
+          }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/events", {
+            headers: actor,
+            body: { type: "lease.created", leaseID: next, slug: "forged", provider: "aws" },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      await (await fleet.fetch(request("GET", path, { headers: owner }))).json(),
+    ).toMatchObject({ run: { leaseID: next, slug: "next", provider: "gcp", eventCount: 2 } });
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/finish", { headers: actor, body: { exitCode: 0, log: "ok" } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await bind(first, next)).status).toBe(409);
+    expect(
+      await (await fleet.fetch(request("GET", path + "/logs", { headers: owner }))).text(),
+    ).toBe("ok");
+  });
+
   it("recovers a caller-known run admission without restarting its history", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
