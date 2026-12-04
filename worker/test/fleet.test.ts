@@ -37892,6 +37892,9 @@ describe("fleet lease identity and idle", () => {
   it("resolves owner-scoped slugs and heartbeat extends idle expiry", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
+    const owner = "alice@example.com";
+    const org = "example-org";
+    const headers = { "x-crabbox-owner": owner, "x-crabbox-org": org };
     const touchedAt = new Date(Date.now() - 10 * 60 * 1000);
     const expiresAt = new Date(touchedAt.getTime() + 1800 * 1000);
     storage.seed(
@@ -37899,8 +37902,8 @@ describe("fleet lease identity and idle", () => {
       testLease({
         id: "cbx_000000000001",
         slug: "blue-lobster",
-        owner: "peter@example.com",
-        org: "openclaw",
+        owner,
+        org,
         createdAt: touchedAt.toISOString(),
         updatedAt: touchedAt.toISOString(),
         lastTouchedAt: touchedAt.toISOString(),
@@ -37912,10 +37915,7 @@ describe("fleet lease identity and idle", () => {
 
     const heartbeat = await fleet.fetch(
       request("POST", "/v1/leases/blue-lobster/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           idleTimeoutSeconds: 2400,
           telemetry: {
@@ -37950,10 +37950,7 @@ describe("fleet lease identity and idle", () => {
 
     const secondHeartbeat = await fleet.fetch(
       request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
-        headers: {
-          "x-crabbox-owner": "peter@example.com",
-          "x-crabbox-org": "openclaw",
-        },
+        headers,
         body: {
           telemetry: {
             capturedAt: "2026-05-05T01:03:03Z",
@@ -37978,7 +37975,7 @@ describe("fleet lease identity and idle", () => {
     ]);
     const late = await fleet.fetch(
       request("POST", "/v1/leases/cbx_000000000001/heartbeat", {
-        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "openclaw" },
+        headers,
         body: { telemetry: { capturedAt: "2026-05-05T01:02:33Z", load1: 0.1 } },
       }),
     );
@@ -37994,7 +37991,7 @@ describe("fleet lease identity and idle", () => {
     storage.seed(`lease:${lease.id}`, clockSkewed);
     const recovered = await fleet.fetch(
       request("POST", `/v1/leases/${lease.id}/heartbeat`, {
-        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "openclaw" },
+        headers,
         body: { telemetry: second.lease.telemetry },
       }),
     );
