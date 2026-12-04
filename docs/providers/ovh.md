@@ -11,9 +11,10 @@ instance, creates a per-lease OVH SSH key, records Crabbox ownership metadata in
 a local lease claim, waits for a public IPv4 address and SSH bootstrap
 readiness, and then uses the normal Crabbox SSH sync/run/stop/cleanup path.
 
-OVHcloud is **direct-only** in this release. It does not run through the
-Cloudflare Worker broker, so the local CLI must have OVH credentials and direct
-cleanup remains the operator's responsibility.
+The CLI uses OVHcloud directly, so it needs local OVH credentials and direct
+cleanup remains the operator's responsibility. Operators can also opt in to
+[coordinator provisioning](#coordinator-provisioning) for coordinator API clients;
+this does not change CLI routing.
 
 ## When To Use It
 

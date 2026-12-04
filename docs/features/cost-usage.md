@@ -131,8 +131,10 @@ hourly USD number; non-positive or non-numeric entries are ignored. Hetzner live
 are quoted in EUR and converted to USD by multiplying with `CRABBOX_EUR_TO_USD`
 (default `1.08`). OVHcloud quotes use the public catalog for the configured endpoint's
 subsidiary: USD passes through, EUR uses the same rate, and any other currency uses the
-normal fallback path. Set `CRABBOX_COST_RATES_JSON` for those flavors, and for large
-flavors where the $0.50/hour fallback would under-reserve if a quote fails.
+normal fallback path. When a monthly limit is enabled, an unavailable quote blocks
+admission unless `CRABBOX_COST_RATES_JSON` supplies an explicit rate. Configure
+those rates for unsupported currencies; the $0.50/hour fallback cannot establish
+safe budget headroom after a quote failure.
 
 Successful quotes are cached in coordinator memory by provider, server type, region
 or location, and market; Hetzner and OVHcloud also include the EUR/USD setting. Each coordinator

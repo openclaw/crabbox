@@ -276,7 +276,7 @@ Catalog category: `direct-cloud`. Daytona also supports coordinator-backed SSH.
 | [namespace-devbox](docs/providers/namespace-devbox.md) | Fast managed development box over SSH. |
 | [namespace-instance](docs/providers/namespace-instance.md) | Short-lived managed Linux compute over SSH. |
 | [nebius](docs/providers/nebius.md) | Direct Linux VM lease with optional GPU selection. |
-| [ovh](docs/providers/ovh.md) | OVHcloud Public Cloud Linux VM. |
+| [ovh](docs/providers/ovh.md) | OVHcloud Public Cloud Linux VM; opt-in coordinator provisioning and reaping, with direct CLI routing. |
 | [phala](docs/providers/phala.md) | Confidential Linux compute over SSH with TDX attestation enabled by default. |
 | [scaleway](docs/providers/scaleway.md) | Direct Linux VM on Scaleway Instances. |
 | [sealos-devbox](docs/providers/sealos-devbox.md) | Sealos DevBox Linux workspace over SSHGate or NodePort. |

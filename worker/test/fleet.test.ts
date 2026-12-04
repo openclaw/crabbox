@@ -55962,6 +55962,16 @@ describe("OVH coordinator leases", () => {
     expect(cloud.instance).toBeUndefined();
   });
 
+  it("refuses an unavailable OVH quote under a monthly limit before any mutation", async () => {
+    const cloud = fakeOVHCloud({ catalog: () => new Response("down", { status: 503 }) });
+    const fleet = testFleet(new MemoryStorage(), {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "100" });
+    const response = await createLease(fleet);
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toMatchObject({ error: "cost_limit_exceeded" });
+    expect(cloud.mutations()).toEqual([]);
+    expect(cloud.instance).toBeUndefined();
+  });
+
   it("refuses at a real catalog price before any OVH mutation", async () => {
     // Observed live: EUR catalog, d2-2 at 0.0104/hour, which is $0.0112 at the default rate.
     const cloud = fakeOVHCloud({
@@ -55977,7 +55987,11 @@ describe("OVH coordinator leases", () => {
         }),
     });
     const fleet = testFleet(new MemoryStorage(), {}, { ...env, CRABBOX_MAX_MONTHLY_USD: "0.005" });
-    const response = await createLease(fleet, { serverType: "d2-2", serverTypeExplicit: true });
+    const response = await createLease(fleet, {
+      serverType: "d2-2",
+      serverTypeExplicit: true,
+      ttlSeconds: 60,
+    });
     expect(response.status).toBe(429);
     await expect(response.json()).resolves.toMatchObject({ error: "cost_limit_exceeded" });
     expect(cloud.mutations()).toEqual([]);
