@@ -114,8 +114,9 @@ Use native Windows mode when you need the Windows desktop. Use WSL2 when you nee
 Linux tooling on Windows-capable nested-virtualization VM families.
 
 The bootstrap enables the `Microsoft-Windows-Subsystem-Linux`,
-`VirtualMachinePlatform`, and `HypervisorPlatform` features. It installs WSL if
-needed, or updates the existing package, then imports only the `Crabbox`
+`VirtualMachinePlatform`, and `HypervisorPlatform` features. On a clean host it
+installs WSL from a checksum-verified Microsoft MSI without adding a default
+distribution. Otherwise it updates WSL. It then imports the `Crabbox`
 distribution from a checksum-verified Ubuntu rootfs. The feature and package
 steps can each require a reboot, so the first WSL2 warmup takes longer than
 a native Windows warmup.
