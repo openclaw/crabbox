@@ -100,24 +100,21 @@ jobs:
           - name: apple-vm
             runner: xcode-27
             build-cli: false
-            smoke: |
-              test "$(uname -m)" = arm64
-              go vet ./internal/applevmhelper ./cmd/crabbox-apple-vm-helper
-              go test -race ./internal/applevmhelper ./internal/providers/applevm
-              sh scripts/build-vmd.sh
-              go build -trimpath -tags vmdembed -o /tmp/crabbox-apple-vm-helper ./cmd/crabbox-apple-vm-helper
-              /tmp/crabbox-apple-vm-helper vmd-info | grep -q '"embedded":true'
 
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify Apple Silicon runner
+        if: matrix.name == 'apple-vm'
+        run: test "$(uname -m)" = arm64
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           go-version-file: go.mod
-          cache: false
+          cache: ${{ matrix.name == 'apple-vm' }}
 
       - name: Install smoke dependencies
         if: matrix.name == 'local-container'
@@ -161,7 +158,29 @@ jobs:
         run: go build -trimpath -o bin/crabbox ./cmd/crabbox
 
       - name: Run connector lifecycle smoke
+        if: matrix.name != 'apple-vm'
         run: ${{ matrix.smoke }}
+
+      - name: Vet native Apple VM helper
+        if: matrix.name == 'apple-vm'
+        run: go vet ./internal/applevmhelper ./cmd/crabbox-apple-vm-helper
+
+      - name: Run Apple VM race tests
+        if: matrix.name == 'apple-vm'
+        run: go test -race -count=1 ./internal/applevmhelper ./internal/providers/applevm
+
+      - name: Build Swift VM daemon
+        if: matrix.name == 'apple-vm'
+        run: sh scripts/build-vmd.sh
+
+      - name: Build Apple VM helper with embedded daemon
+        if: matrix.name == 'apple-vm'
+        run: go build -trimpath -tags vmdembed -o /tmp/crabbox-apple-vm-helper ./cmd/crabbox-apple-vm-helper
+
+      - name: Verify embedded VM daemon
+        if: matrix.name == 'apple-vm'
+        shell: bash
+        run: /tmp/crabbox-apple-vm-helper vmd-info | grep -q '"embedded":true'
 
       - name: Verify native local-container lifecycle and cleanup
         if: matrix.name == 'local-container'
