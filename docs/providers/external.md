@@ -523,10 +523,12 @@ SSH config. `proxyCommand` supports control-plane tunnels directly. Either path
 is automatically reused by rsync and WebVNC. A non-empty `proxyCommand` implies
 proxy-backed SSH even if `sshConfigProxy` is omitted.
 
-When `readyCheck` is omitted, Crabbox uses a generic Linux tool check for
-`bash`, `python3`, `git`, `rsync`, and `tar`. Return an explicit `readyCheck`
-when the external provider needs a stronger guest bootstrap signal or targets a
-non-Linux host.
+When `readyCheck` is omitted, POSIX guests use a generic tool check for
+`bash`, `python3`, `git`, `rsync`, and `tar`. Python must execute a startup probe
+and Git must report its version, so macOS Command Line Tools installation shims
+do not count as ready. Native Windows guests use the core PowerShell readiness
+check. Return an explicit `readyCheck` when the provider needs a different or
+stronger guest bootstrap signal.
 
 `list` returns `{"protocolVersion":1,"leases":[...]}`. Protocol-command adapters
 that enable `idempotentLeaseId` must return a real array, including `[]` for an
