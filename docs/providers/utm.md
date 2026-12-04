@@ -188,8 +188,9 @@ this mode. `/tmp/crabbox` is the shared default work root on both guest platform
 an explicit `utm.workRoot` remains effective. The guest needs its stock `bash`,
 `rsync`, `tar`, `perl`, `sw_vers` and `ifconfig` tools. Readiness executes a
 small Perl probe: the stock Python command can be an Apple developer-tool shim
-without Command Line Tools. Sync selects working stock Perl on Darwin and does
-not install guest developer tools or retry a failed deletion interpreter.
+without Command Line Tools. Sync probes interpreter startup and can use stock Perl when Python is a
+developer-tool shim. It does not install guest developer tools or retry an
+interpreter after a manifest-processing failure.
 
 Crabbox generates a fresh random account password in memory, validates it and
 the account with Apple's SDK before creating a VM, and sends it to the native
