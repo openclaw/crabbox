@@ -15,104 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-func TestAWSInstanceTypeNestedVirtualizationFamilies(t *testing.T) {
-	for _, tc := range []struct {
-		instanceType string
-		virtual      bool
-		kvm          bool
-	}{
-		{"c8i.2xlarge", true, true},
-		{"C8I.2XLARGE", true, true},
-		{"m8i-flex.large", true, true},
-		{"m7i.large", true, true},
-		{"m7i-flex.xlarge", true, true},
-		{"c7i.4xlarge", true, true},
-		{"c7i-flex.large", true, true},
-		{"c8id.4xlarge", true, true},
-		{"c8i-flex.large", true, true},
-		{"m8id.large", true, true},
-		{"r7i.large", true, true},
-		{"r7iz.large", true, true},
-		{"r8i.large", true, true},
-		{"r8id.large", true, true},
-		{"r8i-flex.large", true, true},
-		{"x8i.large", true, true},
-		{"i7i.large", true, true},
-		{"i7ie.large", true, true},
-		{"c7i.metal-24xl", false, true},
-		{"m5.metal", false, true},
-		{"c7a.2xlarge", false, false},
-		{"m7a.large", false, false},
-		{"t3.small", false, false},
-		{"c7g.2xlarge", false, false},
-		{"c8i", false, false},
-		{"", false, false},
-	} {
-		if got := awsInstanceTypeSupportsLinuxNestedVirtualization(tc.instanceType); got != tc.virtual {
-			t.Errorf("awsInstanceTypeSupportsLinuxNestedVirtualization(%q)=%v want %v", tc.instanceType, got, tc.virtual)
-		}
-		if got := AWSInstanceTypeProvidesLinuxKVM(tc.instanceType); got != tc.kvm {
-			t.Errorf("AWSInstanceTypeProvidesLinuxKVM(%q)=%v want %v", tc.instanceType, got, tc.kvm)
-		}
-	}
-}
-
-func TestAWSNestedVirtualizationClassCandidatesStayInSupportedFamilies(t *testing.T) {
-	for _, class := range CanonicalProviderClasses() {
-		candidates := AWSNestedVirtualizationInstanceTypeCandidatesForClass(class)
-		if len(candidates) == 0 {
-			t.Fatalf("class=%s has no nested virtualization candidates", class)
-		}
-		for _, candidate := range candidates {
-			if !awsInstanceTypeSupportsLinuxNestedVirtualization(candidate) {
-				t.Errorf("class=%s candidate %q lacks nested virtualization", class, candidate)
-			}
-		}
-	}
-	if !awsInstanceTypeSupportsLinuxNestedVirtualization(awsNestedVirtualizationFallbackInstanceType) {
-		t.Fatalf("fallback %q lacks nested virtualization", awsNestedVirtualizationFallbackInstanceType)
-	}
-}
-
-func TestAWSLaunchCandidatesWithNestedVirtualization(t *testing.T) {
-	base := Config{Provider: "aws", TargetOS: targetLinux, Architecture: ArchitectureAMD64, AWSNestedVirtualization: true}
-
-	beast := base
-	beast.Class = "beast"
-	// A stored default from the non-nested table is dropped rather than launched.
-	beast.ServerType = "c7a.48xlarge"
-	got := AWSLaunchCandidates(beast)
-	if len(got) == 0 || got[0] != "c8i.48xlarge" {
-		t.Fatalf("beast candidates=%v want c8i.48xlarge first", got)
-	}
-	for _, candidate := range got {
-		if !awsInstanceTypeSupportsLinuxNestedVirtualization(candidate) {
-			t.Fatalf("candidate %q lacks nested virtualization: %v", candidate, got)
-		}
-	}
-
-	literal := base
-	literal.Class = "c8i.4xlarge"
-	if got := AWSLaunchCandidates(literal); strings.Join(got, ",") != "c8i.4xlarge,m7i.large" {
-		t.Fatalf("literal class candidates=%v", got)
-	}
-
-	exact := base
-	exact.Class = "beast"
-	exact.ServerType = "c8i.2xlarge"
-	exact.ServerTypeExplicit = true
-	if got := AWSLaunchCandidates(exact); strings.Join(got, ",") != "c8i.2xlarge" {
-		t.Fatalf("exact candidates=%v", got)
-	}
-
-	off := base
-	off.AWSNestedVirtualization = false
-	off.Class = "beast"
-	if got := AWSLaunchCandidates(off); got[0] != "c7a.48xlarge" || got[len(got)-1] != "t3.small" {
-		t.Fatalf("default candidates changed: %v", got)
-	}
-}
-
 func TestAWSCapacityRecommendationsWithNestedVirtualization(t *testing.T) {
 	cfg := Config{Provider: "aws", TargetOS: targetLinux, Architecture: ArchitectureAMD64, AWSNestedVirtualization: true}
 	recommendations := awsCapacityRecommendationCandidates(cfg)
@@ -120,7 +22,7 @@ func TestAWSCapacityRecommendationsWithNestedVirtualization(t *testing.T) {
 		t.Fatal("no recommendations")
 	}
 	for _, recommendation := range recommendations {
-		if !awsInstanceTypeSupportsLinuxNestedVirtualization(recommendation.serverType) {
+		if !strings.HasPrefix(recommendation.serverType, "c8i.") && !strings.HasPrefix(recommendation.serverType, "m8i.") {
 			t.Fatalf("recommendation %+v lacks nested virtualization", recommendation)
 		}
 	}
@@ -143,43 +45,6 @@ func TestApplyAWSRunInstanceTargetOptionsLinuxNestedVirtualization(t *testing.T)
 			got := input.CpuOptions != nil && input.CpuOptions.NestedVirtualization == types.NestedVirtualizationSpecificationEnabled
 			if got != tc.want {
 				t.Fatalf("nested=%v want %v (CpuOptions=%#v)", got, tc.want, input.CpuOptions)
-			}
-		})
-	}
-}
-
-func TestValidateProviderTargetAWSNestedVirtualization(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*Config)
-		want   string
-	}{
-		{name: "class", mutate: func(cfg *Config) { cfg.Class = "small" }},
-		{name: "supported type", mutate: func(cfg *Config) { cfg.ServerType, cfg.ServerTypeExplicit = "c8i.2xlarge", true }},
-		{name: "metal type", mutate: func(cfg *Config) { cfg.ServerType, cfg.ServerTypeExplicit = "c7i.metal-24xl", true }},
-		{name: "wsl2", mutate: func(cfg *Config) { cfg.TargetOS, cfg.WindowsMode = targetWindows, windowsModeWSL2 }},
-		{name: "unsupported type", mutate: func(cfg *Config) { cfg.ServerType, cfg.ServerTypeExplicit = "c7a.2xlarge", true }, want: "c7a.2xlarge is not supported"},
-		{name: "unsupported class literal", mutate: func(cfg *Config) { cfg.Class = "t3.large" }, want: "class=t3.large is not supported"},
-		{name: "arm64", mutate: func(cfg *Config) { cfg.Architecture, cfg.architectureExplicit = ArchitectureARM64, true }, want: "requires architecture=amd64"},
-		{name: "native windows", mutate: func(cfg *Config) { cfg.TargetOS = targetWindows }, want: "requires target=linux"},
-		{name: "other provider", mutate: func(cfg *Config) { cfg.Provider = "hetzner" }, want: "requires provider=aws"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := baseConfig()
-			cfg.Provider = "aws"
-			cfg.TargetOS = targetLinux
-			cfg.Class = "beast"
-			cfg.AWSNestedVirtualization = true
-			tc.mutate(&cfg)
-			err := validateProviderTarget(cfg)
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("err=%v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err=%v want %q", err, tc.want)
 			}
 		})
 	}

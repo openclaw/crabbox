@@ -1560,7 +1560,7 @@ export function clampLeaseDurations(
 
 // AWS virtual instance families that accept CpuOptions.NestedVirtualization=enabled:
 // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html
-// Keep in sync with awsNestedVirtualizationFamilies in internal/cli/aws.go.
+// Keep in sync with awsNestedVirtualizationFamilies in internal/providers/aws/nested_virtualization.go.
 export const awsNestedVirtualizationFamilies: readonly string[] = [
   "c7i",
   "c7i-flex",

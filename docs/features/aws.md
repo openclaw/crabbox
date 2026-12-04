@@ -30,6 +30,7 @@ class or a client-selectable capacity fallback.
 | --- | --- |
 | Linux | Spot by default, On-Demand optional; cloud-init bootstrap. |
 | Windows native | EC2Launch, OpenSSH, Git for Windows, archive sync; optional desktop with `--desktop`. |
+| Linux KVM | Opt in with `--aws-nested-virtualization` on supported Intel families; disabled by default and unavailable with ready-pool borrowing. See [supported types](../providers/aws.md#nested-virtualization-linux-kvm). |
 | Windows WSL2 | Nested virtualization on C8i/M8i/R8i families; POSIX sync through WSL. |
 | macOS | Requires an available EC2 Mac Dedicated Host. Brokered mode can discover one; direct mode needs a host id. On-Demand only. |
 

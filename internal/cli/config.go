@@ -5400,12 +5400,6 @@ func awsInstanceTypeCandidatesForConfig(cfg Config) []string {
 }
 
 func awsClassCandidatesForConfig(cfg Config) ([]string, bool) {
-	if awsLinuxNestedVirtualization(cfg) {
-		if candidates := AWSNestedVirtualizationInstanceTypeCandidatesForClass(cfg.Class); len(candidates) > 0 {
-			return candidates, true
-		}
-		return filterAWSLinuxKVMInstanceTypes(appendUniqueExactStrings([]string{concreteStoredServerType(cfg)}, cfg.Class)), false
-	}
 	if candidates, matched := providerClassCandidatesForConfig(cfg); matched {
 		return candidates, true
 	}

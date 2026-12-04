@@ -40,7 +40,10 @@ describe("AWS nested virtualization", () => {
   });
 
   it("matches the Go CLI family list and class candidates", () => {
-    const goAWS = readFileSync(new URL("../../internal/cli/aws.go", import.meta.url), "utf8");
+    const goAWS = readFileSync(
+      new URL("../../internal/providers/aws/nested_virtualization.go", import.meta.url),
+      "utf8",
+    );
     const familyBlock = /var awsNestedVirtualizationFamilies = map\[string\]bool\{([^}]*)\}/.exec(
       goAWS,
     )?.[1];
@@ -50,7 +53,7 @@ describe("AWS nested virtualization", () => {
     );
     expect(goFamilies.toSorted()).toEqual([...awsNestedVirtualizationFamilies].toSorted());
 
-    const start = goAWS.indexOf("func AWSNestedVirtualizationInstanceTypeCandidatesForClass(");
+    const start = goAWS.indexOf("func awsNestedVirtualizationInstanceTypeCandidatesForClass(");
     expect(start).toBeGreaterThanOrEqual(0);
     const body = goAWS.slice(start, goAWS.indexOf("\n}\n", start));
     for (const name of classes) {

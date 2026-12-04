@@ -913,3 +913,10 @@ It publishes provider metadata and the local claim before refreshing the guest,
 and retains a pending refresh on failure so the same request is retryable without
 another lifetime increase. Metadata-backed guards need no guest write. Providers
 without the capability return an explicit unsupported-provider diagnostic.
+
+Providers whose explicit capabilities change machine selection can implement
+`ProviderConfiguredClassProfiles.ClassProfilesForConfig` while retaining their
+ordinary discovery catalog in `ClassProfiles`. `ProviderLaunchCandidateOverride`
+allows a provider to constrain legacy provisioning fallbacks for that capability;
+return `false` to retain the ordinary selection path. Keep capability validation
+in `ProviderConfigValidator` and coordinator fields in `ProviderCoordinatorRequest`.

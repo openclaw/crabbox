@@ -298,6 +298,8 @@ launch with nested virtualization disabled and no `/dev/kvm`.
 - The option requires `provider=aws`, `target=linux`, and `architecture=amd64`.
   Windows WSL2 always enables nested virtualization and accepts the option as a
   no-op; native Windows and macOS reject it.
+- Ready-pool borrowing (`run --pool`) rejects this option: existing pool members
+  do not record KVM capability. Request a new lease instead.
 - Brokered leases send `awsNestedVirtualization: true` to the coordinator, which
   applies the same validation and candidate selection. The coordinator must
   include this change; an older coordinator ignores the field and launches
