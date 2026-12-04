@@ -1554,7 +1554,8 @@ func TestParallelsPrepScriptsKeepStdinOffEveryChild(t *testing.T) {
 		"systemctl enable --now crabbox-xvfb.service crabbox-desktop.service crabbox-x11vnc.service </dev/null",
 		// macOS branch.
 		`/bin/launchctl load -w /System/Library/LaunchDaemons/ssh.plist </dev/null >"$remote_login_log" 2>&1`,
-		`"$kickstart" -activate -configure -allowAccessFor -specifiedUsers </dev/null >/dev/null 2>&1`,
+		`"$kickstart" -activate </dev/null >/dev/null 2>&1 || true`,
+		`"$kickstart" -configure -allowAccessFor -specifiedUsers </dev/null >/dev/null 2>&1`,
 	} {
 		if !strings.Contains(ready, want) {
 			t.Fatalf("child may consume the script from stdin: missing %q", want)
