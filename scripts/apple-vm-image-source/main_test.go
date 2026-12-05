@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	testImage  = "https://cloud-images.ubuntu.com/releases/resolute/release-20260731/ubuntu-26.04-server-cloudimg-arm64.img"
-	testDigest = "3e113fdd41f39e13729375173bb2ae793f87dc6db4294e5251ff2476971788ba"
+	testImage  = "https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-arm64.img"
+	testDigest = "acb311a9343b123eab094ffd2bc21ba29dea96a39d40f24f0aff3feef1492a89"
 )
 
 func parseTestFile(t *testing.T, source string) *ast.File {
