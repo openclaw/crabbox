@@ -68,7 +68,7 @@ for (const command of ["Chocolatey", "pnpm"]) {
   test(`Windows ${command} downloads retry nonzero native exits`, async (t) => {
     await pullFixture(t, `
 $script:attempts = 0
-$PnpmVersion = '11.28.13'
+$PnpmVersion = '11.29.0'
 function choco {
   $script:attempts++
   $global:LASTEXITCODE = 0
@@ -155,9 +155,9 @@ $ErrorActionPreference = 'Stop'
 $env:TEMP = ${psQuote(dir)}
 $fixture = ${psQuote(binary)}
 ${compile}
-$TruffleHogVersion = '3.100.0'
+$TruffleHogVersion = '3.100.1'
 $TruffleHogInstallDir = Join-Path $env:TEMP 'install with spaces'
-$env:CRABBOX_TEST_STDOUT = 'trufflehog 3.100.0'
+$env:CRABBOX_TEST_STDOUT = 'trufflehog 3.100.1'
 $env:CRABBOX_TEST_STDERR = ''
 $env:CRABBOX_TEST_EXIT = '0'
 function Write-Log { param([string]$Message) Write-Host "windows-tools: $Message" }
@@ -205,7 +205,7 @@ $target = Join-Path $TruffleHogInstallDir 'trufflehog.exe'
 Copy-Item -LiteralPath $fixture -Destination $target
 Add-Content -LiteralPath $target -Value '# existing target'
 $before = (Get-FileHash $target).Hash
-$env:CRABBOX_TEST_STDOUT = 'trufflehog 3.100.00'
+$env:CRABBOX_TEST_STDOUT = 'trufflehog 3.100.10'
 $rejected = $false
 try { Install-TruffleHog } catch { $rejected = $_.Exception.Message -match 'did not report version' }
 if (-not $rejected) { throw 'wrong version was accepted' }
@@ -223,7 +223,7 @@ if ($valid.Count -ne 1 -or $valid[0] -isnot [bool] -or $valid[0]) { throw 'inval
 `);
   if (result) {
     assert.match(result.stdout, /exit code[=: ]+17/i);
-    assert.match(result.stdout, /trufflehog 3\.100\.0/);
+    assert.match(result.stdout, /trufflehog 3\.100\.1/);
     assert.match(result.stdout, /fixture loader diagnostic/);
   }
 });
@@ -231,7 +231,7 @@ if ($valid.Count -ne 1 -or $valid[0] -isnot [bool] -or $valid[0]) { throw 'inval
 test("TruffleHog accepts stderr version output and diagnoses launch failures", async (t) => {
   const result = await truffleHogFixture(t, `
 $env:CRABBOX_TEST_STDOUT = ''
-$env:CRABBOX_TEST_STDERR = 'trufflehog 3.100.0'
+$env:CRABBOX_TEST_STDERR = 'trufflehog 3.100.1'
 if (-not (Test-TruffleHogBinary $fixture)) { throw 'stderr version was rejected' }
 $invalid = Join-Path $env:TEMP 'invalid.exe'
 Set-Content -LiteralPath $invalid -Value 'not an executable'
@@ -327,7 +327,7 @@ test("Windows developer tools prep verifies the Node MSI before installation", (
 
 test("Windows developer tools prep verifies the Docker archive before extraction and service registration", () => {
   assert.match(script, /CRABBOX_WINDOWS_DOCKER_SHA256/);
-  assert.match(script, /bb894f67d85155e635ce71980fb2cf587e71dad8c41cc145c42a0de5160b6561/);
+  assert.match(script, /cda7ca0c5d7f7373ffbeec50d811de64c22efc43d2cbd10a2e4c95fdea3f4a09/);
   assert.match(
     script,
     /CRABBOX_WINDOWS_DOCKER_SHA256 is required when CRABBOX_WINDOWS_DOCKER_VERSION overrides \$DefaultDockerVersion/,
@@ -352,9 +352,9 @@ test("Windows developer tools prep verifies the Docker archive before extraction
 });
 
 test("Windows developer tools prep verifies and atomically installs pinned TruffleHog archives", () => {
-  assert.match(script, /\$TruffleHogVersion = "3\.100\.0"/);
-  assert.match(script, /e3e854ded5b19ce1312fd103f3ca898f367e99f24f27c1170a711e0e9288f86d/);
-  assert.match(script, /89553c4dbe94eb712226083ddcc0acd72ce2a280f2d542ba8458e483eee3945f/);
+  assert.match(script, /\$TruffleHogVersion = "3\.100\.1"/);
+  assert.match(script, /c09bf4660d3d38adb270932bb5cd58ee572867b315cf70dccfe3d217654016ea/);
+  assert.match(script, /cc7014d631b900836db8fc0892aa4dd4dc5a8674240ecc50185d740948935ed4/);
   assert.match(script, /Resolve-TruffleHogAsset/);
 
   const start = script.indexOf("function Install-TruffleHog");

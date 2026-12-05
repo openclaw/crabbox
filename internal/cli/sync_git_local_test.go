@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -12,6 +13,81 @@ import (
 	"slices"
 	"testing"
 )
+
+func TestLocalGitSeedRepositoryIdentity(t *testing.T) {
+	repo := Repo{Root: t.TempDir(), RemoteURL: "https://example.invalid/first.git"}
+	identity := localGitSeedRepositoryIdentity(repo)
+	if len(identity) != 64 {
+		t.Fatalf("missing repository identity: %q", identity)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(repo.Root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got := localGitSeedRepositoryIdentity(Repo{Root: alias, RemoteURL: repo.RemoteURL}); got != identity {
+		t.Fatal("canonical source alias changed identity")
+	}
+	for _, other := range []Repo{
+		{Root: t.TempDir(), RemoteURL: repo.RemoteURL},
+		{Root: repo.Root, RemoteURL: "https://example.invalid/second.git"},
+		{},
+	} {
+		if localGitSeedRepositoryIdentity(other) == identity {
+			t.Fatal("different source reused repository identity")
+		}
+	}
+}
+
+func TestLocalGitSeedArtifactDigestInvalidation(t *testing.T) {
+	root := localSeedTestRepo(t, "sha1")
+	base, _, _ := localSeedTestCommit(t, root, "base")
+	head, tree, _ := localSeedTestCommit(t, root, "head", base)
+	selection := localGitSeedSelection{Head: head, Tree: tree, Base: base, BaseRef: "refs/heads/base"}
+	digest := func(s localGitSeedSelection) string {
+		t.Helper()
+		artifact, err := prepareLocalGitSeedArtifact(t.Context(), root, s, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := artifact.cleanup(); err != nil {
+				t.Error(err)
+			}
+		})
+		data, err := os.ReadFile(artifact.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != artifact.Digest {
+			t.Fatal("digest does not cover the entire bundle")
+		}
+		return artifact.Digest
+	}
+	original := digest(selection)
+	if digest(selection) != original {
+		t.Fatal("unchanged selection changed digest")
+	}
+	renamed := selection
+	renamed.BaseRef = "refs/heads/renamed"
+	if digest(renamed) == original {
+		t.Fatal("renamed selected ref did not invalidate digest")
+	}
+	localSeedTestGit(t, root, "", "tag", "release", head)
+	withTag := digest(selection)
+	if withTag == original {
+		t.Fatal("added selected tag did not invalidate digest")
+	}
+	localSeedTestGit(t, root, "", "tag", "-f", "release", base)
+	if digest(selection) == withTag {
+		t.Fatal("moved selected tag did not invalidate digest")
+	}
+	newHead, newTree, _ := localSeedTestCommit(t, root, "new head", head)
+	changed := selection
+	changed.Head, changed.Tree = newHead, newTree
+	if digest(changed) == original {
+		t.Fatal("changed history did not invalidate digest")
+	}
+}
 
 func TestLocalGitSeedSelection(t *testing.T) {
 	root := localSeedTestRepo(t, "sha1")

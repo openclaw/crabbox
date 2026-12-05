@@ -13,9 +13,9 @@ const nodeArchive = "node-v24.22.3-linux-x64.tar.xz";
 const goArchive = "go1.27.4.linux-amd64.tar.gz";
 const archiveNames = [
   nodeArchive,
-  "pnpm-11.28.13.tgz",
-  "pnpm-12.21.0.tgz",
-  "exe.linux-x64-12.21.0.tgz",
+  "pnpm-11.29.0.tgz",
+  "pnpm-12.26.0.tgz",
+  "exe.linux-x64-12.26.0.tgz",
 ];
 const bunArchives = process.env.CRABBOX_TEST_BUN_ARCHIVES;
 const bunVariants = ["linux-x64-baseline", "linux-x64"];
@@ -1010,11 +1010,11 @@ stage_toolchain_archive fixture.tgz "$PWD/staging"
 
 test("raw pnpm authentication cannot be replaced by forged Corepack metadata or a packed bundle", (t) => {
   const { root, run } = fixture(t);
-  fs.writeFileSync(path.join(root, "archives", "pnpm-11.28.13.tgz"), "forged payload");
-  const destination = path.join(root, "home", "v1", "pnpm", "11.28.13");
+  fs.writeFileSync(path.join(root, "archives", "pnpm-11.29.0.tgz"), "forged payload");
+  const destination = path.join(root, "home", "v1", "pnpm", "11.29.0");
   const rejected = run(`
 public_toolchain_archive_dir="$PWD/archives"
-if seed_offline_pnpm 11.28.13 "$PWD/staging" "$PWD/home"; then exit 91; fi
+if seed_offline_pnpm 11.29.0 "$PWD/staging" "$PWD/home"; then exit 91; fi
 `);
   success(rejected);
   assert.match(rejected.stderr, /checksum mismatch/);
@@ -1025,7 +1025,7 @@ if seed_offline_pnpm 11.28.13 "$PWD/staging" "$PWD/home"; then exit 91; fi
   );
   fs.mkdirSync(destination, { recursive: true });
   fs.writeFileSync(path.join(destination, ".corepack"), '{"hash":"sha512.forged"}');
-  const forged = run('seed_offline_pnpm 11.28.13 "$PWD/staging" "$PWD/home"');
+  const forged = run('seed_offline_pnpm 11.29.0 "$PWD/staging" "$PWD/home"');
   assert.notEqual(forged.status, 0);
   const packed = run('stage_toolchain_archive corepack-pack.tgz "$PWD/staging"');
   assert.notEqual(packed.status, 0);
@@ -1144,7 +1144,7 @@ done
     assert.equal(calls.length, 4, "each pass enables only private shims, then prepares pnpm");
     assert.equal(calls.filter((line) => line.includes("enable --install-directory")).length, 2);
     assert.equal(
-      calls.filter((line) => line === "24 prepare pnpm@11.28.13 --activate node=v24.22.3").length,
+      calls.filter((line) => line === "24 prepare pnpm@11.29.0 --activate node=v24.22.3").length,
       2,
     );
     assert.equal(fs.existsSync(`${destination}.complete`), true);
@@ -1566,10 +1566,10 @@ install_node_pnpm
 
 for (const [major, arch, pnpm, pinned] of [
   ["24", "amd64", "", true],
-  ["24", "amd64", "11.28.13", true],
-  ["24", "amd64", "12.21.0", true],
+  ["24", "amd64", "11.29.0", true],
+  ["24", "amd64", "12.26.0", true],
   ["22", "amd64", "10.0.0", false],
-  ["24", "arm64", "11.28.13", false],
+  ["24", "arm64", "11.29.0", false],
 ]) {
   test(`Node ${major}/${arch} preserves pnpm ${pnpm || "default"} selection`, (t) => {
     const { run } = fixture(t);
@@ -1594,7 +1594,7 @@ install_node_pnpm
       },
     );
     success(result);
-    assert.match(result.stdout, new RegExp(`corepack prepare pnpm@${pnpm || "11.28.13"} --activate`));
+    assert.match(result.stdout, new RegExp(`corepack prepare pnpm@${pnpm || "11.29.0"} --activate`));
     assert.equal(result.stdout.includes("pinned-node"), pinned);
     assert.equal(result.stdout.includes("apt nodejs"), !pinned);
   });
@@ -1614,33 +1614,33 @@ public_toolchain_archive_dir="$PUBLIC_ARCHIVES"
 for archive in ${archiveNames.join(" ")}; do stage_toolchain_archive "$archive" "$PWD/staging"; done
 mkdir node
 tar --no-same-owner -xJf "$PWD/staging/${nodeArchive}" -C node --strip-components=1
-seed_offline_pnpm 11.28.13 "$PWD/staging" "$PWD/corepack"
-seed_offline_pnpm 12.21.0 "$PWD/staging" "$PWD/corepack"
+seed_offline_pnpm 11.29.0 "$PWD/staging" "$PWD/corepack"
+seed_offline_pnpm 12.26.0 "$PWD/staging" "$PWD/corepack"
 `,
       { PUBLIC_ARCHIVES: publicArchives },
     );
     success(staged);
-    const native = path.join(root, "corepack", "v1", "pnpm", "12.21.0", "pnpm-native");
+    const native = path.join(root, "corepack", "v1", "pnpm", "12.26.0", "pnpm-native");
     assert.equal(
       fs.readFileSync(native).subarray(0, 4).toString("hex"),
       "7f454c46",
       "pnpm 12 requires the separately verified Linux executable",
     );
     fs.copyFileSync(
-      path.join(publicArchives, "pnpm-12.21.0.tgz"),
-      path.join(root, "archives", "pnpm-12.21.0.tgz"),
+      path.join(publicArchives, "pnpm-12.26.0.tgz"),
+      path.join(root, "archives", "pnpm-12.26.0.tgz"),
     );
     fs.writeFileSync(
-      path.join(root, "archives", "exe.linux-x64-12.21.0.tgz"),
+      path.join(root, "archives", "exe.linux-x64-12.26.0.tgz"),
       "forged native payload",
     );
     const forgedNative = run(`
 public_toolchain_archive_dir="$PWD/archives"
-seed_offline_pnpm 12.21.0 "$PWD/staging" "$PWD/forged-corepack"
+seed_offline_pnpm 12.26.0 "$PWD/staging" "$PWD/forged-corepack"
 `);
     assert.notEqual(forgedNative.status, 0);
     assert.match(forgedNative.stderr, /checksum mismatch/);
-    const rejectedNative = path.join(root, "forged-corepack", "v1", "pnpm", "12.21.0");
+    const rejectedNative = path.join(root, "forged-corepack", "v1", "pnpm", "12.26.0");
     assert.equal(fs.existsSync(path.join(rejectedNative, ".corepack")), false);
     assert.equal(fs.existsSync(path.join(rejectedNative, "pnpm-native")), false);
     const corepack = path.join(
@@ -1654,7 +1654,7 @@ seed_offline_pnpm 12.21.0 "$PWD/staging" "$PWD/forged-corepack"
     );
     const home = path.join(root, "corepack");
     const metadata = JSON.parse(
-      fs.readFileSync(path.join(home, "v1", "pnpm", "11.28.13", ".corepack"), "utf8"),
+      fs.readFileSync(path.join(home, "v1", "pnpm", "11.29.0", ".corepack"), "utf8"),
     );
     const dependency = path.join(root, "dependency");
     fs.mkdirSync(dependency);
@@ -1690,7 +1690,7 @@ seed_offline_pnpm 12.21.0 "$PWD/staging" "$PWD/forged-corepack"
     assert.match(absent.stderr, /Network access disabled/);
     const version = invoke(["--version"]);
     success(version);
-    assert.equal(version.stdout.trim(), "11.28.13");
+    assert.equal(version.stdout.trim(), "11.29.0");
     success(invoke(["install", "--offline", "--ignore-scripts", "--no-frozen-lockfile"]));
     success(
       spawnSync(

@@ -45,6 +45,7 @@ var memoryGiBPerVCPU = map[string]int{
 	"m8i-flex": 4,
 	"r7a":      8,
 	"r7g":      8,
+	"r7i":      8,
 	"r8i":      8,
 }
 
@@ -70,8 +71,32 @@ func (Provider) Spec() core.ProviderSpec {
 		ClassDisposition: core.ProviderClassDispositionMapped,
 	}
 }
-func (Provider) RegisterFlags(*flag.FlagSet, core.Config) any { return core.NoProviderFlags() }
-func (Provider) ApplyFlags(*core.Config, *flag.FlagSet, any) error {
+
+type flagValues struct {
+	NestedVirtualization *bool
+}
+
+func (Provider) RegisterFlags(fs *flag.FlagSet, defaults core.Config) any {
+	return flagValues{
+		NestedVirtualization: fs.Bool("aws-nested-virtualization", defaults.AWSNestedVirtualization, "AWS Linux: enable nested virtualization (/dev/kvm) on a supported Intel instance family (config: aws.nestedVirtualization, env: CRABBOX_AWS_NESTED_VIRTUALIZATION)"),
+	}
+}
+
+func (Provider) ApplyFlags(cfg *core.Config, fs *flag.FlagSet, values any) error {
+	flags, _ := values.(flagValues)
+	if fs != nil && flags.NestedVirtualization != nil && core.FlagWasSet(fs, "aws-nested-virtualization") {
+		if cfg.AWSNestedVirtualization != *flags.NestedVirtualization && !cfg.ServerTypeExplicit {
+			// Class selection depends on this option; let lease flags re-resolve it.
+			cfg.ServerType = ""
+		}
+		cfg.AWSNestedVirtualization = *flags.NestedVirtualization
+		core.RecordProviderFlagInputs(cfg, true, "aws")
+	}
+	if fs != nil && cfg.AWSNestedVirtualization {
+		if pool := fs.Lookup("pool"); pool != nil && strings.TrimSpace(pool.Value.String()) != "" {
+			return core.Exit(2, "aws.nestedVirtualization is unsupported with --pool; request a new lease so KVM capability can be guaranteed")
+		}
+	}
 	return nil
 }
 
@@ -161,7 +186,10 @@ func awsClassProfile(class, target, windowsMode string, architecture core.Provid
 }
 
 func awsCandidatesForConfig(cfg core.Config) []string {
-	if candidates, matched := core.ProviderClassCandidatesForProfiles(classProfiles, cfg); matched {
+	if candidates, selected := (Provider{}).LaunchCandidateOverride(cfg); selected {
+		return candidates
+	}
+	if candidates, matched := core.ProviderClassCandidatesForProfiles((Provider{}).ClassProfilesForConfig(cfg), cfg); matched {
 		return candidates
 	}
 	if core.IsCanonicalProviderClass(cfg.Class) {

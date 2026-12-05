@@ -220,6 +220,16 @@ func validateProviderTarget(cfg Config) error {
 		!awsInstanceTypeSupportsNestedVirtualization(cfg.ServerType) {
 		return Exit(2, "provider=aws target=windows windows.mode=wsl2 requires an instance type with AWS nested virtualization; %s is not supported. Use --type m8i.4xlarge or omit --type and choose class=tiny|small|standard|fast|large|beast", cfg.ServerType)
 	}
+	if cfg.AWSNestedVirtualization {
+		if provider.Spec().Name != "aws" {
+			return Exit(2, "aws.nestedVirtualization (--aws-nested-virtualization, CRABBOX_AWS_NESTED_VIRTUALIZATION) requires provider=aws; provider=%s is not supported", provider.Spec().Name)
+		}
+		if validator, ok := provider.(ProviderConfigValidator); ok {
+			if err := validator.ValidateConfig(cfg); err != nil {
+				return err
+			}
+		}
+	}
 	if cfg.Provider == "aws" && cfg.TargetOS == targetMacOS {
 		if cfg.HostID == "" && cfg.AWSMacHostID == "" && cfg.Coordinator == "" {
 			return Exit(2, "provider=aws target=macos requires CRABBOX_HOST_ID, hostId, CRABBOX_AWS_MAC_HOST_ID, or aws.macHostId for an allocated host")
