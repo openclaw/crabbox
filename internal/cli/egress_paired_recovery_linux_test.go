@@ -367,7 +367,9 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'A');assert s.recv(1)==
 `
 		if shouldRecover {
 			script += `
-assert select.select([partial],[],[],2)[0] and partial.recv(1)==b'', 'incomplete CONNECT survived bridge loss'
+assert select.select([partial],[],[],2)[0], 'incomplete CONNECT survived bridge loss'
+try: assert partial.recv(1)==b'', 'incomplete CONNECT received data after bridge loss'
+except ConnectionResetError: pass
 partial.close()
 while not os.path.exists('ready-again'):
  time.sleep(.01)
@@ -377,7 +379,7 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 		} else {
 			script += "time.sleep(120)\n" // only the bridge should cancel this process
 		}
-		cmd := exec.CommandContext(workCtx, python, "-c", script, port, dest)
+		cmd := exec.CommandContext(workCtx, python, "-E", "-c", script, port, dest)
 		out, e := cmd.CombinedOutput()
 		if shouldRecover {
 			if e != nil {
