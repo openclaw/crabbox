@@ -687,8 +687,15 @@ jobs:
         with:
           go-version: "1.27.4"
           go-version-file: go.mod
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
 
+      # Preserve restored non-race entries for the helper build after race tests.
+      - name: Keep restored Go build cache
+        run: |
+          cache="$(go env GOCACHE)"
+          mkdir -p "$cache"
+          find "$cache" -type f -exec touch -c {} +
 
       - name: Prove native TLS rejection and legitimate private CA
         if: github.event_name == 'pull_request' && github.head_ref == 'security/emudhra-node-release'
@@ -765,7 +772,7 @@ jobs:
         run: go test -race ./internal/cli -run '^(TestMacOSPreflight.*|TestMacOSPlatform.*|TestFunctionalPOSIXPreflightOwner)$' -count=1 -timeout=5m -v
 
       - name: Test native helper and provider
-        run: go test -race ./internal/applevmhelper ./internal/providers/applevm
+        run: go test -race -count=1 ./internal/applevmhelper ./internal/providers/applevm
 
       - name: Build Swift VM daemon
         run: sh scripts/build-vmd.sh
