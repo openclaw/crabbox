@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Coordinator cleanup: stop persistent verified provider refusals after two hours, surface blocked cleanup and deferred diagnostics, and let an explicit stop retry without resetting the window. [PR 3052](https://github.com/openclaw/crabbox/pull/3052).
 - AWS: wait briefly for delayed original root disk metadata before lease handoff, while preserving successful acquisition when the mapping remains unavailable. [PR 3124](https://github.com/openclaw/crabbox/pull/3124). Thanks @Minoo7.
 - WebVNC: preserve opening greetings across coordinator reconstruction and concurrent viewer attachment. [PR 3123](https://github.com/openclaw/crabbox/pull/3123). Thanks @Minoo7.
 
