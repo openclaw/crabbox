@@ -13,6 +13,10 @@ import {
 } from "../src/lease-provisioning";
 import { orgKeyForLabel } from "../src/org-identity";
 import {
+  type FrozenProvisioningPlan,
+  ProviderCleanupRefusedError,
+} from "../src/provider-provisioning";
+import {
   openProvisioningMaterial,
   provisioningMaterialKey,
   sealProvisioningMaterial,
@@ -484,6 +488,44 @@ async function publicLease(storage: ProvisioningTestStorage, azure: AzureFixture
 }
 
 describe("durable Azure admission and reconstruction", () => {
+  it.each(["delete claim", "deferred cleanup record"])(
+    "refuses admission with an outstanding %s in the transaction view",
+    async (kind) => {
+      const storage = new ProvisioningTestStorage();
+      const azure = new AzureFixture();
+      const current = fleet(storage, azure);
+      const response = await current.coordinator.fetch(request("POST", "/v1/leases", input()));
+      expect(response.status).toBe(202);
+      const lease = (await storage.get<LeaseRecord>(`lease:${id}`))!;
+      const operation = (await storage.get<LeaseProvisioningOperation>(
+        provisioningOperationKey(id),
+      ))!;
+      const plan = (await storage.get<FrozenProvisioningPlan>(
+        provisioningPlanKey(operation.operationID),
+      ))!;
+      const data = plan.data as {
+        subscription: string;
+        resourceGroup: string;
+        candidates: Array<{ region: string; name: string }>;
+      };
+      const candidate = data.candidates.at(-1)!;
+      const key =
+        kind === "delete claim"
+          ? azureOwnedDeleteClaimKey(plan.scope, candidate.name, lease.id)
+          : `azure-cleanup:${encodeURIComponent(data.subscription)}:${encodeURIComponent(data.resourceGroup)}:${encodeURIComponent(candidate.region)}:${encodeURIComponent(candidate.name)}`;
+      const capability = new AzureResumableProvisioning(env, azure.fetch, storage);
+      await expect(
+        storage.transaction(async (transaction) => {
+          await transaction.put(key, { pending: true });
+          // The record exists only in this uncommitted transaction snapshot.
+          expect(await storage.get(key)).toBeUndefined();
+          await capability.validateAdmission(transaction, plan, lease);
+        }),
+      ).rejects.toThrow("existing_cleanup_debt");
+      expect(azure.mutations).toEqual([]);
+    },
+  );
+
   it("starts durable idle expiry only when slow provisioning is published", async () => {
     vi.useFakeTimers();
     const admitted = Date.parse("2026-09-28T08:00:00Z");
@@ -808,6 +850,15 @@ describe("durable Azure admission and reconstruction", () => {
       for (let n = 0; n < 10; n++) await step(storage, azure);
       expect(azure.mutations.filter((entry) => entry.method === "DELETE")).toHaveLength(1);
       expect((await publicLease(storage, azure)).cleanupStatus).toBe("failed");
+      const refused = (await storage.get<LeaseProvisioningOperation>(
+        provisioningOperationKey(id),
+      ))!;
+      expect(refused.step.blockedReason).toBe("cleanup_refused");
+      vi.setSystemTime(refused.step.blockedSince! + 2 * 60 * 60_000);
+      await step(storage, azure);
+      expect((await publicLease(storage, azure)).cleanupStatus).toBe("blocked");
+      expect((await storage.list({ prefix: "provisioning-due:" })).size).toBe(0);
+      expect(azure.mutations.filter((entry) => entry.method === "DELETE")).toHaveLength(1);
     },
   );
 
@@ -1883,4 +1934,189 @@ describe("durable lease admission deadline", () => {
       await pending;
     }
   });
+});
+
+describe("bounded durable cleanup refusal", () => {
+  it.each([
+    "cleanup_refused",
+    "identity_resolution_required",
+    "inventory_unavailable",
+    "authentication_unavailable",
+    "unknown",
+  ])("handles %s without spinning or losing its owner", async (reason) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-10-01T00:00:00Z");
+    vi.setSystemTime(start);
+    const storage = new ProvisioningTestStorage();
+    const azure = new AzureFixture();
+    const current = fleet(storage, azure);
+    await current.coordinator.fetch(request("POST", "/v1/leases", input()));
+    await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+    const capability = current.provider.resumableProvisioning();
+    const advance = vi
+      .spyOn(capability, "advance")
+      .mockImplementation(async ({ step: previous }) => {
+        if (reason === "cleanup_refused")
+          throw new ProviderCleanupRefusedError(`resource changed ${env.AZURE_CLIENT_SECRET}`);
+        if (reason === "unknown") throw new Error("temporary unknown failure");
+        return {
+          phase: "blocked",
+          attempt: previous.attempt,
+          state: previous.state,
+          blockedReason: reason,
+          nextWake: Date.now() + 15_000,
+        };
+      });
+    current.provider.resumableProvisioning = () => capability;
+    await current.runtime.tick!();
+    const first = (await storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id)))!;
+    expect(first.step.phase).toBe("blocked");
+    vi.setSystemTime(start + 2 * 60 * 60_000);
+    await current.runtime.tick!();
+    const operation = (await storage.get<LeaseProvisioningOperation>(
+      provisioningOperationKey(id),
+    ))!;
+    const permanent = reason === "cleanup_refused" || reason === "identity_resolution_required";
+    expect(operation.step.phase).toBe(permanent ? "cleanup-blocked" : "blocked");
+    expect(Boolean(await storage.get(provisioningDueKey(operation)))).toBe(!permanent);
+    expect(operation.step.blockedSince).toBe(permanent ? start : undefined);
+    expect((await publicLease(storage, azure)).cleanupStatus).toBe(
+      permanent ? "blocked" : "failed",
+    );
+    if (!permanent) return;
+    const lease = await publicLease(storage, azure);
+    expect(lease.cleanupStatus).toBe("blocked");
+    expect(lease.cleanupError).toContain("automatic retries stopped");
+    expect(lease.cleanupError).toContain(
+      reason === "cleanup_refused" ? "then run crabbox stop again" : "crabbox stop cannot clear",
+    );
+    expect(lease.cleanupError).not.toContain(env.AZURE_CLIENT_SECRET!);
+    await current.runtime.tick!();
+    expect(advance).toHaveBeenCalledTimes(2);
+    const stop = await current.coordinator.fetch(
+      request("POST", `/v1/leases/${id}/release`, { delete: true }),
+    );
+    expect(stop.status).toBe(200);
+    expect(
+      (await storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id)))?.step.phase,
+    ).toBe("blocked");
+    await current.runtime.tick!();
+    expect(advance).toHaveBeenCalledTimes(3);
+    expect(
+      (await storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id)))?.step.phase,
+    ).toBe("cleanup-blocked");
+    expect((await storage.list({ prefix: "provisioning-due:" })).size).toBe(0);
+    advance.mockImplementation(async ({ step: previous }) => ({
+      phase: "terminal",
+      attempt: previous.attempt,
+      state: previous.state,
+      nextWake: Date.now(),
+    }));
+    await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+    await current.runtime.tick!();
+    expect((await publicLease(storage, azure)).cleanupStatus).toBe("complete");
+    expect((await publicLease(storage, azure)).cleanupBlockedAt).toBeUndefined();
+  });
+});
+
+it("keeps the durable refusal window across transient failures until a capability step succeeds", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-10-01T00:00:00Z");
+  vi.setSystemTime(start);
+  const storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  const current = fleet(storage, azure);
+  await current.coordinator.fetch(request("POST", "/v1/leases", input()));
+  await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+  const capability = current.provider.resumableProvisioning();
+  let outcome: "refused" | "transient" | "progress" = "refused";
+  vi.spyOn(capability, "advance").mockImplementation(async ({ step: previous }) => {
+    if (outcome === "refused") throw new ProviderCleanupRefusedError("identity changed");
+    if (outcome === "transient") throw new Error("HTTP 503");
+    return {
+      phase: "cleanup",
+      attempt: previous.attempt,
+      state: previous.state,
+      nextWake: Date.now() + 15_000,
+    };
+  });
+  current.provider.resumableProvisioning = () => capability;
+  const operation = () => storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id));
+  await current.runtime.tick!();
+  expect((await operation())?.step.blockedSince).toBe(start);
+  vi.setSystemTime(start + 60 * 60_000);
+  outcome = "transient";
+  await current.runtime.tick!();
+  expect((await operation())?.step).toMatchObject({
+    phase: "blocked",
+    blockedReason: "continuation_unavailable",
+    blockedSince: start,
+  });
+  vi.setSystemTime(start + 90 * 60_000);
+  outcome = "progress";
+  await current.runtime.tick!();
+  expect((await operation())?.step.blockedSince).toBeUndefined();
+  expect((await operation())?.step.blockedDetail).toBeUndefined();
+  vi.setSystemTime(start + 3 * 60 * 60_000);
+  outcome = "refused";
+  await current.runtime.tick!();
+  expect((await operation())?.step).toMatchObject({ phase: "blocked", blockedSince: Date.now() });
+  vi.setSystemTime(start + 3 * 60 * 60_000 + 60 * 60_000);
+  outcome = "transient";
+  await current.runtime.tick!();
+  vi.setSystemTime(start + 5 * 60 * 60_000);
+  outcome = "refused";
+  await current.runtime.tick!();
+  expect((await operation())?.step.phase).toBe("cleanup-blocked");
+  expect((await publicLease(storage, azure)).cleanupStatus).toBe("blocked");
+});
+
+it("reads version-one journals without refusal fields and preserves parked cleanup through reconstruction", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.parse("2026-10-01T00:00:00Z");
+  vi.setSystemTime(start);
+  let storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  let current = fleet(storage, azure);
+  await current.coordinator.fetch(request("POST", "/v1/leases", input()));
+  const original = (await storage.get<LeaseProvisioningOperation>(provisioningOperationKey(id)))!;
+  expect(original.schema).toBe(1);
+  expect(original.step.blockedSince).toBeUndefined();
+  expect(original.step.blockedDetail).toBeUndefined();
+  let attempts = 0;
+  let refused = true;
+  const reconstruct = () => {
+    const restored = new ProvisioningTestStorage();
+    restored.values = new Map(JSON.parse(JSON.stringify([...storage.values])));
+    storage = restored;
+    current = fleet(storage, azure);
+    const capability = current.provider.resumableProvisioning();
+    capability.advance = async ({ step: previous }) => {
+      attempts++;
+      if (refused) throw new ProviderCleanupRefusedError("resource identity changed");
+      return {
+        phase: "terminal",
+        attempt: previous.attempt,
+        state: previous.state,
+        nextWake: Date.now(),
+      };
+    };
+    current.provider.resumableProvisioning = () => capability;
+  };
+  reconstruct();
+  await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+  await current.runtime.tick!();
+  vi.setSystemTime(start + 2 * 60 * 60_000);
+  reconstruct();
+  await current.runtime.tick!();
+  expect((await publicLease(storage, azure)).cleanupStatus).toBe("blocked");
+  expect(attempts).toBe(2);
+  reconstruct();
+  await current.runtime.tick!();
+  expect(attempts).toBe(2);
+  refused = false;
+  await current.coordinator.fetch(request("POST", `/v1/leases/${id}/release`, { delete: true }));
+  await current.runtime.tick!();
+  expect(attempts).toBe(3);
+  expect((await publicLease(storage, azure)).cleanupStatus).toBe("complete");
 });

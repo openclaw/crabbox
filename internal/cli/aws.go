@@ -1604,6 +1604,13 @@ func AWSLaunchCandidates(cfg Config) []string {
 	if cfg.ServerTypeExplicit {
 		return []string{cfg.ServerType}
 	}
+	if provider, err := ProviderFor(cfg.Provider); err == nil {
+		if selector, ok := provider.(ProviderLaunchCandidateOverride); ok {
+			if candidates, selected := selector.LaunchCandidateOverride(cfg); selected {
+				return candidates
+			}
+		}
+	}
 	candidates, matched := awsClassCandidatesForConfig(cfg)
 	if !matched && IsCanonicalProviderClass(cfg.Class) {
 		return nil
@@ -1765,15 +1772,21 @@ type awsCapacityRecommendation struct {
 }
 
 func awsCapacityRecommendationCandidates(cfg Config) []awsCapacityRecommendation {
-	architecture := effectiveArchitectureForConfig(cfg)
 	var out []awsCapacityRecommendation
+	candidatesForClass := func(class string) []string {
+		candidateConfig := cfg
+		candidateConfig.Class = class
+		candidateConfig.ServerType = ""
+		candidateConfig.ServerTypeExplicit = false
+		return AWSLaunchCandidates(candidateConfig)
+	}
 	for _, class := range []string{"beast", "large", "fast", "standard", "small", "tiny"} {
-		candidates := awsInstanceTypeCandidatesForTargetModeArchitectureClass(cfg.TargetOS, cfg.WindowsMode, architecture, class)
+		candidates := candidatesForClass(class)
 		if len(candidates) > 0 {
 			out = append(out, awsCapacityRecommendation{class, candidates[0]})
 		}
 	}
-	for _, serverType := range awsInstanceTypeCandidatesForTargetModeArchitectureClass(cfg.TargetOS, cfg.WindowsMode, architecture, "standard") {
+	for _, serverType := range candidatesForClass("standard") {
 		out = append(out, awsCapacityRecommendation{"standard", serverType})
 	}
 	return out
@@ -1816,6 +1829,8 @@ func AWSInstanceTypeVCPUs(serverType string) int {
 	}
 }
 
+// awsInstanceTypeSupportsNestedVirtualization is the Windows WSL2 admission
+// list; it predates the wider Linux family list and stays unchanged.
 func awsInstanceTypeSupportsNestedVirtualization(instanceType string) bool {
 	family, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(instanceType)), ".")
 	switch family {
@@ -1826,8 +1841,21 @@ func awsInstanceTypeSupportsNestedVirtualization(instanceType string) bool {
 	}
 }
 
+func awsLinuxNestedVirtualization(cfg Config) bool {
+	return cfg.AWSNestedVirtualization && normalizeTargetOS(cfg.TargetOS) == targetLinux
+}
+
+func awsInstanceTypeIsBareMetal(instanceType string) bool {
+	_, size, ok := strings.Cut(strings.ToLower(strings.TrimSpace(instanceType)), ".")
+	return ok && strings.HasPrefix(size, "metal")
+}
+
 func applyAWSRunInstanceTargetOptions(input *ec2.RunInstancesInput, cfg Config) {
-	if cfg.TargetOS == targetWindows && cfg.WindowsMode == windowsModeWSL2 {
+	nested := cfg.TargetOS == targetWindows && cfg.WindowsMode == windowsModeWSL2
+	if awsLinuxNestedVirtualization(cfg) && !awsInstanceTypeIsBareMetal(cfg.ServerType) {
+		nested = true
+	}
+	if nested {
 		input.CpuOptions = &types.CpuOptionsRequest{
 			NestedVirtualization: types.NestedVirtualizationSpecificationEnabled,
 		}

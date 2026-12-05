@@ -375,6 +375,12 @@ Once ownership is established, sync runs these steps:
 10. Finalize: git-hydrate the worktree against the configured base ref, run the
     mass-deletion sanity check, and record the new fingerprint.
 
+POSIX manifest pruning probes Python before selecting it, then falls back to
+Perl if Python cannot start. This includes macOS templates whose Python command
+is an Xcode Command Line Tools installation shim. Once selected, an interpreter
+failure while processing a manifest still stops sync; it does not retry pruning
+with another interpreter.
+
 Finalization requests blob-filtered Git fetches, including when completing a
 shallow repository left by workflow setup or a previous command. On origins
 that support filtering, commit ancestry becomes available without downloading
@@ -568,6 +574,15 @@ file transfer and deletion rules then apply the accepted working files, includin
 dirty, staged, untracked, renamed, executable, and symlink paths. Local staging
 state is not copied: remote modifications are compared against the selected HEAD.
 Edits made after snapshot acceptance wait for the next sync.
+
+Before streaming the bundle, the CLI asks the receiver to replace the workspace `.git`
+with a verified copy of the import-time cache entry for the same repository,
+remote user, canonical workspace path, and complete bundle digest. This is automatic
+within local mode; it adds no configuration and never reuses another workspace's
+metadata. The private cache lives in `/var/tmp/crabbox-<uid>/git-seeds` and keeps
+the three most recently used entries across that user's workspaces.
+Any miss or error falls back to the full transfer. See
+[performance](../performance.md#reusing-the-local-git-bundle).
 
 Snapshot file copying and content fingerprinting honor cancellation between
 reads and writes. Cancellation stops preparation and cleans owned staging; it
