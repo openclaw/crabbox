@@ -210,6 +210,9 @@ func (c *GCPClient) createServer(ctx context.Context, cfg Config, publicKey, lea
 			_ = c.DeleteServer(context.Background(), name)
 		}
 	}()
+	if cfg.Tailscale.Enabled && cfg.Tailscale.Hostname == "" {
+		cfg.Tailscale.Hostname = RenderTailscaleHostname(cfg.Tailscale.HostnameTemplate, leaseID, slug, cfg.Provider)
+	}
 	labels := DirectLeaseLabels(cfg, leaseID, slug, "gcp", mapMarket(strings.EqualFold(cfg.Capacity.Market, "spot")), keep, time.Now().UTC())
 	metadata := &computepb.Metadata{Items: []*computepb.Items{
 		gcpMetadataItem("enable-oslogin", "FALSE"),
