@@ -988,7 +988,7 @@ echo ready
     expect(got).toContain("crabbox-sshd-$port");
     expect(got).toContain("tightvnc-2.8.85-gpl-setup-64bit.msi");
     expect(got).toContain("d8fbed7b27ebab86df6f780f6e86f723668f3715cee521ccaa4568812aef5f3e");
-    expect(got).toContain("c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559");
+    expect(got).toContain("4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f");
     expect(got).toContain("NewNetworkWindowOff");
     expect(got).toContain("DoNotOpenServerManagerAtLogon");
     expect(got).toContain("VALUE_OF_PASSWORD=$vncPassword");
@@ -1046,8 +1046,8 @@ echo ready
     expect(got).toContain("function Assert-CrabboxFileSHA256");
     expect(got).toContain("OpenSSH-Win64.zip");
     expect(got).toContain("0ca131f3a78f404dc819a6336606caec0db1663a692ccc3af1e90232706ada54");
-    expect(got).toContain("Git-2.56.1-64-bit.exe");
-    expect(got).toContain("c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559");
+    expect(got).toContain("Git-2.56.1.2-64-bit.exe");
+    expect(got).toContain("4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f");
     expect(got).toContain("$passwordPath = $windowsPasswordPath");
     expect(got).toContain("$credentialPaths = @($passwordPath)");
     expect(got).toContain("PubkeyAuthentication yes");
@@ -1092,6 +1092,7 @@ echo ready
     expect(got).toContain("VirtualMachinePlatform");
     expect(got).toContain("HypervisorPlatform");
     expect(got).toContain("bcdedit.exe /set hypervisorlaunchtype auto");
+    expect(got).toContain("wsl.3.0.5.0.x64.msi");
     expect(got).toContain("wsl.exe --update --web-download");
     expect(got).toContain("wsl.exe --set-default-version 2");
     expect(got).toContain(
@@ -1108,9 +1109,9 @@ echo ready
     expect(got).toContain("mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc");
     expect(got).toContain("test -w /proc/sys/fs/binfmt_misc/register");
     expect(got).toContain(":WSLInterop:M::MZ::/init:PF");
-    expect(got).toContain("trufflehog_version='3.100.0'");
+    expect(got).toContain("trufflehog_version='3.100.1'");
     expect(got).toContain("trufflehog_${trufflehog_version}_linux_amd64.tar.gz");
-    expect(got).toContain("b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb");
+    expect(got).toContain("b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69");
     expect(got).toContain("sha256sum -c -");
     expect(got).toContain('mv -f "$trufflehog_candidate" /usr/local/bin/trufflehog');
     expect(got).toContain("trufflehog --no-update --version >/dev/null");
@@ -1151,7 +1152,7 @@ echo ready
     } as const;
     const got = azureWindowsBootstrapPowerShell(input);
     expect(got).toContain("OpenSSH-Win64.zip");
-    expect(got).toContain("Git-2.56.1-64-bit.exe");
+    expect(got).toContain("Git-2.56.1.2-64-bit.exe");
     expect(got).toContain("administrators_authorized_keys");
     expect(got).toContain("Match Group administrators");
     expect(got).toContain("$sshPorts = @('2222', '22')");

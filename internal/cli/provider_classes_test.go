@@ -632,3 +632,23 @@ func profileCandidateTypesForTest(profile ProviderClassProfile) []string {
 	}
 	return values
 }
+
+func (p testAWSProvider) ClassProfilesForConfig(cfg Config) []ProviderClassProfile {
+	profiles := p.ClassProfiles()
+	if cfg.AWSNestedVirtualization && cfg.TargetOS == targetLinux {
+		for i := range profiles {
+			if profiles[i].Target == targetLinux && profiles[i].Architecture == ProviderClassArchitectureAMD64 {
+				profiles[i].Primary.Type = strings.ReplaceAll(strings.ReplaceAll(profiles[i].Primary.Type, "c7a.", "c8i."), "m7a.", "m8i.")
+				profiles[i].Fallbacks = nil
+			}
+		}
+	}
+	return profiles
+}
+
+func (testAWSProvider) CoordinatorRequestFields(cfg Config) map[string]any {
+	if cfg.AWSNestedVirtualization {
+		return map[string]any{"awsNestedVirtualization": true}
+	}
+	return nil
+}

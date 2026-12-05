@@ -60,6 +60,24 @@ type ProviderClassProfileProvider interface {
 	ClassProfiles() []ProviderClassProfile
 }
 
+// ProviderConfiguredClassProfiles refines class policy for explicit capabilities.
+// Discovery continues to use the provider's ordinary ClassProfiles.
+type ProviderConfiguredClassProfiles interface {
+	ClassProfilesForConfig(Config) []ProviderClassProfile
+}
+
+func classProfilesForConfig(source ProviderClassProfileProvider, cfg Config) []ProviderClassProfile {
+	if configured, ok := source.(ProviderConfiguredClassProfiles); ok {
+		return configured.ClassProfilesForConfig(cfg)
+	}
+	return source.ClassProfiles()
+}
+
+// ProviderLaunchCandidateOverride owns capability-specific provisioning selection.
+type ProviderLaunchCandidateOverride interface {
+	LaunchCandidateOverride(Config) ([]string, bool)
+}
+
 var canonicalProviderClasses = [...]string{"tiny", "small", "standard", "fast", "large", "beast"}
 
 func CanonicalProviderClasses() []string {
@@ -189,7 +207,7 @@ func providerClassCandidatesForConfig(cfg Config) ([]string, bool) {
 	if !ok {
 		return nil, false
 	}
-	return ProviderClassCandidatesForProfiles(source.ClassProfiles(), cfg)
+	return ProviderClassCandidatesForProfiles(classProfilesForConfig(source, cfg), cfg)
 }
 
 // ProviderClassPrimaryTypeForProfiles preserves unsupported canonical selectors
@@ -256,7 +274,7 @@ func validateProviderClassSelector(provider Provider, cfg Config) error {
 	if !ok {
 		return Exit(2, "provider=%s declares mapped classes without class profiles", provider.Spec().Name)
 	}
-	if _, matched := ProviderClassCandidatesForProfiles(source.ClassProfiles(), cfg); matched {
+	if _, matched := ProviderClassCandidatesForProfiles(classProfilesForConfig(source, cfg), cfg); matched {
 		return nil
 	}
 	// Provider-native or stored exact selection outranks class-profile validation;

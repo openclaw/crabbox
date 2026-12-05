@@ -102,3 +102,44 @@ func TestNativeRuntimeScopeAcceptedTeardownWithReleaseError(t *testing.T) {
 		}
 	}
 }
+
+func TestRunTerminalReleaseRetainedStage(t *testing.T) {
+	s := testNativeRuntimeScope()
+	s.remove = func(context.Context, *remoteNativeRuntime) error {
+		t.Fatal("removed runtime after terminal release")
+		return nil
+	}
+	ctx := runtimeLeaseContext(t.Context(), "lease-a")
+	runtime, err := s.ensure(ctx, SSHTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.retain(runtime, errors.New("command stage retirement unconfirmed"))
+
+	err = s.afterRelease(ctx, "lease-a", runtimeReleasePolicy{}, ReleaseLeaseOutcome{Terminal: true}, nil)
+	if err != nil {
+		t.Fatalf("terminal release became a cleanup failure: %v", err)
+	}
+	if err := s.finish(ctx); err != nil {
+		t.Fatalf("late finalization repeated terminal cleanup: %v", err)
+	}
+}
+
+func TestRunTerminalReleaseRetainedStagePreservesReleaseError(t *testing.T) {
+	s := testNativeRuntimeScope()
+	ctx := runtimeLeaseContext(t.Context(), "lease-a")
+	runtime, err := s.ensure(ctx, SSHTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.retain(runtime, errors.New("command stage retirement unconfirmed"))
+	releaseErr := errors.New("provider key cleanup failed")
+
+	err = errors.Join(releaseErr, s.afterRelease(ctx, "lease-a", runtimeReleasePolicy{}, ReleaseLeaseOutcome{Terminal: true}, releaseErr))
+	if !errors.Is(err, releaseErr) {
+		t.Fatalf("independent release error was lost: %v", err)
+	}
+	if strings.Contains(err.Error(), "file removal not verified") {
+		t.Fatalf("retained stage remained fatal after terminal release: %v", err)
+	}
+}
