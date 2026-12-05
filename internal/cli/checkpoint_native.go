@@ -749,6 +749,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindGCPDisk
 	case checkpointKindHetzner:
 		return checkpointKindHetzner
+	case checkpointKindOVH:
+		return checkpointKindOVH
 	case checkpointKindMachine0:
 		return checkpointKindMachine0
 	case checkpointKindDockerCommit:
@@ -771,6 +773,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindGCP
 	case "hetzner":
 		return checkpointKindHetzner
+	case "ovh":
+		return checkpointKindOVH
 	case "machine0":
 		return checkpointKindMachine0
 	case "parallels":
@@ -786,7 +790,7 @@ func checkpointStrategyForKind(kind string) string {
 	switch kind {
 	case checkpointKindAWSAMI, checkpointKindAzure, checkpointKindGCP, checkpointKindMachine0, checkpointKindDockerCommit:
 		return checkpointStrategyImage
-	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV, checkpointKindUTM:
+	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindOVH, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV, checkpointKindUTM:
 		return checkpointStrategyDiskSnapshot
 	default:
 		return ""

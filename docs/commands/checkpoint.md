@@ -23,7 +23,7 @@ resources may incur provider storage costs; local VM snapshots remain in their
 source VM bundles. Included disks, external storage and memory depend on the
 provider contract. Recorded as one of `aws-ami`, `aws-ebs-snapshot`,
 `azure-managed-image`, `azure-os-disk-snapshot`, `gcp-machine-image`,
-`gcp-disk-snapshot`, `hetzner-snapshot`, `machine0-image`,
+`gcp-disk-snapshot`, `hetzner-snapshot`, `ovh-snapshot`, `machine0-image`,
 `parallels-snapshot`, `daytona-snapshot`, `incus-image`, `utm-snapshot`, or
 `cloudflare-container-snapshot`; Hyper-V uses `hyperv-vhdx`.
 
