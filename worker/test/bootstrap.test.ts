@@ -1092,6 +1092,7 @@ echo ready
     expect(got).toContain("VirtualMachinePlatform");
     expect(got).toContain("HypervisorPlatform");
     expect(got).toContain("bcdedit.exe /set hypervisorlaunchtype auto");
+    expect(got).toContain("wsl.3.0.5.0.x64.msi");
     expect(got).toContain("wsl.exe --update --web-download");
     expect(got).toContain("wsl.exe --set-default-version 2");
     expect(got).toContain(
