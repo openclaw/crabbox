@@ -59,6 +59,9 @@ func NormalizeArchitecture(value string) (string, error) {
 	}
 }
 
+// EffectiveArchitectureForConfig includes provider type inference for admission hooks.
+func EffectiveArchitectureForConfig(cfg Config) string { return effectiveArchitectureForConfig(cfg) }
+
 func effectiveArchitectureForConfig(cfg Config) string {
 	if cfg.architectureExplicit {
 		return cfg.Architecture

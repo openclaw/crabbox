@@ -29,6 +29,7 @@ import type { LeaseConfig } from "../src/config";
 import { sha256Hex } from "../src/encoding";
 import {
   ProviderProvisioningCleanupError,
+  ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
 } from "../src/provider-provisioning";
 import { leaseProviderName } from "../src/slug";
@@ -66,8 +67,8 @@ it("installs pinned TruffleHog once in Azure Linux cloud-init", () => {
   expect(got).toContain(
     "trufflehog/releases/download/v${trufflehog_version}/${trufflehog_archive}",
   );
-  expect(got).toContain("b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb");
-  expect(got).toContain("aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd");
+  expect(got).toContain("b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69");
+  expect(got).toContain("017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452");
   expect(got).toContain("trufflehog --no-update --version");
   expect(got.indexOf("sha256sum -c -")).toBeLessThan(got.indexOf("tar --no-same-owner"));
   expect(got.indexOf('trufflehog_candidate="$(mktemp')).toBeLessThan(
@@ -938,9 +939,13 @@ describe("Azure cleanup inspection", () => {
         return new Response(null, { status: outcome === "204" ? 204 : 200 });
       };
 
-      await expect(f.client.deleteOwnedServer(f.lease)).rejects.toThrow(
-        /synthetic|http 404|resource response is empty/,
+      const failure = await f.client.deleteOwnedServer(f.lease).catch((error: unknown) => error);
+      expect(failure).toEqual(
+        expect.objectContaining({
+          message: expect.stringMatching(/synthetic|http 404|resource response is empty/),
+        }),
       );
+      expect(failure).not.toBeInstanceOf(ProviderCleanupRefusedError);
       expect(f.records).toEqual(before);
     },
   );
@@ -2941,6 +2946,7 @@ describe("azure provider", () => {
       );
       const expectedFailure = expect.objectContaining({ message: expect.stringContaining(error) });
       expect(failure).toEqual(error ? expectedFailure : undefined);
+      expect(failure instanceof ProviderCleanupRefusedError).toBe(Boolean(error));
       expect(deletes).toEqual(error ? [] : [vmID, nicID, pipID, diskID]);
       expect(patches).toEqual([]);
       expect(resources.size).toBe(error ? 4 : 0);

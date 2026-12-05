@@ -19,13 +19,13 @@ import (
 
 // The version and architecture-specific digests move together in code review
 // because every opted-in sandbox executes these downloaded binaries.
-const defaultIsloTailscaleVersion = "1.104.7"
+const defaultIsloTailscaleVersion = "1.106.4"
 const isloTailscaleRecoveryPendingExitCode = 75
 const isloTailscaleHealthTimeout = 15 * time.Second
 
 const (
-	defaultIsloTailscaleAMD64SHA256 = "e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c"
-	defaultIsloTailscaleARM64SHA256 = "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
+	defaultIsloTailscaleAMD64SHA256 = "b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
+	defaultIsloTailscaleARM64SHA256 = "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d"
 )
 
 // isloTailscaleIPRe extracts the explicit tailnet marker even when the Islo SSE

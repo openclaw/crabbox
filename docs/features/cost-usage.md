@@ -86,7 +86,9 @@ Three cost figures are reported per lease:
   or last observation for legacy terminal rows. Late release and cleanup preserve
   that boundary. Confirmed never-allocated leases have zero compute runtime.
 - **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
-  before provisioning. This historical worst-case figure stays unchanged after the lease finishes.
+  before provisioning and rounded up to the next cent. Any positive cost reserves at least
+  $0.01, including short leases. Extensions use the same rounding. This historical
+  worst-case figure stays unchanged after the lease finishes.
 - **`committedUSD`** — the amount used by monthly budget enforcement: the full
   reservation while a lease is active, provisioning, or retained with compute still
   running; once finished, elapsed billable runtime multiplied by its recorded
@@ -94,6 +96,10 @@ Three cost figures are reported per lease:
   provisioned a resource contributes zero. Recorded compute intervals account for
   retained machines that stop and resume; otherwise runtime uses the existing
   creation and end/release timestamps.
+
+Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
+reservations remain unchanged; the upward rounding applies to new reservations
+and extensions.
 
 The read-only lease audit cannot reconstruct an earlier deletion time that was not
 persisted. Confirmed stop/resume intervals remain authoritative.
@@ -122,7 +128,12 @@ Pricing precedence (highest first):
 `CRABBOX_COST_RATES_JSON` is a JSON object mapping `"<provider>:<serverType>"` to an
 hourly USD number; non-positive or non-numeric entries are ignored. Hetzner live prices
 are quoted in EUR and converted to USD by multiplying with `CRABBOX_EUR_TO_USD`
-(default `1.08`).
+(default `1.08`). OVHcloud requires an explicit total hourly rate when any monthly
+limit is enabled. Configure `CRABBOX_COST_RATES_JSON` with `ovh:<flavor-name>` keys,
+including compute, attached storage, and public IPv4 charges. OVH's compute-only
+catalog price omits separately billed resources and is not used for admission.
+Without a monthly limit or explicit rate, the ordinary advisory fallback estimate
+applies and carries a `pricingFallback` warning.
 
 Successful quotes are cached in coordinator memory by provider, server type, region
 or location, and market; Hetzner also includes the EUR/USD setting. Each coordinator

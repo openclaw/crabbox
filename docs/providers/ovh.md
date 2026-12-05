@@ -11,9 +11,10 @@ instance, creates a per-lease OVH SSH key, records Crabbox ownership metadata in
 a local lease claim, waits for a public IPv4 address and SSH bootstrap
 readiness, and then uses the normal Crabbox SSH sync/run/stop/cleanup path.
 
-OVHcloud is **direct-only** in this release. It does not run through the
-Cloudflare Worker broker, so the local CLI must have OVH credentials and direct
-cleanup remains the operator's responsibility.
+The CLI uses OVHcloud directly, so it needs local OVH credentials and direct
+cleanup remains the operator's responsibility. Operators can also opt in to
+[coordinator provisioning](#coordinator-provisioning) for coordinator API clients;
+this does not change CLI routing.
 
 ## When To Use It
 
@@ -120,6 +121,15 @@ POST   /cloud/project/{projectId}/instance
 DELETE /cloud/project/{projectId}/instance/{instanceId}
 ```
 
+Native checkpoints additionally need:
+
+```text
+POST   /cloud/project/{projectId}/instance/{instanceId}/snapshot
+GET    /cloud/project/{projectId}/snapshot
+GET    /cloud/project/{projectId}/snapshot/{snapshotId}
+DELETE /cloud/project/{projectId}/snapshot/{snapshotId}
+```
+
 If a live smoke fails with a permission error, keep the error output
 secret-safe and adjust the OVH credential grants before retrying. Do not broaden
 permissions inside scripts.
@@ -208,6 +218,128 @@ crabbox cleanup --provider ovh --dry-run
 crabbox cleanup --provider ovh
 ```
 
+## Native Checkpoints And Prebaked Images
+
+Direct Linux leases can capture an OVH Public Cloud **instance snapshot** as an
+`ovh-snapshot` checkpoint, so later leases boot from it instead of a stock
+Ubuntu or Debian image plus the full managed bootstrap:
+
+```sh
+crabbox warmup --provider ovh --slug my-app
+crabbox checkpoint create --provider ovh --id my-app --mode native
+crabbox checkpoint list --verify
+crabbox checkpoint fork <checkpoint-id>
+crabbox image delete <snapshot-id> --provider ovh --region BHS5
+```
+
+A lease that joined, or was asked to join, a tailnet (`--tailscale`) cannot be captured: guest preparation does not reset Tailscale state, so the snapshot would carry the source's tailnet identity and a fork would contend for it. Crabbox refuses before touching the guest or OVH; create the checkpoint from a lease without `--tailscale`.
+
+`--strategy image` is rejected: the OVH primitive is an instance snapshot, so
+use `--strategy disk-snapshot`. Retiring the source with `--retire-source` is
+unsupported; keep the source lease and stop it normally.
+
+Create re-reads the instance, requires the complete ownership predicate and the
+exact local lease claim, holds that claim fence while it runs
+`cloud-init clean --logs; sync` on the guest, and asks OVH to snapshot it. The
+snapshot is named `crabbox-<checkpoint-id>` (for example
+`crabbox-chk_0123abcd`); Crabbox refuses to start if that name already exists.
+OVH's snapshot request returns the new snapshot id; Crabbox checks that the
+snapshot carries the requested name (falling back to a unique-name lookup in the
+lease region if no id comes back) and journals its id in the local record before
+polling for `active`. `--wait=false` records the pending snapshot.
+
+**OVH snapshots carry no labels or tags.** Unlike Hetzner, ownership therefore
+rests on the local checkpoint record (checkpoint id, lease, source instance,
+project, and region) plus the exact snapshot name. Verify, fork, and delete
+re-read the snapshot and refuse any whose id, name, or region disagrees with the
+record, or when the configured `ovh.projectId` differs from the project that
+captured it. If the local record is lost, Crabbox will **not** delete the
+snapshot: it cannot prove ownership. List snapshots with the OVHcloud console or
+`GET /cloud/project/{projectId}/snapshot?region=<region>` and remove the
+`crabbox-chk_...` entry yourself.
+
+`checkpoint fork` pins the recorded region and boots through the normal OVH
+create path with the snapshot id as `ovh.image`. A Crabbox checkpoint snapshot
+is accepted as an image by exact id only when it is `active`, in the lease
+region, and named `crabbox-chk_...`; arbitrary private images still need to be
+Debian or Ubuntu public images. The flavor must have a disk at least as large
+as the source's; pass `--type` to choose another flavor. Because the snapshot
+already holds the installed baseline, the managed bootstrap verifies the baked
+readiness manifest and skips the baseline package transaction, as described in
+[Prebaked images](../features/prebaked-images.md).
+
+While a checkpoint of a lease is unresolved (for example OVH accepted the snapshot but the response was lost before its id was recorded), `stop` and `cleanup` refuse to delete that lease's instance, as for Hetzner and the other native checkpoints: core holds such a record as an unresolved capture and does not unlock it automatically. A definitive OVH rejection (an HTTP 4xx other than a throttle or timeout) proves nothing was submitted and drops the reservation instead; the delete also runs under the same claim fence as snapshot creation, so a release cannot remove the source mid-capture.
+
+`crabbox image delete <snapshot-id> --provider ovh` runs directly (no
+coordinator admin auth), rejects `--project`, and works only when exactly one
+local `ovh-snapshot` record claims that id. `checkpoint delete` removes the
+provider snapshot before the local record; `--local-only` keeps the snapshot.
+
+**Qualification and the reaper do not apply.** The image qualification workflow
+and its reaper mint and retire coordinator-managed AMIs through the Cloudflare
+broker. OVH has no coordinator image catalog, so it has no
+`image create`, `image promote`, or qualification path; the checkpoint lifecycle
+above is its whole image story, as for direct Hetzner.
+
+**What it saves.** A forked lease skips the stock-image bootstrap work that the
+baked snapshot already contains (OS package baseline, language toolchains,
+optional desktop and browser packages). It still pays instance creation, the
+snapshot restore, SSH readiness, and per-lease configuration. This is not
+measured here; compare `warmup` timing from a stock image and from a fork on
+your own project before relying on it. Snapshots are billed by OVH while they
+exist, so delete ones you no longer need.
+
+## Coordinator Provisioning
+
+A coordinator can provision OVHcloud Public Cloud instances in one configured
+project, so its spend limits, idle and TTL reaping, usage, and run history apply to
+them. The CLI does not select this path yet: `provider: ovh` still runs direct.
+
+```text
+OVH_APPLICATION_KEY
+OVH_APPLICATION_SECRET
+OVH_CONSUMER_KEY
+CRABBOX_OVH_PROJECT_ID              # the project is server configuration, never client input
+CRABBOX_OVH_REGION                  # default region; a lease may request another in the project
+```
+
+Optional coordinator settings:
+
+```text
+OVH_ENDPOINT                        # URL or alias ovh-us, ovh-ca, ovh-eu; default ovh-us
+CRABBOX_OVH_IMAGE                   # default Ubuntu 24.04; Debian or Ubuntu name or exact id
+CRABBOX_OVH_FLAVOR                  # default b3-8
+```
+
+The credentials need the routes listed in [Credential Scope](#credential-scope).
+When any monthly spend limit is enabled, also configure `CRABBOX_COST_RATES_JSON`
+with a total hourly USD rate for each `ovh:<flavor-name>` you permit. Include compute,
+storage, and public IPv4 charges: OVH's compute catalog alone does not cover the
+[separately billed resources](https://blog.ovhcloud.com/en/posts/public-cloud-pricing-update-october-2026/).
+Missing rates fail closed before provisioning. Without a monthly limit, an omitted
+rate uses the ordinary advisory estimate and records a pricing warning.
+
+OVH instances carry no provider labels. Before dispatching a create, the coordinator
+records a random per-allocation instance name, then records the exact instance id.
+Deletion requires that id, that name, the region, and the project to all match, and
+recovery after a lost response finds only that exact name, so a same-named instance
+from elsewhere is never adopted. Any mismatch leaves cleanup unresolved for an
+operator. A not-found answer is trusted only while the project is still visible to
+the configured credentials. Direct-mode instances sharing the project are not
+touched, and coordinator orphan sweeps do not cover OVH.
+
+Flavors are selected by name so explicit rate overrides cannot be bypassed with a flavor id.
+
+Each lease creates a project SSH key only to satisfy the create call, and removes
+it once the create outcome is known; cloud-init authorizes the lease's public key.
+Release removes any key left behind. A create that fails around a coordinator
+restart or an OVH API outage can leave an inert `crabbox-cbx-*` public key record.
+It grants no access and costs nothing, and can be deleted by hand.
+
+Coordinator-provisioned OVH leases do not support coordinator workspaces, native
+image lifecycle (the checkpoints above are direct-mode only), or desktop, browser,
+and code leases, and offer no native expiry: the coordinator alarm is the only reaper.
+
 ## Guarded Live Smoke
 
 The repeatable live check is opt-in:
@@ -252,6 +384,8 @@ instance in `crabbox list --provider ovh --json` or the OVHcloud console.
 - **Tailscale**: yes through the standard Linux cloud-init path when a direct
   Tailscale auth key is configured.
 - **Desktop / browser / code**: not advertised in Phase 1.
+- **Checkpoint / fork / snapshot**: yes for direct Linux leases, as
+  `ovh-snapshot` (see above).
 - **Cleanup**: yes, claim-backed only.
 - **Coordinator**: never; direct CLI only.
 

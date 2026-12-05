@@ -14,8 +14,8 @@
       "SHA256": "d8fbed7b27ebab86df6f780f6e86f723668f3715cee521ccaa4568812aef5f3e"
     },
     "gitForWindowsSetup": {
-      "URL": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe",
-      "SHA256": "c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559"
+      "URL": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe",
+      "SHA256": "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f"
     },
     "openSSHWin64Zip": {
       "URL": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/v9.8.3.0p2-Preview/OpenSSH-Win64.zip",
@@ -30,13 +30,13 @@
       "SHA256": "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea"
     },
     "wslTruffleHog": {
-      "Version": "3.100.0",
-      "AMD64SHA256": "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb"
+      "Version": "3.100.1",
+      "AMD64SHA256": "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69"
     },
     "defaultTailscale": {
-      "Version": "1.104.7",
-      "AMD64SHA256": "e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c",
-      "ARM64SHA256": "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484",
+      "Version": "1.106.4",
+      "AMD64SHA256": "b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1",
+      "ARM64SHA256": "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d",
       "KeyringSHA256": "3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39"
     },
     "defaultCodeServer": {
