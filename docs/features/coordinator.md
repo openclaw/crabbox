@@ -336,7 +336,9 @@ finish without receipts. Roll out the coordinator before distributing a
 receipt-bearing CLI.
 
 Run-history finish retries transient HTTP 5xx, HTTP 429, and transport failures
-up to three times, with 250 ms between attempts within one 60-second budget.
+up to three times within one 60-second budget. Between attempts the CLI waits
+250 ms or, if longer, the cooldown requested by the finish or receipt response
+in `Retry-After` (capped at eight seconds).
 Each attempt sends the same terminal payload; the coordinator fingerprints it,
 returns the existing result on an identical replay, and rejects conflicting
 finishes with HTTP 409. The terminal record, receipt, log reference, and final

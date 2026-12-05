@@ -108,11 +108,15 @@ func coordinatorReadBackoff(attempt int, err error) time.Duration {
 	delay := min(time.Second<<(attempt-1), coordinatorReadBackoffCap)
 	// Positive jitter avoids synchronized retries without shortening Retry-After.
 	delay = min(delay+time.Duration(rand.Int64N(int64(delay/4))), coordinatorReadBackoffCap)
+	return min(max(delay, coordinatorRetryAfter(err)), coordinatorReadBackoffCap)
+}
+
+func coordinatorRetryAfter(err error) time.Duration {
 	var response CoordinatorHTTPError
 	if errors.As(err, &response) {
-		delay = max(delay, response.retryAfter)
+		return response.retryAfter
 	}
-	return min(delay, coordinatorReadBackoffCap)
+	return 0
 }
 
 func coordinatorReadRetryAfter(value string, now time.Time) time.Duration {
