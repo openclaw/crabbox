@@ -85,6 +85,10 @@ func TestStopLocalEgressClientSessionPreservesSuccessor(t *testing.T) {
 	if err := app.egressClient(ctx, []string{egressTicketStdinArg, "--id", "crabbox-session-cleanup-test", "--session", "old"}); err == nil || !strings.Contains(err.Error(), "session was stopped") {
 		t.Fatalf("late bootstrap escaped session cleanup: %v", err)
 	}
+	app.Stdin = strings.NewReader(receiverTestTicket)
+	if err := app.egressClient(ctx, []string{egressReticketArg, "crabbox-session-cleanup-test", "old"}); err == nil || !strings.Contains(err.Error(), "session was stopped") {
+		t.Fatalf("late recovery delivery escaped session cleanup: %v", err)
+	}
 	if err := stopLocalEgressClientSession(ctx, "crabbox-session-cleanup-test", "old-successor"); err != nil {
 		t.Fatal(err)
 	}

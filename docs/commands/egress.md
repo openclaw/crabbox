@@ -91,7 +91,13 @@ reachable.
 
 Each lease has one active egress session and client. `run` refuses an existing
 connected bridge; `start` replaces it. Controllers need exclusive lease ownership.
-`run` handles its own scoped cleanup. For manual cleanup, use the ID from the
+`run` handles its own scoped cleanup. After a host or guest transport reset, the
+host has up to 30 seconds from when it notices the loss to reconnect. The guest
+waits without serving traffic until recovery or cleanup. Scoped Stop remains terminal.
+The bridge does not replay in-flight requests or restart the command. For the guest
+trust boundary, see [session lifecycle and cleanup](../features/egress.md#session-lifecycle-and-cleanup).
+
+For manual cleanup, use the ID from the
 early `egress session: lease=… session=…` output:
 
 ```sh

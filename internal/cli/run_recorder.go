@@ -376,10 +376,10 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 			lastErr = fmt.Errorf("submit terminal result: %w", finishErr)
 		}
 		retryErr := finishErr
-		delay := max(runRecorderFinishRetry, coordinatorRetryAfter(finishErr))
+		delay := max(runRecorderFinishRetry, min(coordinatorRetryAfter(finishErr), coordinatorReadBackoffCap))
 		if receipt != nil {
 			committed, receiptErr := coord.RunReceipt(ctx, r.runID)
-			delay = max(delay, coordinatorRetryAfter(receiptErr))
+			delay = max(delay, min(coordinatorRetryAfter(receiptErr), coordinatorReadBackoffCap))
 			if receiptErr == nil {
 				if committed == *receipt && finishErr == nil {
 					// The caller owns terminal output ordering. Cleanup is diagnostic:

@@ -179,18 +179,29 @@ func postRunEvent(ctx context.Context, coord *CoordinatorClient, runID string, i
 func retryRunWrite(ctx context.Context, attempts int, write func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
 	defer cancel()
+	return retryCoordinatorRequest(ctx, attempts, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
+		return runEventAppendRetry << (attempt - 1), runRecorderFinishRetryable(err)
+	})
+}
+
+// Callers own the total budget and opt in only operations safe to repeat.
+func retryCoordinatorRequest(ctx context.Context, attempts int, requestTimeout time.Duration, request func(context.Context) error, retryDelay func(int, error) (time.Duration, bool)) error {
 	var err error
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		requestCtx, requestCancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
-		err = write(requestCtx)
+		requestCtx, requestCancel := context.WithTimeout(ctx, requestTimeout)
+		err = request(requestCtx)
 		requestCancel()
-		if err == nil || !runRecorderFinishRetryable(err) || attempt+1 == attempts {
+		if err == nil || attempt == attempts {
 			return err
 		}
-		timer := time.NewTimer(runEventAppendRetry << attempt)
+		delay, retry := retryDelay(attempt, err)
+		if !retry {
+			return err
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

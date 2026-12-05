@@ -1095,6 +1095,11 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 			wantDiagnostics: []string{"finish unavailable", "receipt unavailable"},
 		},
 		{
+			name: "run finish keeps ordinary cooldown cap", finishStatus: 503, receiptStatus: 503,
+			finishAfter: "60", receiptAfter: "60", wantFinish: 3, wantReceipt: 3, wantElapsed: 16 * time.Second,
+			wantDiagnostics: []string{"finish unavailable", "receipt unavailable"},
+		},
+		{
 			name: "transport failure and missing receipt", finishError: true, receiptStatus: 404,
 			wantFinish: 3, wantReceipt: 3, wantElapsed: 2 * runRecorderFinishRetry,
 			wantDiagnostics: []string{"finish connection lost", "receipt unavailable"},

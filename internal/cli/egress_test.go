@@ -491,7 +491,7 @@ func TestConnectEgressBridgeSendsTicketInDedicatedHeader(t *testing.T) {
 }
 
 func TestRemoteEgressClientCommandPreservesInputAndCleanupIdentity(t *testing.T) {
-	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128")
+	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128", false)
 	for _, want := range []string{
 		"pkill -f '[c]rabbox-egress-client egress client'",
 		"'/tmp/crabbox-egress-client' 'egress' 'client'",
@@ -510,7 +510,7 @@ func TestRemoteEgressClientCommandPreservesInputAndCleanupIdentity(t *testing.T)
 }
 
 func TestEgressStopUsesSharedRemoteClientStopCommand(t *testing.T) {
-	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128")
+	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128", false)
 	want := remoteStopEgressClientCommand()
 	if !strings.HasPrefix(got, want+"\n") {
 		t.Fatalf("remote start command should stop existing client with shared command %q:\n%s", want, got)
