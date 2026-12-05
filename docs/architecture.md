@@ -196,7 +196,7 @@ One logical `FleetCoordinator` (`worker/src/fleet.ts`) owns:
   attachments remain valid without this optional state; an idle bridge whose
   greeting was lost before the upgrade needs a bridge reconnect or reset.
 - **Provider operations** — per-provider adapters (`aws.ts`, `azure.ts`,
-  `daytona.ts`, `gcp.ts`, `hetzner.ts`) handle provision/release and their
+  `daytona.ts`, `gcp.ts`, `hetzner.ts`, `ovh.ts`) handle provision/release and their
   supported image, identity, and capacity hooks. The core stays provider-neutral
   through hooks such as `prepareLeaseCreate`,
   `createServerWithFallback`, `finalizeLeaseCreate`, and `hourlyPriceUSD`.

@@ -11,9 +11,10 @@ instance, creates a per-lease OVH SSH key, records Crabbox ownership metadata in
 a local lease claim, waits for a public IPv4 address and SSH bootstrap
 readiness, and then uses the normal Crabbox SSH sync/run/stop/cleanup path.
 
-OVHcloud is **direct-only** in this release. It does not run through the
-Cloudflare Worker broker, so the local CLI must have OVH credentials and direct
-cleanup remains the operator's responsibility.
+The CLI uses OVHcloud directly, so it needs local OVH credentials and direct
+cleanup remains the operator's responsibility. Operators can also opt in to
+[coordinator provisioning](#coordinator-provisioning) for coordinator API clients;
+this does not change CLI routing.
 
 ## When To Use It
 
@@ -276,7 +277,7 @@ provider snapshot before the local record; `--local-only` keeps the snapshot.
 
 **Qualification and the reaper do not apply.** The image qualification workflow
 and its reaper mint and retire coordinator-managed AMIs through the Cloudflare
-broker. OVH is direct-only and has no coordinator image catalog, so it has no
+broker. OVH has no coordinator image catalog, so it has no
 `image create`, `image promote`, or qualification path; the checkpoint lifecycle
 above is its whole image story, as for direct Hetzner.
 
@@ -287,6 +288,57 @@ snapshot restore, SSH readiness, and per-lease configuration. This is not
 measured here; compare `warmup` timing from a stock image and from a fork on
 your own project before relying on it. Snapshots are billed by OVH while they
 exist, so delete ones you no longer need.
+
+## Coordinator Provisioning
+
+A coordinator can provision OVHcloud Public Cloud instances in one configured
+project, so its spend limits, idle and TTL reaping, usage, and run history apply to
+them. The CLI does not select this path yet: `provider: ovh` still runs direct.
+
+```text
+OVH_APPLICATION_KEY
+OVH_APPLICATION_SECRET
+OVH_CONSUMER_KEY
+CRABBOX_OVH_PROJECT_ID              # the project is server configuration, never client input
+CRABBOX_OVH_REGION                  # default region; a lease may request another in the project
+```
+
+Optional coordinator settings:
+
+```text
+OVH_ENDPOINT                        # URL or alias ovh-us, ovh-ca, ovh-eu; default ovh-us
+CRABBOX_OVH_IMAGE                   # default Ubuntu 24.04; Debian or Ubuntu name or exact id
+CRABBOX_OVH_FLAVOR                  # default b3-8
+```
+
+The credentials need the routes listed in [Credential Scope](#credential-scope).
+When any monthly spend limit is enabled, also configure `CRABBOX_COST_RATES_JSON`
+with a total hourly USD rate for each `ovh:<flavor-name>` you permit. Include compute,
+storage, and public IPv4 charges: OVH's compute catalog alone does not cover the
+[separately billed resources](https://blog.ovhcloud.com/en/posts/public-cloud-pricing-update-october-2026/).
+Missing rates fail closed before provisioning. Without a monthly limit, an omitted
+rate uses the ordinary advisory estimate and records a pricing warning.
+
+OVH instances carry no provider labels. Before dispatching a create, the coordinator
+records a random per-allocation instance name, then records the exact instance id.
+Deletion requires that id, that name, the region, and the project to all match, and
+recovery after a lost response finds only that exact name, so a same-named instance
+from elsewhere is never adopted. Any mismatch leaves cleanup unresolved for an
+operator. A not-found answer is trusted only while the project is still visible to
+the configured credentials. Direct-mode instances sharing the project are not
+touched, and coordinator orphan sweeps do not cover OVH.
+
+Flavors are selected by name so explicit rate overrides cannot be bypassed with a flavor id.
+
+Each lease creates a project SSH key only to satisfy the create call, and removes
+it once the create outcome is known; cloud-init authorizes the lease's public key.
+Release removes any key left behind. A create that fails around a coordinator
+restart or an OVH API outage can leave an inert `crabbox-cbx-*` public key record.
+It grants no access and costs nothing, and can be deleted by hand.
+
+Coordinator-provisioned OVH leases do not support coordinator workspaces, native
+image lifecycle (the checkpoints above are direct-mode only), or desktop, browser,
+and code leases, and offer no native expiry: the coordinator alarm is the only reaper.
 
 ## Guarded Live Smoke
 

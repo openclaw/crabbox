@@ -248,7 +248,7 @@ func TestProvidersDescribeBuiltBinaryContract(t *testing.T) {
 	wantLocal := []string{
 		"local-container-cpus", "local-container-docker-socket", "local-container-image",
 		"local-container-memory", "local-container-network", "local-container-oci-runtime",
-		"local-container-runtime", "local-container-user", "local-container-volume",
+		"local-container-runtime", "local-container-ssh-transport", "local-container-user", "local-container-volume",
 		"local-container-work-root",
 	}
 	if got := sortedDescriptionFlagNames(local.ProviderFlags); !reflect.DeepEqual(got, wantLocal) {
@@ -298,8 +298,8 @@ func TestProvidersDescribeBuiltBinaryContract(t *testing.T) {
 		t.Fatalf("run --help exit=%d stdout=%q stderr=%q", helpCode, helpStdout, helpStderr)
 	}
 	digest := sha256.Sum256(helpStderr)
-	const baselineSHA256 = "6066f4b184e11eb5708cb0c97eda438745652f728a10c416fe9f4e3f6b40ac7a"
-	const baselineBytes = 67867
+	const baselineSHA256 = "5dbbf0c1fceac345118927ceabcf0833ce45ca480f34ca186227842484dfaad5"
+	const baselineBytes = 67991
 	if got := hex.EncodeToString(digest[:]); got != baselineSHA256 || len(helpStderr) != baselineBytes {
 		t.Fatalf("run --help changed: sha256=%s bytes=%d, want sha256=%s bytes=%d", got, len(helpStderr), baselineSHA256, baselineBytes)
 	}
