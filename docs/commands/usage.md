@@ -39,13 +39,14 @@ crabbox usage resolve <lease-id> --accept-estimate --reason <text> [--json]
 Requires the existing coordinator admin authorization. Supply exactly one cost
 option and a non-empty reason (at most 2000 characters). `--cost` records a verified
 non-negative total USD amount, including zero; `--accept-estimate` explicitly
-accepts the lease's current recorded committed estimate. The latest resolution
+accepts the lease's final recorded committed estimate. Running leases must end
+before resolution. The latest resolution
 supplies its budget contribution and clears its pricing uncertainty; earlier
 resolutions remain in the audit history. Text output confirms the lease, kind,
 amount, actor, timestamp, and reason. `--json` returns all resolutions.
 
 See [accounting resolution](../features/cost-usage.md#resolving-recorded-pricing-fallbacks)
-for live-lease semantics, audit readback, and the unchanged fail-closed policy.
+for final-cost requirements, audit readback, and the unchanged fail-closed policy.
 
 ## Scopes and authorization
 

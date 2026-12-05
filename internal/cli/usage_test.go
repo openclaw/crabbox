@@ -206,6 +206,30 @@ func TestUsageResolve(t *testing.T) {
 	}
 }
 
+func TestUsageResolveStillLive(t *testing.T) {
+	clearConfigEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("CRABBOX_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	const message = "the lease is still running; stop it or wait for it to end, then resolve its final cost"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "lease_still_live", "message": message})
+	}))
+	defer server.Close()
+	t.Setenv("CRABBOX_COORDINATOR", server.URL)
+	t.Setenv("CRABBOX_ADMIN_TOKEN", "synthetic-admin-token")
+	var out, stderr bytes.Buffer
+	err := (App{Stdout: &out, Stderr: &stderr}).Run(context.Background(), []string{
+		"usage", "resolve", "cbx_000000000001", "--cost", "0", "--reason", "Review",
+	})
+	if err == nil || err.Error() != message {
+		t.Fatalf("want verbatim running lease message, got %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("unexpected success output: %s", &out)
+	}
+}
+
 func TestUsageResolveValidation(t *testing.T) {
 	for _, args := range [][]string{
 		{"--cost", "1", "--reason", "x"},

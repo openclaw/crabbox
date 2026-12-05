@@ -78,6 +78,93 @@ async function fixture(record = lease()) {
 }
 
 describe("usage accounting resolution", () => {
+  it.each(["verified-cost", "accept-estimate"] as const)(
+    "ignores a stored live %s resolution when a later extension grows the reservation",
+    async (kind) => {
+      const f = await fixture(
+        lease({
+          state: "active",
+          accountingResolutions: [
+            {
+              kind,
+              amountUSD: 0,
+              reason: "Prior review",
+              actor: "admin@example.com",
+              timestamp: now.toISOString(),
+            },
+          ],
+        }),
+      );
+      const extended = { ...(await f.read()), maxEstimatedUSD: 16 };
+      const result = admission([extended]);
+      expect(result.usage.committedUSD).toBe(16);
+      expect(result.error).toContain("monthly budget cannot be verified");
+      expect(result.error).toContain("running leases must end before resolving");
+      expect(
+        usageSummary([extended], { scope: "all", month: "2026-12" }, now).pricingFallbacks,
+      ).toHaveLength(1);
+    },
+  );
+
+  const liveStates: Partial<LeaseRecord>[] = [
+    { state: "active" },
+    { state: "provisioning" },
+    { releaseDeletesServer: false },
+    { state: "failed", provisioningResourceMayExist: true },
+    {
+      releaseDeletesServer: false,
+      lifetimePolicy: {
+        mode: "enforce",
+        workload: "batch",
+        deadlineAt: "2026-12-05T00:00:00Z",
+        retainSeconds: 3600,
+        compute: { state: "running", accumulatedMs: 0, runningSince: "2026-12-01T00:00:00Z" },
+      },
+    },
+  ];
+  for (const source of ["canonical", "provider-access"]) {
+    it.each(liveStates)(
+      `refuses resolution while the ${source} record owns compute: %j`,
+      async (overrides) => {
+        const f = await fixture(source === "canonical" ? lease(overrides) : lease());
+        if (source === "provider-access")
+          await f.storage.put(`provider-access:${id}`, lease(overrides));
+        const response = await f.resolve({
+          kind: "verified-cost",
+          amountUSD: 0,
+          reason: "No charge yet",
+        });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({
+          error: "lease_still_live",
+          message:
+            "the lease is still running; stop it or wait for it to end, then resolve its final cost",
+        });
+        expect((await f.read()).accountingResolutions).toBeUndefined();
+      },
+    );
+  }
+
+  it("accepts the final committed estimate after both lease records end", async () => {
+    const f = await fixture(lease({ state: "active", maxEstimatedUSD: 16 }));
+    await f.storage.put(`provider-access:${id}`, lease({ state: "active" }));
+    expect((await f.resolve({ kind: "accept-estimate", reason: "Review" })).status).toBe(409);
+    const ended = {
+      ...(await f.read()),
+      state: "released" as const,
+      endedAt: "2026-12-01T03:00:00Z",
+    };
+    await putLeaseRecord(f.storage, ended);
+    expect((await f.resolve({ kind: "accept-estimate", reason: "Review" })).status).toBe(409);
+    // A stale terminal access row must not replace the canonical final runtime.
+    await f.storage.put(`provider-access:${id}`, lease());
+    expect(
+      (await f.resolve({ kind: "accept-estimate", reason: "Final runtime reviewed" })).status,
+    ).toBe(200);
+    expect((await f.read()).accountingResolutions?.[0]?.amountUSD).toBe(12);
+    expect(admission([await f.read()]).usage.committedUSD).toBe(12);
+  });
+
   it("records a verified cost, unblocks admission, and counts that cost in every scope", async () => {
     const f = await fixture();
     expect(admission([await f.read()]).error).toContain("monthly budget cannot be verified");
@@ -210,14 +297,13 @@ describe("usage accounting resolution", () => {
     expect((await f.resolve({ kind: "accept-estimate", reason: "Reviewed" })).status).toBe(409);
   });
 
-  it("applies canonical resolutions when admission uses a provider-access reservation", async () => {
-    const f = await fixture(lease({ state: "active" }));
-    const access = lease({ state: "active", maxEstimatedUSD: 9 });
-    await f.storage.put(`provider-access:${id}`, access);
+  it("ignores canonical resolutions when admission uses a live provider-access reservation", async () => {
+    const f = await fixture();
     expect(
-      (await f.resolve({ kind: "accept-estimate", reason: "Reviewed full reservation" })).status,
+      (await f.resolve({ kind: "verified-cost", amountUSD: 0, reason: "No charge" })).status,
     ).toBe(200);
-    expect((await f.read()).accountingResolutions?.[0]?.amountUSD).toBe(9);
+    const access = lease({ state: "active", maxEstimatedUSD: 16 });
+    await f.storage.put(`provider-access:${id}`, access);
     const admissionState = f.fleet as unknown as {
       mergedLeaseAdmissionState: (
         candidate: LeaseRecord,
@@ -226,8 +312,8 @@ describe("usage accounting resolution", () => {
       ) => Promise<{ costUsage: CostLimitUsage }>;
     };
     const result = await admissionState.mergedLeaseAdmissionState(lease(), now, [access]);
-    expect(result.costUsage.committedUSD).toBe(9);
-    expect(result.costUsage.pricingFallbacks).toBeUndefined();
+    expect(result.costUsage.committedUSD).toBe(16);
+    expect(result.costUsage.pricingFallbacks?.fleet).toBe(1);
   });
 
   it("serializes concurrent corrections without losing audit history", async () => {

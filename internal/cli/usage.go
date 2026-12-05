@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -85,6 +87,15 @@ func (a App) usageResolve(ctx context.Context, args []string) error {
 	}
 	res, err := coord.ResolveUsage(ctx, leaseID, input)
 	if err != nil {
+		var httpErr CoordinatorHTTPError
+		if errors.As(err, &httpErr) && coordinatorResponseErrorCode(err, http.StatusConflict) == "lease_still_live" {
+			var body struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(httpErr.Message), &body) == nil && body.Message != "" {
+				return errors.New(body.Message)
+			}
+		}
 		return err
 	}
 	if *jsonOut {

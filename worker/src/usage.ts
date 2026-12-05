@@ -248,7 +248,7 @@ export function addLeaseToCostLimitUsage(
     return;
   }
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (lease.pricingFallback && !lease.accountingResolutions?.length && committedUSD > 0) {
+  if (lease.pricingFallback && !finalAccountingResolution(lease) && committedUSD > 0) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
     const add = (scope: "fleet" | "owner" | "org") => {
@@ -328,7 +328,7 @@ export function enforceBudgetLimitUsage(
     const commands = ids
       .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
       .join("; ");
-    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
+    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
   }
   const headroom = (used: number, limit: number): string =>
     existingReservationUSD === undefined
@@ -370,7 +370,7 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
   const pricingFallbacks = new Map<string, NonNullable<UsageSummary["pricingFallbacks"]>[number]>();
   const add = (lease: LeaseRecord) => {
     if (isRegisteredLease(lease) || !leaseMatchesUsageFilter(lease, filter)) return;
-    if (lease.pricingFallback && !lease.accountingResolutions?.length) {
+    if (lease.pricingFallback && !finalAccountingResolution(lease)) {
       const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
       const entry = pricingFallbacks.get(key) ?? {
         ...lease.pricingFallback,
@@ -483,7 +483,7 @@ function leaseMatchesUsageFilter(lease: LeaseRecord, filter: UsageFilter): boole
   return true;
 }
 
-function leaseReservesBudget(lease: LeaseRecord): boolean {
+export function leaseReservesBudget(lease: LeaseRecord): boolean {
   if (leaseIsLive(lease) || lifetimeOwnsCompute(lease)) return true;
   // Failed or canceled provisioning can still own an unresolved provider resource.
   if (lease.provisioningResourceMayExist && !lease.cleanupCompletedAt) return true;
@@ -497,6 +497,10 @@ function leaseReservesBudget(lease: LeaseRecord): boolean {
     (lease.cloudID || lease.serverID || lease.providerResourceID) &&
     !stopped,
   );
+}
+
+function finalAccountingResolution(lease: LeaseRecord) {
+  return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
 }
 
 export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
@@ -525,7 +529,7 @@ export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
     lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
   );
   const committedUSD =
-    lease.accountingResolutions?.at(-1)?.amountUSD ??
+    finalAccountingResolution(lease)?.amountUSD ??
     (leaseReservesBudget(lease)
       ? reservedUSD
       : provisioned

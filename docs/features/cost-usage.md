@@ -173,12 +173,12 @@ uses the existing coordinator admin authorization; ordinary user and shared-toke
 credentials cannot resolve accounting. It only accepts leases with a recorded
 `pricingFallback`.
 
-`--cost` records the verified total budget amount for that lease. `--accept-estimate`
-explicitly accepts its current recorded committed estimate, including the full
-reservation when the lease still owns compute. Resolve finished leases when the
-final cost is available; accepting a live lease's estimate is an explicit accounting
-decision, not a provider invoice verification. The accepted amount is a snapshot
-and does not change automatically with elapsed runtime or later lifecycle events.
+Resolutions require final cost: the lease and any provider-access reservation must
+have ended and no longer own compute. A running lease returns `409 lease_still_live`;
+stop it or wait for it to end, then resolve its final cost. `--cost` records the
+verified total budget amount. `--accept-estimate` explicitly accepts the final
+recorded committed estimate, based on the completed lease's runtime. Stored
+resolutions do not override reservations while a lease still owns compute.
 
 The latest resolution replaces that lease's `committedUSD` in usage summaries and
 fleet, owner, and org budget checks. Estimated and reserved columns retain their

@@ -562,6 +562,7 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
+  leaseReservesBudget,
   leaseUsage,
   quotedLeaseCost,
   leaseExtensionReservationUSD,
@@ -16075,13 +16076,22 @@ export class FleetCoordinator {
             { status: 409 },
           );
         const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
+        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+          return json(
+            {
+              error: "lease_still_live",
+              message:
+                "the lease is still running; stop it or wait for it to end, then resolve its final cost",
+            },
+            { status: 409 },
+          );
+        }
         const resolution: LeaseAccountingResolution = {
           kind,
           amountUSD:
             kind === "verified-cost"
               ? amountUSD
-              : leaseUsage({ ...(access ?? lease), accountingResolutions: [] }, new Date())
-                  .committedUSD,
+              : leaseUsage({ ...lease, accountingResolutions: [] }, new Date()).committedUSD,
           actor: requestOwner(request),
           timestamp: new Date().toISOString(),
           reason,
