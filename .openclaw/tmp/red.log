@@ -1,7 +1,0 @@
---- FAIL: TestRunRecorderFinishFailureDiagnostics (0.00s)
-    --- FAIL: TestRunRecorderFinishFailureDiagnostics/overload_cooldown_on_finish_and_readback (0.00s)
-        run_recorder_test.go:1150: finish=3 receipt=3 elapsed=500ms
-FAIL
-FAIL	github.com/openclaw/crabbox/internal/cli	0.020s
-FAIL
-END_RED=1

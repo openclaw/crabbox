@@ -1,3 +1,0 @@
-scenario=lost-ack cli=7 workload=0 executions=1 post_offsets=[0.0, 5.002, 10.004] receipt_GETs=3 persisted=True
-pinned_recovery_exit=0 total_executions=1
-END_AMBIGUOUS=0
