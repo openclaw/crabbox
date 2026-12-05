@@ -31,11 +31,11 @@ if ($NodeSHA256 -notmatch "^[0-9a-fA-F]{64}$") {
   throw "CRABBOX_WINDOWS_NODE_SHA256 must be a 64-character hex digest"
 }
 $PnpmVersion = $env:CRABBOX_WINDOWS_PNPM_VERSION
-if (-not $PnpmVersion) { $PnpmVersion = "11.28.13" }
+if (-not $PnpmVersion) { $PnpmVersion = "11.29.0" }
 $InstallDocker = $env:CRABBOX_WINDOWS_INSTALL_DOCKER
 if (-not $InstallDocker) { $InstallDocker = "1" }
-$DefaultDockerVersion = "29.10.0"
-$DefaultDockerSHA256 = "bb894f67d85155e635ce71980fb2cf587e71dad8c41cc145c42a0de5160b6561"
+$DefaultDockerVersion = "29.10.1"
+$DefaultDockerSHA256 = "cda7ca0c5d7f7373ffbeec50d811de64c22efc43d2cbd10a2e4c95fdea3f4a09"
 $DockerVersion = $env:CRABBOX_WINDOWS_DOCKER_VERSION
 if (-not $DockerVersion) { $DockerVersion = $DefaultDockerVersion }
 $DockerSHA256 = $env:CRABBOX_WINDOWS_DOCKER_SHA256
@@ -63,9 +63,9 @@ $ChocolateyPackageURL = $env:CRABBOX_WINDOWS_CHOCO_PACKAGE_URL
 if (-not $ChocolateyPackageURL) { $ChocolateyPackageURL = "https://community.chocolatey.org/api/v2/package/chocolatey/2.7.5" }
 $ChocolateyPackageSHA256 = $env:CRABBOX_WINDOWS_CHOCO_PACKAGE_SHA256
 if (-not $ChocolateyPackageSHA256) { $ChocolateyPackageSHA256 = "f86f99a18d236c2f99e6f67a20be7adc65c6c7756bf6cf3b43759e7ec0aa5839" }
-$TruffleHogVersion = "3.100.0"
-$TruffleHogAMD64SHA256 = "e3e854ded5b19ce1312fd103f3ca898f367e99f24f27c1170a711e0e9288f86d"
-$TruffleHogARM64SHA256 = "89553c4dbe94eb712226083ddcc0acd72ce2a280f2d542ba8458e483eee3945f"
+$TruffleHogVersion = "3.100.1"
+$TruffleHogAMD64SHA256 = "c09bf4660d3d38adb270932bb5cd58ee572867b315cf70dccfe3d217654016ea"
+$TruffleHogARM64SHA256 = "cc7014d631b900836db8fc0892aa4dd4dc5a8674240ecc50185d740948935ed4"
 $TruffleHogInstallDir = $env:CRABBOX_WINDOWS_TRUFFLEHOG_INSTALL_DIR
 if (-not $TruffleHogInstallDir) { $TruffleHogInstallDir = "C:\Program Files\TruffleHog" }
 

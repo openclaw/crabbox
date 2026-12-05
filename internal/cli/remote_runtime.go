@@ -79,8 +79,7 @@ func (r *remoteNativeRuntime) runPOSIX(ctx context.Context, script string, stdou
 		}
 	}
 	transport := sshTransportPreparation{command: command}
-	_, err := transport.runOnce(ctx, r.target, "2", "1", stdout, io.Discard, false)
-	return err
+	return runNativeRuntimeSetup(ctx, &transport, r.target, stdout)
 }
 
 func (r *remoteNativeRuntime) runMetadata(ctx context.Context, args []string, stdout io.Writer) error {
@@ -96,7 +95,28 @@ func (r *remoteNativeRuntime) runMetadata(ctx context.Context, args []string, st
 		}
 	}
 	transport := sshTransportPreparation{command: command}
-	_, err := transport.runOnce(ctx, r.target, "2", "1", stdout, io.Discard, false)
+	return runNativeRuntimeSetup(ctx, &transport, r.target, stdout)
+}
+
+func runNativeRuntimeSetup(ctx context.Context, transport *sshTransportPreparation, target SSHTarget, stdout io.Writer) error {
+	profile := sshReadinessProfileForTarget(target)
+	diagnostic := newSynchronizedBuffer(4096)
+	// Match readiness without replaying commands after an ambiguous disconnect:
+	// installation and cache publication may already have changed remote state.
+	_, err := transport.runOnce(ctx, target, profile.connectTimeout, profile.connectionAttempts, stdout, &diagnostic, false)
+	if err == nil {
+		return nil
+	}
+	detail, truncated := diagnostic.boundedString()
+	if truncated {
+		// Drop the partial last line before redaction so a cut-off credential
+		// cannot escape exact-value matching.
+		detail = detail[:strings.LastIndex(detail, "\n")+1] + "[SSH diagnostics truncated]"
+	}
+	detail = strings.TrimSpace(redactSSHTransportDiagnostic(target, detail))
+	if detail != "" {
+		return fmt.Errorf("%w; SSH: %s", err, detail)
+	}
 	return err
 }
 
@@ -229,7 +249,7 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 	}
 	defer func() { err = errors.Join(err, input.close()) }()
 	remote = runtime // A failed dispatch may still have created remote staging.
-	if _, err := transport.runOnce(installCtx, target, "2", "1", io.Discard, io.Discard, false); err != nil {
+	if err := runNativeRuntimeSetup(installCtx, &transport, target, io.Discard); err != nil {
 		return nil, fmt.Errorf("upload native runtime: %w", err)
 	}
 	if err := verifyNativeRuntimeBytes(installCtx, runtime, identity); err != nil {

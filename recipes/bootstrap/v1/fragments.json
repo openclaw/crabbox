@@ -169,6 +169,11 @@
       "parameters": {}
     },
     {
+      "name": "windowsWslPackage",
+      "file": "windowsWslPackage.ps1",
+      "parameters": {}
+    },
+    {
       "name": "wslTruffleHogInstall",
       "file": "wslTruffleHogInstall.sh",
       "parameters": {}
