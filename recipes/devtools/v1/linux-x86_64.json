@@ -7,13 +7,15 @@
   },
   "execution": {
     "command": "bash",
-    "arguments": ["scripts/install-linux-developer-tools.sh"],
+    "arguments": [
+      "scripts/install-linux-developer-tools.sh"
+    ],
     "environment": {}
   },
   "inputs": [
     {
       "path": "scripts/install-linux-developer-tools.sh",
-      "sha256": "sha256:ff57b5238704345045bb22b640ab933267ea894718551e4a8b2f5300a01fe841"
+      "sha256": "sha256:823ffc41aecd98e0c040a769f3d1d0ff89bc75a0a0bbdf5d7c8f22c07195385e"
     },
     {
       "path": "scripts/linux-readiness.generated.sh",

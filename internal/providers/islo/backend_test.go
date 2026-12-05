@@ -2197,7 +2197,7 @@ type fakeIsloSyncClient struct {
 }
 
 func isloTestNotFoundError() error {
-	return &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, errors.New("sandbox not found"))}
+	return &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, nil, errors.New("sandbox not found"))}
 }
 
 func (f *fakeIsloSyncClient) registerSandbox(name, id string) {
