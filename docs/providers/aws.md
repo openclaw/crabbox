@@ -119,7 +119,12 @@ the retained root disk is permanently deleted when its separate deadline passes.
 
 ### Original root disk readback
 
-When AWS returns an explicit, unique EBS root mapping during acquisition, the
+After the instance address becomes ready, the coordinator waits up to 60 seconds
+for an explicit, unique EBS root mapping, within the existing ten-minute acquisition
+deadline. If the mapping remains unavailable, acquisition succeeds with a coordinator
+warning and without a recorded original root identity.
+
+When AWS returns that mapping during acquisition, the
 coordinator persists an exact lease, instance, root volume, root device, account,
 and Region binding before handing the ready machine to the caller. Missing or
 ambiguous root mappings do not establish an original identity. A later acquisition

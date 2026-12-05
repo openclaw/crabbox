@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- AWS: wait briefly for delayed original root disk metadata before lease handoff, while preserving successful acquisition when the mapping remains unavailable. [PR 3124](https://github.com/openclaw/crabbox/pull/3124). Thanks @Minoo7.
 - WebVNC: preserve opening greetings across coordinator reconstruction and concurrent viewer attachment. [PR 3123](https://github.com/openclaw/crabbox/pull/3123). Thanks @Minoo7.
 
 - Proxmox: document the guest-agent privileges required for clone IP discovery and the matching timeout diagnostic. [PR 3227](https://github.com/openclaw/crabbox/pull/3227). Thanks @KrasimirKralev and @coygeek.

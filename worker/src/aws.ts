@@ -2027,9 +2027,11 @@ export class EC2SpotClient {
     checkReadiness?: AWSReadinessCheck,
   ): Promise<ProviderMachine> {
     const deadline = Date.now() + 600_000;
+    let rootDeadline = deadline;
+    let addressedServer: ProviderMachine | undefined;
     let interval = 250;
     /* oxlint-disable eslint/no-await-in-loop -- Polling serially revalidates lease authority around each provider read. */
-    while (Date.now() < deadline) {
+    while (Date.now() < rootDeadline) {
       await checkReadiness?.();
       const server = await this.findServer(instanceID);
       if (server) await this.assertAcquireState(server);
@@ -2037,13 +2039,27 @@ export class EC2SpotClient {
       if (Date.now() >= deadline) break;
       const address = server?.host || (allowPrivateAddress ? server?.privateHost : "");
       if (server && address) {
-        return { ...server, host: address, creationEvents: observedRunning(server.status) };
+        addressedServer = {
+          ...server,
+          host: address,
+          creationEvents: observedRunning(server.status),
+        };
+        if (server.awsRootVolumeID && server.awsRootDeviceName) return addressedServer;
+        // Root metadata can lag the address, but remains optional for acquisition.
+        rootDeadline = Math.min(rootDeadline, Date.now() + 60_000);
       }
       // Request-layer retries and throttle errors remain authoritative.
-      await sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+      await sleep(Math.min(interval, Math.max(0, rootDeadline - Date.now())));
       interval = Math.min(interval * 2, 5_000);
     }
     /* oxlint-enable eslint/no-await-in-loop */
+    await checkReadiness?.();
+    if (addressedServer) {
+      console.warn(
+        `aws acquisition instance=${instanceID}: original root disk mapping unavailable after bounded wait; continuing without original root identity`,
+      );
+      return addressedServer;
+    }
     throw new Error(`timed out waiting for AWS instance network address: ${instanceID}`);
   }
 
