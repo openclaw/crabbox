@@ -171,9 +171,11 @@ execution targets, not just operating systems that can install the CLI:
 | Target | Providers |
 | --- | --- |
 | Linux | Cloud VMs, local containers, self-hosted VMs, and delegated sandboxes; see the [complete list](#providers). |
-| macOS | [anthropic-sandbox-runtime](docs/providers/anthropic-sandbox-runtime.md), [aws](docs/providers/aws.md), [external](docs/providers/external.md), [lume](docs/providers/lume.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md), [tart](docs/providers/tart.md). |
+| macOS | [anthropic-sandbox-runtime](docs/providers/anthropic-sandbox-runtime.md), [aws](docs/providers/aws.md), [external](docs/providers/external.md), [lume](docs/providers/lume.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md), [tart](docs/providers/tart.md), [utm](docs/providers/utm.md). |
 | Native Windows | [aws](docs/providers/aws.md), [azure](docs/providers/azure.md), [external](docs/providers/external.md), [hyperv](docs/providers/hyperv.md), [mxc](docs/providers/mxc.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md), [ssh-host](docs/providers/ssh-host.md), [windows-sandbox](docs/providers/windows-sandbox.md). |
 | WSL2 | [aws](docs/providers/aws.md), [azure](docs/providers/azure.md), [external](docs/providers/external.md), [parallels](docs/providers/parallels.md), [ssh](docs/providers/ssh.md). |
+
+UTM macOS support is limited to existing pinned-key leases; new UTM leases use Linux ARM64 templates.
 
 The catalog reports supported targets; you still need the provider's credentials,
 hosts, images, and guest setup. For example, macOS VMs need prepared Mac hosts or
@@ -237,7 +239,7 @@ access; discover them with `crabbox providers --feature url-bridge`.
 
 ## Providers
 
-**84 built-in providers plus the `external` plugin contract: 85 catalog entries.**
+**85 built-in providers plus the `external` plugin contract: 86 catalog entries.**
 The groups below follow the compiled catalog and link to each provider's setup
 and limitations. Some adapters delegate execution; service-control adapters do
 not run arbitrary commands. SSH, desktops, snapshots, and cleanup are not uniform.
@@ -331,6 +333,7 @@ Catalog category: `local-vm`.
 | [multipass](docs/providers/multipass.md) | Portable local Ubuntu VM. |
 | [parallels](docs/providers/parallels.md) | macOS, Linux, or Windows VM clones and snapshots from prepared sources. |
 | [tart](docs/providers/tart.md) | macOS VM testing on Apple silicon with prepared Tart images. |
+| [utm](docs/providers/utm.md) | Experimental local Linux ARM64 template clones with lease-bound native checkpoints; existing pinned-key macOS leases only. |
 
 ### Self-hosted virtualization
 

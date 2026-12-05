@@ -1137,6 +1137,7 @@ export interface PromotedImageRecord extends ProviderImage {
 }
 
 export interface RunRecord {
+  leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;
   leaseID: string;
@@ -1201,6 +1202,7 @@ export interface TerminalRunReceipt {
 }
 
 export interface RunCreateRequest {
+  leaseBinding?: boolean;
   leaseID?: string;
   provider?: string;
   target?: TargetOS;

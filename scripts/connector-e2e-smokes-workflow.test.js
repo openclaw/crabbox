@@ -55,7 +55,18 @@ test("matrix rows do not fail fast and are time-bounded", () => {
   )?.[1];
   assert.ok(localContainer, "local-container row exists");
   assert.match(localContainer, /timeout-minutes: 40/);
-  assert.equal((workflow.match(/^ {12}timeout-minutes:/gm) ?? []).length, 1);
+  assert.equal((workflow.match(/^ {12}timeout-minutes:/gm) ?? []).length, 2);
+});
+
+test("Apple VM smoke allows the same cold-build budget as native CI", () => {
+  const row = workflow.match(/- name: apple-vm\n([\s\S]*?)(?=\n    steps:)/)?.[1];
+  assert.ok(row, "Apple VM matrix row exists");
+  const native = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "ci.yml"), "utf8")
+    .match(/\n  apple-vm:\n([\s\S]*?)(?=\n    steps:)/)?.[1];
+  assert.ok(native, "native Apple VM job exists");
+  const budget = (text) => Number(text.match(/timeout-minutes: (\d+)/)?.[1]);
+  assert.equal(budget(row), budget(native), "cold Go compilation needs the existing native CI budget");
+  assert.equal(budget(row), 30, "keep native verification bounded");
 });
 
 test("SSH localhost asserts amd64 only on its hosted x64 lifecycle row", () => {
