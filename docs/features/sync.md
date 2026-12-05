@@ -575,6 +575,15 @@ dirty, staged, untracked, renamed, executable, and symlink paths. Local staging
 state is not copied: remote modifications are compared against the selected HEAD.
 Edits made after snapshot acceptance wait for the next sync.
 
+Before streaming the bundle, the CLI asks the receiver to replace the workspace `.git`
+with a verified copy of the import-time cache entry for the same repository,
+remote user, canonical workspace path, and complete bundle digest. This is automatic
+within local mode; it adds no configuration and never reuses another workspace's
+metadata. The private cache lives in `/var/tmp/crabbox-<uid>/git-seeds` and keeps
+the three most recently used entries across that user's workspaces.
+Any miss or error falls back to the full transfer. See
+[performance](../performance.md#reusing-the-local-git-bundle).
+
 Snapshot file copying and content fingerprinting honor cancellation between
 reads and writes. Cancellation stops preparation and cleans owned staging; it
 does not fall back to another sync method. An already-blocked filesystem
