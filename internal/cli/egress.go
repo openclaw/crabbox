@@ -521,6 +521,9 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 		return a.startEgressHostDaemonLocked(leaseID, hostArgs, target.ChildEnvDenylist)
 	}
 	bridge, err := a.connectEgressHost(ctx, coord, leaseID, "", sessionID, *profile, allow)
+	if overload, ok := errors.AsType[egressHostUpgradeOverload](err); runMode && ok {
+		bridge, err = a.retryInitialEgressHost(ctx, coord, leaseID, sessionID, *profile, allow, overload.delay)
+	}
 	if err != nil {
 		return err
 	}
@@ -550,6 +553,50 @@ func (a App) connectEgressHost(ctx context.Context, coord *CoordinatorClient, le
 		return nil, err
 	}
 	fmt.Fprintf(a.Stdout, "egress host: connected lease=%s session=%s profile=%s allow=%s\n", leaseID, bridge.sessionID, blank(profile, "-"), strings.Join(allow, ","))
+	return bridge, nil
+}
+
+type egressHostUpgradeOverload struct {
+	error
+	delay time.Duration
+}
+
+func (a App) retryInitialEgressHost(ctx context.Context, coord *CoordinatorClient, leaseID, sessionID, profile string, allow []string, delay time.Duration) (*egressBridge, error) {
+	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
+	defer cancel()
+	if err := sleepContext(ctx, delay); err != nil {
+		return nil, err
+	}
+	checkPeers := func(hostConnected bool) error {
+		status, err := coord.EgressStatus(ctx, leaseID)
+		if err != nil {
+			return err
+		}
+		if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID ||
+			status.ClientConnected == nil || !*status.ClientConnected || status.HostConnected == nil || *status.HostConnected != hostConnected {
+			return errors.New("egress session changed during host setup")
+		}
+		return ctx.Err()
+	}
+	if err := checkPeers(false); err != nil {
+		return nil, err
+	}
+	// The failed upgrade may have consumed its ticket. Keep the original guest.
+	ticket, err := coord.CreateEgressTicket(ctx, leaseID, "host", sessionID, profile, allow)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(ticket.Ticket) == "" || ticket.LeaseID != leaseID || ticket.SessionID != sessionID || ticket.Role != "host" {
+		return nil, errors.New("invalid egress host ticket for the existing session")
+	}
+	bridge, err := a.connectEgressHost(ctx, coord, leaseID, ticket.Ticket, sessionID, profile, allow)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPeers(true); err != nil {
+		bridge.close()
+		return nil, err
+	}
 	return bridge, nil
 }
 
@@ -785,6 +832,10 @@ func connectEgressBridge(ctx context.Context, coord *CoordinatorClient, leaseID,
 		ws, _, err = websocket.Dial(ctx, egressAgentURL(coord.BaseURL, leaseID, role), &websocket.DialOptions{
 			HTTPHeader: bridgeTicketHeaders(coord, ticket),
 		})
+	} else if err != nil && role == "host" && resp != nil && resp.StatusCode == http.StatusServiceUnavailable &&
+		resp.Request != nil && resp.Request.Response == nil {
+		retryAfter := coordinatorReadRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, egressHostUpgradeOverload{err, max(retryAfter, coordinatorReadBackoff(1, nil))}
 	}
 	if err != nil {
 		return nil, err
