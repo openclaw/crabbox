@@ -28,7 +28,7 @@ func TestAWSPublicIPAdaptiveCadence(t *testing.T) {
 			body := fmt.Sprintf(`<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-exact</instanceId><instanceState><name>running</name></instanceState><ipAddress>%s</ipAddress></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, ip)
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 		})}})}
-		server, err := client.WaitForServerIP(t.Context(), "i-exact")
+		server, err := client.WaitForServer(t.Context(), "i-exact", true)
 		if err != nil || server.PublicNet.IPv4.IP == "" {
 			t.Fatalf("IP wait: %+v %v", server, err)
 		}

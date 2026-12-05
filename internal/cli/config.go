@@ -17,6 +17,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	AWSSSHTransportDirect = "direct"
+	AWSSSHTransportSSM    = "ssm"
+)
+
 type Config struct {
 	claimLegacyRoot               string
 	ManagedHost                   string
@@ -81,6 +86,7 @@ type Config struct {
 	Image                         string
 	imageExplicit                 bool
 	AWSRegion                     string
+	AWSSSHTransport               string
 	AWSStockImage                 bool
 	AWSNestedVirtualization       bool
 	AWSAMI                        string
@@ -1616,6 +1622,7 @@ func baseConfig() Config {
 		Location:                "fsn1",
 		Image:                   hetznerImage,
 		AWSRegion:               "eu-west-1",
+		AWSSSHTransport:         AWSSSHTransportDirect,
 		AWSRootGB:               0,
 		AWSLambdaMicroVM:        defaultAWSLambdaMicroVMConfig(),
 		Azure:                   initialAzureConfig(azureImage),
@@ -1935,6 +1942,7 @@ type fileHetznerConfig struct {
 
 type fileAWSConfig struct {
 	Region               string   `yaml:"region,omitempty"`
+	SSHTransport         string   `yaml:"sshTransport,omitempty"`
 	AMI                  string   `yaml:"ami,omitempty"`
 	StockImage           *bool    `yaml:"stockImage,omitempty"`
 	NestedVirtualization *bool    `yaml:"nestedVirtualization,omitempty"`
@@ -2820,6 +2828,7 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 			cfg.AWSStockImage = *file.AWS.StockImage
 			recordConfigInput(cfg, "aws", inputSource, true)
 		}
+		configInputFileString(cfg, "aws", inputSource, &cfg.AWSSSHTransport, file.AWS.SSHTransport)
 		if file.AWS.NestedVirtualization != nil {
 			cfg.AWSNestedVirtualization = *file.AWS.NestedVirtualization
 			recordConfigInput(cfg, "aws", inputSource, true)
