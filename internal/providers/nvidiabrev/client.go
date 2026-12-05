@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -216,6 +217,10 @@ func (c *brevClient) create(ctx context.Context, name string) error {
 	}
 	args := []string{"create", name, "--detached"}
 	cfg := c.cfg.NvidiaBrev
+	launchable := strings.TrimSpace(cfg.Launchable)
+	if launchable == "" {
+		args = append(args, "--jupyter="+strconv.FormatBool(cfg.InstallJupyter))
+	}
 	if strings.TrimSpace(cfg.Type) != "" {
 		args = append(args, "--type", strings.TrimSpace(cfg.Type))
 	}
@@ -231,8 +236,8 @@ func (c *brevClient) create(ctx context.Context, name string) error {
 	if strings.TrimSpace(cfg.Mode) != "" {
 		args = append(args, "--mode", strings.TrimSpace(cfg.Mode))
 	}
-	if strings.TrimSpace(cfg.Launchable) != "" {
-		args = append(args, "--launchable", strings.TrimSpace(cfg.Launchable))
+	if launchable != "" {
+		args = append(args, "--launchable", launchable)
 	}
 	if strings.TrimSpace(cfg.StartupScript) != "" {
 		args = append(args, "--startup-script", strings.TrimSpace(cfg.StartupScript))
