@@ -43,13 +43,19 @@ func (r *remoteNativeRuntime) prepareCommand(command string, input io.ReadSeeker
 
 // Keep the existing watched-frame lifetime open after the finite command/input.
 // A real file descriptor avoids an exec stdin copier waiting forever for EOF.
-// Closing the controller or SSH stream revokes the foreground worker lifetime.
+// On cancel, deliver EOF while SSH is still running so a surviving master can
+// forward it without waiting for mux-client teardown. WaitDelay still bounds
+// an unresponsive SSH client.
 func nativeCommandInput(cmd *exec.Cmd, frame io.Reader) (func() error, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	cmd.Stdin = reader
+	cmd.Cancel = func() error {
+		_ = writer.Close()
+		return nil
+	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(writer, frame)
