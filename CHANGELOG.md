@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Claims: accept unchanged Windows ReFS claim files while still rejecting changed or replaced files. [PR 3276](https://github.com/openclaw/crabbox/pull/3276). Thanks @paulcam206.
 - SSH: deliver watched-input EOF to the remote supervisor on cancellation without waiting for a surviving multiplexed connection's next keepalive. [PR 3279](https://github.com/openclaw/crabbox/pull/3279).
 - Run: honor the coordinator's `Retry-After` cooldown (up to eight seconds) between run-finish attempts, so a brief overload no longer turns a successful command into a recording failure. [PR 3270](https://github.com/openclaw/crabbox/pull/3270). Thanks @daniel-lxs.
 - Apple VM: pin the default Ubuntu 26.04 image to release-20261129 after Canonical archived the July 31, 2026 build, whose URL redirected and failed source verification.

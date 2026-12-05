@@ -363,6 +363,39 @@ func TestLeaseClaimsSnapshotBoundaryHandling(t *testing.T) {
 	}
 }
 
+func TestClaimsListSnapshotUsesFullWindowsIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claim.json")
+	if err := os.WriteFile(path, []byte(`{"leaseID":"claim"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullID := windowsFullFileID{Volume: 123, ID: [16]byte{1, 15: 2}}
+	opened := windowsSnapshotInfo{FileInfo: info, identity: fullID}
+	highIDDiffers := fullID
+	highIDDiffers.ID[15]++
+	volumeDiffers := fullID
+	volumeDiffers.Volume++
+	for _, test := range []struct {
+		name     string
+		expected os.FileInfo
+		wantSame bool
+	}{
+		{"same full identity", windowsSnapshotInfo{FileInfo: info, identity: fullID}, true},
+		{"different upper ID bytes", windowsSnapshotInfo{FileInfo: info, identity: highIDDiffers}, false},
+		{"different volume", windowsSnapshotInfo{FileInfo: info, identity: volumeDiffers}, false},
+		{"no full identity", info, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if same := sameLeaseClaimSnapshotFile(test.expected, opened); same != test.wantSame {
+				t.Fatalf("same snapshot = %t, want %t", same, test.wantSame)
+			}
+		})
+	}
+}
+
 func TestClaimsListConcurrentDeleteAndChangeProduceDeterministicProblems(t *testing.T) {
 	var want localClaimsListOutput
 	for iteration := 0; iteration < 2; iteration++ {

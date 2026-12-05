@@ -218,17 +218,18 @@ func walkLeaseClaimsReadOnly(ctx context.Context, after string, read leaseClaimS
 			continue
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
+		path := filepath.Join(claimsDir, entry.Name())
 		var claim leaseClaim
 		var problem error
 		if !validLeaseClaimPathID(id) {
 			problem = &leaseClaimFileError{code: "invalid_filename", err: Exit(2, "claim filename is not a valid lease id")}
-		} else if info, statErr := entry.Info(); statErr != nil {
+		} else if info, statErr := fileSnapshotPathInfo(path); statErr != nil {
 			problem = leaseClaimSnapshotReadError(id, "inspect", statErr)
 		} else if !info.Mode().IsRegular() {
 			problem = &leaseClaimFileError{code: "non_regular_file", err: Exit(2, "claim file %s is not a regular file", id)}
 		} else {
 			var exists bool
-			claim, exists, problem = read(filepath.Join(claimsDir, entry.Name()), id, info)
+			claim, exists, problem = read(path, id, info)
 			if problem == nil && !exists {
 				cursor = entry.Name()
 				continue
@@ -2069,7 +2070,7 @@ func readLeaseClaimSnapshotWithPresence(path, leaseID string, expected os.FileIn
 	}
 	defer file.Close()
 
-	opened, err := file.Stat()
+	opened, err := fileSnapshotHandleInfo(file)
 	if err != nil {
 		return leaseClaim{}, true, leaseClaimSnapshotReadError(leaseID, "inspect opened", err)
 	}
@@ -2090,11 +2091,11 @@ func readLeaseClaimSnapshotWithPresence(path, leaseID string, expected os.FileIn
 	if tooLarge {
 		return leaseClaim{}, true, leaseClaimSnapshotTooLargeError(leaseID)
 	}
-	afterRead, err := file.Stat()
+	afterRead, err := fileSnapshotHandleInfo(file)
 	if err != nil {
 		return leaseClaim{}, true, leaseClaimSnapshotReadError(leaseID, "inspect read", err)
 	}
-	current, err := os.Lstat(path)
+	current, err := fileSnapshotPathInfo(path)
 	if err != nil {
 		return leaseClaim{}, true, leaseClaimSnapshotReadError(leaseID, "verify current", err)
 	}
@@ -2118,7 +2119,7 @@ func readLocalClaimInventoryData(r io.Reader) ([]byte, bool, error) {
 }
 
 func sameLeaseClaimSnapshotFile(a, b os.FileInfo) bool {
-	return a != nil && b != nil && os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	return a != nil && b != nil && sameFileSnapshotIdentity(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func leaseClaimSnapshotReadError(leaseID, action string, err error) error {
