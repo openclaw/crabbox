@@ -1,0 +1,7 @@
+scenario=transient cli=23 workload=23 executions=1 post_offsets=[0.0, 5.002] receipt_GETs=2 persisted=True
+scenario=transient cli=0 workload=0 executions=1 post_offsets=[0.0, 5.002] receipt_GETs=2 persisted=True
+pinned_readback=verified
+pinned_readback=verified
+scenario=down cli=7 workload=0 executions=1 post_offsets=[0.0, 5.002, 10.004] receipt_GETs=3 persisted=False
+pinned_recovery_exit=0 total_executions=1
+END_PROOF=0

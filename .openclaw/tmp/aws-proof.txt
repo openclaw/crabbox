@@ -1,0 +1,16 @@
+internal/cli/coordinator_read_retry.go: OK
+internal/cli/run_recorder.go: OK
+internal/cli/run_recorder_test.go: OK
+docs/features/coordinator.md: OK
+go version go1.27.4 linux/amd64
+ok  	github.com/openclaw/crabbox/internal/cli	15.296s
+scenario=transient cli=0 workload=0 executions=1 post_offsets=[0.0, 5.002] receipt_GETs=2 persisted=True
+scenario=transient cli=23 workload=23 executions=1 post_offsets=[0.0, 5.002] receipt_GETs=2 persisted=True
+pinned_readback=verified
+pinned_readback=verified
+scenario=down cli=7 workload=0 executions=1 post_offsets=[0.0, 5.002, 10.005] receipt_GETs=3 persisted=False
+pinned_recovery_exit=0 total_executions=1
+END_PROOF=PASS
+
+The verification block passed. Its subsequent scratch cleanup could not unlink read-only Go module-cache files; tool output limit terminated that cleanup.
+Worker lease cbx_9bc38d85b3ab cleanup: destroyed.
