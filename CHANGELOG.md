@@ -4,6 +4,12 @@
 
 ### Added
 
+- AWS: opt in to SSH over Session Manager with `aws.sshTransport: ssm` for private direct leases, with scoped session cleanup and retained checkpoint recovery. [PR 3128](https://github.com/openclaw/crabbox/pull/3128). Thanks @ggettert.
+- Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
+- AWS: opt in to Linux nested virtualization on supported Intel instance families with `--aws-nested-virtualization` or `aws.nestedVirtualization`. [PR 3210](https://github.com/openclaw/crabbox/pull/3210). Thanks @robojarvis.
+- OVHcloud: capture direct Linux leases as native snapshot checkpoints, fork prebaked runners, and delete snapshots with exact local ownership checks. [PR 3101](https://github.com/openclaw/crabbox/pull/3101). Thanks @excelsier.
+- UTM: add an experimental local Apple Silicon provider for Linux template clones, with lease-bound native checkpoints and in-place restore; retain pinned-key macOS leases while deferring fresh macOS acquisition. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
+
 - OVHcloud: add opt-in coordinator provisioning and ownership-checked reaping, with explicit total hourly rates for budgeted leases and unchanged direct CLI routing. [PR 3102](https://github.com/openclaw/crabbox/pull/3102). Thanks @excelsier.
 - Local Container: opt in to direct SSH over a validated internal IPv4 bridge on a colocated Linux Docker host without publishing ports. [PR 3138](https://github.com/openclaw/crabbox/pull/3138). Thanks @llbohacll.
 - Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
@@ -18,6 +24,7 @@
 
 ### Fixed
 
+- Apple VM: pin the default Ubuntu 26.04 image to release-20261129 after Canonical archived the July 31, 2026 build, whose URL redirected and failed source verification.
 - Usage: resolve recorded pricing fallbacks with audited admin cost verification or explicit estimate acceptance, and identify blocking leases in budget errors. [PR 3264](https://github.com/openclaw/crabbox/pull/3264). Thanks @mkusaka.
 - Coordinator cleanup: stop persistent verified provider refusals after two hours, surface blocked cleanup and deferred diagnostics, and let an explicit stop retry without resetting the window. [PR 3052](https://github.com/openclaw/crabbox/pull/3052).
 - AWS: wait briefly for delayed original root disk metadata before lease handoff, while preserving successful acquisition when the mapping remains unavailable. [PR 3124](https://github.com/openclaw/crabbox/pull/3124). Thanks @Minoo7.

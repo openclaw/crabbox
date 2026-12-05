@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-func TestAWSWaitForServerIPStopsOnTerminalState(t *testing.T) {
+func TestAWSWaitForServerStopsOnTerminalState(t *testing.T) {
 	for _, tc := range []struct{ name, state, reason, spot, ip, want string }{
 		{name: "spot reclaimed mid-wait", state: "shutting-down", reason: "Server.SpotInstanceTermination", want: "Server.SpotInstanceTermination"},
 		{name: "terminated mid-wait", state: "terminated", reason: "Client.UserInitiatedShutdown", want: "Client.UserInitiatedShutdown"},
@@ -52,7 +52,7 @@ func TestAWSWaitForServerIPStopsOnTerminalState(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
-			got, err := testAWSClient(server.URL).WaitForServerIP(ctx, "i-test")
+			got, err := testAWSClient(server.URL).WaitForServer(ctx, "i-test", true)
 			if tc.want == "" {
 				if err != nil || got.PublicNet.IPv4.IP != tc.ip {
 					t.Fatalf("healthy boot: server=%+v err=%v", got, err)

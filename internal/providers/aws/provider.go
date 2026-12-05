@@ -83,6 +83,13 @@ func (Provider) RegisterFlags(fs *flag.FlagSet, defaults core.Config) any {
 }
 
 func (Provider) ApplyFlags(cfg *core.Config, fs *flag.FlagSet, values any) error {
+	cfg.AWSSSHTransport = strings.ToLower(strings.TrimSpace(cfg.AWSSSHTransport))
+	if cfg.AWSSSHTransport == "" {
+		cfg.AWSSSHTransport = core.AWSSSHTransportDirect
+	}
+	if cfg.AWSSSHTransport != core.AWSSSHTransportDirect && cfg.AWSSSHTransport != core.AWSSSHTransportSSM {
+		return core.Exit(2, "aws sshTransport must be direct or ssm")
+	}
 	flags, _ := values.(flagValues)
 	if fs != nil && flags.NestedVirtualization != nil && core.FlagWasSet(fs, "aws-nested-virtualization") {
 		if cfg.AWSNestedVirtualization != *flags.NestedVirtualization && !cfg.ServerTypeExplicit {
