@@ -6,20 +6,15 @@
 
 - OVHcloud: add opt-in coordinator provisioning and ownership-checked reaping, with explicit total hourly rates for budgeted leases and unchanged direct CLI routing. [PR 3102](https://github.com/openclaw/crabbox/pull/3102). Thanks @excelsier.
 - Local Container: opt in to direct SSH over a validated internal IPv4 bridge on a colocated Linux Docker host without publishing ports. [PR 3138](https://github.com/openclaw/crabbox/pull/3138). Thanks @llbohacll.
+- Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
+- AWS: opt in to Linux nested virtualization on supported Intel instance families with `--aws-nested-virtualization` or `aws.nestedVirtualization`. [PR 3210](https://github.com/openclaw/crabbox/pull/3210). Thanks @robojarvis.
+- OVHcloud: capture direct Linux leases as native snapshot checkpoints, fork prebaked runners, and delete snapshots with exact local ownership checks. [PR 3101](https://github.com/openclaw/crabbox/pull/3101). Thanks @excelsier.
+- UTM: add an experimental local Apple Silicon provider for Linux template clones, with lease-bound native checkpoints and in-place restore; retain pinned-key macOS leases while deferring fresh macOS acquisition. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
+
 ### Changed
 
 - Sync: reuse verified local Git metadata for an unchanged bundle within the same repository, user, and workspace to avoid repeated history transfers. [PR 3100](https://github.com/openclaw/crabbox/pull/3100). Thanks @excelsier.
-### Added
-
-- Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
-- AWS: opt in to Linux nested virtualization on supported Intel instance families with `--aws-nested-virtualization` or `aws.nestedVirtualization`. [PR 3210](https://github.com/openclaw/crabbox/pull/3210). Thanks @robojarvis.
-### Changed
-
 - Dependencies: refresh managed developer tools and runtimes, including uv credential-handling fixes, alongside compatible Go, coordinator, and CI dependencies. [PR 3255](https://github.com/openclaw/crabbox/pull/3255).
-### Added
-
-- OVHcloud: capture direct Linux leases as native snapshot checkpoints, fork prebaked runners, and delete snapshots with exact local ownership checks. [PR 3101](https://github.com/openclaw/crabbox/pull/3101). Thanks @excelsier.
-- UTM: add an experimental local Apple Silicon provider for Linux template clones, with lease-bound native checkpoints and in-place restore; retain pinned-key macOS leases while deferring fresh macOS acquisition. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
 
 ### Fixed
 
@@ -27,13 +22,9 @@
 - Coordinator cleanup: stop persistent verified provider refusals after two hours, surface blocked cleanup and deferred diagnostics, and let an explicit stop retry without resetting the window. [PR 3052](https://github.com/openclaw/crabbox/pull/3052).
 - AWS: wait briefly for delayed original root disk metadata before lease handoff, while preserving successful acquisition when the mapping remains unavailable. [PR 3124](https://github.com/openclaw/crabbox/pull/3124). Thanks @Minoo7.
 - WebVNC: preserve opening greetings across coordinator reconstruction and concurrent viewer attachment. [PR 3123](https://github.com/openclaw/crabbox/pull/3123). Thanks @Minoo7.
-
 - Proxmox: document the guest-agent privileges required for clone IP discovery and the matching timeout diagnostic. [PR 3227](https://github.com/openclaw/crabbox/pull/3227). Thanks @KrasimirKralev and @coygeek.
-
 - Tailscale: preserve the FQDN, device ID, version, and exit-node settings when refreshing newline-terminated guest metadata. [PR 3225](https://github.com/openclaw/crabbox/pull/3225). Thanks @KrasimirKralev and @coygeek.
-
 - Run: preserve successful workload results after confirmed destructive lease cleanup while keeping independent cleanup errors visible. [PR 3237](https://github.com/openclaw/crabbox/pull/3237). Thanks @goutamadwant and @thomaswitt.
-
 - Azure: refuse direct coordinator creates against outstanding cleanup for the same resource name, preserving strict immutable-identity checks during cleanup. [PR 3050](https://github.com/openclaw/crabbox/pull/3050).
 - Parallels: tolerate macOS Screen Sharing activation warnings only after required access setup and listener readiness succeed. [PR 3252](https://github.com/openclaw/crabbox/pull/3252). Thanks @malpern.
 - macOS: reject unusable Python and Git installation shims, preserving Perl sync fallback and accurate runtime checks without Command Line Tools. [PR 3253](https://github.com/openclaw/crabbox/pull/3253). Thanks @malpern.

@@ -55,6 +55,7 @@ func TestProvidersFixedLeaseIDBuiltBinary(t *testing.T) {
 		{"linode", true},
 		{"runpod", true},
 		{"scaleway", true},
+		{"sprites", true},
 		{"boxd", false},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
