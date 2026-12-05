@@ -86,9 +86,32 @@ func TestNvidiaBrevClientConstructsNonSecretCommands(t *testing.T) {
 	assertNoNvidiaBrevSecretArgs(t, runner.calls)
 }
 
+func TestNvidiaBrevClientJupyterCreateArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  core.NvidiaBrevConfig
+		args string
+	}{
+		{"default skips installation", core.NvidiaBrevConfig{}, "--jupyter=false --gpu-name A100 --mode vm"},
+		{"opt-in installs Jupyter", core.NvidiaBrevConfig{InstallJupyter: true}, "--jupyter=true --gpu-name A100 --mode vm"},
+		{"launchable owns build config", core.NvidiaBrevConfig{Launchable: " env-example ", InstallJupyter: true}, "--gpu-name A100 --mode vm --launchable env-example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{{args: "create example-workspace --detached " + tc.args}}}
+			client, err := newBrevClient(core.Config{NvidiaBrev: tc.cfg}, core.Runtime{Exec: runner})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.create(context.Background(), "example-workspace"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestNvidiaBrevClientPreservesInlineStartupScript(t *testing.T) {
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
-		{args: "create crabbox-inline-123456789abc --detached --gpu-name A100 --mode vm --startup-script pip install torch"},
+		{args: "create crabbox-inline-123456789abc --detached --jupyter=false --gpu-name A100 --mode vm --startup-script pip install torch"},
 	}}
 	client, err := newBrevClient(core.Config{NvidiaBrev: core.NvidiaBrevConfig{StartupScript: "pip install torch"}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil {
@@ -261,7 +284,7 @@ func isolateBrevContextFiles(t *testing.T) {
 
 func TestNvidiaBrevClientAddsStoppableForStopReleaseAction(t *testing.T) {
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
-		{args: "create crabbox-demo-123456789abc --detached --stoppable --gpu-name A100 --mode vm"},
+		{args: "create crabbox-demo-123456789abc --detached --jupyter=false --stoppable --gpu-name A100 --mode vm"},
 	}}
 	client, err := newBrevClient(core.Config{NvidiaBrev: core.NvidiaBrevConfig{ReleaseAction: "stop"}}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil {
@@ -274,7 +297,7 @@ func TestNvidiaBrevClientAddsStoppableForStopReleaseAction(t *testing.T) {
 
 func TestNvidiaBrevClientIncludesProviderDiagnosticsInErrors(t *testing.T) {
 	runner := &scriptedBrevRunner{responses: []scriptedBrevResponse{
-		{args: "create crabbox-demo-123456789abc --detached --gpu-name A100 --mode vm", stderr: "insufficient GPU capacity in selected region", err: errors.New("exit status 1")},
+		{args: "create crabbox-demo-123456789abc --detached --jupyter=false --gpu-name A100 --mode vm", stderr: "insufficient GPU capacity in selected region", err: errors.New("exit status 1")},
 	}}
 	client, err := newBrevClient(core.Config{}, core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil {

@@ -96,9 +96,9 @@ test("TruffleHog archives are pinned, verified, and atomically installed", async
   const end = text.indexOf("link_common_tools() {");
   const installTruffleHog = text.slice(start, end);
 
-  assert.match(text, /trufflehog_version="3\.100\.0"/);
-  assert.match(text, /e69972286bf313d551ad976b75da5395dc660ff316e2db9660e841e328c96210/);
-  assert.match(text, /fb326527959216a858636640adcfb93720bb09a7d7e727237c1244cdb3af4ac3/);
+  assert.match(text, /trufflehog_version="3\.100\.1"/);
+  assert.match(text, /928cb350c72861077e1e05cca1570513418c54ad22a4fd61141f9fc97634c62f/);
+  assert.match(text, /baf7600403c029adcaabbc7efd262c5e26b7c654fb88d7334eb56682aaa2f000/);
   assert.match(text, /"\$binary" --no-update --version/);
   const download = installTruffleHog.indexOf('curl -fsSL --retry 3 --output "$tmp_dir/$archive" "$url"');
   const verify = installTruffleHog.indexOf("shasum -a 256 -c -");
@@ -127,15 +127,15 @@ test("TruffleHog checksum mapping covers Intel and Apple Silicon images", () => 
   );
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /e69972286bf313d551ad976b75da5395dc660ff316e2db9660e841e328c96210/);
-  assert.match(result.stdout, /fb326527959216a858636640adcfb93720bb09a7d7e727237c1244cdb3af4ac3/);
+  assert.match(result.stdout, /928cb350c72861077e1e05cca1570513418c54ad22a4fd61141f9fc97634c62f/);
+  assert.match(result.stdout, /baf7600403c029adcaabbc7efd262c5e26b7c654fb88d7334eb56682aaa2f000/);
 });
 
 test("pinned TruffleHog is reused without another download", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "crabbox-macos-trufflehog-"));
   const trufflehog = path.join(dir, "trufflehog");
   const curl = path.join(dir, "curl");
-  await writeFile(trufflehog, "#!/bin/sh\nprintf 'trufflehog 3.100.0\\n'\n");
+  await writeFile(trufflehog, "#!/bin/sh\nprintf 'trufflehog 3.100.1\\n'\n");
   await writeFile(curl, "#!/bin/sh\nexit 99\n");
   await chmod(trufflehog, 0o755);
   await chmod(curl, 0o755);
@@ -156,5 +156,5 @@ test("pinned TruffleHog is reused without another download", async () => {
   );
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stderr, /TruffleHog 3\.100\.0 is already installed/);
+  assert.match(result.stderr, /TruffleHog 3\.100\.1 is already installed/);
 });

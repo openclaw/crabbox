@@ -944,7 +944,7 @@ while [[ "$#" -gt 0 ]]; do
 done
 cat > "$output_dir/trufflehog" <<'SCRIPT'
 #!/usr/bin/env bash
-printf 'trufflehog %s\n' "\${CRABBOX_FAKE_TRUFFLEHOG_VERSION:-3.100.0}"
+printf 'trufflehog %s\n' "\${CRABBOX_FAKE_TRUFFLEHOG_VERSION:-3.100.1}"
 SCRIPT
 chmod 0755 "$output_dir/trufflehog"
 `,
@@ -974,17 +974,17 @@ test("linux developer image installs pinned TruffleHog after checksum verificati
 	assert.equal(result.status, 0, result.stderr || result.stdout);
 	assert.match(
 		fs.readFileSync(fixture.downloadLog, "utf8"),
-		/trufflehog\/releases\/download\/v3\.100\.0\/trufflehog_3\.100\.0_linux_amd64\.tar\.gz/,
+		/trufflehog\/releases\/download\/v3\.100\.1\/trufflehog_3\.100\.1_linux_amd64\.tar\.gz/,
 	);
 	assert.match(
 		fs.readFileSync(fixture.checksumLog, "utf8"),
-		/^b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb  trufflehog_3\.100\.0_linux_amd64\.tar\.gz\n$/,
+		/^b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69  trufflehog_3\.100\.1_linux_amd64\.tar\.gz\n$/,
 	);
 	assert.equal(
 		spawnSync(path.join(fixture.targetBin, "trufflehog"), ["--version"], {
 			encoding: "utf8",
 		}).stdout,
-		"trufflehog 3.100.0\n",
+		"trufflehog 3.100.1\n",
 	);
 });
 
@@ -992,7 +992,7 @@ test("linux developer image re-verifies an existing same-version TruffleHog bina
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-linux-trufflehog-existing-"));
 	const fixture = installTruffleHogFixture(dir);
 	const target = path.join(fixture.targetBin, "trufflehog");
-	writeExecutable(target, "#!/usr/bin/env bash\nprintf 'trufflehog 3.100.0\\n'\nprintf 'untrusted\\n'\n");
+	writeExecutable(target, "#!/usr/bin/env bash\nprintf 'trufflehog 3.100.1\\n'\nprintf 'untrusted\\n'\n");
 	const result = spawnSync(
 		"bash",
 		["-c", "set -euo pipefail\nsource scripts/install-linux-developer-tools.sh\ninstall_trufflehog"],
@@ -1010,10 +1010,10 @@ test("linux developer image re-verifies an existing same-version TruffleHog bina
 	);
 
 	assert.equal(result.status, 0, result.stderr || result.stdout);
-	assert.match(fs.readFileSync(fixture.downloadLog, "utf8"), /trufflehog_3\.100\.0_linux_amd64/);
+	assert.match(fs.readFileSync(fixture.downloadLog, "utf8"), /trufflehog_3\.100\.1_linux_amd64/);
 	assert.equal(
 		spawnSync(target, ["--version"], { encoding: "utf8" }).stdout,
-		"trufflehog 3.100.0\n",
+		"trufflehog 3.100.1\n",
 	);
 });
 
@@ -1079,7 +1079,7 @@ test("linux developer image reports TruffleHog from the configured install direc
 	fs.writeFileSync(osRelease, "PRETTY_NAME='Test Linux'\n", "utf8");
 	writeExecutable(
 		path.join(fixture.targetBin, "trufflehog"),
-		"#!/usr/bin/env bash\nprintf 'trufflehog 3.100.0\\n'\n",
+		"#!/usr/bin/env bash\nprintf 'trufflehog 3.100.1\\n'\n",
 	);
 	writeExecutable(
 		path.join(goLinkDir, "go"),
@@ -1145,7 +1145,7 @@ test("linux developer image reports TruffleHog from the configured install direc
 		assert.match(result.stdout, new RegExp(`${command} test-version`));
 	}
 	assert.match(result.stdout, new RegExp(`${fixture.bin}/bunx`));
-	assert.match(result.stdout, /trufflehog 3\.100\.0/);
+	assert.match(result.stdout, /trufflehog 3\.100\.1/);
 });
 
 test("linux developer image keeps pinned TruffleHog probes update-free", () => {

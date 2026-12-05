@@ -375,6 +375,12 @@ Once ownership is established, sync runs these steps:
 10. Finalize: git-hydrate the worktree against the configured base ref, run the
     mass-deletion sanity check, and record the new fingerprint.
 
+POSIX manifest pruning probes Python before selecting it, then falls back to
+Perl if Python cannot start. This includes macOS templates whose Python command
+is an Xcode Command Line Tools installation shim. Once selected, an interpreter
+failure while processing a manifest still stops sync; it does not retry pruning
+with another interpreter.
+
 Finalization requests blob-filtered Git fetches, including when completing a
 shallow repository left by workflow setup or a previous command. On origins
 that support filtering, commit ancestry becomes available without downloading
