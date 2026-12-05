@@ -43,6 +43,7 @@
 - Coordinator: round new lease cost reservations up to whole cents so short leases cannot bypass monthly spend limits. [PR 3260](https://github.com/openclaw/crabbox/pull/3260).
 - Native runtime: match SSH readiness connection timeouts during setup, including reused ascii-box leases, and report bounded, redacted SSH failures. [PR 3254](https://github.com/openclaw/crabbox/pull/3254). Thanks @shunkakinokisoftware-gh-bot-10[bot].
 - Egress: keep protected runs alive after a transport reset or overload close, with fresh scoped tickets and no replay of interrupted requests; close incomplete proxy requests before recovery. [PR 3251](https://github.com/openclaw/crabbox/pull/3251).
+- Pond: render valid Linux cloud-init user data when `--pond` and `--tailscale` are used together, so leases can install and start the pond hosts timer. [PR 3278](https://github.com/openclaw/crabbox/pull/3278). Thanks @coygeek.
 
 ## 0.85.0 - 2026-12-01
 
