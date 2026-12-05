@@ -14,6 +14,7 @@ import {
   sharedXfceDesktopSession,
   sharedXfceSessionEnvironment,
   sharedWslTruffleHogInstall,
+  sharedWindowsWslPackage,
   sharedWindowsHeader,
   sharedWindowsRuntime,
   sharedWindowsRuntimeGate,
@@ -341,11 +342,7 @@ function windowsWSL2BootstrapPowerShell(config: LeaseConfig): string {
 	if ($needsFeatureReboot -and -not (Test-Path -LiteralPath $wslFeaturesMarker)) {
 	  Restart-CrabboxBootstrap $wslFeaturesMarker
 	}
-	if (-not (Test-Path -LiteralPath $wslKernelMarker)) {
-	  wsl.exe --update --web-download | Out-Host
-	  if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
-	  Restart-CrabboxBootstrap $wslKernelMarker
-	}
+${sharedWindowsWslPackage()}
 	wsl.exe --set-default-version 2 | Out-Host
 	if ($LASTEXITCODE -ne 0) { throw "wsl --set-default-version 2 failed with exit $LASTEXITCODE" }
 	$distros = (wsl.exe --list --quiet 2>$null) -join [Environment]::NewLine

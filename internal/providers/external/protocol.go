@@ -190,7 +190,7 @@ func (p protocolLease) target(cfg core.Config, keep bool) core.LeaseTarget {
 	return core.LeaseTarget{Server: server, SSH: target, LeaseID: leaseID}
 }
 
-const externalDefaultReadyCheck = "command -v bash >/dev/null && command -v python3 >/dev/null && command -v git >/dev/null && command -v rsync >/dev/null && command -v tar >/dev/null"
+const externalDefaultReadyCheck = "command -v bash >/dev/null && python3 -c pass </dev/null >/dev/null 2>&1 && git --version </dev/null >/dev/null 2>&1 && command -v rsync >/dev/null && command -v tar >/dev/null"
 
 func externalDefaultReadyCheckForTarget(targetOS, windowsMode string) string {
 	if targetOS == core.TargetWindows && windowsMode == core.WindowsModeNormal {
