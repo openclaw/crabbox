@@ -367,7 +367,11 @@ an older rule already owns the name.
 
 For Tailscale-meshed leases, see [Tailscale](../features/tailscale.md). Direct
 `--tailscale` requires an auth key in the configured auth-key environment
-variable; brokered mode uses coordinator OAuth secrets.
+variable; brokered mode uses coordinator OAuth secrets. For direct leases, GCP
+renders `tailscale.hostnameTemplate` with the lease ID, slug, and provider. The
+same name is passed to Tailscale at boot and stored in the lease's
+`tailscale_hostname` metadata so Crabbox can target it before the guest reports
+its tailnet address.
 
 ## Labels and cleanup
 

@@ -239,9 +239,10 @@ wait
 
 ## Tailscale names and the `.cbx` hosts file
 
-On managed Linux VM peers, bootstrap installs a systemd timer that rewrites
-`/etc/hosts.cbx` and a managed `/etc/hosts` block every 30 seconds from the
-box-local `tailscale status --json` output. Each peer renders as
+On managed Linux VM peers, bootstrap installs and starts a systemd timer after
+the guest joins the tailnet. The timer rewrites `/etc/hosts.cbx` and a managed
+`/etc/hosts` block every 30 seconds from the box-local `tailscale status --json`
+output. Each peer renders as
 `<tailnet-ipv4> <slug>.cbx`, so members resolve each other as `<slug>.cbx`
 within roughly one refresh interval — and the broker never sees a Tailscale
 credential. Discovery is gated by the per-pond ACL tag (below): only peers

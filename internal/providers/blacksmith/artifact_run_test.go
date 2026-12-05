@@ -490,9 +490,7 @@ func TestBlacksmithArtifactWorkspaceBinding(t *testing.T) {
 	requireBlacksmithArtifactShell(t)
 	for _, mode := range []string{"relative", "retarget", "replace-directory", "created-by-workload", "file", "directory", "dangling", "file-target", "loop"} {
 		t.Run(mode, func(t *testing.T) {
-			isolateArtifactOwnership(t)
 			repo := t.TempDir()
-			t.Chdir(repo)
 			root := testPreparedBlacksmithArtifactRoot(t, repo)
 			binding := filepath.Join(repo, ".git/crabbox-artifact-root")
 			testWriteBlacksmithFile(t, repo, "report", "stale transport")
@@ -549,26 +547,43 @@ func TestBlacksmithArtifactWorkspaceBinding(t *testing.T) {
 					}
 				}
 			}
-			runner := artifactTestRunner(t, func(ctx context.Context, req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-				return runSyntheticBlacksmithCommand(t, ctx, req)
-			})
-			backend := newTestBlacksmithBackend(core.BaseConfig(), runner)
-			prepareBlacksmithGuestKey(t, "tbx_workspace")
-			outcome, ended, result, err := backend.runArtifactTestbox(t.Context(), core.RunRequest{Repo: core.Repo{Root: repo}, Command: []string{command}, ShellMode: true, ArtifactGlobs: []string{"report"}, RequiredArtifactGlobs: []string{"report"}}, "tbx_workspace", nil, nil, nil, time.Second)
-			code := outcome.code
+			receipt, err := newBlacksmithArtifactReceipt(time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt.output = io.Discard
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			protocol := blacksmithControlDemux{data: receipt.data, record: receipt.record, cancel: cancel}
+			req := core.RunRequest{Command: []string{command}, ShellMode: true, ArtifactGlobs: []string{"report"}, RequiredArtifactGlobs: []string{"report"}}
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", receipt.command(req, blacksmithCollectionTimeout))
+			var stderr bytes.Buffer
+			cmd.Dir, cmd.Stdout, cmd.Stderr = repo, &protocol, &stderr
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir()}
+			err = cmd.Run()
+			protocol.finish()
+			archive := filepath.Join(repo, receipt.remotePath())
 			if invalid {
-				if code != 7 || err == nil || !ended.IsZero() || len(result) != 0 {
-					t.Fatalf("invalid binding reached workload: code=%d ended=%v result=%+v err=%v", code, ended, result, err)
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 || receipt.stage != 0 || protocol.err != nil ||
+					!strings.Contains(stderr.String(), "invalid prepared artifact workspace") {
+					t.Fatalf("invalid binding was not rejected before workload: stage=%d err=%v protocol=%v stderr=%q", receipt.stage, err, protocol.err, &stderr)
 				}
 				if _, err := os.Stat(filepath.Join(repo, "workload-started")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("invalid binding allowed workload side effect: %v", err)
 				}
+				if _, err := os.Stat(archive); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("invalid binding allowed archive creation: %v", err)
+				}
 				return
 			}
-			if code != 0 || err != nil || len(result) != 1 {
-				t.Fatalf("code=%d result=%+v err=%v", code, result, err)
+			if err != nil || protocol.err != nil || receipt.stage != 3 || receipt.code != 0 {
+				t.Fatalf("supervisor did not complete cleanly: stage=%d workload=%d err=%v protocol=%v stderr=%q", receipt.stage, receipt.code, err, protocol.err, &stderr)
 			}
-			if got := readBlacksmithArchive(t, result[0].Path)["report"]; got != "prepared" {
+			if err := receipt.validateArchiveReceipt(); err != nil {
+				t.Fatal(err)
+			}
+			if got := readBlacksmithArchive(t, archive)["report"]; got != "prepared" {
 				t.Fatalf("collected %q instead of the captured artifact workspace", got)
 			}
 		})
