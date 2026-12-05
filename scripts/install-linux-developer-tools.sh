@@ -272,10 +272,10 @@ toolchain_archive_spec() {
       printf '%s\n' "sha256 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb https://nodejs.org/dist/v24.22.3/$1" ;;
     pnpm-11.29.0.tgz)
       printf '%s\n' "sha512 d913f9b37cd5fe6780052e809774edabb7bdcf69a6e6d9b8fd3b38bc052fa8a7d891b6c201a38fb504a07ffce2e5e8c262ef54fb8f57db62f22d353a30bc8a96 https://registry.npmjs.org/pnpm/-/$1" ;;
-    pnpm-12.26.0.tgz)
-      printf '%s\n' "sha512 5b4e5e08e703dcbc8bfe091e747d1cf70b3449d96da39137b050cb4904f3eaa4ce3cf9e45fb09a3290a64f03d8e8b370f95b90ef9a937fd00fb39f83348345a9 https://registry.npmjs.org/pnpm/-/$1" ;;
-    exe.linux-x64-12.26.0.tgz)
-      printf '%s\n' "sha512 31988c493902f1bb87dc419f903a28b5cd96bc4ff9b54cd786b33a855702803592ed66d4ec079f8cb029ee1123070ef813cf095e0969eddf80d0149b46df75c8 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/$1" ;;
+    pnpm-12.27.0.tgz)
+      printf '%s\n' "sha512 49a274cf0cd4b3674b4f03c089f686cd7437083d35f4393146f9262c1b3bb7cede18743b849b4d28c48b693952597e8f59da02115c53142b691e38e852088d05 https://registry.npmjs.org/pnpm/-/$1" ;;
+    exe.linux-x64-12.27.0.tgz)
+      printf '%s\n' "sha512 b27c0d1a77f6bf23be75ccb4d701e3ede3dc18e5dabe6ed0086021a7371f5b514b9261cdedad8cdcb0f69d0b504ab99b5e66e807df899140e3a87935c5110077 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/$1" ;;
     bun-v1.4.5-linux-x64.zip)
       printf '%s\n' "sha256 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip" ;;
     bun-v1.4.5-linux-x64-baseline.zip)
@@ -351,7 +351,7 @@ cache_public_toolchain_archives() (
   # shellcheck disable=SC2064
   trap "$(printf 'rm -rf -- %q' "$staging")" EXIT
   if [[ "$#" -eq 0 ]]; then
-    set -- node-v24.22.3-linux-x64.tar.xz pnpm-11.29.0.tgz pnpm-12.26.0.tgz exe.linux-x64-12.26.0.tgz
+    set -- node-v24.22.3-linux-x64.tar.xz pnpm-11.29.0.tgz pnpm-12.27.0.tgz exe.linux-x64-12.27.0.tgz
   fi
   for name in "$@"; do
     stage_toolchain_archive "$name" "$staging" 1 || return $?
@@ -471,10 +471,10 @@ seed_offline_pnpm() {
   stage_toolchain_archive "pnpm-$version.tgz" "$staging" || return 1
   mkdir -p "$destination" || return 1
   tar --no-same-owner -xzf "$staging/pnpm-$version.tgz" -C "$destination" --strip-components=1 || return 1
-  if [[ "$version" == "12.26.0" ]]; then
-    stage_toolchain_archive exe.linux-x64-12.26.0.tgz "$staging" || return 1
+  if [[ "$version" == "12.27.0" ]]; then
+    stage_toolchain_archive exe.linux-x64-12.27.0.tgz "$staging" || return 1
     mkdir "$staging/native" || return 1
-    tar --no-same-owner -xzf "$staging/exe.linux-x64-12.26.0.tgz" -C "$staging/native" || return 1
+    tar --no-same-owner -xzf "$staging/exe.linux-x64-12.27.0.tgz" -C "$staging/native" || return 1
     install -m 0755 "$staging/native/package/pnpm" "$destination/pnpm-native" || return 1
   fi
   # Corepack 0.35.0 does not authenticate cache hits or `install -g <pack.tgz>`.
@@ -697,7 +697,7 @@ offline_node_pnpm_probe() (
   mkdir "$staging/node" "$staging/home"
   tar --no-same-owner -xJf "$staging/node-v24.22.3-linux-x64.tar.xz" -C "$staging/node" --strip-components=1
   [[ "$("$staging/node/bin/node" --version)" == "v24.22.3" ]]
-  for version in 11.29.0 12.26.0; do
+  for version in 11.29.0 12.27.0; do
     corepack_home="$staging/corepack-$version"
     seed_offline_pnpm "$version" "$staging" "$corepack_home"
     read -r algorithm digest url <<<"$(toolchain_archive_spec "pnpm-$version.tgz")"
