@@ -504,6 +504,7 @@ import type {
   ExternalRunnerSyncRequest,
   FixedLeaseCreateIntent,
   LeaseRecord,
+  LeaseAccountingResolution,
   CapacityRequirements,
   ProviderCleanupEvidence,
   LeaseRegistrationRequest,
@@ -561,6 +562,8 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
+  leaseReservesBudget,
+  leaseUsage,
   quotedLeaseCost,
   leaseExtensionReservationUSD,
   requestOrg,
@@ -16018,6 +16021,9 @@ export class FleetCoordinator {
     leaseID: string,
     action?: string,
   ): Promise<Response> {
+    if (action === "usage-resolution") {
+      return this.usageResolution(request, leaseID);
+    }
     if (request.method.toUpperCase() === "GET" && action === "lifetime-readback") {
       const lease = await this.resolveLease(leaseID, request, true);
       if (!lease) return notFound();
@@ -16055,6 +16061,80 @@ export class FleetCoordinator {
       return this.adminDeleteLease(request, leaseID);
     }
     return json({ error: "not_found" }, { status: 404 });
+  }
+
+  private async usageResolution(request: Request, leaseID: string): Promise<Response> {
+    if (request.method === "GET") {
+      const lease = await this.getLease(leaseID);
+      return lease
+        ? json({ leaseID: lease.id, resolutions: lease.accountingResolutions ?? [] })
+        : notFound();
+    }
+    if (request.method !== "POST") return notFound();
+    const raw = await request.json().catch(() => undefined);
+    const input = raw as { kind?: unknown; amountUSD?: unknown; reason?: unknown } | undefined;
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof input.reason !== "string" ||
+      !input.reason.trim() ||
+      input.reason.length > 2000 ||
+      (input.kind !== "verified-cost" && input.kind !== "accept-estimate") ||
+      (input.kind === "verified-cost" &&
+        (typeof input.amountUSD !== "number" ||
+          !Number.isFinite(input.amountUSD) ||
+          input.amountUSD < 0)) ||
+      (input.kind === "accept-estimate" && input.amountUSD !== undefined)
+    ) {
+      return json(
+        {
+          error: "invalid_usage_resolution",
+          message:
+            "provide verified-cost with a finite non-negative amountUSD, or accept-estimate, and a reason (1-2000 characters)",
+        },
+        { status: 400 },
+      );
+    }
+    const kind = input.kind;
+    const reason = input.reason.trim();
+    const amountUSD = input.amountUSD as number;
+    return this.state.runExclusive(() =>
+      this.state.storage.transaction(async (storage) => {
+        const lease = await storage.get<LeaseRecord>(leaseKey(leaseID));
+        if (!lease) return notFound();
+        if (!lease.pricingFallback)
+          return json(
+            { error: "no_pricing_fallback", message: "lease has no recorded pricing fallback" },
+            { status: 409 },
+          );
+        const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
+        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+          return json(
+            {
+              error: "lease_still_live",
+              message:
+                "the lease is still running; stop it or wait for it to end, then resolve its final cost",
+            },
+            { status: 409 },
+          );
+        }
+        const resolution: LeaseAccountingResolution = {
+          kind,
+          amountUSD:
+            kind === "verified-cost"
+              ? amountUSD
+              : leaseUsage({ ...lease, accountingResolutions: [] }, new Date()).committedUSD,
+          actor: requestOwner(request),
+          timestamp: new Date().toISOString(),
+          reason,
+        };
+        lease.accountingResolutions = [...(lease.accountingResolutions ?? []), resolution];
+        // Do not move updatedAt: legacy terminal records use it as their runtime boundary.
+        await putLeaseRecord(storage, lease);
+        return json({ leaseID: lease.id, resolutions: lease.accountingResolutions });
+      }),
+    );
   }
 
   private async adminDeleteLease(request: Request, leaseID: string): Promise<Response> {
@@ -20802,7 +20882,11 @@ export class FleetCoordinator {
       limit: storageRecordScanBatchSize,
       noCache: true,
     })) {
-      if (!providerAccessByID.has(lease.id)) {
+      const access = providerAccessByID.get(lease.id);
+      if (access) {
+        // Access reservations own capacity; the canonical lease owns accounting audit history.
+        access.accountingResolutions = lease.accountingResolutions ?? [];
+      } else {
         addLease(lease);
       }
     }

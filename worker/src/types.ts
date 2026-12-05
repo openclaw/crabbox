@@ -550,6 +550,14 @@ export interface AWSRootDiskIdentity {
   providerScope: string;
 }
 
+export interface LeaseAccountingResolution {
+  kind: "verified-cost" | "accept-estimate";
+  amountUSD: number;
+  reason: string;
+  actor: string;
+  timestamp: string;
+}
+
 export interface LeaseRecord {
   leasePolicy?: import("./config").LeasePolicy;
   policyNotice?: string;
@@ -668,6 +676,7 @@ export interface LeaseRecord {
   estimatedHourlyUSD: number;
   maxEstimatedUSD: number;
   pricingFallback?: PricingFallback;
+  accountingResolutions?: LeaseAccountingResolution[];
   state: "provisioning" | "active" | "released" | "expired" | "failed";
   createdAt: string;
   updatedAt: string;
