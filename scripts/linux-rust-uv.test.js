@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 
 const installer = new URL("./install-linux-developer-tools.sh", import.meta.url).pathname;
-const versions = { rust: "1.100.0", uv: "0.13.9" };
+const versions = { rust: "1.100.1", uv: "0.13.13" };
 const commands = { rust: ["rustc", "cargo", "rustdoc"], uv: ["uv", "uvx"] };
 
 test(
@@ -329,7 +329,7 @@ for (const tool of ["rust", "uv"]) {
   });
 }
 
-for (const [tool, version] of [["uv", "0.12.19"], ["uv", "0.13.5"], ["rust", "1.98.1"]]) {
+for (const [tool, version] of [["uv", "0.12.19"], ["uv", "0.13.5"], ["rust", "1.98.1"], ["uv", "0.13.9"], ["rust", "1.100.0"]]) {
   for (const state of ["present", "dangling"]) {
   test(`${tool} rebakes released predecessor ${version} ${state} aliases without running old bytes`, (t) => {
     const { root, run, destination } = fixture(t, tool);

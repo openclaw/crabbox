@@ -188,9 +188,13 @@ describe("regional GitHub membership cache", () => {
       expect(fetchMock).toHaveBeenCalledTimes(3);
       vi.setSystemTime(Date.now() + 1);
       fetchMock.mockResolvedValue(new Response(null, { status: 503 }));
-      await expect(second(request(value), config)).resolves.toBeUndefined();
+      await expect(second(request(value), config)).rejects.toBeInstanceOf(
+        (await import("../src/github-request")).GitHubTransientError,
+      );
       const third = await handler();
-      await expect(third(request(value), config)).resolves.toBeUndefined();
+      await expect(third(request(value), config)).rejects.toBeInstanceOf(
+        (await import("../src/github-request")).GitHubTransientError,
+      );
       expect(fetchMock).toHaveBeenCalledTimes(5);
       expect(cache.put).toHaveBeenCalledTimes(1);
     },

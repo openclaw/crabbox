@@ -23,7 +23,7 @@ const artifactFields = {
   windowsVCRuntimeX64: ["URL", "SHA256"], windowsVCRuntimeARM64: ["URL", "SHA256"],
   tightVNCMSI: ["URL", "SHA256"], gitForWindowsSetup: ["URL", "SHA256"],
   openSSHWin64Zip: ["URL", "SHA256"], ubuntuWSLRootFS: ["URL", "SHA256"],
-  wslTruffleHog: ["Version", "AMD64SHA256"],
+  wslX64MSI: ["URL", "SHA256"], wslTruffleHog: ["Version", "AMD64SHA256"],
   defaultTailscale: ["Version", "AMD64SHA256", "ARM64SHA256", "KeyringSHA256"],
   defaultCodeServer: ["Version", "AMD64SHA256", "ARM64SHA256"],
   googleLinuxSigningKey: ["Fingerprint"],

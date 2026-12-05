@@ -55,7 +55,6 @@ func TestProvidersFixedLeaseIDBuiltBinary(t *testing.T) {
 		{"linode", true},
 		{"runpod", true},
 		{"scaleway", true},
-		{"sprites", true},
 		{"boxd", false},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
@@ -299,8 +298,8 @@ func TestProvidersDescribeBuiltBinaryContract(t *testing.T) {
 		t.Fatalf("run --help exit=%d stdout=%q stderr=%q", helpCode, helpStdout, helpStderr)
 	}
 	digest := sha256.Sum256(helpStderr)
-	const baselineSHA256 = "574a683c92d671f09b0a605e01e9dc2d88c4d1027017941090fd5600826124dd"
-	const baselineBytes = 66863
+	const baselineSHA256 = "6066f4b184e11eb5708cb0c97eda438745652f728a10c416fe9f4e3f6b40ac7a"
+	const baselineBytes = 67867
 	if got := hex.EncodeToString(digest[:]); got != baselineSHA256 || len(helpStderr) != baselineBytes {
 		t.Fatalf("run --help changed: sha256=%s bytes=%d, want sha256=%s bytes=%d", got, len(helpStderr), baselineSHA256, baselineBytes)
 	}
