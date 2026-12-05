@@ -1,5 +1,4 @@
 import {
-  authenticatePortalToken,
   authenticatePortalTokenForRevocation,
   authenticateUserTokenForRevocation,
   authenticateRequest,
@@ -212,12 +211,8 @@ export async function prepareCoordinatorRequest(
       auth =
         (await authenticatePortalTokenForRevocation(portalLogoutToken, env)) ??
         (await authenticateUserTokenForRevocation(portalLogoutToken, env));
-    } else if (portalCookieToken) {
-      auth =
-        (await authenticatePortalToken(portalCookieToken, env, authContext)) ??
-        (await authenticateRequest(authRequest, env, authContext));
     } else {
-      auth = await authenticateRequest(authRequest, env, authContext);
+      auth = await authenticateRequest(authRequest, env, authContext, portalCookieToken);
     }
   } catch (error) {
     if (!(error instanceof GitHubTransientError)) throw error;
@@ -227,7 +222,8 @@ export async function prepareCoordinatorRequest(
           error: "github_verification_unavailable",
           message: "Couldn't verify your GitHub membership. Please try again shortly.",
         },
-        { status: 503 },
+        // A 5xx on a mutation can tell existing clients the operation may have committed.
+        { status: request.method === "GET" || request.method === "HEAD" ? 503 : 424 },
       ),
       authenticated: false,
     };

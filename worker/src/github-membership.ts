@@ -477,17 +477,20 @@ async function githubErrorDetails(
   deadline: GitHubRequestDeadline,
 ): Promise<{ message: string; documentationURL: string }> {
   try {
-    const body = await deadline.json<{ message?: unknown; documentation_url?: unknown }>(response);
+    const body = await deadline.json<{ message?: unknown; documentation_url?: unknown } | null>(
+      response,
+    );
     return {
-      message: typeof body.message === "string" ? body.message.trim().toLowerCase() : "",
+      message: typeof body?.message === "string" ? body.message.trim().toLowerCase() : "",
       documentationURL:
-        typeof body.documentation_url === "string"
+        typeof body?.documentation_url === "string"
           ? body.documentation_url.trim().toLowerCase()
           : "",
     };
   } catch (error) {
+    if (error instanceof SyntaxError) return { message: "", documentationURL: "" };
     if (error instanceof GitHubTransientError) throw error;
-    return { message: "", documentationURL: "" };
+    throw new GitHubTransientError("Could not read GitHub's response.", { cause: error });
   }
 }
 

@@ -93,9 +93,17 @@ export async function authenticateRequest(
     | "CRABBOX_TRUSTED_PROXY_SECRET"
   >,
   context: AuthRequestContext = {},
+  portalCookieToken?: string,
 ): Promise<AuthContext | undefined> {
   const token = bearerToken(request);
   const trustedIdentity = context.trustedProxy ? trustedProxyIdentity(request, env) : undefined;
+  if (portalCookieToken) {
+    const payload = await verifyPortalToken(portalCookieToken, env).catch(() => undefined);
+    if (payload) {
+      const auth = await authenticateGitHubSession(payload, env, context, trustedIdentity);
+      if (auth) return auth;
+    }
+  }
   if (env.CRABBOX_ADMIN_TOKEN && timingSafeEqual(token ?? "", env.CRABBOX_ADMIN_TOKEN)) {
     const accessIdentity = await verifiedAccessIdentity(request, env).catch(() => undefined);
     return {
@@ -131,20 +139,11 @@ export async function authenticateRequest(
   return trustedIdentity;
 }
 
-export async function authenticatePortalToken(
-  token: string,
-  env: Env,
-  context: AuthRequestContext = {},
-): Promise<AuthContext | undefined> {
-  const payload = await verifyPortalToken(token, env).catch(() => undefined);
-  return payload && authenticateGitHubSession(payload, env, context, true);
-}
-
 async function authenticateGitHubSession(
   payload: UserTokenPayload,
   env: GitHubMembershipEnv & Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
   context: AuthRequestContext,
-  portalSession = false,
+  portalProxyIdentity?: AuthContext,
 ): Promise<AuthContext | undefined> {
   const accessToken = await openGitHubCredential(
     payload.githubCredential,
@@ -165,9 +164,10 @@ async function authenticateGitHubSession(
     );
   } catch (error) {
     if (error instanceof GitHubAuthorizationError) return undefined;
+    if (portalProxyIdentity) return portalProxyIdentity;
     throw new GitHubTransientError("GitHub membership verification unavailable", { cause: error });
   }
-  return authContextForPayload(payload, env, portalSession);
+  return authContextForPayload(payload, env, payload.typ === "crabbox-portal");
 }
 
 export function githubUserIsAdmin(
