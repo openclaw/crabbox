@@ -967,7 +967,7 @@ func cloudInitTailscaleBootstrap(cfg Config) string {
     chown ` + sshUserChown + ` /var/lib/crabbox/tailscale-* || true
     chmod 0640 /var/lib/crabbox/tailscale-* || true`
 	if pond := NormalizePondName(cfg.Pond); pond != "" {
-		tailscaleUpScript += "\n" + cloudInitPondHostsBootstrap(cfg.Pond)
+		tailscaleUpScript += "\n" + indentCloudInitRuncmd(cloudInitPondHostsBootstrap(pond))
 	}
 	return tailscaleUpScript
 }
@@ -998,8 +998,8 @@ func cloudInitPondHostsBootstrap(pond string) string {
 	hostsFile := shellQuote(pondHostsFile)
 	tagLiteral := shellQuote(tag)
 	systemHostsFile := shellQuote("/etc/hosts")
-	return `    install -m 0644 /dev/null ` + hostsFile + ` || true
-    cat >/usr/local/bin/crabbox-pond-hosts <<'PONDHOSTS'
+	return `install -m 0644 /dev/null ` + hostsFile + ` || true
+cat >/usr/local/bin/crabbox-pond-hosts <<'PONDHOSTS'
 #!/bin/sh
 set -eu
 TAG="$1"
@@ -1043,8 +1043,8 @@ fi
 mv "$SYSTEM_HOSTS".new "$SYSTEM_HOSTS"
 chmod 0644 "$SYSTEM_HOSTS"
 PONDHOSTS
-    chmod 0755 /usr/local/bin/crabbox-pond-hosts
-    cat >/etc/systemd/system/crabbox-pond-hosts.service <<'PONDUNIT'
+chmod 0755 /usr/local/bin/crabbox-pond-hosts
+cat >/etc/systemd/system/crabbox-pond-hosts.service <<'PONDUNIT'
 [Unit]
 Description=Refresh Crabbox pond peer hostnames
 After=tailscaled.service network-online.target
@@ -1054,7 +1054,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/crabbox-pond-hosts ` + tag + ` ` + pondHostsFile + ` /etc/hosts
 PONDUNIT
-    cat >/etc/systemd/system/crabbox-pond-hosts.timer <<'PONDTIMER'
+cat >/etc/systemd/system/crabbox-pond-hosts.timer <<'PONDTIMER'
 [Unit]
 Description=Refresh Crabbox pond hostnames every ` + pondHostsRefreshPeriod + `
 
@@ -1067,10 +1067,10 @@ Unit=crabbox-pond-hosts.service
 [Install]
 WantedBy=timers.target
 PONDTIMER
-    systemctl daemon-reload
-    systemctl enable --now crabbox-pond-hosts.timer
-    /usr/local/bin/crabbox-pond-hosts ` + tagLiteral + ` ` + hostsFile + ` ` + systemHostsFile + ` || true
-    test -f ` + hostsFile + `
+systemctl daemon-reload
+systemctl enable --now crabbox-pond-hosts.timer
+/usr/local/bin/crabbox-pond-hosts ` + tagLiteral + ` ` + hostsFile + ` ` + systemHostsFile + ` || true
+test -f ` + hostsFile + `
 `
 }
 
