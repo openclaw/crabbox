@@ -440,7 +440,7 @@ describe("coordinator auth", () => {
       env,
       membershipUnavailable,
     );
-    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 401 } });
+    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 424 } });
   });
 
   it("fails closed when a live GitHub grant can no longer be decrypted", async () => {

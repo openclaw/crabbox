@@ -5,6 +5,7 @@ import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
 import { AWSVPCCache } from "./aws-vpc-cache";
+import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
   classifyDurableObjectFailure,
   durableObjectFailureResponse,
@@ -37,7 +38,7 @@ import {
   lifetimeEnforced,
 } from "./lease-lifetime";
 import { ProviderRequestTimeoutError, withProviderOperationDeadline } from "./provider-deadline";
-import { cachedProviderPrice } from "./provider-pricing";
+import { cachedProviderPrice, ProviderPriceUnavailableError } from "./provider-pricing";
 import {
   ReadyPoolAccess,
   portablePoolPrefix,
@@ -73,6 +74,8 @@ import {
   type HostScope,
 } from "./host-reservations";
 import {
+  leaseCleanupBlockedMessage,
+  leaseCleanupRefusalTerminalMs,
   clearLeaseCleanupCompletion,
   completeLeaseProviderCleanup,
   leaseHasConfirmedNoProviderResource,
@@ -239,7 +242,7 @@ import {
   codeProxyRequestBodyBytes,
   isIsolatedCodeRequest,
 } from "./code-origin";
-import { InvalidAWSImageSourceError } from "./config";
+import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
   awsPromotedAMIConfigKey,
@@ -370,6 +373,7 @@ import {
   portalLeaseRecord,
 } from "./org-records";
 import { defaultOSImage, normalizeLinuxOSImage, osImageSpec } from "./os-image";
+import { OVHClient, ovhProvisioningFailureEvidence } from "./ovh";
 import {
   coordinatorOriginStatus,
   deviceOwnerIndexKey,
@@ -430,6 +434,7 @@ import {
 import {
   ProviderProvisioningCleanupError,
   ProviderResourceUnresolvedError,
+  ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
   providerProvisioningOutcomeUncertain,
   type ProviderProvisioningCleanupClaim,
@@ -499,6 +504,7 @@ import type {
   ExternalRunnerSyncRequest,
   FixedLeaseCreateIntent,
   LeaseRecord,
+  LeaseAccountingResolution,
   CapacityRequirements,
   ProviderCleanupEvidence,
   LeaseRegistrationRequest,
@@ -545,12 +551,7 @@ import type {
   TailscaleMetadata,
   WindowsMode,
 } from "./types";
-import {
-  coordinatorProviderRegistry,
-  coordinatorProviders,
-  coordinatorProviderSpec,
-  isCoordinatorProvider,
-} from "./types";
+import { coordinatorProviders, coordinatorProviderSpec, isCoordinatorProvider } from "./types";
 import {
   activeLeaseLimitBlocker,
   activeLeaseLimitsForOwner,
@@ -561,6 +562,8 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
+  leaseReservesBudget,
+  leaseUsage,
   quotedLeaseCost,
   leaseExtensionReservationUSD,
   requestOrg,
@@ -687,34 +690,6 @@ const userGrantRevalidationIntervalMs = 1_000;
 
 export const imageRouteDeadlineMs = 120_000;
 export const macHostRouteDeadlineMs = 120_000;
-
-function coordinatorErrorMessage(env: Env, error: unknown): string {
-  return errorMessage(error, coordinatorDiagnosticSecrets(env));
-}
-
-function coordinatorDiagnosticText(env: Env, value: string): string {
-  return redactDiagnosticSecrets(value, coordinatorDiagnosticSecrets(env));
-}
-
-function coordinatorDiagnosticSecrets(env: Env): Array<string | undefined> {
-  return [
-    ...coordinatorProviderRegistry.flatMap((provider) =>
-      provider.requiredSecrets.map((name) => env[name]),
-    ),
-    env.AWS_SESSION_TOKEN,
-    env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
-    env.CRABBOX_SHARED_TOKEN,
-    env.CRABBOX_ADMIN_TOKEN,
-    env.CRABBOX_SESSION_SECRET,
-    env.CRABBOX_GITHUB_CLIENT_SECRET,
-    env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY,
-    env.CRABBOX_TRUSTED_PROXY_SECRET,
-    env.CRABBOX_TAILSCALE_CLIENT_SECRET,
-    env.CRABBOX_ARTIFACTS_ACCESS_KEY_ID,
-    env.CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY,
-    env.CRABBOX_ARTIFACTS_SESSION_TOKEN,
-  ];
-}
 
 interface CheckpointLeaseAuthorization {
   checkpoint: CoordinatorCheckpointRecord;
@@ -1011,6 +986,8 @@ interface LeaseCloudAudit {
   cleanupAttempts?: number;
   cleanupError?: string;
   cleanupRetryAt?: string;
+  cleanupBlockedAt?: string;
+  deferredCleanupBlocked?: LeaseRecord["deferredCleanupBlocked"];
   cloudStatus: "found" | "missing" | "error";
   cloudState?: string;
   cloudHost?: string;
@@ -1036,6 +1013,7 @@ interface AzureDeferredCleanupRecord extends AzureDeferredCleanupRequest {
   retryAt: string;
   lastError?: string;
   terminalAt?: string;
+  refusedSince?: string;
 }
 
 class ProviderCleanupManualResolutionError extends Error {
@@ -4405,6 +4383,12 @@ export class FleetCoordinator {
       if (error instanceof InvalidAWSImageSourceError) {
         return json({ error: "invalid_aws_image_source", message: error.message }, { status: 400 });
       }
+      if (error instanceof InvalidAWSNestedVirtualizationError) {
+        return json(
+          { error: "invalid_aws_nested_virtualization", message: error.message },
+          { status: 400 },
+        );
+      }
       if (error instanceof InvalidAWSRegionError) {
         return json({ error: "invalid_region", message: error.message }, { status: 400 });
       }
@@ -6433,7 +6417,7 @@ export class FleetCoordinator {
       );
       return;
     }
-    if (lease && providerKeyCleanupBlocksProvisioningRecovery(lease)) {
+    if (lease?.cleanupBlockedAt || (lease && providerKeyCleanupBlocksProvisioningRecovery(lease))) {
       return;
     }
     if (!lease && workspaceProvisionDeadline(workspace) <= Date.now()) {
@@ -9453,6 +9437,8 @@ export class FleetCoordinator {
       readiness.checks = await this.awsProviderCapacityChecks(url.searchParams);
     } else if (provider === "daytona" && readiness.configured && !this.testProviders.daytona) {
       readiness.checks = await new DaytonaProvider(this.env).readinessChecks();
+    } else if (provider === "ovh" && readiness.configured && !this.testProviders.ovh) {
+      readiness.checks = await new OVHClient(this.env).readinessChecks();
     }
     if (readiness.configured) {
       const adapter = this.provider(provider);
@@ -13700,13 +13686,16 @@ export class FleetCoordinator {
               ? await this.provider("gcp").listCrabboxServers()
               : provider === "daytona"
                 ? await this.provider("daytona").listCrabboxServers()
-                : [
-                    ...(await this.provider("hetzner").listCrabboxServers()),
-                    ...(await this.listProviderMachinesSafe("aws")),
-                    ...(await this.listProviderMachinesSafe("azure")),
-                    ...(await this.listProviderMachinesSafe("gcp")),
-                    ...(await this.listProviderMachinesSafe("daytona")),
-                  ];
+                : provider === "ovh"
+                  ? await this.provider("ovh").listCrabboxServers()
+                  : [
+                      ...(await this.provider("hetzner").listCrabboxServers()),
+                      ...(await this.listProviderMachinesSafe("aws")),
+                      ...(await this.listProviderMachinesSafe("azure")),
+                      ...(await this.listProviderMachinesSafe("gcp")),
+                      ...(await this.listProviderMachinesSafe("daytona")),
+                      ...(await this.listProviderMachinesSafe("ovh")),
+                    ];
     return json({ machines });
   }
 
@@ -15771,6 +15760,12 @@ export class FleetCoordinator {
     if (lease.cleanupRetryAt) {
       audit.cleanupRetryAt = lease.cleanupRetryAt;
     }
+    if (lease.cleanupBlockedAt) audit.cleanupBlockedAt = lease.cleanupBlockedAt;
+    if (lease.deferredCleanupBlocked)
+      audit.deferredCleanupBlocked = {
+        ...lease.deferredCleanupBlocked,
+        error: coordinatorDiagnosticText(this.env, lease.deferredCleanupBlocked.error),
+      };
     return audit;
   }
 
@@ -16026,6 +16021,9 @@ export class FleetCoordinator {
     leaseID: string,
     action?: string,
   ): Promise<Response> {
+    if (action === "usage-resolution") {
+      return this.usageResolution(request, leaseID);
+    }
     if (request.method.toUpperCase() === "GET" && action === "lifetime-readback") {
       const lease = await this.resolveLease(leaseID, request, true);
       if (!lease) return notFound();
@@ -16063,6 +16061,80 @@ export class FleetCoordinator {
       return this.adminDeleteLease(request, leaseID);
     }
     return json({ error: "not_found" }, { status: 404 });
+  }
+
+  private async usageResolution(request: Request, leaseID: string): Promise<Response> {
+    if (request.method === "GET") {
+      const lease = await this.getLease(leaseID);
+      return lease
+        ? json({ leaseID: lease.id, resolutions: lease.accountingResolutions ?? [] })
+        : notFound();
+    }
+    if (request.method !== "POST") return notFound();
+    const raw = await request.json().catch(() => undefined);
+    const input = raw as { kind?: unknown; amountUSD?: unknown; reason?: unknown } | undefined;
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof input.reason !== "string" ||
+      !input.reason.trim() ||
+      input.reason.length > 2000 ||
+      (input.kind !== "verified-cost" && input.kind !== "accept-estimate") ||
+      (input.kind === "verified-cost" &&
+        (typeof input.amountUSD !== "number" ||
+          !Number.isFinite(input.amountUSD) ||
+          input.amountUSD < 0)) ||
+      (input.kind === "accept-estimate" && input.amountUSD !== undefined)
+    ) {
+      return json(
+        {
+          error: "invalid_usage_resolution",
+          message:
+            "provide verified-cost with a finite non-negative amountUSD, or accept-estimate, and a reason (1-2000 characters)",
+        },
+        { status: 400 },
+      );
+    }
+    const kind = input.kind;
+    const reason = input.reason.trim();
+    const amountUSD = input.amountUSD as number;
+    return this.state.runExclusive(() =>
+      this.state.storage.transaction(async (storage) => {
+        const lease = await storage.get<LeaseRecord>(leaseKey(leaseID));
+        if (!lease) return notFound();
+        if (!lease.pricingFallback)
+          return json(
+            { error: "no_pricing_fallback", message: "lease has no recorded pricing fallback" },
+            { status: 409 },
+          );
+        const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
+        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+          return json(
+            {
+              error: "lease_still_live",
+              message:
+                "the lease is still running; stop it or wait for it to end, then resolve its final cost",
+            },
+            { status: 409 },
+          );
+        }
+        const resolution: LeaseAccountingResolution = {
+          kind,
+          amountUSD:
+            kind === "verified-cost"
+              ? amountUSD
+              : leaseUsage({ ...lease, accountingResolutions: [] }, new Date()).committedUSD,
+          actor: requestOwner(request),
+          timestamp: new Date().toISOString(),
+          reason,
+        };
+        lease.accountingResolutions = [...(lease.accountingResolutions ?? []), resolution];
+        // Do not move updatedAt: legacy terminal records use it as their runtime boundary.
+        await putLeaseRecord(storage, lease);
+        return json({ leaseID: lease.id, resolutions: lease.accountingResolutions });
+      }),
+    );
   }
 
   private async adminDeleteLease(request: Request, leaseID: string): Promise<Response> {
@@ -19881,7 +19953,13 @@ export class FleetCoordinator {
             if (!current || current.updatedAt !== record.updatedAt) {
               return;
             }
-            const terminal = error instanceof ProviderCleanupManualResolutionError;
+            if (error instanceof ProviderCleanupRefusedError) {
+              current.refusedSince ??= new Date(now).toISOString();
+            }
+            const terminal =
+              error instanceof ProviderCleanupManualResolutionError ||
+              (error instanceof ProviderCleanupRefusedError &&
+                now - Date.parse(current.refusedSince!) >= leaseCleanupRefusalTerminalMs);
             const nextRecord: AzureDeferredCleanupRecord = {
               ...current,
               attempts: current.attempts + 1,
@@ -19893,6 +19971,15 @@ export class FleetCoordinator {
             };
             if (terminal) {
               nextRecord.terminalAt = nextRecord.updatedAt;
+              const lease = await this.getLease(record.leaseID);
+              if (lease) {
+                lease.deferredCleanupBlocked = {
+                  name: record.name,
+                  error: nextRecord.lastError!,
+                  blockedAt: nextRecord.terminalAt,
+                };
+                await this.putLease(lease);
+              }
             }
             await this.state.storage.put(key, nextRecord);
             console.warn(
@@ -19906,10 +19993,40 @@ export class FleetCoordinator {
           if (await provisioningOwnsLease(this.state.storage, record.leaseID)) return;
           if (current?.updatedAt === record.updatedAt) {
             await this.state.storage.delete(key);
+            const lease = await this.getLease(record.leaseID);
+            if (lease?.deferredCleanupBlocked?.name === record.name) {
+              delete lease.deferredCleanupBlocked;
+              const remaining = await this.remainingDeferredCleanupBlock(lease.id, record.name);
+              if (remaining) lease.deferredCleanupBlocked = remaining;
+              await this.putLease(lease);
+            }
           }
         });
       },
     );
+  }
+
+  // One lease can hold several candidates; a finished one must not hide the others.
+  private async remainingDeferredCleanupBlock(
+    leaseID: string,
+    finishedName: string,
+  ): Promise<LeaseRecord["deferredCleanupBlocked"]> {
+    let remaining: LeaseRecord["deferredCleanupBlocked"];
+    await this.visitStorageRecords<AzureDeferredCleanupRecord>(
+      azureDeferredCleanupPrefix,
+      (record) => {
+        if (record.leaseID !== leaseID || record.name === finishedName) return;
+        if (!record.terminalAt && !record.refusedSince) return;
+        if (remaining && !remaining.retryingAt) return;
+        remaining = {
+          name: record.name,
+          error: record.lastError ?? "",
+          blockedAt: record.terminalAt ?? record.updatedAt,
+          ...(record.terminalAt ? {} : { retryingAt: record.retryAt }),
+        };
+      },
+    );
+    return remaining;
   }
 
   private async nextOrphanSweepAlarmTime(
@@ -20765,7 +20882,11 @@ export class FleetCoordinator {
       limit: storageRecordScanBatchSize,
       noCache: true,
     })) {
-      if (!providerAccessByID.has(lease.id)) {
+      const access = providerAccessByID.get(lease.id);
+      if (access) {
+        // Access reservations own capacity; the canonical lease owns accounting audit history.
+        access.accountingResolutions = lease.accountingResolutions ?? [];
+      } else {
         addLease(lease);
       }
     }
@@ -21325,6 +21446,13 @@ export class FleetCoordinator {
       cleanupAttempts: lease.cleanupAttempts,
       cleanupFailedAt: lease.cleanupFailedAt,
       cleanupRetryAt: lease.cleanupRetryAt,
+      cleanupBlockedAt: lease.cleanupBlockedAt,
+      deferredCleanupBlocked: lease.deferredCleanupBlocked
+        ? {
+            ...lease.deferredCleanupBlocked,
+            error: coordinatorDiagnosticText(this.env, lease.deferredCleanupBlocked.error),
+          }
+        : undefined,
       cleanupError: lease.cleanupError
         ? coordinatorDiagnosticText(this.env, lease.cleanupError)
         : undefined,
@@ -21832,6 +21960,9 @@ export class FleetCoordinator {
     if (provider === "daytona") {
       return new DaytonaProvider(this.env);
     }
+    if (provider === "ovh") {
+      return new OVHProvider(this.env);
+    }
     return new HetznerProvider(this.env);
   }
 
@@ -22203,6 +22334,25 @@ export class FleetCoordinator {
     }
     if (current.portablePoolAccess)
       await this.poolAccess.invalidateLease(current.id, "lease released");
+    if (current.deferredCleanupBlocked)
+      await this.state.runExclusive(async () => {
+        const latest = await this.getLease(current.id);
+        if (!latest?.deferredCleanupBlocked) return;
+        const retryAt = new Date().toISOString();
+        await this.visitStorageRecords<AzureDeferredCleanupRecord>(
+          azureDeferredCleanupPrefix,
+          async (record, key) => {
+            if (record.leaseID !== latest.id || !record.terminalAt) return;
+            delete record.terminalAt;
+            record.retryAt = retryAt;
+            record.updatedAt = retryAt;
+            await this.state.storage.put(key, record);
+          },
+        );
+        latest.deferredCleanupBlocked.retryingAt = retryAt;
+        await this.putLease(latest);
+        await this.armAlarmNoLaterThan(Date.now());
+      });
     if (this.state.provisioning) {
       const released = await this.state.provisioning.commitAndWake(async (transaction) => {
         const latest = await this.getLeaseFrom(transaction, current.id);
@@ -25042,6 +25192,7 @@ function workspaceNextReconcileAt(
   if (lease && !workspaceLeaseMatchesCleanup(workspace, lease)) {
     return workspace.error ? undefined : now;
   }
+  if (lease?.cleanupBlockedAt) return undefined;
   if (lease?.state === "released" && lease.releaseDeletesServer === false) {
     return undefined;
   }
@@ -26432,6 +26583,7 @@ function providerFromQuery(value: string | null): Provider | undefined {
 function providerRegionForConfig(config: LeaseConfig): string | undefined {
   if (config.provider === "gcp") return config.gcpZone;
   if (config.provider === "azure") return config.azureLocation;
+  if (config.provider === "ovh") return config.ovhRegion;
   return config.provider === "aws" ? config.awsRegion : undefined;
 }
 
@@ -27778,7 +27930,8 @@ function boundedRunEvent(
     input.provider === "hetzner" ||
     input.provider === "azure" ||
     input.provider === "gcp" ||
-    input.provider === "daytona"
+    input.provider === "daytona" ||
+    input.provider === "ovh"
   ) {
     event.provider = input.provider;
   }
@@ -28395,6 +28548,18 @@ function recordLeaseCleanupFailure(
   at: string,
 ): void {
   clearLeaseCleanupCompletion(lease);
+  if (error instanceof ProviderCleanupRefusedError) {
+    lease.cleanupRefusedSince ??= at;
+    if (Date.parse(at) - Date.parse(lease.cleanupRefusedSince) >= leaseCleanupRefusalTerminalMs) {
+      retainUnresolvedProviderResource(
+        lease,
+        leaseCleanupBlockedMessage(lease.cloudID || lease.id, message, lease.cleanupRefusedSince),
+        at,
+      );
+      lease.cleanupBlockedAt = at;
+      return;
+    }
+  }
   if (error instanceof ProviderResourceUnresolvedError) {
     retainUnresolvedProviderResource(lease, message, at);
   } else if (error instanceof ProviderCleanupManualResolutionError) {
@@ -28879,6 +29044,8 @@ function clearLeaseCleanupMetadata(lease: LeaseRecord): void {
   delete lease.cleanupError;
   delete lease.cleanupFailedAt;
   delete lease.cleanupRetryAt;
+  delete lease.cleanupRefusedSince;
+  delete lease.cleanupBlockedAt;
 }
 
 function clearProvisioningRecoveryMetadata(lease: LeaseRecord): void {
@@ -28975,7 +29142,11 @@ function finalizedReleasedLease(
     delete lease.provisioningRequestSettledAt;
     delete lease.provisioningRecoveryObservedAt;
     delete lease.provisioningRecoveryMissingSince;
+    const { cleanupRefusedSince } = lease;
     clearLeaseCleanupMetadata(lease);
+    // Re-arming clears blocked so a transient retry reports truthfully; the spent
+    // window survives, so a continued refusal returns straight to blocked.
+    if (deleteServer && cleanupRefusedSince) lease.cleanupRefusedSince = cleanupRefusedSince;
   } else {
     // Release records user intent, not cancellation of an already-dispatched
     // provider request. Keep its original recovery evidence and visible debt.
@@ -31354,6 +31525,112 @@ export class DaytonaProvider implements CloudProvider {
 
   hourlyPriceUSD(): Promise<number | undefined> {
     return Promise.resolve(undefined);
+  }
+}
+
+export class OVHProvider implements CloudProvider {
+  readonly recoveryIsAuthoritative = true;
+  private clientValue?: OVHClient;
+
+  constructor(private readonly env: Env) {}
+
+  private get client(): OVHClient {
+    this.clientValue ??= new OVHClient(this.env);
+    return this.clientValue;
+  }
+
+  provisioningFailureEvidence({
+    error,
+  }: ProviderProvisioningFailureContext): ProviderProvisioningFailureEvidence {
+    return ovhProvisioningFailureEvidence(error);
+  }
+
+  listCrabboxServers(): Promise<ProviderMachine[]> {
+    return this.client.listCrabboxServers();
+  }
+
+  supportsSSHHostKeyInjection(config: ReturnType<typeof leaseConfig>): boolean {
+    return config.target === "linux";
+  }
+
+  getServer(id: string): Promise<ProviderMachine> {
+    return this.client.getServer(id);
+  }
+
+  recoverServer(lease: LeaseRecord): Promise<ProviderMachine | undefined> {
+    return this.client.recoverServer(lease);
+  }
+
+  prepareLeaseConfig(
+    config: ReturnType<typeof leaseConfig>,
+  ): Promise<ReturnType<typeof leaseConfig>> {
+    const unsupportedOS = this.client.unsupportedOS(config);
+    if (unsupportedOS) return Promise.reject(new ImageCapabilityMismatchError(unsupportedOS));
+    return Promise.resolve(this.client.prepareLeaseConfig(config));
+  }
+
+  prepareLeaseCreate(
+    config: LeaseConfig,
+    lease: LeaseRecord,
+  ): Promise<ProviderLeaseCreatePreparation> {
+    return Promise.resolve(this.client.prepareLeaseCreate(config, lease));
+  }
+
+  async createServerWithFallback(
+    config: ReturnType<typeof leaseConfig>,
+    leaseID: string,
+    _slug: string,
+    _owner: string,
+    provisioning?: ProviderProvisioningContext,
+  ): Promise<{ server: ProviderMachine; serverType: string }> {
+    const server = await this.client.createServer(config, leaseID, provisioning?.onResourceCreated);
+    return { server, serverType: server.serverType };
+  }
+
+  async releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void> {
+    if (!context?.assertCleanupOwner) {
+      throw new Error("OVH cleanup requires a current cleanup owner");
+    }
+    await this.client.releaseLease(lease, context.assertCleanupOwner);
+  }
+
+  async deleteServer(id: string): Promise<void> {
+    throw new ProviderResourceUnresolvedError(
+      `OVH instance ${id} requires its lease identity for deletion`,
+    );
+  }
+
+  supportsNativeImages(): boolean {
+    return false;
+  }
+
+  nativeImagesUnsupportedMessage(): string {
+    return "native images are supported for AWS, Azure, and GCP leases";
+  }
+
+  defaultImageStrategy(): "image" | "disk-snapshot" {
+    return "disk-snapshot";
+  }
+
+  validateLeaseImageStrategy(): string | undefined {
+    return undefined;
+  }
+
+  createLeaseImage = unsupportedProviderImageLifecycle("ovh");
+  getImage = unsupportedProviderImageLifecycle("ovh");
+  deleteImage = unsupportedProviderImageLifecycle("ovh");
+  storedImageMetadata = noStoredImageMetadata;
+  decorateImage = passthroughProviderImage;
+  validateDeleteImage = allowProviderImageDelete;
+
+  deleteSSHKey(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  async hourlyPriceUSD(): Promise<number | undefined> {
+    // Compute-only catalog prices omit separately billed storage and public IPv4.
+    // Budgeted admission requires an explicit total rate via CRABBOX_COST_RATES_JSON.
+    throw new ProviderPriceUnavailableError("OVH total hourly rate must be configured");
   }
 }
 

@@ -13444,6 +13444,20 @@ func TestConfigServerTypeHelperBranches(t *testing.T) {
 	}
 }
 
+func TestApplyFileConfigAWSNestedVirtualizationWithSSM(t *testing.T) {
+	var file fileConfig
+	if err := yaml.Unmarshal([]byte("aws:\n  sshTransport: ssm\n  nestedVirtualization: true\n"), &file); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{}
+	if err := applyFileConfig(&cfg, file); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AWSSSHTransport != AWSSSHTransportSSM || !cfg.AWSNestedVirtualization {
+		t.Fatalf("AWS config lost a capability: transport=%q nestedVirtualization=%v", cfg.AWSSSHTransport, cfg.AWSNestedVirtualization)
+	}
+}
+
 func TestApplyFileConfigCloudProviderBranches(t *testing.T) {
 	var azSessionsFile fileConfig
 	if err := yaml.Unmarshal([]byte("azureDynamicSessions:\n  endpoint: https://pool.env.eastus.azurecontainerapps.io\n  pool: pool\n  apiVersion: 2025-02-02-preview\n  workdir: /workspace/file\n  timeoutSecs: 120\n"), &azSessionsFile); err != nil {
@@ -13466,6 +13480,7 @@ func TestApplyFileConfigCloudProviderBranches(t *testing.T) {
 		},
 		Hetzner: &fileHetznerConfig{Location: "fsn1", Image: "ubuntu-24.04", SSHKey: "hetzner-key"},
 		AWS: &fileAWSConfig{
+			SSHTransport:    AWSSSHTransportSSM,
 			Region:          "eu-central-1",
 			AMI:             "ami-test",
 			SecurityGroupID: "sg-test",
@@ -13508,8 +13523,8 @@ func TestApplyFileConfigCloudProviderBranches(t *testing.T) {
 	if cfg.Provider != "aws" || cfg.Access.ClientID != "access-id" || cfg.CoordToken != "coord-token" {
 		t.Fatalf("broker/access config not applied: provider=%s access=%#v token=%s", cfg.Provider, cfg.Access, cfg.CoordToken)
 	}
-	if cfg.Location != "fsn1" || cfg.ProviderKey != "hetzner-key" || cfg.HostID != "h-mac" || cfg.AWSRootGB != 123 {
-		t.Fatalf("hetzner/aws config not applied: location=%s key=%s host=%s root=%d", cfg.Location, cfg.ProviderKey, cfg.HostID, cfg.AWSRootGB)
+	if cfg.Location != "fsn1" || cfg.ProviderKey != "hetzner-key" || cfg.HostID != "h-mac" || cfg.AWSRootGB != 123 || cfg.AWSSSHTransport != AWSSSHTransportSSM {
+		t.Fatalf("hetzner/aws config not applied: location=%s key=%s host=%s root=%d transport=%s", cfg.Location, cfg.ProviderKey, cfg.HostID, cfg.AWSRootGB, cfg.AWSSSHTransport)
 	}
 	if cfg.Azure.OSDisk != "ephemeral" || !cfg.Azure.OSDiskExplicit || cfg.Azure.Network != "public" {
 		t.Fatalf("azure config not applied: %#v", cfg)
@@ -18994,7 +19009,7 @@ func TestSpritesUnikraftBindingFileValues(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("token: fixture-file\n"), &input); err != nil {
 		t.Fatal(err)
 	}
-	if input != (fileSpritesConfig{}) || reflect.TypeFor[fileSpritesConfig]().NumField() != 2 {
+	if input != (fileSpritesConfig{}) || reflect.TypeFor[fileSpritesConfig]().NumField() != 3 {
 		t.Fatal("Sprites token gained YAML input")
 	}
 	for _, raw := range []string{"{}", "{memoryMB: null}", "{memoryMB: invalid}"} {

@@ -278,7 +278,7 @@ Catalog category: `direct-cloud`. Daytona also supports coordinator-backed SSH.
 | [namespace-devbox](docs/providers/namespace-devbox.md) | Fast managed development box over SSH. |
 | [namespace-instance](docs/providers/namespace-instance.md) | Short-lived managed Linux compute over SSH. |
 | [nebius](docs/providers/nebius.md) | Direct Linux VM lease with optional GPU selection. |
-| [ovh](docs/providers/ovh.md) | OVHcloud Public Cloud Linux VM with native snapshot checkpoints and forks. |
+| [ovh](docs/providers/ovh.md) | OVHcloud Public Cloud Linux VM with native snapshot checkpoints and forks; opt-in coordinator provisioning and reaping, with direct CLI routing. |
 | [phala](docs/providers/phala.md) | Confidential Linux compute over SSH with TDX attestation enabled by default. |
 | [scaleway](docs/providers/scaleway.md) | Direct Linux VM on Scaleway Instances. |
 | [sealos-devbox](docs/providers/sealos-devbox.md) | Sealos DevBox Linux workspace over SSHGate or NodePort. |
@@ -463,7 +463,7 @@ requirements in [Infrastructure](docs/infrastructure.md).
 | You need the command's output files | Use `--download remote=local`, repeatable for several files. |
 | Output needs to go straight to a file | Use `--capture-stdout <path>` and `--capture-stderr <path>`. |
 | A local container exits before SSH is ready | Re-run with `--keep` and read `docker logs <container>` (or `podman logs <container>`). If the `apt-get` bootstrap failed, restore container network access or use `--local-container-image` with the tools preinstalled. Follow the printed cleanup command when finished. |
-| A local container has no published SSH port | Check the selected container network: Crabbox needs a published SSH port, which `host` networking does not provide. Use the default bridge or create a bridge network and pass `--local-container-network <name>` (or set `localContainer.network`). |
+| A local container has no published SSH port | Check the selected container network: the default transport needs a published SSH port, which `host` networking does not provide. Use a bridge network, or explicitly select [internal-network SSH](docs/providers/local-container.md#internal-network-ssh) on a colocated Linux Docker host with an internal bridge. |
 
 Failed SSH-backed and Blacksmith delegated runs save local failure bundles by
 default. Follow the printed `failure-bundle local=…` path and review the contents

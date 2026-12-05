@@ -51,7 +51,7 @@ type crabboxKongCLI struct {
 	Share          shareKongCmd          `cmd:"" passthrough:"" help:"Share a lease with users or the owning org."`
 	Unshare        unshareKongCmd        `cmd:"" passthrough:"" help:"Remove lease sharing."`
 	Image          imageKongCmd          `cmd:"" help:"Create provider images and promote brokered AWS runner images."`
-	Usage          usageKongCmd          `cmd:"" passthrough:"" help:"Show cost and usage estimates by user, org, or fleet."`
+	Usage          usageKongCmd          `cmd:"" passthrough:"" help:"Show cost and usage estimates, or resolve a lease pricing fallback (admin)."`
 	Capacity       capacityKongCmd       `cmd:"" passthrough:"" help:"Show fleet, org, and owner lease headroom."`
 	Marketplace    marketplaceKongCmd    `cmd:"" help:"Preview the Crabbox credits gateway and smart routing quotes."`
 	Admin          adminKongCmd          `cmd:"" help:"Lease admin controls for trusted operators."`

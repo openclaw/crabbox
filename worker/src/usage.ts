@@ -67,6 +67,7 @@ export interface CostLimitUsage {
   ownerCommittedUSD: number;
   orgCommittedUSD: number;
   pricingFallbacks?: { fleet: number; owner: number; org: number };
+  pricingFallbackLeaseIDs?: { fleet: string[]; owner: string[]; org: string[] };
 }
 
 export interface OwnerCapacity {
@@ -159,10 +160,23 @@ export function leaseCost(
 }
 
 function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+  const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
+  const [rate, rateScale] = decimalRatio(hourlyUSD);
+  // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
+  const divisor = secondsScale * rateScale * 36n;
+  const cents = (seconds * rate + divisor - 1n) / divisor;
   return {
     hourlyUSD,
-    maxUSD: roundUSD((Math.max(1, ttlSeconds) / 3600) * hourlyUSD),
+    maxUSD: Number(`${cents}e-2`),
   };
+}
+
+function decimalRatio(value: number): [bigint, bigint] {
+  const [mantissa, exponent = "0"] = value.toString().split("e");
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = BigInt(`${whole}${fraction}`);
+  const scale = fraction.length - Number(exponent);
+  return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
 }
 
 export function leaseExtensionReservationUSD(
@@ -247,11 +261,16 @@ export function addLeaseToCostLimitUsage(
     return;
   }
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (lease.pricingFallback && committedUSD > 0) {
+  if (lease.pricingFallback && !finalAccountingResolution(lease) && committedUSD > 0) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
-    fallbacks.fleet++;
-    if (lease.owner === usage.owner) fallbacks.owner++;
-    if (orgMatchesForAccounting(lease.org, usage.org)) fallbacks.org++;
+    const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
+    const add = (scope: "fleet" | "owner" | "org") => {
+      fallbacks[scope]++;
+      if (ids[scope].length < 5) ids[scope].push(lease.id);
+    };
+    add("fleet");
+    if (lease.owner === usage.owner) add("owner");
+    if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
   }
   usage.committedUSD = roundUSD(usage.committedUSD + committedUSD);
   if (lease.owner === usage.owner) {
@@ -311,7 +330,18 @@ export function enforceBudgetLimitUsage(
     if (candidate.pricingFallback) {
       return `monthly budget cannot be verified: ${candidate.pricingFallback.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
     }
-    return "monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; review the recorded fallback estimates before approving additional spend";
+    const scope =
+      limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
+        ? "fleet"
+        : limits.maxMonthlyUSDPerOwner > 0 && usage.pricingFallbacks?.owner
+          ? "owner"
+          : "org";
+    const ids = usage.pricingFallbackLeaseIDs?.[scope] ?? [];
+    const remaining = (usage.pricingFallbacks?.[scope] ?? 0) - ids.length;
+    const commands = ids
+      .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
+      .join("; ");
+    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
   }
   const headroom = (used: number, limit: number): string =>
     existingReservationUSD === undefined
@@ -353,7 +383,7 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
   const pricingFallbacks = new Map<string, NonNullable<UsageSummary["pricingFallbacks"]>[number]>();
   const add = (lease: LeaseRecord) => {
     if (isRegisteredLease(lease) || !leaseMatchesUsageFilter(lease, filter)) return;
-    if (lease.pricingFallback) {
+    if (lease.pricingFallback && !finalAccountingResolution(lease)) {
       const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
       const entry = pricingFallbacks.get(key) ?? {
         ...lease.pricingFallback,
@@ -466,7 +496,7 @@ function leaseMatchesUsageFilter(lease: LeaseRecord, filter: UsageFilter): boole
   return true;
 }
 
-function leaseReservesBudget(lease: LeaseRecord): boolean {
+export function leaseReservesBudget(lease: LeaseRecord): boolean {
   if (leaseIsLive(lease) || lifetimeOwnsCompute(lease)) return true;
   // Failed or canceled provisioning can still own an unresolved provider resource.
   if (lease.provisioningResourceMayExist && !lease.cleanupCompletedAt) return true;
@@ -482,7 +512,11 @@ function leaseReservesBudget(lease: LeaseRecord): boolean {
   );
 }
 
-function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
+function finalAccountingResolution(lease: LeaseRecord) {
+  return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
+}
+
+export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const live = leaseIsLive(lease) || lifetimeOwnsCompute(lease);
   const created = parseTime(lease.createdAt, now);
   // Legacy terminal rows may lack endedAt. Their last persisted observation,
@@ -507,11 +541,13 @@ function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const provisioned = Boolean(
     lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
   );
-  const committedUSD = leaseReservesBudget(lease)
-    ? reservedUSD
-    : provisioned
-      ? Math.min(reservedUSD, estimatedUSD)
-      : 0;
+  const committedUSD =
+    finalAccountingResolution(lease)?.amountUSD ??
+    (leaseReservesBudget(lease)
+      ? reservedUSD
+      : provisioned
+        ? Math.min(reservedUSD, estimatedUSD)
+        : 0);
   return {
     leases: 1,
     activeLeases: live ? 1 : 0,
