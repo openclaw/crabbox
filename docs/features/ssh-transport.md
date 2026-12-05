@@ -172,7 +172,10 @@ again when the workspace owner changes; a new route or lease requires its own
 preparation. Metadata and workloads can use normal SSH multiplexing, while each
 supervised workload keeps its own watched input channel. Only the controller
 holds that channel's pipe writer, so its exit still delivers EOF through a
-surviving SSH master. Completion observation
+surviving SSH master. On cancellation, the controller closes the writer before
+waiting for SSH to exit, so the remote supervisor can observe EOF without
+waiting for the master to notice the mux client is gone. An unresponsive SSH
+client is still killed after the existing wait bound. Completion observation
 and retirement share one metadata round trip; both must succeed before cleanup
 is reported as confirmed. WSL2 retains its existing transport behavior.
 
