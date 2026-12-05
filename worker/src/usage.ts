@@ -159,10 +159,23 @@ export function leaseCost(
 }
 
 function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+  const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
+  const [rate, rateScale] = decimalRatio(hourlyUSD);
+  // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
+  const divisor = secondsScale * rateScale * 36n;
+  const cents = (seconds * rate + divisor - 1n) / divisor;
   return {
     hourlyUSD,
-    maxUSD: roundUSD((Math.max(1, ttlSeconds) / 3600) * hourlyUSD),
+    maxUSD: Number(`${cents}e-2`),
   };
+}
+
+function decimalRatio(value: number): [bigint, bigint] {
+  const [mantissa, exponent = "0"] = value.toString().split("e");
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = BigInt(`${whole}${fraction}`);
+  const scale = fraction.length - Number(exponent);
+  return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
 }
 
 export function leaseExtensionReservationUSD(
