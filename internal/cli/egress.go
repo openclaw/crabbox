@@ -1093,6 +1093,8 @@ func publicEgressAddress(address netip.Addr) bool {
 
 func (b *egressBridge) serveClient(ctx context.Context, listen string) error {
 	defer b.close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := validateEgressListen(listen); err != nil {
 		return err
 	}
@@ -1151,6 +1153,9 @@ func (b *egressBridge) clientReadLoop(ctx context.Context) error {
 
 func (b *egressBridge) handleProxyConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	// Header reads precede bridge registration, so close them on transport loss too.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	reader := bufio.NewReader(conn)
 	req, err := http.ReadRequest(reader)
 	if err != nil {
