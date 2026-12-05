@@ -1132,6 +1132,7 @@ type BridgeAttachment =
       leaseID: string;
       id: string;
       capabilities: Set<string>;
+      pendingWebVNC?: WebVNCBuffer;
       owner?: string;
       org?: string;
       admin?: boolean;
@@ -2254,6 +2255,12 @@ export class FleetCoordinator {
         continue;
       }
       this.trackBridgeSocket(socket, attachment);
+      if (attachment.kind === "webvnc-agent" && attachment.pendingWebVNC) {
+        this.pendingWebVNCToViewer.set(
+          webVNCBufferKey(attachment.leaseID, attachment.id),
+          attachment.pendingWebVNC,
+        );
+      }
       this.restoredBridgeSockets.add(socket);
     }
   }
@@ -3226,17 +3233,46 @@ export class FleetCoordinator {
       return;
     }
     switch (attachment.kind) {
-      case "webvnc-agent":
+      case "webvnc-agent": {
         if (this.wayVNCRetirement.handle(socket, message)) break;
-        await forwardOrBufferWebVNC(
+        const recipient = await this.currentBridgeRecipient(
+          this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
+        );
+        const delivery = await forwardOrBufferWebVNC(
           message,
-          await this.currentBridgeRecipient(
-            this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
-          ),
+          recipient,
           this.pendingWebVNCToViewer,
           webVNCBufferKey(attachment.leaseID, attachment.id),
         );
+        if (delivery === "overflow") {
+          this.clearWebVNCAgent(attachment.leaseID, attachment.id, socket);
+          closeSocket(socket, 1000, "WebVNC bridge reset: opening buffer exceeded");
+        } else if (delivery === "buffered") {
+          const currentRecipient = await this.currentBridgeRecipient(
+            this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
+          );
+          const pending = this.pendingWebVNCToViewer.get(
+            webVNCBufferKey(attachment.leaseID, attachment.id),
+          );
+          // A viewer may consume the buffer while frame normalization yields.
+          if (!pending) break;
+          if (currentRecipient) {
+            flushPendingWebVNC(
+              this.pendingWebVNCToViewer,
+              webVNCBufferKey(attachment.leaseID, attachment.id),
+              currentRecipient,
+            );
+            break;
+          }
+          try {
+            this.serializeBridgeAttachment(socket, { ...attachment, pendingWebVNC: pending });
+          } catch {
+            this.clearWebVNCAgent(attachment.leaseID, attachment.id, socket);
+            closeSocket(socket, 1000, "WebVNC bridge reset: opening buffer could not be retained");
+          }
+        }
         break;
+      }
       case "webvnc-viewer":
         if (isReservedWebVNCControlFrame(message)) {
           return;
@@ -13374,6 +13410,11 @@ export class FleetCoordinator {
         label,
         ...viewerSessionAttachment,
       });
+      const agentAttachment = this.bridgeAttachment(agent.socket);
+      if (agentAttachment?.kind === "webvnc-agent") {
+        delete agentAttachment.pendingWebVNC;
+        this.serializeBridgeAttachment(agent.socket, agentAttachment);
+      }
       flushPendingWebVNC(this.pendingWebVNCToViewer, webVNCBufferKey(lease.id, agent.id), viewer);
       return upgrade.response;
     });
@@ -27384,21 +27425,22 @@ export async function forwardOrBufferWebVNC(
   socket: WebSocket | undefined,
   buffers: Map<string, WebVNCBuffer>,
   leaseID: string,
-): Promise<void> {
+): Promise<"forwarded" | "buffered" | "overflow"> {
   const data = await normalizeWebVNCData(rawData);
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(data);
-    return;
+    return "forwarded";
   }
   const bytes = webVNCDataBytes(data);
   const buffer = buffers.get(leaseID) ?? { chunks: [], bytes: 0 };
   if (buffer.bytes + bytes > maxPendingWebVNCBytes) {
     buffers.delete(leaseID);
-    return;
+    return "overflow";
   }
   buffer.chunks.push(data);
   buffer.bytes += bytes;
   buffers.set(leaseID, buffer);
+  return "buffered";
 }
 
 export function flushPendingWebVNC(
