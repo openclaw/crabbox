@@ -34,6 +34,11 @@ func runWithIO(ctx context.Context, args []string, stdin, stdout, stderr *os.Fil
 		case runner.Command:
 			return runner.Main(ctx, args[1:], stdin, stdout, stderr)
 		case "egress":
+			if len(args) > 1 && args[1] == "claim-exec" {
+				err := cli.RunEgressClaimExec(ctx, args[2:]) // success replaces this process
+				fmt.Fprintln(stderr, err)
+				return cli.ExitCodeForError(err, 1)
+			}
 			if len(args) > 1 && args[1] == "client" {
 				if err := cli.RunEgressClient(ctx, args[2:], stdin, stdout, stderr); err != nil {
 					fmt.Fprintln(stderr, err)

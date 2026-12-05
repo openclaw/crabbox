@@ -41,6 +41,11 @@ type SSHJump struct {
 	Fingerprint  string             `json:"fingerprint,omitempty"`
 }
 
+type SSHReadinessErrorPattern struct {
+	Fragment string
+	Message  string
+}
+
 type SSHTarget struct {
 	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
@@ -74,8 +79,9 @@ type SSHTarget struct {
 	ProxyCommand           string
 	ChildEnvDenylist       []string
 	// Transport-only overrides can contain credentials; never serialize them.
-	ChildEnv          map[string]string `json:"-"`
-	DiagnosticSecrets []string          `json:"-"` // Provider credentials echoed by local authentication hooks.
+	ChildEnv               map[string]string          `json:"-"`
+	DiagnosticSecrets      []string                   `json:"-"` // Provider credentials echoed by local authentication hooks.
+	ReadinessErrorPatterns []SSHReadinessErrorPattern `json:"-"` // Provider-owned sanitized terminal diagnostics.
 	// Refresh provider-owned credential files before a new transport starts.
 	PrepareConnection func(context.Context) error `json:"-"`
 }
@@ -129,7 +135,7 @@ func sshTargetForLeaseConnection(cfg Config, host, user, port, hostKey string, j
 		FallbackPorts:    cfg.SSHFallbackPorts,
 		TargetOS:         cfg.TargetOS,
 		WindowsMode:      cfg.WindowsMode,
-		ChildEnvDenylist: externalDesktopChildEnvDenylist(cfg, cfg.TargetOS),
+		ChildEnvDenylist: cfg.targetChildEnvDenylist(),
 	}
 	if jump != nil && jump.Relay {
 		relayCfg := cfg
@@ -206,14 +212,18 @@ func externalDesktopChildEnvDenylist(cfg Config, _ string) []string {
 	return appendUniqueStrings(nil, safe.externalDesktopEnvDenylist...)
 }
 
-// ApplyTargetChildEnvironmentBoundary prevents operator-owned desktop secrets
+func (cfg Config) targetChildEnvDenylist() []string {
+	return append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), cfg.runEnvDenylist...)
+}
+
+// ApplyTargetChildEnvironmentBoundary prevents controller-only credentials
 // from reaching target-facing local child processes such as ssh, ProxyCommand,
 // rsync, scp, and viewer launchers.
 func ApplyTargetChildEnvironmentBoundary(cfg Config, target *SSHTarget) {
 	if target != nil {
 		target.ChildEnvDenylist = appendUniqueStrings(
 			target.ChildEnvDenylist,
-			externalDesktopChildEnvDenylist(cfg, target.TargetOS)...,
+			cfg.targetChildEnvDenylist()...,
 		)
 	}
 }
@@ -779,13 +789,13 @@ func probeWSL2SSHReady(ctx context.Context, target *SSHTarget, profile sshReadin
 		if stopped := sshReadinessProbeContextError(ctx, "transport"); stopped != nil {
 			return stopped
 		}
-		var diagnostic sshReadinessDiagnostic
-		var diagnosticOutput io.Writer = &diagnostic
+		diagnostic := newSSHReadinessDiagnostic(probe)
+		var diagnosticOutput io.Writer = diagnostic
 		if stderr != nil {
-			diagnosticOutput = io.MultiWriter(&diagnostic, stderr)
+			diagnosticOutput = io.MultiWriter(diagnostic, stderr)
 		}
 		sftpErr := probeWSLSFTPSubsystem(ctx, probe, profile.connectTimeout, profile.connectionAttempts, diagnosticOutput)
-		if err := sshReadinessProbeError(ctx, sftpErr, diagnostic.hostKeyRejected()); err != nil {
+		if err := sshReadinessProbeError(ctx, sftpErr, diagnostic); err != nil {
 			if stopped := sshReadinessProbeContextError(ctx, "transport"); stopped != nil {
 				return stopped
 			}
@@ -2569,7 +2579,7 @@ origin_git -C "$tmp" remote add origin "$expected_origin"
 	}
 	script := `set -e
 printf 'crabbox-git-seed phase=prerequisite\n' >&2
-command -v git >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
+git --version </dev/null >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
 printf 'crabbox-git-seed phase=prepare\n' >&2
 workdir=` + shellAbsolutePath(workdir) + `
 # Keep clone publication and cleanup anchored across directory changes.
@@ -2757,8 +2767,10 @@ func remoteSyncInterpreterCommand(python, perl, args string) string {
 	if args != "" && !strings.HasPrefix(args, " ") {
 		args = " " + args
 	}
-	return "if command -v python3 >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
-		"; elif command -v python >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
+	// A discoverable macOS Python may be a Command Line Tools install shim.
+	// Probe startup separately: failure while processing manifests stays fatal.
+	return "if command -v python3 >/dev/null 2>&1 && python3 -c pass </dev/null >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
+		"; elif command -v python >/dev/null 2>&1 && python -c pass </dev/null >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
 		"; elif command -v perl >/dev/null 2>&1; then perl -e " + shellQuote(perl) + args +
 		"; else echo " + shellQuote("missing required sync interpreter: need python3, python, or perl") + " >&2; exit 127; fi"
 }

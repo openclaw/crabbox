@@ -406,6 +406,29 @@ func TestEgressDaemonSupervisorStripsDesktopPasswordEnvironment(t *testing.T) {
 	}
 }
 
+func TestEgressClientCancellationClosesIncompleteRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, proxy := net.Pipe()
+	defer client.Close()
+	defer proxy.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		newTestEgressClientBridge().handleProxyConn(ctx, proxy)
+	}()
+	// net.Pipe's write completes only after the handler consumes these bytes.
+	if _, err := io.WriteString(client, "CONNECT example.com:443 HTTP/1.1\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("incomplete proxy headers kept the handler alive after cancellation")
+	}
+}
+
 func TestEgressRequestHostPort(t *testing.T) {
 	connect := &http.Request{Method: http.MethodConnect, Host: "discord.com:443"}
 	host, port, err := egressRequestHostPort(connect)
@@ -491,7 +514,7 @@ func TestConnectEgressBridgeSendsTicketInDedicatedHeader(t *testing.T) {
 }
 
 func TestRemoteEgressClientCommandPreservesInputAndCleanupIdentity(t *testing.T) {
-	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128")
+	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128", false)
 	for _, want := range []string{
 		"pkill -f '[c]rabbox-egress-client egress client'",
 		"'/tmp/crabbox-egress-client' 'egress' 'client'",
@@ -510,7 +533,7 @@ func TestRemoteEgressClientCommandPreservesInputAndCleanupIdentity(t *testing.T)
 }
 
 func TestEgressStopUsesSharedRemoteClientStopCommand(t *testing.T) {
-	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128")
+	got := remoteEgressClientCommand("https://broker.example.com", "cbx_abcdef123456", "egress_session", "127.0.0.1:3128", false)
 	want := remoteStopEgressClientCommand()
 	if !strings.HasPrefix(got, want+"\n") {
 		t.Fatalf("remote start command should stop existing client with shared command %q:\n%s", want, got)

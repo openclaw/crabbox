@@ -53,16 +53,25 @@ printf 'probed' > "$CRABBOX_TEST_STATUS_PROBE"
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &spritesBackend{cfg: cfg, client: &fakeSpritesAPI{get: spritesInfo{
+	api := &fakeSpritesAPI{get: spritesInfo{
 		ID: "original-id", Name: "crabbox-test", Organization: "test-org", Status: "cold",
 		Labels: spritesAPILabels(lease.LeaseID, "test-identity"),
-	}}}
+	}}
+	b := &spritesBackend{cfg: cfg, client: api}
 	view, err := b.Status(t.Context(), core.StatusRequest{ID: lease.LeaseID})
 	if err != nil || view.Ready || view.SSHKey != key {
 		t.Fatalf("plain status: ready=%t key=%q err=%v", view.Ready, view.SSHKey, err)
 	}
 	if _, err := os.Stat(probe); !os.IsNotExist(err) {
 		t.Fatalf("plain status invoked SSH: %v", err)
+	}
+	api.get.Status = "running"
+	view, err = b.Status(t.Context(), core.StatusRequest{ID: lease.LeaseID})
+	if err != nil || view.Ready {
+		t.Fatalf("running API-only status: %+v %v", view, err)
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatalf("running status woke Sprite: %v", err)
 	}
 	view, err = b.Status(t.Context(), core.StatusRequest{ID: lease.LeaseID, Wait: true})
 	if err != nil || !view.Ready {

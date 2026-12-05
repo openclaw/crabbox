@@ -208,7 +208,7 @@ func TestEgressTicketReceiverDetachedProcess(t *testing.T) {
 			}
 			listen := reservation.Addr().String()
 			_ = reservation.Close()
-			remote := remoteEgressClientCommand(server.URL, "cbx_0123456789ab", "egress_receiver_test", listen)
+			remote := remoteEgressClientCommand(server.URL, "cbx_0123456789ab", "egress_receiver_test", listen, false)
 			remote = strings.ReplaceAll(remote, egressRemoteLog, filepath.Join(dir, "helper.log"))
 			remote = strings.ReplaceAll(remote, egressRemoteBinary, filepath.Join(dir, "helper"))
 			// No appended wait: the foreground Go bootstrap owns input through EOF.

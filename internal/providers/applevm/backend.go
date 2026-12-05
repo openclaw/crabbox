@@ -103,14 +103,14 @@ func defaultAppleVMImage(osImage string) string {
 	if image, err := core.OSImageDefaultAppleVMImage(osImage); err == nil && strings.TrimSpace(image) != "" {
 		return image
 	}
-	return "https://cloud-images.ubuntu.com/releases/resolute/release-20260731/ubuntu-26.04-server-cloudimg-arm64.img"
+	return "https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-arm64.img"
 }
 
 func defaultAppleVMImageSHA256(osImage string) string {
 	if checksum, err := core.OSImageDefaultAppleVMSHA256(osImage); err == nil && strings.TrimSpace(checksum) != "" {
 		return checksum
 	}
-	return "3e113fdd41f39e13729375173bb2ae793f87dc6db4294e5251ff2476971788ba"
+	return "acb311a9343b123eab094ffd2bc21ba29dea96a39d40f24f0aff3feef1492a89"
 }
 
 func (b *backend) Spec() core.ProviderSpec { return b.spec }
