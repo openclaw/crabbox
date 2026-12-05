@@ -420,7 +420,16 @@ describe("GitHub user-token membership", () => {
     );
     const request = () =>
       routeCoordinatorRequest(tokenRequest(token, "/v1/leases/cbx_000000000001"), env, downstream);
-    expect((await request()).status).toBe(status);
+    const response = await request();
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(
+      status === 503
+        ? {
+            error: "github_verification_unavailable",
+            message: "Couldn't verify your GitHub membership. Please try again shortly.",
+          }
+        : { error: "unauthorized" },
+    );
     expect(downstream).not.toHaveBeenCalled();
     expect((await request()).status).toBe(200);
   });

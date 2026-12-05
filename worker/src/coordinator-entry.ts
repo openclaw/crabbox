@@ -222,7 +222,13 @@ export async function prepareCoordinatorRequest(
   } catch (error) {
     if (!(error instanceof GitHubTransientError)) throw error;
     return {
-      response: json({ error: "github_verification_unavailable" }, { status: 503 }),
+      response: json(
+        {
+          error: "github_verification_unavailable",
+          message: "Couldn't verify your GitHub membership. Please try again shortly.",
+        },
+        { status: 503 },
+      ),
       authenticated: false,
     };
   }
