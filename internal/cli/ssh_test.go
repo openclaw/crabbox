@@ -3463,7 +3463,10 @@ func TestRemotePruneSyncManifestFailsClosedWhenInterpreterFails(t *testing.T) {
 		mustWriteTestCommandWrapper(t, toolDir, name)
 	}
 	mustWriteTestBashNoProfileWrapper(t, toolDir)
-	mustWriteTestFailingCommand(t, toolDir, "python3", 23)
+	writeExecutable(t, filepath.Join(toolDir, "python3"), "#!/bin/sh\n"+
+		"if [ \"$1\" = -c ] && [ \"$2\" = pass ]; then exit 0; fi\nexit 23\n")
+	perlMarker := filepath.Join(t.TempDir(), "perl-invoked")
+	mustWriteTestCommandWrapperWithMarker(t, toolDir, "perl", perlMarker)
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -3475,6 +3478,9 @@ func TestRemotePruneSyncManifestFailsClosedWhenInterpreterFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workdir, "stale.txt")); err != nil {
 		t.Fatalf("stale.txt should survive interpreter failure: %v", err)
+	}
+	if _, err := os.Stat(perlMarker); !os.IsNotExist(err) {
+		t.Fatalf("manifest failure must not fall back to Perl: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(workdir, ".crabbox", "sync-prune.*"))
 	if err != nil || len(files) != 0 {

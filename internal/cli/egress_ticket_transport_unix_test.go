@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"nhooyr.io/websocket"
 
 	"github.com/openclaw/crabbox/internal/runtimeartifact"
 )
@@ -69,7 +72,7 @@ func TestEgressStartTicketTransportFailureStopsBeforeHostMint(t *testing.T) {
 }
 
 func TestEgressRunStartupAdmissionAndCleanup(t *testing.T) {
-	for _, failure := range []string{"run-active", "run-host", "run-host-cleanup"} {
+	for _, failure := range []string{"run-active", "run-host", "run-host-cleanup", "run-host-guest-gone"} {
 		t.Run(failure, func(t *testing.T) { testEgressStartTicketTransport(t, failure) })
 	}
 }
@@ -171,7 +174,9 @@ while not (p / "helper.json").exists():
 	t.Setenv("PATH", dir)
 	t.Setenv("CRABBOX_TEST_EGRESS_OBSERVATIONS", dir)
 	t.Setenv("CRABBOX_TEST_EGRESS_FAILURE", failure)
-	var clientMints, hostMints atomic.Int32
+	var clientMints, hostMints, hostUpgrades atomic.Int32
+	var originalSession atomic.Value
+	guestGone := failure == "run-host-guest-gone"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/leases/"+leaseID:
@@ -181,10 +186,31 @@ while not (p / "helper.json").exists():
 				SSHFallbackPorts: []string{"1"}, WorkRoot: "/work/my-app",
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/leases/"+leaseID+"/egress/status":
-			connected, disconnected := failure == "run-active", false
+			host, client := failure == "run-active", false
+			sessionID, _ := originalSession.Load().(string)
+			if guestGone && sessionID != "" {
+				host = hostUpgrades.Load() == 2
+				client = !host // Scoped Stop disconnected the guest as the host attached.
+			}
 			_ = json.NewEncoder(w).Encode(CoordinatorEgressStatus{
-				LeaseID: leaseID, Active: true, HostConnected: &connected, ClientConnected: &disconnected,
+				LeaseID: leaseID, SessionID: sessionID, Active: true, HostConnected: &host, ClientConnected: &client,
 			})
+		case guestGone && r.Method == http.MethodGet && r.URL.Path == "/v1/leases/"+leaseID+"/egress/host":
+			n := hostUpgrades.Add(1)
+			if r.Header.Get("X-Crabbox-Bridge-Ticket") != fmt.Sprintf("host-%d", n) {
+				t.Error("host did not present a fresh ticket")
+			}
+			if n == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			_, _, _ = ws.Read(r.Context())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/leases/"+leaseID+"/egress/ticket":
 			var body struct{ Role, SessionID string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -193,7 +219,14 @@ while not (p / "helper.json").exists():
 				return
 			}
 			if body.Role == "host" {
-				hostMints.Add(1)
+				n := hostMints.Add(1)
+				if guestGone {
+					if body.SessionID != originalSession.Load() {
+						t.Error("host ticket requested for a different session")
+					}
+					_ = json.NewEncoder(w).Encode(CoordinatorEgressTicket{Ticket: fmt.Sprintf("host-%d", n), LeaseID: leaseID, Role: body.Role, SessionID: body.SessionID})
+					return
+				}
 				// End the foreground caller after the observed remote start.
 				http.Error(w, "synthetic fixture finished", http.StatusForbidden)
 				return
@@ -201,6 +234,7 @@ while not (p / "helper.json").exists():
 			if body.Role != "client" || !strings.HasPrefix(body.SessionID, "egress_") {
 				t.Errorf("unexpected ticket binding: %+v", body)
 			}
+			originalSession.Store(body.SessionID)
 			clientMints.Add(1)
 			_ = json.NewEncoder(w).Encode(CoordinatorEgressTicket{
 				Ticket: ticket, LeaseID: leaseID, Role: "client", SessionID: body.SessionID,
@@ -232,6 +266,8 @@ while not (p / "helper.json").exists():
 		stages = []string{"ssh"}
 	} else if failure == "readiness" {
 		wantErr, wantHostMints = "remote egress client did not listen", 0
+	} else if guestGone {
+		wantErr, wantHostMints = "egress session changed", 2
 	} else if failure == "run-active" {
 		wantErr, wantClientMints, wantHostMints = "already has active egress", 0, 0
 		stages = nil

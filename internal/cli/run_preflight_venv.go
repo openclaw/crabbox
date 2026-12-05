@@ -487,7 +487,7 @@ func parseFunctionalPreflightCompletion(record []byte, nonce string) (functional
 // The stage owns scratch and cleanup. The worker reports capability only;
 // its exit status never establishes quiescence or successful removal.
 func pythonVenvPreflightWorker(scratch string) string {
-	return "if ! command -v python3 >/dev/null 2>&1; then exit 20; fi\n" +
+	return "if ! python3 -I -B -c pass </dev/null >/dev/null 2>&1; then exit 20; fi\n" +
 		"TMPDIR=" + shellQuote(scratch) + " TMP=" + shellQuote(scratch) + " TEMP=" + shellQuote(scratch) +
 		" python3 -I -B -c " + shellQuote(pythonVenvPreflightScript) + " " + shellQuote(scratch) + " >/dev/null 2>&1"
 }
