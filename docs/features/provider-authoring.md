@@ -273,6 +273,20 @@ checkpoint holds. `CheckpointAccess` additionally requests existing access
 material (such as a stored SSH key) for that already-bound capture; it is not
 ordinary activity admission or permission to rewrite the claim.
 
+Providers with lease-bound snapshots may implement the optional
+`NativeCheckpointRestoreProvider` independently of `NativeCheckpointForkProvider`.
+Core holds the checkpoint operation lock against deletion and supplies the
+recorded resource, capture attestation, target lease ID and runtime. The adapter
+must resolve the existing lease without booting it, fence its current claim,
+check exact source/snapshot/backend/storage identity and eligible VM state before
+mutation, and reestablish verified workload transport before returning success.
+`DryRun` performs admission without VM mutation.
+`NativeCheckpointResourceRequest.CaptureEstablished` carries the owner's capture
+attestation; a pending identity alone permits cleanup, never restoration. Leave
+`NativeCheckpointCapability.RetireSource` false for a snapshot whose source
+release would destroy it, and explain its lifetime in `RetireUnsupported`.
+Do not advertise `FeatureFork` merely because in-place restore is supported.
+
 Run evidence and agent attachments follow the same rule. Declare
 `FeatureRunProof`, `FeatureRunArtifacts`, `FeatureRunDownloads`,
 `FeatureURLBridge`, `FeatureRunSession`, and `FeatureMCP` only when the provider
@@ -926,3 +940,10 @@ It publishes provider metadata and the local claim before refreshing the guest,
 and retains a pending refresh on failure so the same request is retryable without
 another lifetime increase. Metadata-backed guards need no guest write. Providers
 without the capability return an explicit unsupported-provider diagnostic.
+
+Providers whose explicit capabilities change machine selection can implement
+`ProviderConfiguredClassProfiles.ClassProfilesForConfig` while retaining their
+ordinary discovery catalog in `ClassProfiles`. `ProviderLaunchCandidateOverride`
+allows a provider to constrain legacy provisioning fallbacks for that capability;
+return `false` to retain the ordinary selection path. Keep capability validation
+in `ProviderConfigValidator` and coordinator fields in `ProviderCoordinatorRequest`.

@@ -5,6 +5,7 @@ import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
 import { AWSVPCCache } from "./aws-vpc-cache";
+import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
   classifyDurableObjectFailure,
   durableObjectFailureResponse,
@@ -73,6 +74,8 @@ import {
   type HostScope,
 } from "./host-reservations";
 import {
+  leaseCleanupBlockedMessage,
+  leaseCleanupRefusalTerminalMs,
   clearLeaseCleanupCompletion,
   completeLeaseProviderCleanup,
   leaseHasConfirmedNoProviderResource,
@@ -172,6 +175,7 @@ import {
 import { InvalidAWSRegionError, sanitizeAWSRegion } from "./aws-region";
 import {
   AzureClient,
+  azureDeferredCleanupKey,
   AzureProvisioningRejectedError,
   azureRegionCandidates,
   azureSnapshotNotFound,
@@ -238,7 +242,7 @@ import {
   codeProxyRequestBodyBytes,
   isIsolatedCodeRequest,
 } from "./code-origin";
-import { InvalidAWSImageSourceError } from "./config";
+import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
   awsPromotedAMIConfigKey,
@@ -429,6 +433,7 @@ import {
 import {
   ProviderProvisioningCleanupError,
   ProviderResourceUnresolvedError,
+  ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
   providerProvisioningOutcomeUncertain,
   type ProviderProvisioningCleanupClaim,
@@ -544,12 +549,7 @@ import type {
   TailscaleMetadata,
   WindowsMode,
 } from "./types";
-import {
-  coordinatorProviderRegistry,
-  coordinatorProviders,
-  coordinatorProviderSpec,
-  isCoordinatorProvider,
-} from "./types";
+import { coordinatorProviders, coordinatorProviderSpec, isCoordinatorProvider } from "./types";
 import {
   activeLeaseLimitBlocker,
   activeLeaseLimitsForOwner,
@@ -686,34 +686,6 @@ const userGrantRevalidationIntervalMs = 1_000;
 
 export const imageRouteDeadlineMs = 120_000;
 export const macHostRouteDeadlineMs = 120_000;
-
-function coordinatorErrorMessage(env: Env, error: unknown): string {
-  return errorMessage(error, coordinatorDiagnosticSecrets(env));
-}
-
-function coordinatorDiagnosticText(env: Env, value: string): string {
-  return redactDiagnosticSecrets(value, coordinatorDiagnosticSecrets(env));
-}
-
-function coordinatorDiagnosticSecrets(env: Env): Array<string | undefined> {
-  return [
-    ...coordinatorProviderRegistry.flatMap((provider) =>
-      provider.requiredSecrets.map((name) => env[name]),
-    ),
-    env.AWS_SESSION_TOKEN,
-    env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
-    env.CRABBOX_SHARED_TOKEN,
-    env.CRABBOX_ADMIN_TOKEN,
-    env.CRABBOX_SESSION_SECRET,
-    env.CRABBOX_GITHUB_CLIENT_SECRET,
-    env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY,
-    env.CRABBOX_TRUSTED_PROXY_SECRET,
-    env.CRABBOX_TAILSCALE_CLIENT_SECRET,
-    env.CRABBOX_ARTIFACTS_ACCESS_KEY_ID,
-    env.CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY,
-    env.CRABBOX_ARTIFACTS_SESSION_TOKEN,
-  ];
-}
 
 interface CheckpointLeaseAuthorization {
   checkpoint: CoordinatorCheckpointRecord;
@@ -1010,6 +982,8 @@ interface LeaseCloudAudit {
   cleanupAttempts?: number;
   cleanupError?: string;
   cleanupRetryAt?: string;
+  cleanupBlockedAt?: string;
+  deferredCleanupBlocked?: LeaseRecord["deferredCleanupBlocked"];
   cloudStatus: "found" | "missing" | "error";
   cloudState?: string;
   cloudHost?: string;
@@ -1035,6 +1009,7 @@ interface AzureDeferredCleanupRecord extends AzureDeferredCleanupRequest {
   retryAt: string;
   lastError?: string;
   terminalAt?: string;
+  refusedSince?: string;
 }
 
 class ProviderCleanupManualResolutionError extends Error {
@@ -1131,6 +1106,7 @@ type BridgeAttachment =
       leaseID: string;
       id: string;
       capabilities: Set<string>;
+      pendingWebVNC?: WebVNCBuffer;
       owner?: string;
       org?: string;
       admin?: boolean;
@@ -2253,6 +2229,12 @@ export class FleetCoordinator {
         continue;
       }
       this.trackBridgeSocket(socket, attachment);
+      if (attachment.kind === "webvnc-agent" && attachment.pendingWebVNC) {
+        this.pendingWebVNCToViewer.set(
+          webVNCBufferKey(attachment.leaseID, attachment.id),
+          attachment.pendingWebVNC,
+        );
+      }
       this.restoredBridgeSockets.add(socket);
     }
   }
@@ -3225,17 +3207,46 @@ export class FleetCoordinator {
       return;
     }
     switch (attachment.kind) {
-      case "webvnc-agent":
+      case "webvnc-agent": {
         if (this.wayVNCRetirement.handle(socket, message)) break;
-        await forwardOrBufferWebVNC(
+        const recipient = await this.currentBridgeRecipient(
+          this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
+        );
+        const delivery = await forwardOrBufferWebVNC(
           message,
-          await this.currentBridgeRecipient(
-            this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
-          ),
+          recipient,
           this.pendingWebVNCToViewer,
           webVNCBufferKey(attachment.leaseID, attachment.id),
         );
+        if (delivery === "overflow") {
+          this.clearWebVNCAgent(attachment.leaseID, attachment.id, socket);
+          closeSocket(socket, 1000, "WebVNC bridge reset: opening buffer exceeded");
+        } else if (delivery === "buffered") {
+          const currentRecipient = await this.currentBridgeRecipient(
+            this.webVNCViewerForAgent(attachment.leaseID, attachment.id)?.socket,
+          );
+          const pending = this.pendingWebVNCToViewer.get(
+            webVNCBufferKey(attachment.leaseID, attachment.id),
+          );
+          // A viewer may consume the buffer while frame normalization yields.
+          if (!pending) break;
+          if (currentRecipient) {
+            flushPendingWebVNC(
+              this.pendingWebVNCToViewer,
+              webVNCBufferKey(attachment.leaseID, attachment.id),
+              currentRecipient,
+            );
+            break;
+          }
+          try {
+            this.serializeBridgeAttachment(socket, { ...attachment, pendingWebVNC: pending });
+          } catch {
+            this.clearWebVNCAgent(attachment.leaseID, attachment.id, socket);
+            closeSocket(socket, 1000, "WebVNC bridge reset: opening buffer could not be retained");
+          }
+        }
         break;
+      }
       case "webvnc-viewer":
         if (isReservedWebVNCControlFrame(message)) {
           return;
@@ -4367,6 +4378,12 @@ export class FleetCoordinator {
       }
       if (error instanceof InvalidAWSImageSourceError) {
         return json({ error: "invalid_aws_image_source", message: error.message }, { status: 400 });
+      }
+      if (error instanceof InvalidAWSNestedVirtualizationError) {
+        return json(
+          { error: "invalid_aws_nested_virtualization", message: error.message },
+          { status: 400 },
+        );
       }
       if (error instanceof InvalidAWSRegionError) {
         return json({ error: "invalid_region", message: error.message }, { status: 400 });
@@ -6396,7 +6413,7 @@ export class FleetCoordinator {
       );
       return;
     }
-    if (lease && providerKeyCleanupBlocksProvisioningRecovery(lease)) {
+    if (lease?.cleanupBlockedAt || (lease && providerKeyCleanupBlocksProvisioningRecovery(lease))) {
       return;
     }
     if (!lease && workspaceProvisionDeadline(workspace) <= Date.now()) {
@@ -13373,6 +13390,11 @@ export class FleetCoordinator {
         label,
         ...viewerSessionAttachment,
       });
+      const agentAttachment = this.bridgeAttachment(agent.socket);
+      if (agentAttachment?.kind === "webvnc-agent") {
+        delete agentAttachment.pendingWebVNC;
+        this.serializeBridgeAttachment(agent.socket, agentAttachment);
+      }
       flushPendingWebVNC(this.pendingWebVNCToViewer, webVNCBufferKey(lease.id, agent.id), viewer);
       return upgrade.response;
     });
@@ -15729,6 +15751,12 @@ export class FleetCoordinator {
     if (lease.cleanupRetryAt) {
       audit.cleanupRetryAt = lease.cleanupRetryAt;
     }
+    if (lease.cleanupBlockedAt) audit.cleanupBlockedAt = lease.cleanupBlockedAt;
+    if (lease.deferredCleanupBlocked)
+      audit.deferredCleanupBlocked = {
+        ...lease.deferredCleanupBlocked,
+        error: coordinatorDiagnosticText(this.env, lease.deferredCleanupBlocked.error),
+      };
     return audit;
   }
 
@@ -16107,7 +16135,10 @@ export class FleetCoordinator {
         return { kind: "replay" as const, run: existing };
       }
       const lease = leaseID ? await this.getLeaseFrom(storage, leaseID) : undefined;
-      if (lease && !this.leaseVisibleToRequest(lease, request, false)) {
+      if (
+        (input.leaseBinding === true && leaseID && !lease) ||
+        (lease && !this.leaseVisibleToRequest(lease, request, false))
+      ) {
         return { kind: "missing" as const };
       }
       const run = this.initialRunRecord(id, owner, org, input, now, lease);
@@ -16143,6 +16174,7 @@ export class FleetCoordinator {
     const label = sanitizeRunLabel(input.label);
     const run: RunRecord = {
       id,
+      ...(input.leaseBinding === true ? { leaseBinding: true } : {}),
       leaseID,
       leaseIDs: [],
       owner,
@@ -16161,9 +16193,6 @@ export class FleetCoordinator {
       lastEventAt: now,
       eventCount: 1,
     };
-    if (lease) {
-      this.setRunLeaseAttribution(run, lease);
-    }
     const windowsMode = lease?.windowsMode ?? input.windowsMode;
     if (windowsMode) {
       run.windowsMode = windowsMode;
@@ -16171,6 +16200,7 @@ export class FleetCoordinator {
     if (lease?.slug) {
       run.slug = lease.slug;
     }
+    if (lease) this.setRunLeaseAttribution(run, lease);
     if (label) {
       run.label = label;
     }
@@ -16248,6 +16278,9 @@ export class FleetCoordinator {
     if ((method === "POST" || method === "PUT") && action === "events") {
       return this.appendRunEvent(request, runID);
     }
+    if (method === "PUT" && action === "lease") {
+      return this.bindRunLease(request, runID);
+    }
     if (method === "POST" && action === "telemetry") {
       return this.appendRunTelemetry(request, runID);
     }
@@ -16258,6 +16291,33 @@ export class FleetCoordinator {
       return this.failRunAdmission(request, runID);
     }
     return json({ error: "not_found" }, { status: 404 });
+  }
+
+  private async bindRunLease(request: Request, runID: string): Promise<Response> {
+    const query = new URL(request.url).searchParams;
+    const leaseID = query.get("leaseID") ?? undefined;
+    const previous = query.get("previousLeaseID");
+    if (!validLeaseID(leaseID) || (previous !== "" && !validLeaseID(previous ?? undefined))) {
+      return json({ error: "invalid_lease_id" }, { status: 400 });
+    }
+    const result = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(runID));
+      if (!run || !this.runWritableByRequest(run, request)) return "missing";
+      if (!run.leaseBinding || run.state !== "running") return "conflict";
+      const lease = await this.getLeaseFrom(storage, leaseID);
+      if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request)))
+        return "missing";
+      if (run.leaseID === leaseID) return run; // Lost acknowledgement.
+      if (run.leaseID !== previous || run.leaseIDs?.includes(leaseID)) return "conflict";
+      run.leaseID = lease.id;
+      run.phase = "leased";
+      this.setRunLeaseAttribution(run, lease);
+      await storage.put(runKey(runID), run);
+      return run;
+    });
+    if (result === "missing") return notFound();
+    if (result === "conflict") return json({ error: "run_lease_conflict" }, { status: 409 });
+    return json({ run: publicRunRecord(result) });
   }
 
   private async appendRunTelemetry(request: Request, runID: string): Promise<Response> {
@@ -16431,7 +16491,10 @@ export class FleetCoordinator {
           }
           if (!current) {
             const lease = run.leaseID ? await this.getLeaseFrom(storage, run.leaseID) : undefined;
-            if (lease && !this.leaseVisibleToRequest(lease, request, false))
+            if (
+              (admission!.input.leaseBinding === true && run.leaseID && !lease) ||
+              (lease && !this.leaseVisibleToRequest(lease, request, false))
+            )
               return { kind: "missing" as const };
             current = this.initialRunRecord(
               runID,
@@ -19804,7 +19867,13 @@ export class FleetCoordinator {
             if (!current || current.updatedAt !== record.updatedAt) {
               return;
             }
-            const terminal = error instanceof ProviderCleanupManualResolutionError;
+            if (error instanceof ProviderCleanupRefusedError) {
+              current.refusedSince ??= new Date(now).toISOString();
+            }
+            const terminal =
+              error instanceof ProviderCleanupManualResolutionError ||
+              (error instanceof ProviderCleanupRefusedError &&
+                now - Date.parse(current.refusedSince!) >= leaseCleanupRefusalTerminalMs);
             const nextRecord: AzureDeferredCleanupRecord = {
               ...current,
               attempts: current.attempts + 1,
@@ -19816,6 +19885,15 @@ export class FleetCoordinator {
             };
             if (terminal) {
               nextRecord.terminalAt = nextRecord.updatedAt;
+              const lease = await this.getLease(record.leaseID);
+              if (lease) {
+                lease.deferredCleanupBlocked = {
+                  name: record.name,
+                  error: nextRecord.lastError!,
+                  blockedAt: nextRecord.terminalAt,
+                };
+                await this.putLease(lease);
+              }
             }
             await this.state.storage.put(key, nextRecord);
             console.warn(
@@ -19829,10 +19907,40 @@ export class FleetCoordinator {
           if (await provisioningOwnsLease(this.state.storage, record.leaseID)) return;
           if (current?.updatedAt === record.updatedAt) {
             await this.state.storage.delete(key);
+            const lease = await this.getLease(record.leaseID);
+            if (lease?.deferredCleanupBlocked?.name === record.name) {
+              delete lease.deferredCleanupBlocked;
+              const remaining = await this.remainingDeferredCleanupBlock(lease.id, record.name);
+              if (remaining) lease.deferredCleanupBlocked = remaining;
+              await this.putLease(lease);
+            }
           }
         });
       },
     );
+  }
+
+  // One lease can hold several candidates; a finished one must not hide the others.
+  private async remainingDeferredCleanupBlock(
+    leaseID: string,
+    finishedName: string,
+  ): Promise<LeaseRecord["deferredCleanupBlocked"]> {
+    let remaining: LeaseRecord["deferredCleanupBlocked"];
+    await this.visitStorageRecords<AzureDeferredCleanupRecord>(
+      azureDeferredCleanupPrefix,
+      (record) => {
+        if (record.leaseID !== leaseID || record.name === finishedName) return;
+        if (!record.terminalAt && !record.refusedSince) return;
+        if (remaining && !remaining.retryingAt) return;
+        remaining = {
+          name: record.name,
+          error: record.lastError ?? "",
+          blockedAt: record.terminalAt ?? record.updatedAt,
+          ...(record.terminalAt ? {} : { retryingAt: record.retryAt }),
+        };
+      },
+    );
+    return remaining;
   }
 
   private async nextOrphanSweepAlarmTime(
@@ -21248,6 +21356,13 @@ export class FleetCoordinator {
       cleanupAttempts: lease.cleanupAttempts,
       cleanupFailedAt: lease.cleanupFailedAt,
       cleanupRetryAt: lease.cleanupRetryAt,
+      cleanupBlockedAt: lease.cleanupBlockedAt,
+      deferredCleanupBlocked: lease.deferredCleanupBlocked
+        ? {
+            ...lease.deferredCleanupBlocked,
+            error: coordinatorDiagnosticText(this.env, lease.deferredCleanupBlocked.error),
+          }
+        : undefined,
       cleanupError: lease.cleanupError
         ? coordinatorDiagnosticText(this.env, lease.cleanupError)
         : undefined,
@@ -21428,6 +21543,16 @@ export class FleetCoordinator {
   }
 
   private setRunLeaseAttribution(run: RunRecord, lease: LeaseRecord): void {
+    if (run.leaseBinding && run.leaseID === lease.id) {
+      run.provider = lease.provider;
+      run.target = lease.target ?? "linux";
+      run.class = lease.class;
+      run.serverType = lease.serverType;
+      if (lease.slug) run.slug = lease.slug;
+      else delete run.slug;
+      if (lease.windowsMode) run.windowsMode = lease.windowsMode;
+      else delete run.windowsMode;
+    }
     if (!run.leaseIDs?.includes(lease.id)) {
       run.leaseIDs = [...(run.leaseIDs ?? []), lease.id];
     }
@@ -21618,6 +21743,7 @@ export class FleetCoordinator {
         }
       }
       if (input.leaseID && input.leaseID !== run.leaseID) {
+        if (run.leaseBinding) return { kind: "stale_lease" as const };
         const lease = validLeaseID(input.leaseID)
           ? await this.getLeaseFrom(storage, input.leaseID)
           : undefined;
@@ -21645,6 +21771,8 @@ export class FleetCoordinator {
       return { kind: "committed" as const, run, event };
     });
     if (committed.kind === "missing") return notFound();
+    if (committed.kind === "stale_lease")
+      return json({ error: "run_lease_conflict" }, { status: 409 });
     if (committed.kind === "conflict")
       return json({ error: "run_event_id_conflict" }, { status: 409 });
     if (committed.kind === "committed")
@@ -22113,6 +22241,25 @@ export class FleetCoordinator {
     }
     if (current.portablePoolAccess)
       await this.poolAccess.invalidateLease(current.id, "lease released");
+    if (current.deferredCleanupBlocked)
+      await this.state.runExclusive(async () => {
+        const latest = await this.getLease(current.id);
+        if (!latest?.deferredCleanupBlocked) return;
+        const retryAt = new Date().toISOString();
+        await this.visitStorageRecords<AzureDeferredCleanupRecord>(
+          azureDeferredCleanupPrefix,
+          async (record, key) => {
+            if (record.leaseID !== latest.id || !record.terminalAt) return;
+            delete record.terminalAt;
+            record.retryAt = retryAt;
+            record.updatedAt = retryAt;
+            await this.state.storage.put(key, record);
+          },
+        );
+        latest.deferredCleanupBlocked.retryingAt = retryAt;
+        await this.putLease(latest);
+        await this.armAlarmNoLaterThan(Date.now());
+      });
     if (this.state.provisioning) {
       const released = await this.state.provisioning.commitAndWake(async (transaction) => {
         const latest = await this.getLeaseFrom(transaction, current.id);
@@ -24952,6 +25099,7 @@ function workspaceNextReconcileAt(
   if (lease && !workspaceLeaseMatchesCleanup(workspace, lease)) {
     return workspace.error ? undefined : now;
   }
+  if (lease?.cleanupBlockedAt) return undefined;
   if (lease?.state === "released" && lease.releaseDeletesServer === false) {
     return undefined;
   }
@@ -26411,10 +26559,6 @@ function allowProviderImageDelete(): Promise<undefined> {
   return Promise.resolve(undefined);
 }
 
-function azureDeferredCleanupKey(request: AzureDeferredCleanupRequest): string {
-  return `${azureDeferredCleanupPrefix}${encodeURIComponent(request.subscription)}:${encodeURIComponent(request.resourceGroup)}:${encodeURIComponent(request.location)}:${encodeURIComponent(request.name)}`;
-}
-
 export function recordAzureDeferredCleanup(
   state: Pick<CoordinatorRuntime, "storage" | "runExclusive">,
   scheduleAlarm: () => Promise<void>,
@@ -27339,21 +27483,22 @@ export async function forwardOrBufferWebVNC(
   socket: WebSocket | undefined,
   buffers: Map<string, WebVNCBuffer>,
   leaseID: string,
-): Promise<void> {
+): Promise<"forwarded" | "buffered" | "overflow"> {
   const data = await normalizeWebVNCData(rawData);
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(data);
-    return;
+    return "forwarded";
   }
   const bytes = webVNCDataBytes(data);
   const buffer = buffers.get(leaseID) ?? { chunks: [], bytes: 0 };
   if (buffer.bytes + bytes > maxPendingWebVNCBytes) {
     buffers.delete(leaseID);
-    return;
+    return "overflow";
   }
   buffer.chunks.push(data);
   buffer.bytes += bytes;
   buffers.set(leaseID, buffer);
+  return "buffered";
 }
 
 export function flushPendingWebVNC(
@@ -27727,6 +27872,13 @@ function applyRunEventSummary(run: RunRecord, event: RunEventRecord): void {
       run.phase = phase;
     }
   }
+  if (event.type === "run.failed") {
+    run.state = "failed";
+    run.phase = "failed";
+    run.endedAt = event.createdAt;
+  }
+  // Only legacy runs take lease metadata from event appends.
+  if (run.leaseBinding) return;
   if (event.leaseID) {
     run.leaseID = event.leaseID;
   }
@@ -27748,17 +27900,12 @@ function applyRunEventSummary(run: RunRecord, event: RunEventRecord): void {
   if (event.serverType) {
     run.serverType = event.serverType;
   }
-  if (event.type === "run.failed") {
-    run.state = "failed";
-    run.phase = "failed";
-    run.endedAt = event.createdAt;
-  }
 }
 
 function runAdmissionFingerprint(input: RunCreateRequest): Promise<string> {
   return sha256Hex(
     JSON.stringify([
-      "run-create-v1",
+      input.leaseBinding === true ? "run-create-lease-binding-v1" : "run-create-v1",
       input.leaseID ?? "",
       input.provider ?? "hetzner",
       input.target ?? "linux",
@@ -28306,6 +28453,18 @@ function recordLeaseCleanupFailure(
   at: string,
 ): void {
   clearLeaseCleanupCompletion(lease);
+  if (error instanceof ProviderCleanupRefusedError) {
+    lease.cleanupRefusedSince ??= at;
+    if (Date.parse(at) - Date.parse(lease.cleanupRefusedSince) >= leaseCleanupRefusalTerminalMs) {
+      retainUnresolvedProviderResource(
+        lease,
+        leaseCleanupBlockedMessage(lease.cloudID || lease.id, message, lease.cleanupRefusedSince),
+        at,
+      );
+      lease.cleanupBlockedAt = at;
+      return;
+    }
+  }
   if (error instanceof ProviderResourceUnresolvedError) {
     retainUnresolvedProviderResource(lease, message, at);
   } else if (error instanceof ProviderCleanupManualResolutionError) {
@@ -28790,6 +28949,8 @@ function clearLeaseCleanupMetadata(lease: LeaseRecord): void {
   delete lease.cleanupError;
   delete lease.cleanupFailedAt;
   delete lease.cleanupRetryAt;
+  delete lease.cleanupRefusedSince;
+  delete lease.cleanupBlockedAt;
 }
 
 function clearProvisioningRecoveryMetadata(lease: LeaseRecord): void {
@@ -28886,7 +29047,11 @@ function finalizedReleasedLease(
     delete lease.provisioningRequestSettledAt;
     delete lease.provisioningRecoveryObservedAt;
     delete lease.provisioningRecoveryMissingSince;
+    const { cleanupRefusedSince } = lease;
     clearLeaseCleanupMetadata(lease);
+    // Re-arming clears blocked so a transient retry reports truthfully; the spent
+    // window survives, so a continued refusal returns straight to blocked.
+    if (deleteServer && cleanupRefusedSince) lease.cleanupRefusedSince = cleanupRefusedSince;
   } else {
     // Release records user intent, not cancellation of an already-dispatched
     // provider request. Keep its original recovery evidence and visible debt.

@@ -106,8 +106,9 @@ crabbox egress run --id swift-crab --allow api.ipify.org --no-sync --no-hydrate 
 ```
 
 The command explicitly points `curl` at the lease proxy. Other applications
-need their own proxy setting; `egress run` does not inject proxy variables,
-credentials, or CA trust. The example skips source sync and configured Actions
+need their own proxy setting; `egress run` does not inject proxy variables or
+CA trust. To claim a workload credential without a guest HTTP client, see
+[`--claim-env`](../commands/egress.md#claim-a-workload-credential). The example skips source sync and configured Actions
 hydration because it uses an existing tool. Omit those flags to keep normal
 [`crabbox run`](../commands/run.md) defaults for a repository workload.
 

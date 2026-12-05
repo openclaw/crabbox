@@ -714,6 +714,10 @@ type NativeCheckpointWorkdirRequest struct {
 }
 
 type NativeCheckpointResourceRequest struct {
+	// CaptureEstablished records the owner's completed capture attestation. A
+	// resource identity alone is sufficient for cleanup, never for restoration.
+	CaptureEstablished bool
+
 	// Persist records recovered identity before deletion; absent on read-only verification.
 	Persist func(NativeCheckpointCreateResult) error
 	// LoadConfig is required only when the provider needs current CLI settings.
@@ -814,12 +818,15 @@ type NativeCheckpointForkLifecycleProvider interface {
 // NativeCheckpointRestoreRequest restores an existing lease in place from a
 // checkpoint record.
 type NativeCheckpointRestoreRequest struct {
-	Config  Config
-	Runtime Runtime
-	Record  NativeCheckpointForkRecord
-	LeaseID string
-	Repo    Repo
-	Reclaim bool
+	// Resource carries the capture attestation and exact native identity.
+	Resource NativeCheckpointResourceRequest
+	DryRun   bool
+	Config   Config
+	Runtime  Runtime
+	Record   NativeCheckpointForkRecord
+	LeaseID  string
+	Repo     Repo
+	Reclaim  bool
 }
 
 type NativeCheckpointRestoreResult struct {

@@ -515,9 +515,9 @@ scripts/mint-aws-devtools-image.sh \
 ### What the prep scripts install
 
 - **Linux** (`scripts/install-linux-developer-tools.sh`): common CLI/build
-  tooling, GitHub CLI, Node 24.22.3, Go 1.27.4, Bun 1.4.5, Rust/Cargo 1.100.0,
-  and uv/uvx 0.13.9 on x86_64,
-  corepack/pnpm, TruffleHog 3.100.0, Chrome or
+  tooling, GitHub CLI, Node 24.22.3, Go 1.27.4, Bun 1.4.5, Rust/Cargo 1.100.1,
+  and uv/uvx 0.13.13 on x86_64,
+  corepack/pnpm, TruffleHog 3.100.1, Chrome or
   Chromium for browser lanes, desktop/VNC helpers, Docker Engine, Compose,
   buildx, and a small default Docker image set. TruffleHog archives are pinned
   to reviewed SHA-256 digests for amd64 and arm64. NodeSource, Docker, and
@@ -537,7 +537,7 @@ scripts/mint-aws-devtools-image.sh \
   It skips image-only Docker, Go, Rust, uv, browser/desktop setup, pnpm activation, and the
   offline pnpm archives; see [AWS targets](../providers/aws.md#targets).
 - **Windows** (`scripts/install-windows-developer-tools.ps1`): common CLI/build
-  tooling, GitHub CLI, Node 24, corepack/pnpm, TruffleHog 3.100.0, and Windows
+  tooling, GitHub CLI, Node 24, corepack/pnpm, TruffleHog 3.100.1, and Windows
   Server container support with Docker Engine. It deliberately avoids Docker
   Desktop because headless image bakes should not depend on a user-session
   desktop app or Docker Desktop licensing. The Chocolatey package, Node MSI,
@@ -548,7 +548,7 @@ scripts/mint-aws-devtools-image.sh \
   the exit code, both output streams, and any launch error; the existing binary
   remains untouched and the rejected candidate is removed.
 - **Windows WSL2**: the shared Windows bootstrap installs the checksum-pinned
-  Linux TruffleHog 3.100.0 binary inside the managed WSL distro during environment
+  Linux TruffleHog 3.100.1 binary inside the managed WSL distro during environment
   setup.
 
 Linux preparation retains `cloud-init clean --logs --seed` while preserving
@@ -635,14 +635,14 @@ Public archives are retained under `/opt/crabbox/toolchain-archives`:
 | Filename | Purpose |
 | --- | --- |
 | `node-v24.22.3-linux-x64.tar.xz` | Node, npm, and bundled Corepack |
-| `pnpm-11.28.13.tgz` | pnpm 11.28.13 |
-| `pnpm-12.21.0.tgz` | pnpm 12.21.0 JavaScript wrapper |
-| `exe.linux-x64-12.21.0.tgz` | pnpm 12.21.0 native executable for glibc Linux x64 |
+| `pnpm-11.29.0.tgz` | pnpm 11.29.0 |
+| `pnpm-12.26.0.tgz` | pnpm 12.26.0 JavaScript wrapper |
+| `exe.linux-x64-12.26.0.tgz` | pnpm 12.26.0 native executable for glibc Linux x64 |
 | `go1.27.4.linux-amd64.tar.gz` | Complete Go 1.27.4 distribution |
 | `bun-v1.4.5-linux-x64-baseline.zip` | Bun 1.4.5 baseline Linux glibc ZIP |
 | `bun-v1.4.5-linux-x64.zip` | Bun 1.4.5 optimized Linux glibc ZIP |
-| `rust-1.100.0-x86_64-unknown-linux-gnu.tar.xz` | Official standalone Rust/Cargo host distribution |
-| `uv-0.13.9-x86_64-unknown-linux-gnu.tar.gz` | uv/uvx Linux glibc release archive |
+| `rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz` | Official standalone Rust/Cargo host distribution |
+| `uv-0.13.13-x86_64-unknown-linux-gnu.tar.gz` | uv/uvx Linux glibc release archive |
 
 The SHA-256 Node/Go/Bun/Rust/uv pins and SHA-512 pnpm pins live in the installer's
 `toolchain_archive_spec`. Consumers must carry independently reviewed pins,
@@ -657,7 +657,7 @@ fresh `$COREPACK_HOME/v1/pnpm/<version>` and then creates compatibility metadata
 pnpm 12 also needs the independently verified native archive's `package/pnpm`
 installed as `pnpm-native` in that fresh pnpm directory. The consumer's exact
 package-manager pin selects execution; these archives do not change the
-installer's pnpm default of 11.28.13. Existing `CRABBOX_LINUX_PNPM_VERSION` and
+installer's pnpm default of 11.29.0. Existing `CRABBOX_LINUX_PNPM_VERSION` and
 `CRABBOX_LINUX_NODE_MAJOR` overrides remain supported. Other Node majors and
 the existing ARM installer route retain the fingerprint-checked NodeSource
 path; this recipe does not add an ARM image.
@@ -1155,7 +1155,7 @@ image generic: it verifies Command Line Tools by default, or selects an
 installed `/Applications/Xcode*.app` developer directory when
 `CRABBOX_MACOS_REQUIRE_XCODE=1`. It installs Homebrew when missing, installs
 common developer packages (Git, GitHub CLI, jq/yq, ripgrep, fd, ShellCheck,
-shfmt, Python, Node 24, pnpm via corepack), installs TruffleHog 3.100.0 from a
+shfmt, Python, Node 24, pnpm via corepack), installs TruffleHog 3.100.1 from a
 reviewed SHA-256-pinned archive, and creates `/usr/local/bin` shims so non-login
 SSH commands find those tools after the AMI boots. It does not download Xcode —
 install Xcode in a private prep hook first if the base image lacks it. Do not
