@@ -39,6 +39,21 @@ func TestEgressClaimExec(t *testing.T) {
 			t.Error("claim is not an unauthenticated empty POST")
 		}
 		switch r.URL.Path {
+		case "/chunked":
+			w.(http.Flusher).Flush()
+			io.WriteString(w, token)
+		case "/unframed":
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n%s", token[:9])
+			rw.Flush()
+		case "/truncated":
+			w.Header().Set("Content-Length", strconv.Itoa(len(token)))
+			io.WriteString(w, token[:9])
 		case "/ok":
 			io.WriteString(w, token)
 		case "/redirect":
@@ -89,7 +104,7 @@ func TestEgressClaimExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	const runTest = "-test.run=^TestEgressClaimExec$"
-	for _, name := range []string{"ok", "redirect", "bad", "oversize", "empty", "denied", "proxy-down", "wrong-host", "missing-ca"} {
+	for _, name := range []string{"ok", "chunked", "unframed", "truncated", "redirect", "bad", "oversize", "empty", "denied", "proxy-down", "wrong-host", "missing-ca"} {
 		t.Run(name, func(t *testing.T) {
 			listen, certFile := proxy.Listener.Addr().String(), ca
 			locator := origin.URL + "/" + name
@@ -113,7 +128,7 @@ func TestEgressClaimExec(t *testing.T) {
 			if strings.Contains(string(out), token) {
 				t.Fatal("claim response exposed in process output")
 			}
-			if name == "ok" {
+			if name == "ok" || name == "chunked" {
 				if cmd.ProcessState.ExitCode() != 42 || string(out) != "workload:"+strconv.Itoa(cmd.Process.Pid) {
 					t.Fatalf("workload was not exec'd with the claimed environment and original arguments (exit %d)", cmd.ProcessState.ExitCode())
 				}

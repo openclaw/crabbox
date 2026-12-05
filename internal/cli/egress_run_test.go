@@ -94,6 +94,11 @@ func TestEgressRunClaimArgvAndEnvironment(t *testing.T) {
 	if _, found := req.Env["JOB_TOKEN"]; found || req.Env["JOB_PUBLIC"] != "preserved" {
 		t.Fatal("claim target must not be forwarded from the controller")
 	}
+	// A workload SSH process with SendEnv must not see the controller's value either.
+	cmd := sshCommandContext(t.Context(), sshTargetFromConfig(probe.execution.cfg, "127.0.0.1"), "true")
+	if env := cmd.Environ(); slices.Contains(env, "JOB_TOKEN=synthetic-host-value") || !slices.Contains(env, "JOB_PUBLIC=preserved") {
+		t.Fatal("workload transport inherited the controller credential or lost unrelated environment")
+	}
 }
 
 func TestEgressRunRejectsInvalidClaimBeforeSetup(t *testing.T) {
@@ -103,6 +108,7 @@ func TestEgressRunRejectsInvalidClaimBeforeSetup(t *testing.T) {
 	}{
 		{"", defaultEgressListen, []string{"job"}},
 		{"9BAD=https://claim.example/job", defaultEgressListen, []string{"job"}},
+		{"CRABBOX_RUN_ID=https://claim.example/job", defaultEgressListen, []string{"job"}},
 		{"KEY=http://claim.example/job", defaultEgressListen, []string{"job"}},
 		{"KEY=https://name:synthetic-password@claim.example/job", defaultEgressListen, []string{"job"}},
 		{"KEY=https://claim.example:65536/job", defaultEgressListen, []string{"job"}},

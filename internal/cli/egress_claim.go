@@ -30,6 +30,9 @@ func parseEgressClaim(spec string) (string, *url.URL, error) {
 	if !ValidShellEnvName(name) || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Contains(locator, "#") {
 		return "", nil, Exit(2, "--claim-env requires NAME=https://host/path without user information or a fragment")
 	}
+	if IsRunExecutionMetadataEnvName(name) {
+		return "", nil, Exit(2, "--claim-env cannot replace reserved run metadata")
+	}
 	if port := u.Port(); port != "" || strings.HasSuffix(u.Host, ":") {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || n == 0 {
@@ -112,6 +115,10 @@ func RunEgressClaimExec(ctx context.Context, args []string) error {
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return Exit(1, "HTTPS credential claim returned HTTP %d", res.StatusCode)
+	}
+	// HTTP/1 EOF alone cannot distinguish a complete bearer from a valid prefix.
+	if res.ProtoMajor == 1 && res.ContentLength < 0 && !slices.Contains(res.TransferEncoding, "chunked") {
+		return errors.New("HTTPS credential claim response requires a length or chunked framing")
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxClaimBytes+1))
 	if err != nil || len(body) > maxClaimBytes || !egressBearer.Match(body) {

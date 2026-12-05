@@ -207,10 +207,13 @@ loopback `--listen` proxy. It verifies TLS using the system roots or the CA
 bundle selected by `SSL_CERT_FILE`. It does not use ambient proxy settings,
 send HTTP credentials, retry directly, or follow redirects. The endpoint must
 return HTTP 200 and a raw RFC 6750 bearer token (no newline, at most 8 KiB)
-within 15 seconds. Only then does the helper replace itself with the requested
-program, setting the variable in that process's environment. The controller
-does not forward its own value of that variable. No guest HTTP client such as
-`curl` is required. The workload and its descendants must protect the value.
+within 15 seconds. HTTP/1 responses need a Content-Length or complete chunked
+framing; a connection close alone cannot prove the token is complete.
+Only then does the helper replace itself with the requested program, setting
+the variable in that process's environment. The controller does not forward
+its own value of that variable, including through SSH's environment forwarding.
+Reserved run metadata names cannot be claim targets. No guest HTTP client such
+as `curl` is required. The workload and its descendants must protect the value.
 
 Use `--claim-env … --script-stdin -- ./test-client` when a trusted script
 needs to stage a public CA or set application proxy variables first. End the

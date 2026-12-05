@@ -427,6 +427,9 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if err != nil {
 		return err
 	}
+	if runMode {
+		cfg.runEnvDenylist = commandApp.runEnvDenylist // protect SSH probes and helper installation before run starts
+	}
 	cfg, err = egressStartCoordinatorConfig(cfg, coordinatorURL)
 	if err != nil {
 		return err
