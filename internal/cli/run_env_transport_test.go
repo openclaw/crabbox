@@ -565,16 +565,22 @@ exec "$CRABBOX_ENV_LOGIN_SHELL" -c "$cmd"
 	}
 }
 
-func TestSSHCommandEnvCleanupVerificationNative(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("executes the real Linux command runtime")
-	}
+func buildTestRemoteRuntime(t *testing.T) string {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "crabbox-runtime")
 	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/crabbox-runtime")
 	build.Dir = filepath.Join("..", "..")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build command runtime: %v\n%s", err, output)
 	}
+	return binary
+}
+
+func TestSSHCommandEnvCleanupVerificationNative(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("executes the real Linux command runtime")
+	}
+	binary := buildTestRemoteRuntime(t)
 	for _, lostAcknowledgement := range []bool{false, true} {
 		t.Run(fmt.Sprintf("lost-ack=%t", lostAcknowledgement), func(t *testing.T) {
 			isolateTestUserDirs(t)

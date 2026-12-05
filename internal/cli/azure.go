@@ -37,9 +37,9 @@ const (
 	legacyAzureJammyImage             = "Canonical:0001-com-ubuntu-server-jammy:22_04-lts-gen2:latest"
 	legacyAzureNobleGen2Image         = "Canonical:0001-com-ubuntu-server-noble:24_04-lts-gen2:latest"
 	defaultAzureWindowsImage          = "MicrosoftWindowsServer:windowsserver2022:2022-datacenter-smalldisk-g2:latest"
-	azureTruffleHogVersion            = "3.100.0"
-	azureTruffleHogAMD64SHA256        = "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb"
-	azureTruffleHogARM64SHA256        = "aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd"
+	azureTruffleHogVersion            = "3.100.1"
+	azureTruffleHogAMD64SHA256        = "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69"
+	azureTruffleHogARM64SHA256        = "017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452"
 	azureDeleteRetryDelay             = 15 * time.Second
 	azureDeleteRetryAttempts          = 13
 	azureSnapshotQuarantineNSGSuffix  = "-q-nsg"

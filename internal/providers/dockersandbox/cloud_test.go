@@ -371,6 +371,23 @@ func TestDockerCloudCleanupAndPendingDelete(t *testing.T) {
 	if err != nil || view.Ready || view.State != "deleting" {
 		t.Fatalf("pending deletion status=%#v %v", view, err)
 	}
+	before := len(r.calls)
+	if err := b.Copy(t.Context(), core.CopyRequest{ID: result.LeaseID, Source: "SANDBOX:/workspace/result.txt", Destination: "result.txt"}); err == nil || !strings.Contains(err.Error(), "activity is held in state deleting") {
+		t.Fatalf("copy during pending deletion: %v", err)
+	}
+	if _, err := b.Ports(t.Context(), core.PortsRequest{ID: result.LeaseID, Publish: []string{"8080"}}); err == nil || !strings.Contains(err.Error(), "activity is held in state deleting") {
+		t.Fatalf("publish during pending deletion: %v", err)
+	}
+	if len(r.calls) != before {
+		t.Fatalf("pending deletion sent copy or publish to sbx: %v", r.calls[before:])
+	}
+	if _, err := b.Run(t.Context(), core.RunRequest{ID: result.LeaseID, Repo: repo, Command: []string{"true"}}); err == nil || !strings.Contains(err.Error(), "activity is held in state deleting") {
+		t.Fatalf("run during pending deletion: %v", err)
+	}
+	afterRun, err := core.ReadLeaseClaim(result.LeaseID)
+	if err != nil || !reflect.DeepEqual(afterRun, retained) {
+		t.Fatalf("rejected run changed the recovery claim: %v", err)
+	}
 	r.onRequest = old
 	r.defaults["ls"] = scriptedReply{stdout: `[]`}
 	if err := b.Cleanup(t.Context(), core.CleanupRequest{}); err != nil {

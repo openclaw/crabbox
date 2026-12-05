@@ -332,8 +332,9 @@ using the separate local claim-forgetting workflow.
 `crabbox stop` means **remove**, using `sbx --cloud rm --force <immutable-id>`.
 Crabbox checks inventory afterward because native `rm` may return success while
 deletion is pending. An unconfirmed deletion preserves the claim and fails with
-retry guidance. An accepted deletion is durably marked `deleting`, preventing
-reuse; a later stop or cleanup can retire that claim once the ID disappears.
+retry guidance. An accepted deletion is durably marked `deleting`, blocking
+reuse, copy and port changes; a later stop or cleanup can retire that claim once
+the ID disappears.
 Mere absence without an accepted deletion never retires a claim automatically.
 An ambiguous create response reports the generated name for
 manual inspection instead of guessing ownership or removing by name.

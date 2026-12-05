@@ -1112,6 +1112,20 @@
     "auth": "API key via UPSTASH_BOX_API_KEY or CRABBOX_UPSTASH_BOX_API_KEY; delegated remote sandbox auth",
     "docs": "upstash-box.md"
   },
+  "utm": {
+    "status": "built-in",
+    "category": "local-vm",
+    "substrate": "UTM QEMU or Apple VM",
+    "location": "local",
+    "ssh": "crabbox-managed",
+    "sync": "crabbox-sync",
+    "gpu": "no",
+    "lifecycle": "Crabbox",
+    "cleanup": "owned VM delete",
+    "bestFit": "Experimental Linux ARM64 template clones with native snapshots; existing pinned-key macOS leases",
+    "caveat": "Experimental; requires a local Apple Silicon host, UTM Automation and bundle storage access; fresh macOS acquisition is deferred; macOS support requires an existing pinned-key lease; checkpoints stay inside the source lease",
+    "docs": "utm.md"
+  },
   "vast": {
     "status": "built-in",
     "category": "gpu-cloud",

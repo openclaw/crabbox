@@ -133,6 +133,7 @@ SSH-lease providers:
 - Canonical Multipass local Ubuntu VM: `internal/providers/multipass`
 - Cirrus Labs tart local macOS VM: `internal/providers/tart`
 - Lume local macOS VM cloned from a stopped golden image: `internal/providers/lume`
+- Experimental UTM Linux template clones and existing pinned-key macOS leases with native snapshots: `internal/providers/utm`
 - Microsoft Hyper-V local Windows VM: `internal/providers/hyperv`
 - Daytona, Morph, exe.dev, KubeVirt, Sealos DevBox, External, Tenki, Namespace devbox, RunPod, Semaphore, Sprites, Lambda, Vast:
   `internal/providers/daytona`, `internal/providers/morph`, `internal/providers/exedev`, `internal/providers/kubevirt`, `internal/providers/sealosdevbox`, `internal/providers/external`, `internal/providers/tenki`, `internal/providers/namespace`,
@@ -188,6 +189,7 @@ Coordinator-side provider operations (brokered providers only):
   `worker/src/azure.ts`; coordinator lease and sweep orchestration:
   `worker/src/fleet.ts`; GCP provision and image routes: `worker/src/gcp.ts`
 - Daytona sandbox lifecycle and rotating SSH access: `worker/src/daytona.ts`
+- OVHcloud instance lifecycle, signed requests, and ownership checks: `worker/src/ovh.ts`
 - Image create/read/delete/promote routing: `worker/src/fleet.ts`, `worker/src/os-image.ts`
 
 Bootstrap:

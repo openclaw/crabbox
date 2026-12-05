@@ -721,6 +721,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if err != nil {
 		return err
 	}
+	cfg.runEnvDenylist = a.runEnvDenylist
 	if err := validateReadyPoolImageRequirements(cfg.imageRequirements, *readyPool); err != nil {
 		return err
 	}
@@ -729,6 +730,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	command = expansion.Command
+	if a.runLiteralArgv {
+		expansion.LiteralArgs = make(map[int]bool, len(command))
+		for i := range command {
+			expansion.LiteralArgs[i] = true
+		}
+	}
 	*shellMode = expansion.Shell
 	*preflight = expansion.Preflight
 	if expansion.ProofTemplate != "" {
@@ -953,8 +960,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	envSelection.Inline = mergeEnv(envSelection.Inline, expansion.Env)
 	envSelection.Effective = mergeEnv(envSelection.Effective, expansion.Env)
-	deniedEnv := append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), a.runEnvDenylist...)
-	envSelection.remove(deniedEnv...)
+	envSelection.remove(cfg.targetChildEnvDenylist()...)
 	executionRunID, err := newRunID()
 	if err != nil {
 		return Exit(7, "create run identity: %v", err)
@@ -1095,6 +1101,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	var server Server
 	var target SSHTarget
 	var leaseID string
+	var coord *CoordinatorClient
+	defer func() {
+		a.recordRunLeaseTarget(LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: coord})
+	}()
 	var borrowedPool *CoordinatorReadyPoolResponse
 	var returnedPool bool
 	var stopReadyPoolHeartbeat func()
@@ -1451,7 +1461,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return Exit(2, "provider=%s does not support run", backend.Spec().Name)
 	}
 	timelineEnabled = *noSync && !*syncOnly && *leaseIDFlag != "" && *readyPool == ""
-	coord := backendCoordinator(backend)
+	coord = backendCoordinator(backend)
 	var terminalReceiptKey ed25519.PrivateKey
 	if strings.TrimSpace(*attestOut) != "" || (coord != nil && !*syncOnly) {
 		terminalReceiptKey, err = resolveAttestKey(strings.TrimSpace(*attestKeyOverride))
@@ -1807,6 +1817,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		if err == nil && !claimAdmitted {
 			err = prepareResolvedLease(&lease)
+		}
+		if err == nil && claimAdmitted {
+			// This result carries the claim committed by the admission transaction.
+			a.recordRunLeasePublication(lease)
 		}
 		if err == nil {
 			server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
@@ -2664,8 +2678,10 @@ retrySync:
 		}
 		if localGitSeed {
 			stepStart = time.Now()
-			if err := transferLocalGitSeed(ctx, target, workdir, localSeed, cfg.Sync.Timeout, a.Stderr); err != nil {
-				return recordFailure(err)
+			if !reuseLocalGitSeed(ctx, target, workdir, localSeed, a.Stderr) {
+				if err := transferLocalGitSeed(ctx, target, workdir, localSeed, cfg.Sync.Timeout, a.Stderr); err != nil {
+					return recordFailure(err)
+				}
 			}
 			timings.syncSteps.gitSeed += time.Since(stepStart)
 		}
@@ -4818,6 +4834,16 @@ func observeCoordinatorReleaseCompletion(
 			return released, nil
 		}
 		if coordinatorReleaseCleanupFailed(lease) {
+			if lease.CleanupStatus == "blocked" {
+				if lease.CleanupError != "" && lease.DeferredCleanupBlocked == nil {
+					return lease, Exit(5, "coordinator accepted release for %s, but automatic retries stopped; local claim and SSH artifacts were preserved; coordinator reported: %s", leaseID, lease.CleanupError)
+				}
+				resource := blank(lease.CloudID, leaseID)
+				if lease.DeferredCleanupBlocked != nil {
+					resource = lease.DeferredCleanupBlocked.Name
+				}
+				return lease, Exit(5, "coordinator accepted release for %s, but automatic retries stopped; local claim and SSH artifacts were preserved; inspect resource %s, delete or restore it, then run crabbox stop --provider %s --id %s again; coordinator reported: %s", leaseID, resource, expectedProvider, leaseID, blank(lease.CleanupError, "-"))
+			}
 			state := "reported a cleanup failure or scheduled retry"
 			if lease.CleanupRetryAt != "" {
 				state += "; the coordinator will retry cleanup automatically"
@@ -4908,6 +4934,9 @@ func coordinatorProviderCleanupConfirmed(lease CoordinatorLease) bool {
 		lease.CleanupAttempts == 0 &&
 		lease.CleanupError == "" &&
 		lease.CleanupRetryAt == "" &&
+		lease.CleanupRefusedSince == "" &&
+		lease.CleanupBlockedAt == "" &&
+		lease.DeferredCleanupBlocked == nil &&
 		!lease.ProviderKeyCleanupPending &&
 		lease.ProviderKeyCleanupID == "" &&
 		lease.ProvisioningRequestStartedAt == "" &&

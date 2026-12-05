@@ -291,7 +291,13 @@ func (b *cloudBackend) Run(ctx context.Context, req core.RunRequest) (core.RunRe
 			claim, err = resolveCloudClaim(claim.LeaseID)
 			if err == nil {
 				server := core.Server{Provider: providerName, CloudID: claim.CloudID, Name: claim.Labels["sandbox"], Labels: shared.CloneLabels(claim.Labels)}
-				claim, err = core.ClaimLeaseTargetForRepoConfigScopeIfUnchangedDurableAfterContext(ctx, claim.LeaseID, claim.Slug, b.cfg, cloudScope, server, core.SSHTarget{}, req.Repo.Root, b.cfg.IdleTimeout, req.Reclaim, claim, true, func() error { _, e := b.live(ctx, c, claim); return e })
+				claim, err = core.ClaimLeaseTargetForRepoConfigScopeIfUnchangedDurableAfterContext(ctx, claim.LeaseID, claim.Slug, b.cfg, cloudScope, server, core.SSHTarget{}, req.Repo.Root, b.cfg.IdleTimeout, req.Reclaim, claim, true, func() error {
+					if err := shared.AuthorizeClaimActivity(claim); err != nil {
+						return err
+					}
+					_, err := b.live(ctx, c, claim)
+					return err
+				})
 			}
 			if err != nil {
 				unlock()
@@ -501,6 +507,9 @@ func (b *cloudBackend) Copy(ctx context.Context, req core.CopyRequest) error {
 		}
 	}
 	return core.WithLeaseClaimUnchangedContext(ctx, claim.LeaseID, claim, func() error {
+		if err := shared.AuthorizeClaimActivity(claim); err != nil {
+			return err
+		}
 		if _, err := b.live(ctx, c, claim); err != nil {
 			return err
 		}
@@ -526,6 +535,11 @@ func (b *cloudBackend) Ports(ctx context.Context, req core.PortsRequest) (string
 	}
 	var out string
 	err = core.WithLeaseClaimUnchangedContext(ctx, claim.LeaseID, claim, func() error {
+		if len(req.Publish) > 0 || len(req.Unpublish) > 0 {
+			if err := shared.AuthorizeClaimActivity(claim); err != nil {
+				return err
+			}
+		}
 		if _, err := b.live(ctx, c, claim); err != nil {
 			return err
 		}

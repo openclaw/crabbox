@@ -2007,6 +2007,7 @@ type runModuleRuntimeTestBackend struct {
 }
 
 var runModuleRuntimeTestRequests []RunRequest
+var runModuleRuntimeTestWork func(context.Context) error
 
 type countingReader struct {
 	data  string
@@ -2027,8 +2028,13 @@ func (b runModuleRuntimeTestBackend) Spec() ProviderSpec { return b.spec }
 func (b runModuleRuntimeTestBackend) Warmup(context.Context, WarmupRequest) error {
 	return nil
 }
-func (b runModuleRuntimeTestBackend) Run(_ context.Context, req RunRequest) (RunResult, error) {
+func (b runModuleRuntimeTestBackend) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	runModuleRuntimeTestRequests = append(runModuleRuntimeTestRequests, req)
+	if runModuleRuntimeTestWork != nil {
+		if err := runModuleRuntimeTestWork(ctx); err != nil {
+			return RunResult{}, err
+		}
+	}
 	if req.Observation != nil {
 		fmt.Fprintln(b.rt.Stderr, "fixture provider planning")
 		req.Observation.Phase(RunPhaseCommand)

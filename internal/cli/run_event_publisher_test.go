@@ -150,6 +150,106 @@ func TestRunRecorderOrdersEventsAcrossLeaseReplacementAndFinish(t *testing.T) {
 	}
 }
 
+func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T) {
+	const first, next = "cbx_000000000001", "cbx_000000000002"
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var bindings []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", Phase: "starting", EventCount: 1, LeaseBinding: true, EventAppendIdempotent: true}
+		switch req.URL.Path {
+		case "/v1/runs/" + admissionTestRunID:
+			var body map[string]any
+			json.NewDecoder(req.Body).Decode(&body)
+			if body["leaseBinding"] != true || body["leaseID"] != "" {
+				t.Errorf("initial admission: %v", body)
+			}
+		case "/v1/runs/" + admissionTestRunID + "/lease":
+			q := req.URL.Query()
+			bindings = append(bindings, q.Get("previousLeaseID")+":"+q.Get("leaseID"))
+			run.LeaseID, run.Provider, run.Slug = q.Get("leaseID"), "aws", q.Get("leaseID")
+			run.LeaseIDs = []string{run.LeaseID}
+		case "/v1/runs/" + admissionTestRunID + "/events":
+			if req.Method != http.MethodPut {
+				t.Errorf("unexpected event method: %s", req.Method)
+			}
+			once.Do(func() { close(started) })
+			<-release
+			http.Error(w, "append unavailable", 503)
+			return
+		default:
+			http.NotFound(w, req)
+			return
+		}
+		json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+	}))
+	defer server.Close()
+	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID)
+	defer rec.Failed(nil)
+	defer close(release)
+	cfg := Config{Provider: "aws"}
+	if err := rec.AttachLease(t.Context(), first, first, cfg); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := rec.AttachLease(ctx, next, next, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.requireHandle(); err != nil {
+		t.Fatal(err)
+	}
+	if rec.leaseID != next || !reflect.DeepEqual(bindings, []string{":" + first, first + ":" + next}) {
+		t.Fatalf("lease=%s binds=%v", rec.leaseID, bindings)
+	}
+}
+
+func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
+	const id = "cbx_000000000001"
+	for name, invalidate := range map[string]func(*CoordinatorRun){
+		"forbidden": nil,
+		"conflict":  nil,
+		"run":       func(r *CoordinatorRun) { r.ID = "other" },
+		"owner":     func(r *CoordinatorRun) { r.Owner = "other" },
+		"org":       func(r *CoordinatorRun) { r.Org = "other" },
+		"terminal":  func(r *CoordinatorRun) { r.State = "succeeded" },
+		"lease":     func(r *CoordinatorRun) { r.LeaseID = "other" },
+		"slug":      func(r *CoordinatorRun) { r.Slug = "other" },
+		"provider":  func(r *CoordinatorRun) { r.Provider = "other" },
+		"command":   func(r *CoordinatorRun) { r.Command = []string{"other"} },
+		"audit":     func(r *CoordinatorRun) { r.LeaseIDs = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPut || req.URL.Path != "/v1/runs/"+admissionTestRunID+"/lease" {
+					t.Errorf("unexpected fallback: %s %s", req.Method, req.URL.Path)
+				}
+				if invalidate == nil {
+					if name == "conflict" {
+						http.Error(w, "run_lease_conflict", http.StatusConflict)
+						return
+					}
+					http.NotFound(w, req)
+					return
+				}
+				run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true, LeaseID: id, LeaseIDs: []string{id}, Slug: "first", Provider: "aws"}
+				invalidate(&run)
+				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+			}))
+			defer server.Close()
+			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: admissionTestRunID, runOwner: "alice", runOrg: "example", command: []string{"true"}, leaseBinding: true, stderr: io.Discard}
+			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"})
+			if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
+				t.Fatalf("admitted mismatched binding: %v", err)
+			}
+			if hint := map[string]string{"forbidden": "permission to manage", "conflict": "crabbox doctor --from-run " + admissionTestRunID}[name]; hint != "" && (!strings.Contains(err.Error(), "command did not start") || !strings.Contains(err.Error(), hint)) {
+				t.Errorf("refusal lacks recovery guidance: %v", err)
+			}
+		})
+	}
+}
+
 func TestRunRecorderExistingLeaseCreateDoesNotWaitForDiagnostic(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

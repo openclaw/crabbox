@@ -1,7 +1,7 @@
 # checkpoint
 
-Save the state of a lease, then restore it onto another box or fork it into a
-fresh lease later. A checkpoint turns expensive one-time setup — installed
+Save the state of a lease, then restore it onto a supported existing lease or
+fork it into a fresh lease where the provider offers that capability. A checkpoint turns expensive one-time setup — installed
 dependencies, warmed caches, generated fixtures, a paused bug — into something
 you can reproduce on demand without repeating the work.
 
@@ -17,13 +17,14 @@ Subcommands: `create`, `abandon`, `list`, `inspect`, `policy`, `restore`, `fork`
 
 ## Two checkpoint kinds
 
-**Native (provider snapshot or image)** — captures the whole machine: packages,
-tools, caches, services. Stored in provider-managed or provider-specific
-artifact storage; cloud backends may incur storage costs. Recorded as one of
-`aws-ami`, `aws-ebs-snapshot`,
+**Native (provider snapshot or image)** — captures the machine or container state
+covered by the provider, such as packages, tools, caches and services. Cloud
+resources may incur provider storage costs; local VM snapshots remain in their
+source VM bundles. Included disks, external storage and memory depend on the
+provider contract. Recorded as one of `aws-ami`, `aws-ebs-snapshot`,
 `azure-managed-image`, `azure-os-disk-snapshot`, `gcp-machine-image`,
-`gcp-disk-snapshot`, `hetzner-snapshot`, `machine0-image`,
-`parallels-snapshot`, `daytona-snapshot`, `incus-image`, or
+`gcp-disk-snapshot`, `hetzner-snapshot`, `ovh-snapshot`, `machine0-image`,
+`parallels-snapshot`, `daytona-snapshot`, `incus-image`, `utm-snapshot`, or
 `cloudflare-container-snapshot`; Hyper-V uses `hyperv-vhdx`.
 
 **Archive (workspace tarball)** — captures only the contents of the remote
@@ -385,8 +386,10 @@ interruption or attempted submission without a returned image identity remains
 unresolved; this does not unlock historical blank records.
 
 For an ordinary Machine0 record without an image identity, `abandon` can dispose
-of the exact source while retaining the unresolved image obligation. It does not
-prove whether the original image was submitted or whether an image is absent.
+of the exact source while retaining the unresolved image obligation. Direct AWS
+also supports source-only recovery of an existing pre-submit retirement using
+`--pre-submit-error-file`; see [abandon](#abandon) for its narrower requirements.
+Neither path proves whether the original image was submitted or is absent.
 
 Older binaries do not understand these operation holds. Before downgrading,
 stop new capture admission and finish all operations with this binary; do not
@@ -403,9 +406,10 @@ journal; it cannot undo a source deletion performed by an older binary.
 
 ## abandon
 
-Dispose of a source held by an unresolved ordinary native checkpoint. Machine0
-currently supports this recovery; other providers refuse it without changing
-the record or source.
+Dispose of an exact source while retaining its unresolved native image obligation.
+Machine0 supports ordinary unresolved captures without an image identity. Direct
+AWS supports adopting an existing pre-submit retirement as described below, not
+ordinary blank-image records. Coordinator-managed checkpoints are not eligible.
 
 ```sh
 crabbox checkpoint abandon chk_0123456789abcdef \
@@ -419,6 +423,45 @@ changed claim, or other unresolved capture prevents admission. The command
 records separate source-cleanup account evidence before disposing of the VM;
 it never treats that account as proof about the original image submission.
 
+### Pre-submit retirement recovery
+
+For providers that implement source-only abandonment or source-scope attestation
+(currently Machine0 and direct AWS), `--pre-submit-error-file <path>` permits adoption of an existing retirement with
+`capture.sourceDisposition: retire` and `capture.phase: submitting`, with no
+image/resource/delete identity. It requires the exact current source claim,
+matching checkpoint binding, repository, provider, immutable source ID and name,
+and a provider capability that permits source retirement. Changed ownership or
+another unresolved source checkpoint blocks recovery.
+
+For direct AWS, use the canonical lease ID (not a slug), the exact instance ID,
+and a local file containing the original CLI preparation failure:
+
+```sh
+crabbox checkpoint abandon chk_0123456789abcdef \
+  --provider aws --id cbx_012345abcdef \
+  --expected-provider-resource-id '<exact-instance-id>' \
+  --pre-submit-error-file ./checkpoint-prepare-error.txt --json
+```
+
+The file must be a nonempty regular file, at most 64 KiB, contain no NUL bytes, and begin with
+`prepare native checkpoint source:` after trimming whitespace. Crabbox hashes
+its exact bytes with SHA-256 and retains the digest in
+`native.metadata.crabbox_pre_submit_failure_sha256`. This is an audit of
+**operator-supplied evidence, not cryptographic proof of non-submission**; the
+prefix check does not authenticate the diagnostic. Do not fabricate evidence or
+include raw secrets in examples or shared diagnostics. A different evidence hash
+is rejected on replay.
+
+AWS cleanup requires a valid 12-digit account ID and nonempty region in the
+source claim, matching its `account:<id>` scope and any already recorded native
+account/region. These identify source cleanup, not the original image's owner.
+Current AWS caller account, exact instance identity, canonical ownership tags,
+and retained claim/create-intent identity must pass the provider's validation;
+changing credentials/accounts cannot establish absence. Replay with the evidence
+file also requires the retained fixed-create-intent fingerprint, claim timestamp,
+and source scope to match. Preserve these receipts rather than editing them to
+force cleanup.
+
 Replay the same command if source removal is pending or the process was
 interrupted. The retained record reports `capture.phase: abandoned` only after
 exact source absence and claim finalization are verified. Its error text still
@@ -428,7 +471,8 @@ provider operation/account to resolve any image storage obligation. A later
 image observation does not cause this command to adopt or delete the image.
 
 Abandonment never creates another snapshot, starts the source, or deletes an
-image. The record remains unavailable to fork, restore, delete, local-only
+image. Do not blindly retry image creation, delete an uncertain image, or fork it.
+The record remains unavailable to fork, restore, delete, local-only
 delete, and prune, including to older readers that retain unknown capture
 phases. Source-only abandonment does not authorize forgetting the checkpoint.
 
@@ -539,17 +583,20 @@ checkpoints; their lifecycle belongs exclusively to coordinator retention.
 
 ## restore
 
-Restore brings a checkpoint back onto a lease in place. Archive checkpoints and
-Parallels VM snapshots support restore. Hyper-V production checkpoints also
-support provider-native restore, but only onto the original source lease with
-its exact local claim. Other native image or disk-snapshot checkpoints cannot
-be restored in place; fork them instead.
+Restore brings an archive checkpoint or a supported provider-native snapshot
+back onto an existing lease in place. Parallels, UTM, and Hyper-V support this
+path; UTM and Hyper-V require the original source lease and its exact local
+claim. Native image checkpoints that offer forks instead create a new lease
+through `checkpoint fork`.
 
 ```sh
 # Archive checkpoint -> existing lease
 crabbox checkpoint restore chk_abc123 --id target-lease
 crabbox checkpoint restore chk_abc123 --id target-lease --clear=false
 
+# UTM native checkpoint, onto its original retained lease after guest shutdown
+crabbox checkpoint restore chk_abc123 --provider utm --id original-lease
+crabbox checkpoint restore chk_abc123 --provider utm --id original-lease --dry-run
 # Hyper-V production checkpoint -> original source lease
 crabbox checkpoint restore chk_hyperv123 --provider hyperv --id source-lease
 
@@ -564,21 +611,48 @@ crabbox checkpoint restore --provider parallels --parallels-template tahoe-lates
 --id <lease>      Required. Target lease id or slug (or Parallels VM with --snapshot).
 --provider <name> Provider hint.
 --snapshot <name> Parallels snapshot name or id to switch to in place.
---clear           Clear the target workdir before extracting (default true).
---workdir <path>  Custom restore workdir (default: the lease's workdir).
+--clear           Archive restore only: clear workdir before extracting
+                  (default true).
+--workdir <path>  Archive restore only: custom workdir (default: lease workdir).
 --dry-run         Print the restore target without changing anything.
---reclaim         Claim this lease for the current repo.
+--reclaim         Claim this lease for the current repo where supported;
+                  unavailable for UTM native restore.
 ```
 
 An archive restore uploads the tarball over SSH and extracts it into the
-workdir. Restoring a non-archive, non-Parallels native checkpoint is an error
-that points you at `checkpoint fork`.
+workdir. A provider-native in-place restore follows that provider's VM-state,
+identity and transport checks. Native images without in-place restoration direct
+you to `checkpoint fork` when their provider supports it.
+
+UTM restores only the checkpoint's **original retained lease**, already claimed
+by the current repository. The VM must be stopped before capture and restoration;
+shut down its guest gracefully and wait for UTM to report stopped. Crabbox does
+not interrupt a running VM, including when `--no-reboot=false` was supplied to
+capture. Restoring a disk-only checkpoint into a running QEMU guest is refused.
+Apple snapshots additionally require macOS 27 or later and an eligible managed
+Apple lease. A stopped suspended VM can include running state; inspection records
+UTM's actual captured state.
+
+UTM restore applies the exact native snapshot, starts or resumes that same VM,
+and reconnects through its verified SSH workload transport. It does not install
+credentials or sync the current source checkout. Supply a Crabbox checkpoint ID;
+`--snapshot` is the Parallels-only direct-snapshot route. Explicit `--clear`,
+`--workdir` and `--reclaim` are rejected for UTM native restoration, including in
+a dry run. `--dry-run` checks target and snapshot admission without changing VM
+state.
+
+UTM snapshot data lives inside the source VM's owned bundle. Releasing or cleaning
+up the lease destroys that data, so keep the lease until the checkpoints are no
+longer needed. UTM rejects `--retire-source` and does not offer checkpoint forks.
+See [UTM native checkpoints](../providers/utm.md#native-checkpoints) for included
+disks, excluded drives and host shares, pending receipts and deletion recovery.
 
 ## fork
 
-Create a fresh lease from a checkpoint. Works for both native and archive
-checkpoints, and accepts the shared lease-create flags (`--class`, `--provider`,
-`--slug`, `--type`, `--os`, etc.).
+Create a fresh lease from an archive checkpoint or a provider-native checkpoint
+whose provider offers forks. UTM snapshots restore only their original lease and
+cannot be forked. The command accepts the shared lease-create flags (`--class`,
+`--provider`, `--slug`, `--type`, `--os`, etc.).
 
 ```sh
 crabbox checkpoint fork chk_abc123 --class beast
@@ -847,6 +921,7 @@ See [Checkpoints](../features/checkpoints.md#lifecycle-and-expiry).
 | Daytona Linux (direct only) | Filesystem snapshot (`--no-reboot=false` for a running source) | Same filesystem snapshot |
 | Incus Linux containers (direct only, `--mode native`) | Private root-disk image | Same snapshot-to-image capture |
 | Parallels | VM snapshot | — |
+| UTM eligible QEMU / Apple leases (direct only) | Native snapshot of the stopped original lease; Apple requires macOS 27+ | — |
 | Hyper-V Windows (direct only) | Production checkpoint, exported locally (`hyperv-vhdx`); also the `--mode auto` choice; create needs the guest password ([details](../providers/hyperv.md#checkpoints)) | not supported |
 | Cloudflare containers | Container filesystem snapshot | not supported |
 

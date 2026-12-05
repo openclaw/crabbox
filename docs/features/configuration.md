@@ -388,6 +388,7 @@ the fallback policy are applied during provisioning.
 
 ```yaml
 aws:
+  sshTransport: direct
   region: eu-west-1
   ami: ami-0123456789abcdef0
   securityGroupId: sg-0abcdef0123456789
@@ -718,8 +719,8 @@ provider: apple-vm
 appleVM:
   # Optional for normal Homebrew/release installs.
   helperPath: /custom/path/crabbox-apple-vm-helper
-  image: https://cloud-images.ubuntu.com/releases/resolute/release-20260731/ubuntu-26.04-server-cloudimg-arm64.img
-  imageSHA256: 3e113fdd41f39e13729375173bb2ae793f87dc6db4294e5251ff2476971788ba
+  image: https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-arm64.img
+  imageSHA256: acb311a9343b123eab094ffd2bc21ba29dea96a39d40f24f0aff3feef1492a89
   user: crabbox
   workRoot: /work/crabbox
   cpus: 4

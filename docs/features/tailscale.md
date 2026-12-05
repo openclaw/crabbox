@@ -117,6 +117,8 @@ loss. Brokered mode does not need a local key; the coordinator mints one per lea
 
 Direct warmup and run refresh the lease's Tailscale address and readiness state in
 provider metadata, so later CLI processes can resolve the same tailnet endpoint.
+The refresh reads guest metadata by field name, preserving full FQDNs and optional
+fields even when files are empty or end with a newline.
 Refreshes preserve lifecycle state and expiry. A failed metadata read remains a
 warning; on Hetzner, diagnostic labels are shortened to the provider's allowed
 syntax so they cannot block subsequent lifecycle writes. Hetzner drops an FQDN
