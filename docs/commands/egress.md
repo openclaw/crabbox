@@ -170,6 +170,7 @@ argument.
 `run` adds these flags:
 
 ```text
+--claim-env NAME=HTTPS_URL      claim a bearer into the workload environment through the job bridge
 --script-stdin                  upload and run a script from stdin; pass script arguments after --
 --no-sync                       skip local file transfer
 --no-hydrate                    skip configured Actions hydration
@@ -189,6 +190,38 @@ without stopping a local host daemon.
 
 The listen address must be loopback-only (`127.0.0.1`, `::1`, or `localhost`);
 any other host is rejected.
+
+## Claim a workload credential
+
+On an exclusively owned Linux lease, pass a **nonsecret** HTTPS locator and the
+name of the environment variable the workload reads. The locator is visible in
+command arguments and run history: do not put a credential in it.
+
+```sh
+crabbox egress run --id blue-lobster --allow api.example.com \
+  --claim-env JOB_TOKEN=https://api.example.com/jobs/42/claim -- ./test-client
+```
+
+The verified guest helper sends one empty HTTPS POST through the configured
+loopback `--listen` proxy. It verifies TLS using the system roots or the CA
+bundle selected by `SSL_CERT_FILE`. It does not use ambient proxy settings,
+send HTTP credentials, retry directly, or follow redirects. The endpoint must
+return HTTP 200 and a raw RFC 6750 bearer token (no newline, at most 8 KiB)
+within 15 seconds. Only then does the helper replace itself with the requested
+program, setting the variable in that process's environment. The controller
+does not forward its own value of that variable. No guest HTTP client such as
+`curl` is required. The workload and its descendants must protect the value.
+
+Use `--claim-env … --script-stdin -- ./test-client` when a trusted script
+needs to stage a public CA or set application proxy variables first. End the
+setup with `"$@"` (or `exec "$@"`): the script receives the installed helper
+and workload as its positional arguments, **not** the bearer. With or without
+a script, pass a program and literal arguments; use `sh -c` explicitly for a
+shell pipeline. For claims, `localhost` denotes IPv4 loopback; use `[::1]` for
+IPv6. A missing or incompatible helper, invalid CA, or failed claim does not
+launch the workload. Use a controller and matching runtime pack that both
+support this feature. The host and issuer still own destination policy,
+claimant authorization, single-use enforcement, expiry, and revocation.
 
 ## Upstream proxy
 

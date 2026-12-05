@@ -729,6 +729,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	command = expansion.Command
+	if a.runLiteralArgv {
+		expansion.LiteralArgs = make(map[int]bool, len(command))
+		for i := range command {
+			expansion.LiteralArgs[i] = true
+		}
+	}
 	*shellMode = expansion.Shell
 	*preflight = expansion.Preflight
 	if expansion.ProofTemplate != "" {

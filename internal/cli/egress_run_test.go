@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,5 +69,52 @@ func TestEgressRunHostCredentialIsExcludedFromRunEnvironment(t *testing.T) {
 	env := runModuleRuntimeTestRequests[0].Env
 	if _, found := env["HOST_MODEL_PROXY"]; found || env["HOST_MODEL_PUBLIC"] != "preserved" {
 		t.Fatal("run environment did not isolate the host credential while preserving allowed public values")
+	}
+}
+
+func TestEgressRunClaimArgvAndEnvironment(t *testing.T) {
+	probe := setupProbeAdmission(t, nil)
+	isolateRunTestUserDirs(t, t.TempDir())
+	t.Setenv("JOB_TOKEN", "synthetic-host-value")
+	t.Setenv("JOB_PUBLIC", "preserved")
+	app := App{Stdout: io.Discard, Stderr: io.Discard}
+	const spec = "JOB_TOKEN=https://claim.example/job"
+	wrapped, err := app.prepareClaimCommand(spec, "[::1]:9128", []string{"job", "a b", "&&", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.runCommand(t.Context(), append([]string{"--provider", probe.Spec().Name, "--id", "cbx_0123456789ab", "--no-sync", "--no-hydrate", "--allow-env", "JOB_*", "--"}, wrapped...)); err != nil {
+		t.Fatal(err)
+	}
+	req := probe.execution.req
+	want := []string{egressRemoteBinary, "egress", "claim-exec", "--listen", "[::1]:9128", "--claim-env", spec, "--", "job", "a b", "&&", ""}
+	if !slices.Equal(req.Command, want) || req.ShellMode || shouldUseShellWithLiteralArgs(req.Command, req.CommandLiteralArgs) {
+		t.Fatal("claim helper and workload must be literal argv")
+	}
+	if _, found := req.Env["JOB_TOKEN"]; found || req.Env["JOB_PUBLIC"] != "preserved" {
+		t.Fatal("claim target must not be forwarded from the controller")
+	}
+}
+
+func TestEgressRunRejectsInvalidClaimBeforeSetup(t *testing.T) {
+	for _, tc := range []struct {
+		spec, listen string
+		command      []string
+	}{
+		{"", defaultEgressListen, []string{"job"}},
+		{"9BAD=https://claim.example/job", defaultEgressListen, []string{"job"}},
+		{"KEY=http://claim.example/job", defaultEgressListen, []string{"job"}},
+		{"KEY=https://name:synthetic-password@claim.example/job", defaultEgressListen, []string{"job"}},
+		{"KEY=https://claim.example:65536/job", defaultEgressListen, []string{"job"}},
+		{"KEY=https://claim.example/job", "192.0.2.1:443", []string{"job"}},
+		{"KEY=https://claim.example/job", "127.0.0.1:0", []string{"job"}},
+		{"KEY=https://claim.example/job", defaultEgressListen, nil},
+	} {
+		args := []string{"run", "--id", "test", "--allow", "claim.example", "--listen", tc.listen, "--claim-env", tc.spec, "--script-stdin", "--"}
+		err := (App{Stdout: io.Discard, Stderr: io.Discard, Stdin: strings.NewReader("")}).egress(t.Context(), append(args, tc.command...))
+		assertEgressExitCode(t, err, 2)
+		if !strings.Contains(err.Error(), "claim") || strings.Contains(err.Error(), "synthetic-password") {
+			t.Fatal("claim must fail before script or transport setup without echoing input")
+		}
 	}
 }
