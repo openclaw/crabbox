@@ -148,6 +148,9 @@ explicit retirement before reporting cleanup confirmed. Local SSH exit or an
 absent remote stage is not sufficient: a delayed accepted wrapper can still be
 pending. Unconfirmed retirement is reported with its retained stage locator; the
 runtime is preserved and the dispatched command is not automatically replayed.
+Once a provider confirms destructive lease release, retained stages on that guest
+no longer fail a successful run. Pending teardown and independent release or local
+cleanup failures still report errors.
 Owner metadata and intentionally detached helpers retain their existing owners.
 
 Linux keeps one cached supervisor artifact per remote user in a private

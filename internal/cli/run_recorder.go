@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,7 @@ type runRecorder struct {
 	createPending      bool
 	historyUnavailable bool
 	leaseID            string
+	leaseBinding       bool
 	leaseSlug          string
 	leaseProvider      string
 	finished           bool
@@ -98,7 +100,7 @@ func (r *runRecorder) UseCoordinator(coord *CoordinatorClient) error {
 }
 
 func (r *runRecorder) createRun(ctx context.Context, leaseID string, cfg Config) error {
-	// Replay the first admission payload; lease.created owns later lease attribution.
+	// Replay the first admission payload even after the backing lease changes.
 	if r.createConfig == nil {
 		r.createLeaseID = leaseID
 		r.createConfig = &Config{Provider: cfg.Provider, TargetOS: cfg.TargetOS, WindowsMode: cfg.WindowsMode, Class: cfg.Class, ServerType: cfg.ServerType}
@@ -213,7 +215,34 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 	// CreateRun already binds an existing lease. Only initial attribution and
 	// replacement need acknowledgement before the command's receipt can bind it.
 	needsBinding := r.leaseID != leaseID || r.leaseSlug != slug || r.leaseProvider != cfg.Provider
-	if needsBinding {
+	if r.leaseBinding {
+		if !IsCanonicalLeaseID(leaseID) {
+			return Exit(7, "missing or invalid lease identity for %s", r.runID)
+		}
+		if r.leaseID != leaseID {
+			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID)
+			if err != nil {
+				detail := r.redactDiagnostic(err.Error())
+				var response CoordinatorHTTPError
+				if errors.As(err, &response) {
+					switch response.StatusCode {
+					case http.StatusNotFound, http.StatusForbidden:
+						return Exit(7, "command did not start: check that lease %s exists and you have permission to manage it, then retry the run: %s", leaseID, detail)
+					case http.StatusConflict:
+						return Exit(7, "command did not start: check the recorded lease with `crabbox doctor --from-run %s` before starting a new run with the intended lease: %s", r.runID, detail)
+					}
+				}
+				return Exit(7, "run lease attribution failed for %s: %s", r.runID, detail)
+			}
+			if !run.LeaseBinding || run.State != "running" || run.ID != r.runID || run.Owner != r.runOwner || run.Org != r.runOrg || !slices.Equal(run.Command, r.command) || run.LeaseID != leaseID || !slices.Contains(run.LeaseIDs, leaseID) || run.Slug != slug || run.Provider != cfg.Provider {
+				return Exit(7, "coordinator returned mismatched run lease attribution for %s", r.runID)
+			}
+		} else if needsBinding {
+			return Exit(7, "resolved lease does not match the admitted slug or provider for %s", r.runID)
+		}
+		// One FIFO owns history; its retries cannot delay or rewrite a later binding.
+		r.publisher.append(r.coord, r.runID, input)
+	} else if needsBinding {
 		if err := r.publisher.Bind(ctx, r.coord, r.runID, input); err != nil {
 			return Exit(7, "run history lease attribution failed for %s: %v", r.runID, err)
 		}
@@ -277,6 +306,7 @@ func (r *runRecorder) StartTelemetrySampler(ctx context.Context, target SSHTarge
 func (r *runRecorder) attachRun(run CoordinatorRun) {
 	r.runID = run.ID
 	r.runOwner, r.runOrg = run.Owner, run.Org
+	r.leaseBinding = run.LeaseBinding
 	r.leaseID, r.leaseSlug, r.leaseProvider = run.LeaseID, run.Slug, run.Provider
 	r.startedAt, _ = time.Parse(time.RFC3339Nano, run.StartedAt)
 	r.attachedAt = time.Now()

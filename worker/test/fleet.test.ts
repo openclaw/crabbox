@@ -107,6 +107,7 @@ import {
 } from "../src/lease-record-store";
 import { leaseIsLive } from "../src/lease-state";
 import { MISSING_ORG_KEY, isCurrentOrgKey, orgKeyForLabel } from "../src/org-identity";
+import { publicLeaseRecord } from "../src/org-records";
 import { portalCode, portalVNC, webVNCCredentialsFromHistoryState } from "../src/portal";
 import {
   ProviderRequestTimeoutError,
@@ -120,6 +121,7 @@ import {
   ProviderProvisioningCleanupError,
   ProviderProvisioningOutcomeUncertainError,
   ProviderResourceUnresolvedError,
+  ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
   validateProviderProvisioningCleanupClaim,
   type ProviderProvisioningCleanupClaim,
@@ -2792,6 +2794,178 @@ describe("runtime adapter relay", () => {
     expect(internal.pendingWebVNCToViewer.get(`${leaseID}:${agentID}`)?.chunks).toEqual([
       "buffered-desktop-frame",
     ]);
+  });
+
+  describe("WebVNC opening frames across coordinator reconstruction", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    function bridgeFixture() {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        id: "cbx_000000000001",
+        provider: "external",
+        lifecycle: "registered",
+        state: "active",
+        desktop: true,
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const agent = new FakeWebSocket({
+        kind: "webvnc-agent",
+        leaseID: lease.id,
+        id: "agent_restart",
+        capabilities: new Set<string>(),
+        auth: "proxy",
+        owner: lease.owner,
+        org: lease.org,
+        admin: false,
+      });
+      const serialize = agent.serializeAttachment.bind(agent);
+      vi.spyOn(agent, "serializeAttachment").mockImplementation((attachment) => {
+        serialize(structuredClone(attachment));
+      });
+      const sockets = [agent];
+      function reconstruct() {
+        const runtime = new FakeCoordinatorRuntime(storage);
+        vi.spyOn(runtime, "getWebSockets").mockImplementation(
+          () => sockets as unknown as WebSocket[],
+        );
+        const fleet = new FleetCoordinator(runtime, { CRABBOX_DEFAULT_ORG: "example-org" } as Env);
+        return { fleet, runtime };
+      }
+      async function attachViewer(fleet: FleetCoordinator, runtime: FakeCoordinatorRuntime) {
+        const response = await fleet.fetch(
+          request("GET", `/portal/leases/${lease.id}/vnc/viewer`, {
+            headers: {
+              upgrade: "websocket",
+              "x-crabbox-auth": "proxy",
+              "x-crabbox-owner": lease.owner,
+              "x-crabbox-org": "example-org",
+            },
+          }),
+        );
+        expect(response.status).toBe(200);
+        expect(runtime.createdSockets).toHaveLength(1);
+        const viewer = runtime.createdSockets[0]!;
+        sockets.push(viewer);
+        return viewer;
+      }
+      return { agent, reconstruct, attachViewer };
+    }
+
+    it.each([["RFB 003.008\n"], ["RFB ", "003.", "008\n"]])(
+      "delivers opening frames once after reconstruction: %j",
+      async (...chunks) => {
+        const { agent, reconstruct, attachViewer } = bridgeFixture();
+        let { fleet, runtime } = reconstruct();
+        for (const chunk of chunks) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- Reconstruct between sequential greeting fragments.
+          await fleet.webSocketMessage(
+            agent as unknown as WebSocket,
+            new TextEncoder().encode(chunk).buffer,
+          );
+          ({ fleet, runtime } = reconstruct());
+        }
+        const sent = vi.spyOn(FakeWebSocket.prototype, "send");
+        const viewer = await attachViewer(fleet, runtime);
+        expect(viewer.closeCode).toBeUndefined();
+        expect(
+          sent.mock.calls
+            .filter((_, index) => sent.mock.contexts[index] === viewer)
+            .map(([frame]) =>
+              typeof frame === "string" ? frame : new TextDecoder().decode(frame),
+            ),
+        ).toEqual(chunks);
+        sent.mockClear();
+
+        ({ fleet } = reconstruct());
+        await fleet.webSocketMessage(agent as unknown as WebSocket, "next-frame");
+        expect(sent.mock.calls).toEqual([["next-frame"]]);
+        sent.mockRestore();
+        expect(agent.serializeAttachment).toHaveBeenCalledTimes(chunks.length + 1);
+      },
+    );
+
+    it("does not reset a greeting consumed while the agent handler resumes", async () => {
+      const { agent, reconstruct } = bridgeFixture();
+      const { fleet } = reconstruct();
+      const buffers = (fleet as unknown as { pendingWebVNCToViewer: Map<string, WebVNCBuffer> })
+        .pendingWebVNCToViewer;
+      const viewer = new FakeWebSocket();
+      const sent = vi.spyOn(viewer, "send");
+      const set = buffers.set.bind(buffers);
+      vi.spyOn(buffers, "set").mockImplementation((key, buffer) => {
+        set(key, buffer);
+        flushPendingWebVNC(buffers, key, viewer as unknown as WebSocket);
+        return buffers;
+      });
+
+      await fleet.webSocketMessage(agent as unknown as WebSocket, "RFB 003.008\n");
+
+      expect(sent).toHaveBeenCalledExactlyOnceWith("RFB 003.008\n");
+      expect(agent.closeCode).toBeUndefined();
+      expect(agent.serializeAttachment).not.toHaveBeenCalled();
+    });
+
+    it("delivers a greeting when a viewer attaches during Blob normalization", async () => {
+      const { agent, reconstruct, attachViewer } = bridgeFixture();
+      const { fleet, runtime } = reconstruct();
+      const started = deferred<void>();
+      const resume = deferred<void>();
+      const frame = new Blob(["RFB 003.008\n"]);
+      vi.spyOn(frame, "arrayBuffer").mockImplementation(async () => {
+        started.resolve();
+        await resume.promise;
+        return new TextEncoder().encode("RFB 003.008\n").buffer;
+      });
+      const delivery = fleet.webSocketMessage(agent as unknown as WebSocket, frame);
+      await started.promise;
+      const viewer = await attachViewer(fleet, runtime);
+      const sent = vi.spyOn(viewer, "send");
+      resume.resolve();
+      await delivery;
+
+      expect(sent).toHaveBeenCalledExactlyOnceWith(
+        new TextEncoder().encode("RFB 003.008\n").buffer,
+      );
+      expect(viewer.closeCode).toBeUndefined();
+      expect(agent.closeCode).toBeUndefined();
+      expect(agent.deserializeAttachment()).not.toHaveProperty("pendingWebVNC");
+    });
+
+    it("keeps legacy paired attachments usable without pending greeting state", async () => {
+      const { agent, reconstruct, attachViewer } = bridgeFixture();
+      let { fleet, runtime } = reconstruct();
+      const viewer = await attachViewer(fleet, runtime);
+      expect(agent.deserializeAttachment()).not.toHaveProperty("pendingWebVNC");
+      ({ fleet } = reconstruct());
+      const sent = vi.spyOn(viewer, "send");
+      await fleet.webSocketMessage(agent as unknown as WebSocket, "legacy-paired-frame");
+      expect(sent).toHaveBeenCalledExactlyOnceWith("legacy-paired-frame");
+      expect(agent.closeCode).toBeUndefined();
+      expect(viewer.closeCode).toBeUndefined();
+    });
+
+    it.each(["attachment failure", "opening buffer overflow"])(
+      "resets the agent retryably on %s",
+      async (failure) => {
+        const { agent, reconstruct } = bridgeFixture();
+        const { fleet } = reconstruct();
+        if (failure === "attachment failure") {
+          vi.mocked(agent.serializeAttachment).mockImplementation(() => {
+            throw new Error("attachment exceeds provider limit");
+          });
+        }
+        await fleet.webSocketMessage(
+          agent as unknown as WebSocket,
+          failure === "attachment failure" ? "RFB 003.008\n" : "x".repeat(1024 * 1024 + 1),
+        );
+        expect(agent.closeCode).toBe(1000);
+        expect(agent.closeReason).toMatch(/^WebVNC bridge reset:/);
+      },
+    );
   });
 
   it("restores unambiguous hibernated bridge sockets after validating lease state", async () => {
@@ -13386,7 +13560,7 @@ describe("fleet lease identity and idle", () => {
       }
       if (action === "DescribeInstances")
         return ec2XMLResponse(
-          "<DescribeInstancesResponse><requestId>req-capacity</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>c7a.4xlarge</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
+          "<DescribeInstancesResponse><requestId>req-capacity</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>c7a.4xlarge</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
         );
       return undefined;
     });
@@ -29286,7 +29460,7 @@ describe("fleet lease identity and idle", () => {
           }
           if (operation === "DescribeInstances") {
             return ec2XMLResponse(
-              `<DescribeInstancesResponse><requestId>req-readiness</requestId><reservationSet><item><instancesSet><item><instanceId>i-allocation</instanceId>${paused && betweenPolls ? "" : "<ipAddress>192.0.2.20</ipAddress>"}<instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
+              `<DescribeInstancesResponse><requestId>req-readiness</requestId><reservationSet><item><instancesSet><item><instanceId>i-allocation</instanceId>${paused && betweenPolls ? "" : "<ipAddress>192.0.2.20</ipAddress>"}<instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
             );
           }
           if (operation === "DescribeInstanceInformation") {
@@ -29410,7 +29584,7 @@ describe("fleet lease identity and idle", () => {
           );
         }
         return ec2XMLResponse(
-          `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><tagSet>${Object.entries(
+          `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>${Object.entries(
             {
               crabbox: "true",
               created_by: "crabbox",
@@ -51311,6 +51485,118 @@ describe("fleet run history", () => {
     expect(storage.value<RunRecord>("run:run_000000000000")?.logEvicted).toBe("retention");
   });
 
+  it("binds real leases and preserves owner audits without any event append", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const actor = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "test-org" };
+    const owner = { ...actor, "x-crabbox-owner": "bob@example.com" };
+    const first = "cbx_000000000001",
+      next = "cbx_000000000002";
+    const path = `/v1/runs/run_${"a".repeat(32)}`;
+    const bind = (previous: string, leaseID: string, headers = actor) =>
+      fleet.fetch(
+        request("PUT", `${path}/lease?previousLeaseID=${previous}&leaseID=${leaseID}`, { headers }),
+      );
+    const body = { leaseBinding: true, command: ["echo", "ok"] };
+    expect((await fleet.fetch(request("PUT", path, { headers: actor, body }))).status).toBe(201);
+    expect((await bind("", first)).status).toBe(404);
+    const lease = testLease({
+      id: first,
+      slug: "first",
+      provider: "aws",
+      target: "windows",
+      windowsMode: "wsl2",
+      owner: owner["x-crabbox-owner"],
+      org: "test-org",
+      share: { users: { "alice@example.com": "use" } },
+    });
+    storage.seed(`lease:${first}`, lease);
+    expect((await bind("", first)).status).toBe(404); // Use-share cannot retag an unrelated run.
+    storage.seed(`lease:${first}`, {
+      ...lease,
+      share: { users: { "alice@example.com": "manage" } },
+    });
+    storage.seed(
+      `lease:${next}`,
+      testLease({
+        id: next,
+        owner: actor["x-crabbox-owner"],
+        org: "test-org",
+        provider: "gcp",
+        slug: "next",
+      }),
+    );
+    expect((await bind("", first, owner)).status).toBe(404); // A lease owner cannot write someone else's run.
+    const bound = await bind("", first);
+    expect(bound.status).toBe(200);
+    const ack = await bound.json();
+    expect(ack).toMatchObject({
+      run: {
+        ...body,
+        owner: "alice@example.com",
+        leaseID: first,
+        leaseIDs: [first],
+        provider: "aws",
+        windowsMode: "wsl2",
+        phase: "leased",
+        eventCount: 1,
+      },
+    });
+    expect(await (await bind("", first)).json()).toEqual(ack);
+    expect((await bind("", next)).status).toBe(409);
+    const replaced = await bind(first, next);
+    expect(replaced.status).toBe(200);
+    const replacement = ((await replaced.json()) as { run: RunRecord }).run;
+    expect(replacement).toMatchObject({
+      leaseID: next,
+      leaseIDs: [first, next],
+      slug: "next",
+      provider: "gcp",
+      target: "linux",
+      leaseOwners: [
+        { owner: "bob@example.com", org: "test-org" },
+        { owner: "alice@example.com", org: "test-org" },
+      ],
+      eventCount: 1,
+    });
+    expect(replacement).not.toHaveProperty("windowsMode");
+    expect((await bind("", first)).status).toBe(409);
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/events", {
+            headers: actor,
+            body: { type: "lease.created", leaseID: first },
+          }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/events", {
+            headers: actor,
+            body: { type: "lease.created", leaseID: next, slug: "forged", provider: "aws" },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      await (await fleet.fetch(request("GET", path, { headers: owner }))).json(),
+    ).toMatchObject({ run: { leaseID: next, slug: "next", provider: "gcp", eventCount: 2 } });
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", path + "/finish", { headers: actor, body: { exitCode: 0, log: "ok" } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await bind(first, next)).status).toBe(409);
+    expect(
+      await (await fleet.fetch(request("GET", path + "/logs", { headers: owner }))).text(),
+    ).toBe("ok");
+  });
+
   it("recovers a caller-known run admission without restarting its history", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
@@ -59190,7 +59476,7 @@ function awsIngressTestFleet(
       }
       if (action === "DescribeInstances") {
         return ec2XMLResponse(
-          "<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
+          "<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
         );
       }
       if (
@@ -64957,6 +65243,390 @@ describe("control credential continuation", () => {
   });
 });
 
+describe("bounded cleanup refusal", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const windowMs = 2 * 60 * 60 * 1000;
+  it.each([false, true])(
+    "parks refusals without workspace rearming (workspace=%s) and lets explicit stop retry",
+    async (workspace) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-10-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        owner: "alice@example.com",
+        org: "example-org",
+        state: "released",
+        releaseDeletesServer: true,
+        cleanupError: "retry",
+        cleanupRetryAt: new Date(start).toISOString(),
+      });
+      if (workspace) {
+        lease.workspaceID = "blocked-workspace";
+        lease.slug = "blocked-workspace";
+        storage.seed(workspaceFixtureKey(lease.workspaceID), {
+          id: lease.workspaceID,
+          leaseID: lease.id,
+          owner: lease.owner,
+          org: lease.org,
+          profile: lease.profile,
+          provider: lease.provider,
+          class: lease.class,
+          desktop: false,
+          ttlSeconds: 1800,
+          idleTimeoutSeconds: 360,
+          releaseRequestedAt: new Date(start).toISOString(),
+          createdAt: new Date(start).toISOString(),
+          updatedAt: new Date(start).toISOString(),
+        });
+      }
+      storage.seed(`lease:${lease.id}`, lease);
+      let refusal = true;
+      let attempts = 0;
+      const fleet = testFleet(storage, {
+        hetzner: fakeProvider(undefined, {}, () => {
+          attempts++;
+          if (refusal) throw new ProviderCleanupRefusedError("resource identity changed");
+        }),
+      });
+      await fleet.alarm();
+      let current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(current.cleanupRefusedSince).toBe(new Date(start).toISOString());
+      expect(current.cleanupRetryAt).toBeDefined();
+      expect(publicLeaseRecord(current).cleanupStatus).toBe("failed");
+      vi.setSystemTime(start + windowMs);
+      await fleet.alarm();
+      current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(publicLeaseRecord(current).cleanupStatus).toBe("blocked");
+      expect(current.cleanupBlockedAt).toBe(new Date(start + windowMs).toISOString());
+      expect(current.cleanupError).toContain("automatic retries stopped");
+      expect(current.cleanupError).toContain(lease.cloudID);
+      expect(current.cleanupError).toContain("crabbox stop");
+      expect(leaseNeedsCleanup(current, Date.now())).toBe(false);
+      expect(current.cleanupRetryAt).toBeUndefined();
+      await fleet.alarm();
+      expect(attempts).toBe(2);
+      const stop = () =>
+        fleet.fetch(
+          request(
+            workspace ? "DELETE" : "POST",
+            workspace ? `/v1/workspaces/${lease.workspaceID}` : `/v1/leases/${lease.id}/release`,
+            {
+              headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+              body: { delete: true },
+            },
+          ),
+        );
+      expect((await stop()).status).toBe(200);
+      expect(
+        publicLeaseRecord(storage.value<LeaseRecord>(`lease:${lease.id}`)!).cleanupStatus,
+      ).toBe("pending");
+      await fleet.alarm();
+      expect(attempts).toBe(3);
+      expect(
+        publicLeaseRecord(storage.value<LeaseRecord>(`lease:${lease.id}`)!).cleanupStatus,
+      ).toBe("blocked");
+      await fleet.alarm();
+      expect(attempts).toBe(3);
+      refusal = false;
+      await stop();
+      await fleet.alarm();
+      current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(publicLeaseRecord(current).cleanupStatus).toBe("complete");
+      expect(current.cleanupBlockedAt).toBeUndefined();
+      expect(current.cleanupRefusedSince).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps three hours of transient failures retrying (prior refusal=%s)",
+    async (priorRefusal) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-10-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        owner: "alice@example.com",
+        org: "example-org",
+        state: "released",
+        releaseDeletesServer: true,
+        cleanupError: "retry",
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      let attempts = 0;
+      let refused = priorRefusal;
+      const fleet = testFleet(storage, {
+        hetzner: fakeProvider(undefined, {}, () => {
+          attempts++;
+          if (refused) throw new ProviderCleanupRefusedError("resource identity changed");
+          throw new Error(attempts % 2 ? "HTTP 503" : "inventory timeout");
+        }),
+      });
+      await fleet.alarm();
+      refused = false;
+      for (const minutes of [30, 60, 120, 180]) {
+        vi.setSystemTime(start + minutes * 60_000);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- advance the same lease's clock and persisted retry in order.
+        await fleet.alarm();
+        const current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+        expect(current.cleanupBlockedAt).toBeUndefined();
+        expect(current.cleanupRefusedSince).toBe(
+          priorRefusal ? new Date(start).toISOString() : undefined,
+        );
+        expect(current.cleanupRetryAt).toBeDefined();
+        expect(publicLeaseRecord(current).cleanupStatus).toBe("failed");
+      }
+      if (priorRefusal) {
+        refused = true;
+        vi.setSystemTime(start + 186 * 60_000);
+        await fleet.alarm();
+      }
+      expect(
+        publicLeaseRecord(storage.value<LeaseRecord>(`lease:${lease.id}`)!).cleanupStatus,
+      ).toBe(priorRefusal ? "blocked" : "failed");
+    },
+  );
+
+  it("reports a transient retry after an explicit stop of blocked cleanup", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-10-01T00:00:00Z");
+    vi.setSystemTime(start);
+    const storage = new MemoryStorage();
+    const lease = testLease({
+      owner: "alice@example.com",
+      org: "example-org",
+      state: "released",
+      releaseDeletesServer: true,
+      cleanupError: "retry",
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    let failure: Error = new ProviderCleanupRefusedError("resource identity changed");
+    const fleet = testFleet(storage, {
+      hetzner: fakeProvider(undefined, {}, () => {
+        throw failure;
+      }),
+    });
+    await fleet.alarm();
+    vi.setSystemTime(start + windowMs);
+    await fleet.alarm();
+    const current = () => storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(publicLeaseRecord(current()).cleanupStatus).toBe("blocked");
+    const stop = () =>
+      fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/release`, {
+          headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+          body: { delete: true },
+        }),
+      );
+    failure = new Error("HTTP 503");
+    await stop();
+    await fleet.alarm();
+    expect(current().cleanupBlockedAt).toBeUndefined();
+    expect(current().cleanupRefusedSince).toBe(new Date(start).toISOString());
+    expect(current().cleanupRetryAt).toBeDefined();
+    expect(publicLeaseRecord(current()).cleanupStatus).toBe("failed");
+    failure = new ProviderCleanupRefusedError("resource identity changed");
+    vi.setSystemTime(Date.parse(current().cleanupRetryAt!));
+    await fleet.alarm();
+    expect(publicLeaseRecord(current()).cleanupStatus).toBe("blocked");
+  });
+
+  it("keeps every blocked deferred candidate visible until each one finishes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-10-01T00:00:00Z");
+    vi.setSystemTime(start);
+    const storage = new MemoryStorage();
+    const lease = testLease({
+      provider: "azure",
+      owner: "alice@example.com",
+      org: "example-org",
+      expiresAt: new Date(start + 24 * 60 * 60_000).toISOString(),
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    const names = ["first-candidate", "second-candidate"];
+    const keys = names.map((name) => `azure-cleanup:sub:group:eastus:${name}`);
+    names.forEach((name, index) =>
+      storage.seed(keys[index]!, {
+        name,
+        location: "eastus",
+        subscription: "sub",
+        resourceGroup: "group",
+        leaseID: lease.id,
+        slug: lease.slug,
+        owner: lease.owner,
+        createdAt: lease.createdAt,
+        attempts: 0,
+        updatedAt: new Date(start).toISOString(),
+        retryAt: new Date(start).toISOString(),
+      }),
+    );
+    const outcomes = new Map<string, Error | undefined>(
+      names.map((name) => [name, new ProviderCleanupRefusedError(`${name} identity changed`)]),
+    );
+    vi.spyOn(AzureClient.prototype, "deleteOwnedServer").mockImplementation(async (target) => {
+      const outcome = outcomes.get(target.cloudID);
+      if (outcome) throw outcome;
+    });
+    const fleet = testFleet(
+      storage,
+      { azure: fakeProvider(undefined, { provider: "azure" }) },
+      {
+        AZURE_TENANT_ID: "tenant",
+        AZURE_CLIENT_ID: "client",
+        AZURE_CLIENT_SECRET: "synthetic-secret",
+        AZURE_SUBSCRIPTION_ID: "sub",
+      },
+    );
+    const leaseRecord = () => storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    const terminal = (key: string) => storage.value<{ terminalAt?: string }>(key)?.terminalAt;
+    await fleet.alarm();
+    vi.setSystemTime(start + windowMs);
+    await fleet.alarm();
+    expect(keys.map(terminal).every(Boolean)).toBe(true);
+    const named = leaseRecord().deferredCleanupBlocked!.name;
+    const other = names.find((name) => name !== named)!;
+
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/release`, {
+        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+        body: { delete: true },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(keys.map(terminal).some(Boolean)).toBe(false);
+    expect(leaseRecord().deferredCleanupBlocked?.retryingAt).toBeDefined();
+    expect(publicLeaseRecord(leaseRecord()).cleanupStatus).not.toBe("blocked");
+    expect(publicLeaseRecord(leaseRecord()).cleanupStatus).not.toBe("complete");
+
+    // The named candidate finishes while the other still refuses.
+    outcomes.set(named, undefined);
+    await fleet.alarm();
+    expect(storage.value(`azure-cleanup:sub:group:eastus:${named}`)).toBeUndefined();
+    expect(leaseRecord().deferredCleanupBlocked?.name).toBe(other);
+    expect(leaseRecord().deferredCleanupBlocked?.retryingAt).toBeUndefined();
+    expect(publicLeaseRecord(leaseRecord()).cleanupStatus).toBe("blocked");
+
+    outcomes.set(other, undefined);
+    await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/release`, {
+        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+        body: { delete: true },
+      }),
+    );
+    await fleet.alarm();
+    expect(storage.value(`azure-cleanup:sub:group:eastus:${other}`)).toBeUndefined();
+    expect(leaseRecord().deferredCleanupBlocked).toBeUndefined();
+    expect(publicLeaseRecord(leaseRecord()).cleanupStatus).not.toBe("blocked");
+  });
+
+  it.each(["refusal", "transient"])(
+    "bounds deferred %s without changing the healthy lease",
+    async (kind) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.parse("2026-10-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "azure",
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(start + 24 * 60 * 60_000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const key = "azure-cleanup:sub:group:eastus:old-candidate";
+      storage.seed(key, {
+        name: "old-candidate",
+        location: "eastus",
+        subscription: "sub",
+        resourceGroup: "group",
+        leaseID: lease.id,
+        slug: lease.slug,
+        owner: lease.owner,
+        createdAt: lease.createdAt,
+        attempts: 0,
+        updatedAt: new Date(start).toISOString(),
+        retryAt: new Date(start).toISOString(),
+      });
+      const deletion = vi
+        .spyOn(AzureClient.prototype, "deleteOwnedServer")
+        .mockRejectedValue(
+          kind === "refusal"
+            ? new ProviderCleanupRefusedError("old-candidate identity changed")
+            : new Error("HTTP 503"),
+        );
+      const fleet = testFleet(
+        storage,
+        { azure: fakeProvider(undefined, { provider: "azure" }) },
+        {
+          AZURE_TENANT_ID: "tenant",
+          AZURE_CLIENT_ID: "client",
+          AZURE_CLIENT_SECRET: "synthetic-secret",
+          AZURE_SUBSCRIPTION_ID: "sub",
+        },
+      );
+      await fleet.alarm();
+      if (kind === "refusal") {
+        deletion.mockRejectedValue(new Error("inventory timeout"));
+        vi.setSystemTime(start + 60 * 60_000);
+        await fleet.alarm();
+        deletion.mockRejectedValue(
+          new ProviderCleanupRefusedError("old-candidate identity changed"),
+        );
+      }
+      expect(storage.value<{ refusedSince?: string }>(key)?.refusedSince).toBe(
+        kind === "refusal" ? new Date(start).toISOString() : undefined,
+      );
+      expect(storage.value<{ terminalAt?: string }>(key)?.terminalAt).toBeUndefined();
+      vi.setSystemTime(start + windowMs);
+      await fleet.alarm();
+      const record = storage.value<{ terminalAt?: string; refusedSince?: string }>(key)!;
+      const current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(current.state).toBe("active");
+      expect(current.cleanupError).toBeUndefined();
+      expect(record.terminalAt).toBe(
+        kind === "refusal" ? new Date(start + windowMs).toISOString() : undefined,
+      );
+      expect(record.refusedSince).toBe(
+        kind === "refusal" ? new Date(start).toISOString() : undefined,
+      );
+      expect(current.deferredCleanupBlocked).toEqual(
+        kind === "refusal"
+          ? {
+              name: "old-candidate",
+              error: "old-candidate identity changed",
+              blockedAt: record.terminalAt,
+            }
+          : undefined,
+      );
+      if (kind === "transient") return;
+      await fleet.alarm();
+      expect(deletion).toHaveBeenCalledTimes(3);
+      const stop = () =>
+        fleet.fetch(
+          request("POST", `/v1/leases/${lease.id}/release`, {
+            headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+            body: { delete: true },
+          }),
+        );
+      await stop();
+      expect(storage.value<{ terminalAt?: string }>(key)?.terminalAt).toBeUndefined();
+      await fleet.alarm();
+      expect(deletion).toHaveBeenCalledTimes(4);
+      expect(storage.value<{ terminalAt?: string }>(key)?.terminalAt).toBeDefined();
+      deletion.mockResolvedValue(undefined);
+      await stop();
+      await fleet.alarm();
+      expect(storage.value(key)).toBeUndefined();
+      expect(
+        storage.value<LeaseRecord>(`lease:${lease.id}`)?.deferredCleanupBlocked,
+      ).toBeUndefined();
+    },
+  );
+});
+
 describe("AWS quote failure diagnostics", () => {
   const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
   it.each([
@@ -65244,3 +65914,66 @@ describe("run-log capacity regression", () => {
     expect(storage.value<LeaseRecord>("lease:cbx_000000000001")?.state).toBe("expired");
   });
 });
+
+it.each([false, true])(
+  "parks verified Azure scope refusals from legacy state after reconstruction (workspace=%s)",
+  async (workspace) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = Date.parse("2026-10-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "azure",
+        region: "eastus",
+        providerScope: "/subscriptions/old/resourceGroups/example",
+        owner: "alice@example.com",
+        org: "example-org",
+        state: "released",
+        releaseDeletesServer: true,
+        cleanupError: "retry",
+        cleanupRetryAt: new Date(start).toISOString(),
+        ...(workspace ? { workspaceID: "refused-workspace", slug: "refused-workspace" } : {}),
+      });
+      storage.seed(`lease:${lease.id}`, JSON.parse(JSON.stringify(lease)));
+      if (workspace)
+        storage.seed(workspaceFixtureKey("refused-workspace"), {
+          id: "refused-workspace",
+          leaseID: lease.id,
+          owner: lease.owner,
+          org: lease.org,
+          provider: lease.provider,
+          profile: lease.profile,
+          class: lease.class,
+          desktop: false,
+          ttlSeconds: 1800,
+          idleTimeoutSeconds: 360,
+          releaseRequestedAt: new Date(start).toISOString(),
+          createdAt: new Date(start).toISOString(),
+          updatedAt: new Date(start).toISOString(),
+        });
+      const client = new AzureClient({
+        AZURE_SUBSCRIPTION_ID: "sub",
+        AZURE_TENANT_ID: "tenant",
+        AZURE_CLIENT_ID: "client",
+        AZURE_CLIENT_SECRET: "synthetic-secret",
+      } as Env);
+      const release = vi.fn<() => Promise<void>>(async () => client.deleteOwnedServer(lease));
+      const providers = { azure: { ...fakeProvider(), releaseLease: release } };
+      await testFleet(storage, providers).alarm();
+      vi.setSystemTime(start + 2 * 60 * 60_000);
+      const recovered = testFleet(storage, providers);
+      await recovered.alarm();
+      expect(
+        publicLeaseRecord(storage.value<LeaseRecord>(`lease:${lease.id}`)!).cleanupStatus,
+      ).toBe("blocked");
+      const attempts = release.mock.calls.length;
+      await recovered.alarm();
+      expect(release).toHaveBeenCalledTimes(attempts);
+      expect(attempts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  },
+);

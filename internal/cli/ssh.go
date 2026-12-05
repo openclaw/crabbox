@@ -129,7 +129,7 @@ func sshTargetForLeaseConnection(cfg Config, host, user, port, hostKey string, j
 		FallbackPorts:    cfg.SSHFallbackPorts,
 		TargetOS:         cfg.TargetOS,
 		WindowsMode:      cfg.WindowsMode,
-		ChildEnvDenylist: externalDesktopChildEnvDenylist(cfg, cfg.TargetOS),
+		ChildEnvDenylist: cfg.targetChildEnvDenylist(),
 	}
 	if jump != nil && jump.Relay {
 		relayCfg := cfg
@@ -206,14 +206,18 @@ func externalDesktopChildEnvDenylist(cfg Config, _ string) []string {
 	return appendUniqueStrings(nil, safe.externalDesktopEnvDenylist...)
 }
 
-// ApplyTargetChildEnvironmentBoundary prevents operator-owned desktop secrets
+func (cfg Config) targetChildEnvDenylist() []string {
+	return append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), cfg.runEnvDenylist...)
+}
+
+// ApplyTargetChildEnvironmentBoundary prevents controller-only credentials
 // from reaching target-facing local child processes such as ssh, ProxyCommand,
 // rsync, scp, and viewer launchers.
 func ApplyTargetChildEnvironmentBoundary(cfg Config, target *SSHTarget) {
 	if target != nil {
 		target.ChildEnvDenylist = appendUniqueStrings(
 			target.ChildEnvDenylist,
-			externalDesktopChildEnvDenylist(cfg, target.TargetOS)...,
+			cfg.targetChildEnvDenylist()...,
 		)
 	}
 }

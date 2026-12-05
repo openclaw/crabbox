@@ -544,12 +544,12 @@ func TestIsloNotFoundRecognizesBothErrorShapes(t *testing.T) {
 		want bool
 	}{
 		"nil":                  {},
-		"typed sdk not found":  {err: &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, errors.New("missing"))}, want: true},
-		"raw api error 404":    {err: sdkcore.NewAPIError(http.StatusNotFound, errors.New("missing")), want: true},
-		"wrapped api error":    {err: fmt.Errorf("islo get sandbox: %w", sdkcore.NewAPIError(http.StatusNotFound, errors.New("missing"))), want: true},
-		"raw api error 503":    {err: sdkcore.NewAPIError(http.StatusServiceUnavailable, errors.New("unavailable"))},
+		"typed sdk not found":  {err: &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, nil, errors.New("missing"))}, want: true},
+		"raw api error 404":    {err: sdkcore.NewAPIError(http.StatusNotFound, nil, errors.New("missing")), want: true},
+		"wrapped api error":    {err: fmt.Errorf("islo get sandbox: %w", sdkcore.NewAPIError(http.StatusNotFound, nil, errors.New("missing"))), want: true},
+		"raw api error 503":    {err: sdkcore.NewAPIError(http.StatusServiceUnavailable, nil, errors.New("unavailable"))},
 		"transport failure":    {err: errors.New("connection reset")},
-		"conflict is not gone": {err: sdkcore.NewAPIError(http.StatusConflict, errors.New("conflict"))},
+		"conflict is not gone": {err: sdkcore.NewAPIError(http.StatusConflict, nil, errors.New("conflict"))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := isloNotFound(tc.err); got != tc.want {

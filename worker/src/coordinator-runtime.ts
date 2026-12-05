@@ -121,13 +121,12 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   const method = request.method.toUpperCase();
   // These routes commit with storage transactions; subscriber authorization may use GitHub.
   if (coordinatorRequestPublishesRunEvents(request)) return "direct";
-  // A bounded sample commits transactionally without publishing an event or changing lease state.
+  // Both writes commit transactionally without publishing an event or changing lease state.
   if (
-    method === "POST" &&
     path.length === 4 &&
     path[0] === "v1" &&
     path[1] === "runs" &&
-    path[3] === "telemetry"
+    ((method === "POST" && path[3] === "telemetry") || (method === "PUT" && path[3] === "lease"))
   )
     return "direct";
   if (path[0] === "v1" && (path[1] === "serve" || path[1] === "ssh-hosts")) return "direct";

@@ -1,6 +1,10 @@
 package nvidiabrev
 
-import core "github.com/openclaw/crabbox/internal/cli"
+import (
+	"strconv"
+
+	core "github.com/openclaw/crabbox/internal/cli"
+)
 
 func (Provider) NormalizeConfigForShow(cfg core.Config) core.Config {
 	cfg.NvidiaBrev.WorkRoot = core.EffectiveNvidiaBrevWorkRoot(cfg)
@@ -19,6 +23,7 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 		{JSONName: "provider", JSONValue: c.Provider, TextName: "provider", TextValue: core.Blank(c.Provider, "-")},
 		{JSONName: "mode", JSONValue: c.Mode, TextName: "mode", TextValue: core.Blank(c.Mode, "-")},
 		{JSONName: "launchable", JSONValue: c.Launchable, TextName: "launchable", TextValue: core.Blank(c.Launchable, "-")},
+		{JSONName: "installJupyter", JSONValue: c.InstallJupyter, TextName: "install_jupyter", TextValue: strconv.FormatBool(c.InstallJupyter)},
 		{JSONName: "startupScript", JSONValue: c.StartupScript, TextName: "startup_script", TextValue: core.Blank(c.StartupScript, "-")},
 		{JSONName: "releaseAction", JSONValue: c.ReleaseAction, TextName: "release_action", TextValue: core.Blank(c.ReleaseAction, "-")},
 		{JSONName: "target", JSONValue: c.Target, TextName: "target", TextValue: core.Blank(c.Target, "-")},
