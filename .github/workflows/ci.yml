@@ -530,6 +530,25 @@ jobs:
           if ($code -ne 0) { exit $code }
           & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests $required -Label 'native root contract'
 
+      - name: Require native claims inventory on NTFS and ReFS
+        if: ${{ !cancelled() && steps.windows_go.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ntfsDrive = [System.IO.Path]::GetPathRoot($env:USERPROFILE)[0]
+          $ntfs = Get-Volume -DriveLetter $ntfsDrive
+          $refs = Get-Volume -DriveLetter D
+          if ($ntfs.FileSystem -ne 'NTFS' -or $refs.FileSystem -ne 'ReFS') {
+            throw "claims inventory proof requires NTFS on ${ntfsDrive}: and ReFS on D: (got $($ntfs.FileSystem), $($refs.FileSystem))"
+          }
+          $env:CRABBOX_TEST_CLAIMS_NTFS_ROOT = $env:USERPROFILE
+          $env:CRABBOX_TEST_CLAIMS_REFS_ROOT = 'D:\'
+          Write-Host "Claims fixture volumes: ${ntfsDrive}: $($ntfs.FileSystem), D: $($refs.FileSystem)"
+          $events = @(go test ./internal/cli -run '^TestClaimsList(WindowsFileSystems|ConcurrentDeleteAndChangeProduceDeterministicProblems)$' -count=1 -timeout=5m -json)
+          $code = $LASTEXITCODE
+          $events | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests @('TestClaimsListWindowsFileSystems/ntfs', 'TestClaimsListWindowsFileSystems/refs', 'TestClaimsListConcurrentDeleteAndChangeProduceDeterministicProblems') -Label 'native claims inventory'
+
       - name: Test concurrent claim discovery and ownership
         run: go test ./internal/cli/ -run '^Test(ClaimMetadata|ClaimTransaction|RemoveControllerFile|ConfirmedAbsentStateCleanup|PrivateRunOutput)' -count=1 -v
 
