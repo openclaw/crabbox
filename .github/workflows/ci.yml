@@ -536,18 +536,41 @@ jobs:
         run: |
           $ntfsDrive = [System.IO.Path]::GetPathRoot($env:USERPROFILE)[0]
           $ntfs = Get-Volume -DriveLetter $ntfsDrive
-          $refs = Get-Volume -DriveLetter D
-          if ($ntfs.FileSystem -ne 'NTFS' -or $refs.FileSystem -ne 'ReFS') {
-            throw "claims inventory proof requires NTFS on ${ntfsDrive}: and ReFS on D: (got $($ntfs.FileSystem), $($refs.FileSystem))"
+          if ($ntfs.FileSystem -ne 'NTFS') {
+            throw "claims inventory control requires NTFS on ${ntfsDrive}: (got $($ntfs.FileSystem))"
           }
-          $env:CRABBOX_TEST_CLAIMS_NTFS_ROOT = $env:USERPROFILE
-          $env:CRABBOX_TEST_CLAIMS_REFS_ROOT = 'D:\'
-          Write-Host "Claims fixture volumes: ${ntfsDrive}: $($ntfs.FileSystem), D: $($refs.FileSystem)"
-          $events = @(go test ./internal/cli -run '^TestClaimsList(WindowsFileSystems|ConcurrentDeleteAndChangeProduceDeterministicProblems)$' -count=1 -timeout=5m -json)
-          $code = $LASTEXITCODE
-          $events | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) { exit $code }
-          & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests @('TestClaimsListWindowsFileSystems/ntfs', 'TestClaimsListWindowsFileSystems/refs', 'TestClaimsListConcurrentDeleteAndChangeProduceDeterministicProblems') -Label 'native claims inventory'
+          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "claims-refs-$([guid]::NewGuid())")
+          $imagePath = Join-Path $scratch.FullName 'claims.vhdx'
+          $diskpartScript = Join-Path $scratch.FullName 'create.txt'
+          $mounted = $null
+          try {
+            Set-Content -LiteralPath $diskpartScript -Value "create vdisk file=`"$imagePath`" maximum=65536 type=expandable" -Encoding ascii
+            diskpart.exe /s $diskpartScript
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $imagePath -PathType Leaf)) {
+              throw 'could not create the disposable ReFS test disk image'
+            }
+            $mounted = Mount-DiskImage -ImagePath $imagePath -Access ReadWrite -PassThru
+            $disks = @($mounted | Get-Disk)
+            if ($disks.Count -ne 1 -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].PartitionStyle -ne 'RAW') {
+              throw 'expected exactly one blank, non-system disk for the disposable claims image'
+            }
+            $partition = $disks[0] | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter
+            $refs = Format-Volume -Partition $partition -FileSystem ReFS -NewFileSystemLabel 'CrabboxClaimsTest' -Confirm:$false
+            if ($refs.FileSystem -ne 'ReFS' -or !$refs.DriveLetter) {
+              throw 'could not verify the disposable ReFS test volume'
+            }
+            $env:CRABBOX_TEST_CLAIMS_NTFS_ROOT = $env:USERPROFILE
+            $env:CRABBOX_TEST_CLAIMS_REFS_ROOT = "$($refs.DriveLetter):\"
+            Write-Host "Claims fixture volumes: ${ntfsDrive}: $($ntfs.FileSystem), $($refs.DriveLetter): $($refs.FileSystem)"
+            $events = @(go test ./internal/cli -run '^TestClaimsList(WindowsFileSystems|ConcurrentDeleteAndChangeProduceDeterministicProblems)$' -count=1 -timeout=5m -json)
+            $code = $LASTEXITCODE
+            $events | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { exit $code }
+            & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests @('TestClaimsListWindowsFileSystems/ntfs', 'TestClaimsListWindowsFileSystems/refs', 'TestClaimsListConcurrentDeleteAndChangeProduceDeterministicProblems') -Label 'native claims inventory'
+          } finally {
+            if ($mounted) { Dismount-DiskImage -ImagePath $imagePath }
+            Remove-Item -LiteralPath $scratch.FullName -Recurse
+          }
 
       - name: Test concurrent claim discovery and ownership
         run: go test ./internal/cli/ -run '^Test(ClaimMetadata|ClaimTransaction|RemoveControllerFile|ConfirmedAbsentStateCleanup|PrivateRunOutput)' -count=1 -v
