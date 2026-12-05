@@ -302,6 +302,14 @@ func (s *nativeRuntimeScope) retain(runtime *remoteNativeRuntime, reason error) 
 // finalizeLease seals admission before cleanup. A terminal handoff makes no
 // claim that files were removed; an unconfirmed release prohibits guest writes.
 func (s *nativeRuntimeScope) finalizeLease(ctx context.Context, lease string, handoff bool, retain error) error {
+	return s.finalizeLeaseWithHandoffReport(ctx, lease, handoff, retain, true)
+}
+
+func (s *nativeRuntimeScope) finalizeReleasedLease(ctx context.Context, lease string) error {
+	return s.finalizeLeaseWithHandoffReport(ctx, lease, true, nil, false)
+}
+
+func (s *nativeRuntimeScope) finalizeLeaseWithHandoffReport(ctx context.Context, lease string, handoff bool, retain error, reportHandoff bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.leases[lease] {
@@ -322,7 +330,7 @@ func (s *nativeRuntimeScope) finalizeLease(ctx context.Context, lease string, ha
 			continue
 		}
 		if handoff {
-			if entry.retain != nil {
+			if reportHandoff && entry.retain != nil {
 				result = errors.Join(result, fmt.Errorf("native runtime at %s handed to lease teardown; file removal not verified: %w", entry.runtime.path, entry.retain))
 			}
 			continue
@@ -361,6 +369,9 @@ func (s *nativeRuntimeScope) afterRelease(ctx context.Context, lease string, bac
 	}
 	if (outcome.Terminal || outcome.TeardownAccepted && releaseErr == nil) && !preserves {
 		// Accepted asynchronous teardown deletes the guest with the resource.
+		if outcome.Terminal {
+			return s.finalizeReleasedLease(ctx, lease)
+		}
 		return s.finalizeLease(ctx, lease, true, nil)
 	}
 	return s.finalizeLease(ctx, lease, false, errors.Join(errors.New("lease release was not confirmed; no further runtime cleanup attempted"), releaseErr))
