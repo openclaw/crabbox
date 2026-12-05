@@ -298,7 +298,7 @@ func TestProvidersDescribeBuiltBinaryContract(t *testing.T) {
 		t.Fatalf("run --help exit=%d stdout=%q stderr=%q", helpCode, helpStdout, helpStderr)
 	}
 	digest := sha256.Sum256(helpStderr)
-	const baselineSHA256 = "5dbbf0c1fceac345118927ceabcf0833ce45ca480f34ca186227842484dfaad5"
+	const baselineSHA256 = "55c89354968ddc95d7a995fe24be8245481116bd9ef57dbe8028e8f08b500b91"
 	const baselineBytes = 67991
 	if got := hex.EncodeToString(digest[:]); got != baselineSHA256 || len(helpStderr) != baselineBytes {
 		t.Fatalf("run --help changed: sha256=%s bytes=%d, want sha256=%s bytes=%d", got, len(helpStderr), baselineSHA256, baselineBytes)
