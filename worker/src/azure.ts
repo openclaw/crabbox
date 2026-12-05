@@ -68,11 +68,11 @@ const LEGACY_AZURE_NOBLE_GEN2_IMAGE =
   "Canonical:0001-com-ubuntu-server-noble:24_04-lts-gen2:latest";
 const DEFAULT_AZURE_WINDOWS_IMAGE =
   "MicrosoftWindowsServer:windowsserver2022:2022-datacenter-smalldisk-g2:latest";
-const AZURE_TRUFFLEHOG_VERSION = "3.100.0";
+const AZURE_TRUFFLEHOG_VERSION = "3.100.1";
 const AZURE_TRUFFLEHOG_AMD64_SHA256 =
-  "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb";
+  "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69";
 const AZURE_TRUFFLEHOG_ARM64_SHA256 =
-  "aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd";
+  "017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452";
 
 export function azureLinuxCloudInit(config: LeaseConfig): string {
   return cloudInit(config, azureLinuxTruffleHogBootstrap());
@@ -118,6 +118,30 @@ export function azureOwnedDeleteClaimKey(
   return ["provider:azure:delete-claim", providerScope, cloudID, leaseID]
     .map((part) => encodeURIComponent(part))
     .join(":");
+}
+
+export function azureDeferredCleanupKey(
+  request: Pick<
+    AzureDeferredCleanupRequest,
+    "subscription" | "resourceGroup" | "location" | "name"
+  >,
+): string {
+  return `azure-cleanup:${encodeURIComponent(request.subscription)}:${encodeURIComponent(request.resourceGroup)}:${encodeURIComponent(request.location)}:${encodeURIComponent(request.name)}`;
+}
+
+export async function azureHasOutstandingCleanup(
+  storage: Pick<AzureOwnedDeleteClaimStorage, "get"> | undefined,
+  request: Pick<
+    AzureDeferredCleanupRequest,
+    "subscription" | "resourceGroup" | "location" | "name" | "leaseID"
+  > & { providerScope: string },
+): Promise<boolean> {
+  if (!storage) return false;
+  const [deferred, deletion] = await Promise.all([
+    storage.get(azureDeferredCleanupKey(request)),
+    storage.get(azureOwnedDeleteClaimKey(request.providerScope, request.name, request.leaseID)),
+  ]);
+  return deferred !== undefined || deletion !== undefined;
 }
 
 export function azureCleanupRecoveryAuditKey(
@@ -2743,6 +2767,32 @@ export class AzureClient {
     nameSeed = leaseID,
   ): Promise<ProviderMachine> {
     const name = leaseProviderName(nameSeed, slug);
+    const providerScope = this.providerScope();
+    if (
+      await azureHasOutstandingCleanup(this.ownedDeleteClaimStorage, {
+        subscription: this.subscription,
+        resourceGroup: this.resourceGroup,
+        location,
+        name,
+        leaseID,
+        providerScope,
+      }).catch((error: unknown) => {
+        // Unknown cleanup debt must also stop market and region fallback.
+        throw new ProviderProvisioningCleanupError(
+          `Azure outstanding cleanup check failed for ${name}: ${errorMessage(error)}; retry after coordinator storage recovers, or ask the coordinator operator to investigate`,
+          { provider: "azure", cloudID: name, region: location, providerScope },
+          error,
+        );
+      })
+    ) {
+      throw new ProviderProvisioningCleanupError(
+        `Azure create refused: outstanding cleanup for ${name} in ${location} (${providerScope}); inspect with crabbox status --provider azure --id ${leaseID} --json, then retry cleanup with crabbox stop --provider azure --id ${leaseID}`,
+        { provider: "azure", cloudID: name, region: location, providerScope },
+        undefined,
+      );
+    }
+    // A create admitted just before a claim is written can still recreate a resource.
+    // Cleanup refuses that replacement and leaves it visible for operator resolution.
     try {
       return await this.createVMUnchecked(config, location, leaseID, slug, owner, name, infra);
     } catch (error) {

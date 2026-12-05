@@ -135,7 +135,7 @@ func newWatchTestExecutor() *watchTestExecutor {
 	return &watchTestExecutor{started: make(chan struct{}, 64), errs: map[int]error{}}
 }
 
-func (e *watchTestExecutor) run(ctx context.Context, args []string) error {
+func (e *watchTestExecutor) run(ctx context.Context, args []string, _ func(LeaseTarget)) error {
 	e.mu.Lock()
 	e.calls = append(e.calls, append([]string{}, args...))
 	iteration := len(e.calls)
@@ -411,14 +411,23 @@ func TestWatchWatchesNewlyCreatedDirectories(t *testing.T) {
 
 func TestWatchDebounceCoalescesBurstIntoOneRun(t *testing.T) {
 	root := newWatchGitRepo(t)
+	watchTestWrite(t, root, "burst.txt", "0")
+	file, err := os.OpenFile(filepath.Join(root, "burst.txt"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
 	executor := newWatchTestExecutor()
-	session := newWatchTestSession(root, executor.run, 150*time.Millisecond, 2*time.Second, nil)
+	session := newWatchTestSession(root, executor.run, 500*time.Millisecond, 2*time.Second, nil)
 	done := make(chan error, 1)
 	go func() { done <- session.run(context.Background()) }()
 	executor.awaitStart(t)
-	time.Sleep(200 * time.Millisecond)
+	// Reuse an open file so directory creation/open/close latency cannot turn
+	// this intended write burst into several separate debounce windows.
 	for i := 0; i < 5; i++ {
-		watchTestWrite(t, root, fmt.Sprintf("burst%d.txt", i), "x")
+		if _, err := file.WriteAt([]byte{byte('1' + i)}, 0); err != nil {
+			t.Fatal(err)
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	executor.awaitStart(t)

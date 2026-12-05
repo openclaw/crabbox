@@ -18,6 +18,9 @@ const machine = (provider: "aws" | "gcp", host = ""): ProviderMachine => ({
   serverType: "small",
   host,
   labels: {},
+  ...(provider === "aws"
+    ? { awsRootVolumeID: "vol-0123456789abcdef0", awsRootDeviceName: "/dev/sda1" }
+    : {}),
 });
 
 for (const provider of ["aws", "gcp"] as const) {

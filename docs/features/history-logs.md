@@ -113,11 +113,11 @@ secret encodings while preserving useful diagnostic context. Raw `stdout` and
 not automatically redacted.
 
 Phase and stream diagnostics publish through one bounded queue while the workload
-continues. An existing lease's run creation already records its binding; a new
-or replacement lease binding first drains and joins diagnostics, then gets its
-own acknowledged request before command admission. Missing diagnostic endpoints
-do not block an already bound run; a changed binding must be accepted because
-the signed terminal receipt requires the exact lease, slug, and provider.
+continues. Run creation binds an existing lease. When client and coordinator
+negotiate lease binding, newly acquired and replacement leases use a separate
+acknowledged request; a failed event append warns without blocking the command.
+Older coordinators still use an acknowledged event to bind a changed lease.
+Both protocols require the exact lease, slug, and provider for the signed receipt.
 Sync-only runs keep their optional-history behavior and warn when binding is
 unavailable. Current coordinators advertise idempotent event appends. The CLI
 sends each event with a random, stable ID through `PUT /v1/runs/<run-id>/events`

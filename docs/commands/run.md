@@ -98,6 +98,12 @@ is absent. Internal supervision uses the native runtime; argv execution uses
 Crabbox retains the Bash login environment and literal argv behavior. Explicit
 `--shell` and Bash scripts still require Bash.
 
+Native runtime setup uses the target's SSH readiness connection allowance
+(five seconds on Linux, including fresh connections to reused leases). Existing
+setup and transfer deadlines still bound the operation. Failed setup reports
+bounded, redacted SSH diagnostics; commands are not replayed after an ambiguous
+transport failure.
+
 Newly generated Linux `crabbox-ready` scripts use `/bin/sh`, so Bash absence
 alone does not prevent managed readiness with the complete runtime pack.
 Existing images and their readiness scripts are not upgraded in place. A
@@ -1258,6 +1264,7 @@ lease-acting commands):
 --market spot|on-demand
 --min-vcpus <count>                minimum vCPUs for new AWS Linux leases; 0 disables
 --min-memory-mib <MiB>             minimum memory for new AWS Linux leases; 0 disables
+--aws-nested-virtualization        AWS Linux: expose /dev/kvm on a supported Intel family
 --slug <slug>                Only when creating a fresh lease.
 --pond <name>
 --expose <port>              Repeatable; SSH-mesh TCP port; creation-only for managed leases.
