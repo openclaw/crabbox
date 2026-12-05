@@ -256,11 +256,7 @@ func windowsWSL2BootstrapPowerShell(cfg Config) string {
 	if ($needsFeatureReboot -and -not (Test-Path -LiteralPath $wslFeaturesMarker)) {
 	  Restart-CrabboxBootstrap $wslFeaturesMarker
 	}
-	if (-not (Test-Path -LiteralPath $wslKernelMarker)) {
-	  wsl.exe --update --web-download | Out-Host
-	  if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
-	  Restart-CrabboxBootstrap $wslKernelMarker
-	}
+` + sharedWindowsWslPackage() + `
 	if ($wslConfigChanged) {
 	  wsl.exe --shutdown | Out-Host
 	  if ($LASTEXITCODE -ne 0) { throw "apply managed WSL configuration failed with exit $LASTEXITCODE" }

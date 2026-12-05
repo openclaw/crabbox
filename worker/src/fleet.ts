@@ -172,6 +172,7 @@ import {
 import { InvalidAWSRegionError, sanitizeAWSRegion } from "./aws-region";
 import {
   AzureClient,
+  azureDeferredCleanupKey,
   AzureProvisioningRejectedError,
   azureRegionCandidates,
   azureSnapshotNotFound,
@@ -16148,7 +16149,10 @@ export class FleetCoordinator {
         return { kind: "replay" as const, run: existing };
       }
       const lease = leaseID ? await this.getLeaseFrom(storage, leaseID) : undefined;
-      if (lease && !this.leaseVisibleToRequest(lease, request, false)) {
+      if (
+        (input.leaseBinding === true && leaseID && !lease) ||
+        (lease && !this.leaseVisibleToRequest(lease, request, false))
+      ) {
         return { kind: "missing" as const };
       }
       const run = this.initialRunRecord(id, owner, org, input, now, lease);
@@ -16184,6 +16188,7 @@ export class FleetCoordinator {
     const label = sanitizeRunLabel(input.label);
     const run: RunRecord = {
       id,
+      ...(input.leaseBinding === true ? { leaseBinding: true } : {}),
       leaseID,
       leaseIDs: [],
       owner,
@@ -16202,9 +16207,6 @@ export class FleetCoordinator {
       lastEventAt: now,
       eventCount: 1,
     };
-    if (lease) {
-      this.setRunLeaseAttribution(run, lease);
-    }
     const windowsMode = lease?.windowsMode ?? input.windowsMode;
     if (windowsMode) {
       run.windowsMode = windowsMode;
@@ -16212,6 +16214,7 @@ export class FleetCoordinator {
     if (lease?.slug) {
       run.slug = lease.slug;
     }
+    if (lease) this.setRunLeaseAttribution(run, lease);
     if (label) {
       run.label = label;
     }
@@ -16289,6 +16292,9 @@ export class FleetCoordinator {
     if ((method === "POST" || method === "PUT") && action === "events") {
       return this.appendRunEvent(request, runID);
     }
+    if (method === "PUT" && action === "lease") {
+      return this.bindRunLease(request, runID);
+    }
     if (method === "POST" && action === "telemetry") {
       return this.appendRunTelemetry(request, runID);
     }
@@ -16299,6 +16305,33 @@ export class FleetCoordinator {
       return this.failRunAdmission(request, runID);
     }
     return json({ error: "not_found" }, { status: 404 });
+  }
+
+  private async bindRunLease(request: Request, runID: string): Promise<Response> {
+    const query = new URL(request.url).searchParams;
+    const leaseID = query.get("leaseID") ?? undefined;
+    const previous = query.get("previousLeaseID");
+    if (!validLeaseID(leaseID) || (previous !== "" && !validLeaseID(previous ?? undefined))) {
+      return json({ error: "invalid_lease_id" }, { status: 400 });
+    }
+    const result = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(runID));
+      if (!run || !this.runWritableByRequest(run, request)) return "missing";
+      if (!run.leaseBinding || run.state !== "running") return "conflict";
+      const lease = await this.getLeaseFrom(storage, leaseID);
+      if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request)))
+        return "missing";
+      if (run.leaseID === leaseID) return run; // Lost acknowledgement.
+      if (run.leaseID !== previous || run.leaseIDs?.includes(leaseID)) return "conflict";
+      run.leaseID = lease.id;
+      run.phase = "leased";
+      this.setRunLeaseAttribution(run, lease);
+      await storage.put(runKey(runID), run);
+      return run;
+    });
+    if (result === "missing") return notFound();
+    if (result === "conflict") return json({ error: "run_lease_conflict" }, { status: 409 });
+    return json({ run: publicRunRecord(result) });
   }
 
   private async appendRunTelemetry(request: Request, runID: string): Promise<Response> {
@@ -16472,7 +16505,10 @@ export class FleetCoordinator {
           }
           if (!current) {
             const lease = run.leaseID ? await this.getLeaseFrom(storage, run.leaseID) : undefined;
-            if (lease && !this.leaseVisibleToRequest(lease, request, false))
+            if (
+              (admission!.input.leaseBinding === true && run.leaseID && !lease) ||
+              (lease && !this.leaseVisibleToRequest(lease, request, false))
+            )
               return { kind: "missing" as const };
             current = this.initialRunRecord(
               runID,
@@ -21469,6 +21505,16 @@ export class FleetCoordinator {
   }
 
   private setRunLeaseAttribution(run: RunRecord, lease: LeaseRecord): void {
+    if (run.leaseBinding && run.leaseID === lease.id) {
+      run.provider = lease.provider;
+      run.target = lease.target ?? "linux";
+      run.class = lease.class;
+      run.serverType = lease.serverType;
+      if (lease.slug) run.slug = lease.slug;
+      else delete run.slug;
+      if (lease.windowsMode) run.windowsMode = lease.windowsMode;
+      else delete run.windowsMode;
+    }
     if (!run.leaseIDs?.includes(lease.id)) {
       run.leaseIDs = [...(run.leaseIDs ?? []), lease.id];
     }
@@ -21659,6 +21705,7 @@ export class FleetCoordinator {
         }
       }
       if (input.leaseID && input.leaseID !== run.leaseID) {
+        if (run.leaseBinding) return { kind: "stale_lease" as const };
         const lease = validLeaseID(input.leaseID)
           ? await this.getLeaseFrom(storage, input.leaseID)
           : undefined;
@@ -21686,6 +21733,8 @@ export class FleetCoordinator {
       return { kind: "committed" as const, run, event };
     });
     if (committed.kind === "missing") return notFound();
+    if (committed.kind === "stale_lease")
+      return json({ error: "run_lease_conflict" }, { status: 409 });
     if (committed.kind === "conflict")
       return json({ error: "run_event_id_conflict" }, { status: 409 });
     if (committed.kind === "committed")
@@ -26452,10 +26501,6 @@ function allowProviderImageDelete(): Promise<undefined> {
   return Promise.resolve(undefined);
 }
 
-function azureDeferredCleanupKey(request: AzureDeferredCleanupRequest): string {
-  return `${azureDeferredCleanupPrefix}${encodeURIComponent(request.subscription)}:${encodeURIComponent(request.resourceGroup)}:${encodeURIComponent(request.location)}:${encodeURIComponent(request.name)}`;
-}
-
 export function recordAzureDeferredCleanup(
   state: Pick<CoordinatorRuntime, "storage" | "runExclusive">,
   scheduleAlarm: () => Promise<void>,
@@ -27769,6 +27814,13 @@ function applyRunEventSummary(run: RunRecord, event: RunEventRecord): void {
       run.phase = phase;
     }
   }
+  if (event.type === "run.failed") {
+    run.state = "failed";
+    run.phase = "failed";
+    run.endedAt = event.createdAt;
+  }
+  // Only legacy runs take lease metadata from event appends.
+  if (run.leaseBinding) return;
   if (event.leaseID) {
     run.leaseID = event.leaseID;
   }
@@ -27790,17 +27842,12 @@ function applyRunEventSummary(run: RunRecord, event: RunEventRecord): void {
   if (event.serverType) {
     run.serverType = event.serverType;
   }
-  if (event.type === "run.failed") {
-    run.state = "failed";
-    run.phase = "failed";
-    run.endedAt = event.createdAt;
-  }
 }
 
 function runAdmissionFingerprint(input: RunCreateRequest): Promise<string> {
   return sha256Hex(
     JSON.stringify([
-      "run-create-v1",
+      input.leaseBinding === true ? "run-create-lease-binding-v1" : "run-create-v1",
       input.leaseID ?? "",
       input.provider ?? "hetzner",
       input.target ?? "linux",
