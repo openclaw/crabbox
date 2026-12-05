@@ -128,7 +128,12 @@ Pricing precedence (highest first):
 `CRABBOX_COST_RATES_JSON` is a JSON object mapping `"<provider>:<serverType>"` to an
 hourly USD number; non-positive or non-numeric entries are ignored. Hetzner live prices
 are quoted in EUR and converted to USD by multiplying with `CRABBOX_EUR_TO_USD`
-(default `1.08`).
+(default `1.08`). OVHcloud requires an explicit total hourly rate when any monthly
+limit is enabled. Configure `CRABBOX_COST_RATES_JSON` with `ovh:<flavor-name>` keys,
+including compute, attached storage, and public IPv4 charges. OVH's compute-only
+catalog price omits separately billed resources and is not used for admission.
+Without a monthly limit or explicit rate, the ordinary advisory fallback estimate
+applies and carries a `pricingFallback` warning.
 
 Successful quotes are cached in coordinator memory by provider, server type, region
 or location, and market; Hetzner also includes the EUR/USD setting. Each coordinator
