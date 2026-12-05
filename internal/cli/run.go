@@ -721,6 +721,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if err != nil {
 		return err
 	}
+	cfg.runEnvDenylist = a.runEnvDenylist
 	if err := validateReadyPoolImageRequirements(cfg.imageRequirements, *readyPool); err != nil {
 		return err
 	}
@@ -729,6 +730,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	command = expansion.Command
+	if a.runLiteralArgv {
+		expansion.LiteralArgs = make(map[int]bool, len(command))
+		for i := range command {
+			expansion.LiteralArgs[i] = true
+		}
+	}
 	*shellMode = expansion.Shell
 	*preflight = expansion.Preflight
 	if expansion.ProofTemplate != "" {
@@ -953,8 +960,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	envSelection.Inline = mergeEnv(envSelection.Inline, expansion.Env)
 	envSelection.Effective = mergeEnv(envSelection.Effective, expansion.Env)
-	deniedEnv := append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), a.runEnvDenylist...)
-	envSelection.remove(deniedEnv...)
+	envSelection.remove(cfg.targetChildEnvDenylist()...)
 	executionRunID, err := newRunID()
 	if err != nil {
 		return Exit(7, "create run identity: %v", err)

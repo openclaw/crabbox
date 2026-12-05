@@ -34,6 +34,7 @@ type Config struct {
 	externalDesktopCredentialName string
 	externalDesktopCredential     transientSecret
 	externalDesktopEnvDenylist    []string
+	runEnvDenylist                []string // controller-only names for this invocation, never loaded from project config
 	providerExplicit              bool
 	providerDefaultsApplied       string
 	TargetOS                      string

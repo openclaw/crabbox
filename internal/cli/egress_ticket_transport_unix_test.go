@@ -115,6 +115,8 @@ payload = sys.stdin.buffer.read()
 from pathlib import Path
 p = Path(os.environ["CRABBOX_TEST_EGRESS_OBSERVATIONS"])
 remote = sys.argv[-1]
+if os.environ.get("CRABBOX_TEST_EGRESS_FAILURE") == "run-host" and "LC_CLAIM_TEST" in os.environ:
+    (p / "leaked-host-env").touch()
 metadata = shlex.split(remote)[-1] if "/bin/sh -c " in remote else remote
 if "uname -m" in remote:
     print("x86_64\nraw")
@@ -254,9 +256,15 @@ while not (p / "helper.json").exists():
 	if strings.HasPrefix(failure, "run-") {
 		subcommand = "run"
 	}
-	err = (App{Stdout: io.Discard, Stderr: io.Discard}).egress(ctx, []string{
-		subcommand, "--provider", "aws", "--id", leaseID, "--allow", "example.com", "--network", "public", "--", "true",
-	})
+	args := []string{subcommand, "--provider", "aws", "--id", leaseID, "--allow", "example.com", "--network", "public"}
+	if failure == "run-host" {
+		t.Setenv("LC_CLAIM_TEST", "synthetic-host-value")
+		args = append(args, "--claim-env", "LC_CLAIM_TEST=https://example.com/claim")
+	}
+	err = (App{Stdout: io.Discard, Stderr: io.Discard}).egress(ctx, append(args, "--", "true"))
+	if _, err := os.Stat(filepath.Join(dir, "leaked-host-env")); !os.IsNotExist(err) {
+		t.Fatal("setup SSH process inherited the controller credential")
+	}
 	wantErr := "synthetic fixture finished"
 	wantClientMints := int32(1)
 	wantHostMints := int32(1)

@@ -98,7 +98,7 @@ func (a App) egress(ctx context.Context, args []string) error {
 func (a App) printEgressHelp() {
 	fmt.Fprintln(a.Stdout, `Usage:
   crabbox egress start --id <lease-id-or-slug> --profile discord [--daemon]
-  crabbox egress run --id <lease-id-or-slug> --allow <hosts> [--script-stdin] -- <command...>
+  crabbox egress run --id <lease-id-or-slug> --allow <hosts> [--claim-env NAME=HTTPS_URL] [--script-stdin] -- <command...>
   crabbox egress host --id <lease-id-or-slug> --profile discord
   crabbox egress client --id <lease-id-or-slug> --listen 127.0.0.1:3128
   crabbox egress status --id <lease-id-or-slug>
@@ -361,9 +361,10 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	allowPublic := fs.Bool("allow-public-destinations", false, "permit any public destination; private and reserved addresses remain blocked")
 	upstreamProxyEnv := fs.String("upstream-proxy-env", "", "local environment variable containing a trusted HTTP(S) CONNECT proxy URL")
 	listen := fs.String("listen", defaultEgressListen, "lease-local proxy listen address")
-	var coordinatorURL string
+	var coordinatorURL, claimEnv string
 	var daemon, scriptStdin, noSync, noHydrate bool
 	if runMode {
+		fs.StringVar(&claimEnv, "claim-env", "", "claim a bearer for the command environment: NAME=https://host/path (nonsecret locator)")
 		fs.BoolVar(&scriptStdin, "script-stdin", false, "upload and run a script from stdin, with command arguments after --")
 		fs.BoolVar(&noSync, "no-sync", false, "skip local file transfer")
 		fs.BoolVar(&noHydrate, "no-hydrate", false, "skip configured Actions hydration")
@@ -384,6 +385,18 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	}
 	if runMode && fs.NArg() == 0 && !scriptStdin {
 		return Exit(2, "egress run requires a command after -- or --script-stdin")
+	}
+	command := fs.Args()
+	if flagWasSet(fs, "claim-env") {
+		proxy, err := egressClaimProxy(*listen)
+		if err != nil {
+			return err
+		}
+		*listen = proxy.Host // bind and claim through the same literal loopback address
+		command, err = commandApp.prepareClaimCommand(claimEnv, *listen, command)
+		if err != nil {
+			return err
+		}
 	}
 	if scriptStdin {
 		script, err := loadRunScript("", true, a.input())
@@ -413,6 +426,9 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	cfg, err := loadLeaseTargetConfig(fs, *provider, targetFlags, networkFlags, leaseTargetConfigOptions{LeaseID: *id, SynthesizedInputs: a.synthesizedFlagInputs})
 	if err != nil {
 		return err
+	}
+	if runMode {
+		cfg.runEnvDenylist = commandApp.runEnvDenylist // protect SSH probes and helper installation before run starts
 	}
 	cfg, err = egressStartCoordinatorConfig(cfg, coordinatorURL)
 	if err != nil {
@@ -525,7 +541,7 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if noHydrate {
 		runArgs = append(runArgs, "--no-hydrate")
 	}
-	return commandApp.runWithEgress(ctx, bridge, allow, upstream, append(append(runArgs, "--"), fs.Args()...))
+	return commandApp.runWithEgress(ctx, bridge, allow, upstream, append(append(runArgs, "--"), command...))
 }
 
 func (a App) connectEgressHost(ctx context.Context, coord *CoordinatorClient, leaseID, ticket, sessionID, profile string, allow []string) (*egressBridge, error) {
