@@ -1136,7 +1136,7 @@ func TestRetryableAWSSnapshotDeleteError(t *testing.T) {
 	}
 }
 
-func TestAWSWaitForServerIPWaitsForCreatedInstanceVisibility(t *testing.T) {
+func TestAWSWaitForServerWaitsForCreatedInstanceVisibility(t *testing.T) {
 	const instanceID = "i-1234567890abcdef0"
 	describes := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1159,7 +1159,7 @@ func TestAWSWaitForServerIPWaitsForCreatedInstanceVisibility(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	observed, err := testAWSClient(server.URL).WaitForServerIP(ctx, instanceID)
+	observed, err := testAWSClient(server.URL).WaitForServer(ctx, instanceID, true)
 	if err != nil {
 		t.Fatalf("newly created instance readiness stopped before visibility: %v", err)
 	}
@@ -1168,7 +1168,7 @@ func TestAWSWaitForServerIPWaitsForCreatedInstanceVisibility(t *testing.T) {
 	}
 }
 
-func TestAWSWaitForServerIPRejectsNonVisibilityErrors(t *testing.T) {
+func TestAWSWaitForServerRejectsNonVisibilityErrors(t *testing.T) {
 	for _, code := range []string{"UnauthorizedOperation", "InvalidInstanceID.Malformed", ""} {
 		t.Run(code, func(t *testing.T) {
 			calls := 0
@@ -1183,7 +1183,7 @@ func TestAWSWaitForServerIPRejectsNonVisibilityErrors(t *testing.T) {
 			t.Cleanup(server.Close)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			_, err := testAWSClient(server.URL).WaitForServerIP(ctx, "i-1234567890abcdef0")
+			_, err := testAWSClient(server.URL).WaitForServer(ctx, "i-1234567890abcdef0", true)
 			if err == nil || calls != 1 || code != "" && awsAPIErrorCode(err) != code || code == "" && !strings.Contains(err.Error(), "aws instance not found") {
 				t.Fatalf("lookup err=%v calls=%d, want original error without retry", err, calls)
 			}
@@ -1191,7 +1191,7 @@ func TestAWSWaitForServerIPRejectsNonVisibilityErrors(t *testing.T) {
 	}
 }
 
-func TestAWSWaitForServerIPHonorsCallerCancellation(t *testing.T) {
+func TestAWSWaitForServerHonorsCallerCancellation(t *testing.T) {
 	for _, boundary := range []string{"cancel", "deadline", "in-flight deadline"} {
 		t.Run(boundary, func(t *testing.T) {
 			seen := make(chan struct{}, 1)
@@ -1220,7 +1220,7 @@ func TestAWSWaitForServerIPHonorsCallerCancellation(t *testing.T) {
 			defer cancel()
 			result := make(chan error, 1)
 			go func() {
-				_, err := testAWSClient(server.URL).WaitForServerIP(ctx, "i-1234567890abcdef0")
+				_, err := testAWSClient(server.URL).WaitForServer(ctx, "i-1234567890abcdef0", true)
 				result <- err
 			}()
 			select {

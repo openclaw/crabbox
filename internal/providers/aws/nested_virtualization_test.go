@@ -16,12 +16,15 @@ func TestAWSNestedVirtualizationFlag(t *testing.T) {
 	if err := fs.Parse([]string{"--aws-nested-virtualization"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := core.Config{Provider: "aws", TargetOS: core.TargetLinux, Class: "beast", ServerType: "c7a.48xlarge"}
+	cfg := core.Config{Provider: "aws", TargetOS: core.TargetLinux, Class: "beast", ServerType: "c7a.48xlarge", AWSSSHTransport: " SSM "}
 	if err := (Provider{}).ApplyFlags(&cfg, fs, values); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.AWSNestedVirtualization {
 		t.Fatal("--aws-nested-virtualization did not enable aws.nestedVirtualization")
+	}
+	if cfg.AWSSSHTransport != core.AWSSSHTransportSSM {
+		t.Fatalf("SSH transport=%q, want normalized SSM alongside nested virtualization", cfg.AWSSSHTransport)
 	}
 	if cfg.ServerType != "" {
 		t.Fatalf("serverType=%q, want class selection to re-resolve", cfg.ServerType)
