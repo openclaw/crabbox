@@ -24,7 +24,7 @@
 
 ### Fixed
 
-- Egress: keep protected runs alive after a transport reset or overload close, with fresh scoped tickets and no replay of interrupted requests; close incomplete proxy requests before recovery. [PR 3251](https://github.com/openclaw/crabbox/pull/3251).
+- Run: honor the coordinator's `Retry-After` cooldown (up to eight seconds) between run-finish attempts, so a brief overload no longer turns a successful command into a recording failure. [PR 3270](https://github.com/openclaw/crabbox/pull/3270). Thanks @daniel-lxs.
 - Apple VM: pin the default Ubuntu 26.04 image to release-20261129 after Canonical archived the July 31, 2026 build, whose URL redirected and failed source verification.
 - Usage: resolve recorded pricing fallbacks with audited admin cost verification or explicit estimate acceptance, and identify blocking leases in budget errors. [PR 3264](https://github.com/openclaw/crabbox/pull/3264). Thanks @mkusaka.
 - Coordinator cleanup: stop persistent verified provider refusals after two hours, surface blocked cleanup and deferred diagnostics, and let an explicit stop retry without resetting the window. [PR 3052](https://github.com/openclaw/crabbox/pull/3052).
@@ -42,6 +42,7 @@
 - NVIDIA Brev: give slow workspaces up to 30 minutes to become ready before refreshing SSH configuration. [PR 3245](https://github.com/openclaw/crabbox/pull/3245). Thanks @jacobtomlinson.
 - Coordinator: round new lease cost reservations up to whole cents so short leases cannot bypass monthly spend limits. [PR 3260](https://github.com/openclaw/crabbox/pull/3260).
 - Native runtime: match SSH readiness connection timeouts during setup, including reused ascii-box leases, and report bounded, redacted SSH failures. [PR 3254](https://github.com/openclaw/crabbox/pull/3254). Thanks @shunkakinokisoftware-gh-bot-10[bot].
+- Egress: keep protected runs alive after a transport reset or overload close, with fresh scoped tickets and no replay of interrupted requests; close incomplete proxy requests before recovery. [PR 3251](https://github.com/openclaw/crabbox/pull/3251).
 
 ## 0.85.0 - 2026-12-01
 

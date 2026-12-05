@@ -376,8 +376,10 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 			lastErr = fmt.Errorf("submit terminal result: %w", finishErr)
 		}
 		retryErr := finishErr
+		delay := max(runRecorderFinishRetry, min(coordinatorRetryAfter(finishErr), coordinatorReadBackoffCap))
 		if receipt != nil {
 			committed, receiptErr := coord.RunReceipt(ctx, r.runID)
+			delay = max(delay, min(coordinatorRetryAfter(receiptErr), coordinatorReadBackoffCap))
 			if receiptErr == nil {
 				if committed == *receipt && finishErr == nil {
 					// The caller owns terminal output ordering. Cleanup is diagnostic:
@@ -405,11 +407,8 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 		if attempt == runRecorderFinishAttempts || !runRecorderFinishRetryable(retryErr) {
 			break
 		}
-		timer := time.NewTimer(runRecorderFinishRetry)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if sleepContext(ctx, delay) != nil {
+			break
 		}
 	}
 	lastErr = errors.Join(lastErr, ctx.Err())

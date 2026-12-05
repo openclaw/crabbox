@@ -296,6 +296,9 @@ func TestCoordinatorReadRetryAfterParsingAndConnectionReset(t *testing.T) {
 	if got := coordinatorReadBackoff(1, CoordinatorHTTPError{retryAfter: time.Hour}); got != coordinatorReadBackoffCap {
 		t.Fatalf("ordinary read backoff = %s, want %s", got, coordinatorReadBackoffCap)
 	}
+	if got := coordinatorReadDelay(1, CoordinatorHTTPError{retryAfter: time.Hour}); got != time.Hour {
+		t.Fatalf("egress recovery delay = %s, want %s", got, time.Hour)
+	}
 	if got := coordinatorReadRetryReason(&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}); got != "connection_reset" {
 		t.Fatalf("reset reason=%q", got)
 	}
