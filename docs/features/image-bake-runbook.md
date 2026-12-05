@@ -636,8 +636,8 @@ Public archives are retained under `/opt/crabbox/toolchain-archives`:
 | --- | --- |
 | `node-v24.22.3-linux-x64.tar.xz` | Node, npm, and bundled Corepack |
 | `pnpm-11.29.0.tgz` | pnpm 11.29.0 |
-| `pnpm-12.26.0.tgz` | pnpm 12.26.0 JavaScript wrapper |
-| `exe.linux-x64-12.26.0.tgz` | pnpm 12.26.0 native executable for glibc Linux x64 |
+| `pnpm-12.27.0.tgz` | pnpm 12.27.0 JavaScript wrapper |
+| `exe.linux-x64-12.27.0.tgz` | pnpm 12.27.0 native executable for glibc Linux x64 |
 | `go1.27.4.linux-amd64.tar.gz` | Complete Go 1.27.4 distribution |
 | `bun-v1.4.5-linux-x64-baseline.zip` | Bun 1.4.5 baseline Linux glibc ZIP |
 | `bun-v1.4.5-linux-x64.zip` | Bun 1.4.5 optimized Linux glibc ZIP |
