@@ -42,6 +42,7 @@ const (
 	checkpointKindDaytona      = "daytona-snapshot"
 	checkpointKindIncus        = "incus-image"
 	checkpointKindCloudflare   = "cloudflare-container-snapshot"
+	checkpointKindUTM          = "utm-snapshot"
 	checkpointKindHyperV       = "hyperv-vhdx"
 
 	checkpointStrategyAuto         = "auto"
@@ -324,7 +325,7 @@ func (a App) checkpointCreate(ctx context.Context, args []string) (err error) {
 		}()
 		switch createKind {
 		case checkpointKindRecipe:
-		case checkpointKindAWSAMI, checkpointKindAWSEBS, checkpointKindAzure, checkpointKindAzureOS, checkpointKindGCP, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindMachine0, checkpointKindParallels, checkpointKindDockerCommit, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV:
+		case checkpointKindAWSAMI, checkpointKindAWSEBS, checkpointKindAzure, checkpointKindAzureOS, checkpointKindGCP, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindMachine0, checkpointKindParallels, checkpointKindDockerCommit, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV, checkpointKindUTM:
 			createStrategy := checkpointCreateStrategy(*mode, *strategy, createKind)
 			retention := checkpointRetentionFromDuration(retentionDuration)
 			createContext := withCheckpointCreateContext(ctx, record, retention, func(managed bool) error {
@@ -1118,53 +1119,11 @@ func (a App) checkpointRestore(ctx context.Context, args []string) error {
 	if unresolvedCheckpoint(record) {
 		return Exit(2, "checkpoint %s capture is unresolved; reconcile it before fork or restore", record.ID)
 	}
+	if handled, err := a.restoreNativeCheckpoint(ctx, fs, *provider, targetFlags, networkFlags, providerFlags, store, record, *id, *reclaim, *dryRun); handled {
+		return err
+	}
 	if record.Kind != checkpointKindArchive {
 		if isNativeCheckpointKind(record.Kind) {
-			restoreProvider, err := ProviderFor(record.nativeProvider())
-			if err != nil {
-				return err
-			}
-			if restorer, ok := restoreProvider.(NativeCheckpointRestoreProvider); ok {
-				if record.nativeResourceID() == "" {
-					return Exit(2, "checkpoint %s is pending; native provider resource is not recorded yet", record.ID)
-				}
-				cfg, err := loadLeaseTargetConfig(fs, record.nativeProvider(), targetFlags, networkFlags, leaseTargetConfigOptions{LeaseID: *id})
-				if err != nil {
-					return err
-				}
-				if err := requireLeaseID(*id, "crabbox checkpoint restore <checkpoint-id> --id <lease-id-or-slug>", cfg); err != nil {
-					return err
-				}
-				leaseID := strings.TrimSpace(*id)
-				if claim, exists, err := ResolveLeaseClaimForProvider(leaseID, cfg.Provider); err != nil {
-					return err
-				} else if exists {
-					leaseID = claim.LeaseID
-				}
-				if *dryRun {
-					fmt.Fprintf(a.Stdout, "would restore checkpoint id=%s lease=%s snapshot=%s\n", record.ID, leaseID, record.nativeResourceID())
-					return nil
-				}
-				if err := applyNativeCheckpointForkConfigAndFlags(&cfg, fs, record, providerFlags); err != nil {
-					return err
-				}
-				repo, err := findCommandRepo(&cfg)
-				if err != nil {
-					return err
-				}
-				result, err := restorer.RestoreNativeCheckpoint(ctx, NativeCheckpointRestoreRequest{
-					Config: cfg, Runtime: runtimeForApp(a), Record: nativeCheckpointForkRecord(record),
-					LeaseID: leaseID, Repo: repo, Reclaim: *reclaim,
-				})
-				if err != nil {
-					return err
-				}
-				if err := recordCheckpointUse(store, &record); err != nil {
-					return err
-				}
-				fmt.Fprintf(a.Stdout, "checkpoint restored id=%s lease=%s snapshot=%s\n", record.ID, result.Lease.LeaseID, record.nativeResourceID())
-				return nil
-			}
 			if record.Kind == checkpointKindParallels {
 				cfg, err := loadLeaseTargetConfig(fs, *provider, targetFlags, networkFlags, leaseTargetConfigOptions{LeaseID: *id})
 				if err != nil {
@@ -3007,7 +2966,7 @@ func nativeCheckpointForkWorkdir(cfg Config, leaseID, repoName, override string)
 }
 
 func isNativeCheckpointKind(kind string) bool {
-	return kind == checkpointKindAWSAMI || kind == checkpointKindAWSEBS || kind == checkpointKindAzure || kind == checkpointKindAzureOS || kind == checkpointKindGCP || kind == checkpointKindGCPDisk || kind == checkpointKindHetzner || kind == checkpointKindMachine0 || kind == checkpointKindParallels || kind == checkpointKindDockerCommit || kind == checkpointKindDaytona || kind == checkpointKindIncus || kind == checkpointKindCloudflare || kind == checkpointKindHyperV
+	return kind == checkpointKindAWSAMI || kind == checkpointKindAWSEBS || kind == checkpointKindAzure || kind == checkpointKindAzureOS || kind == checkpointKindGCP || kind == checkpointKindGCPDisk || kind == checkpointKindHetzner || kind == checkpointKindMachine0 || kind == checkpointKindParallels || kind == checkpointKindDockerCommit || kind == checkpointKindDaytona || kind == checkpointKindIncus || kind == checkpointKindCloudflare || kind == checkpointKindHyperV || kind == checkpointKindUTM
 }
 
 func checkpointProviderForKind(kind string) string {
@@ -3034,6 +2993,8 @@ func checkpointProviderForKind(kind string) string {
 		return "incus"
 	case checkpointKindCloudflare:
 		return "cloudflare"
+	case checkpointKindUTM:
+		return "utm"
 	default:
 		return ""
 	}
@@ -3245,6 +3206,7 @@ const (
 	CheckpointKindDockerCommit     = checkpointKindDockerCommit
 	CheckpointKindDaytona          = checkpointKindDaytona
 	CheckpointKindIncus            = checkpointKindIncus
+	CheckpointKindUTM              = checkpointKindUTM
 	CheckpointKindCloudflare       = checkpointKindCloudflare
 	CheckpointStrategyImage        = checkpointStrategyImage
 	CheckpointStrategyDiskSnapshot = checkpointStrategyDiskSnapshot

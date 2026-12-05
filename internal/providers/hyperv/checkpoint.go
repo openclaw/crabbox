@@ -777,6 +777,9 @@ func (b *backend) restoreNativeCheckpoint(ctx context.Context, req core.NativeCh
 	if err := requireExactHyperVClaimFor(sourceLease, sourceName, "restore"); err != nil {
 		return core.LeaseTarget{}, err
 	}
+	if req.DryRun {
+		return core.LeaseTarget{LeaseID: sourceLease}, nil
+	}
 	previousClaim, claimExists, err := core.ReadLeaseClaimWithPresence(sourceLease)
 	if err != nil {
 		return core.LeaseTarget{}, err
