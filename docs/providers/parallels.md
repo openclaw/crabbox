@@ -88,6 +88,12 @@ Each source VM should already include:
   `/usr/local`, so guest preparation can settle the Node readiness baseline;
 - a known-good power-off snapshot for fast linked clones.
 
+On macOS, `/usr/bin/python3` and `/usr/bin/git` can be installation shims when
+Xcode Command Line Tools are absent; their presence does not mean the tools
+work. Install Command Line Tools in templates that need Git-based sync or Git
+commands. Plain-workspace sync can use macOS's Perl when Python is unavailable
+or fails its startup probe, without requiring Command Line Tools.
+
 Linked clones require an explicit power-off snapshot. Crabbox rejects linked
 clone requests without `parallels.sourceSnapshot`/`sourceSnapshotId`, because
 otherwise `prlctl` would create a source-side "Snapshot for linked clone" on the
@@ -283,6 +289,11 @@ trusted to select this credential.
 
 When no account password is configured, the existing generated legacy VNC
 credential remains available for backward compatibility.
+
+Guest preparation tolerates a macOS Remote Management activation warning only
+when the remaining setup succeeds: specified-user access configuration is still
+required, and Screen Sharing must listen on `127.0.0.1:5900` within 60 seconds.
+The warning alone does not mean the desktop is unavailable.
 
 ### macOS without Parallels Tools guest execution
 
