@@ -124,6 +124,10 @@ func TestEgressClaimExec(t *testing.T) {
 			beforeTunnels, beforePosts := tunnels.Load(), posts.Load()
 			cmd := exec.CommandContext(t.Context(), exe, runTest, "--", "egress", "claim-exec", "--listen", listen, "--claim-env", "JOB_TOKEN="+locator, "--", exe, runTest, "--", "workload", "a b", "&&", "")
 			cmd.Env = []string{"PATH=" + t.TempDir(), "NO_PROXY=*", "HTTPS_PROXY=http://user:unused@127.0.0.1:1", "SSL_CERT_FILE=" + certFile, "JOB_TOKEN=stale"}
+			// Instrumented test binaries need the parent go test's output directory.
+			if dir := os.Getenv("GOCOVERDIR"); dir != "" {
+				cmd.Env = append(cmd.Env, "GOCOVERDIR="+dir)
+			}
 			out, _ := cmd.CombinedOutput()
 			if strings.Contains(string(out), token) {
 				t.Fatal("claim response exposed in process output")
