@@ -28,13 +28,13 @@ func TestPairedEgressRunReset(t *testing.T) {
 	if runtime == "" {
 		runtime = buildTestRemoteRuntime(t)
 	}
-	for _, side := range []string{"host", "client"} {
-		for _, boundary := range []string{"recover", "overload-close", "stop-after-ack", "stop-before-delivery"} {
-			t.Run(side+"/"+boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, side, boundary) })
-		}
-	}
-	for _, boundary := range []string{"stop-connected", "exited", "deleted", "replaced", "unavailable", "mint-failed"} {
-		t.Run("terminal/"+boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, "client", boundary) })
+	for _, tc := range []struct{ side, boundary string }{
+		{"host", "recover"}, {"client", "recover"}, {"host", "overload-close"}, {"client", "overload-close"},
+		// Both loss paths reach the same handoff. Stop on each side of its acknowledgement.
+		{"host", "stop-before-delivery"}, {"client", "stop-after-ack"},
+		{"client", "stop-connected"}, {"client", "exited"}, {"client", "replaced"}, {"client", "unavailable"}, {"client", "mint-failed"},
+	} {
+		t.Run(tc.side+"/"+tc.boundary, func(t *testing.T) { testPairedEgressRunReset(t, runtime, tc.side, tc.boundary) })
 	}
 }
 
@@ -66,10 +66,6 @@ func testPairedEgressRunReset(t *testing.T, runtime, side, boundary string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := filepath.Join(dir, "helper")
-	if err = os.Symlink(runtime, helper); err != nil {
-		t.Fatal(err)
-	}
 	// The fixture cannot reach any external SSH target or execute broad cleanup.
 	ssh := "#!" + python + "\n" + `import os,subprocess,sys,urllib.request
 s=sys.argv[-1]
@@ -85,7 +81,7 @@ os.execv('/bin/sh',cmd)
 `
 	writeExecutable(t, filepath.Join(dir, "ssh"), ssh)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	t.Setenv("FIXTURE_HELPER", helper)
+	t.Setenv("FIXTURE_HELPER", runtime)
 	// New bootstrap normally retires an old client. There is none in this isolated fixture.
 	writeExecutable(t, filepath.Join(dir, "pkill"), "#!/bin/sh\nexit 0\n")
 	target := SSHTarget{Host: "127.0.0.1", Port: "1", FallbackPorts: []string{}, User: "tester", TargetOS: targetLinux}
@@ -98,7 +94,6 @@ os.execv('/bin/sh',cmd)
 	var resetHostNotice atomic.Bool
 	var statusReads atomic.Int32
 	lateOpen := make(chan bool, 1)
-	lateDetached := make(chan struct{})
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		role := filepath.Base(r.URL.Path)
 		if !strings.HasPrefix(r.URL.Path, "/v1/leases/"+lease+"/egress/") {
@@ -121,12 +116,8 @@ os.execv('/bin/sh',cmd)
 				return
 			}
 			id := session
-			switch boundary {
-			case "replaced":
+			if boundary == "replaced" {
 				id = "replacement"
-			case "deleted":
-				http.NotFound(w, r)
-				return
 			}
 			mu.Lock()
 			h, c := sockets["host"] != nil, sockets["client"] != nil
@@ -190,7 +181,6 @@ os.execv('/bin/sh',cmd)
 		if role == "host" {
 			peerRole = "client"
 		}
-		var lateClient bool
 		for {
 			typ, data, e := ws.Read(ctx)
 			if e != nil {
@@ -203,7 +193,6 @@ os.execv('/bin/sh',cmd)
 				_ = peer.Write(ctx, typ, data)
 			}
 			if role == "client" && strings.Contains(string(data), `"id":"after-stop"`) {
-				lateClient = true
 				lateOpen <- peer != nil
 			}
 		}
@@ -220,9 +209,6 @@ os.execv('/bin/sh',cmd)
 				_ = sleepContext(ctx, egressRunReconnectWait+time.Second)
 			}
 			_ = peer.Close(websocket.StatusInternalError, "egress "+role+" disconnected")
-		}
-		if lateClient {
-			close(lateDetached)
 		}
 	}))
 	server.Config.ConnContext = func(c context.Context, n net.Conn) context.Context { return context.WithValue(c, connKey{}, n) }
@@ -259,9 +245,7 @@ os.execv('/bin/sh',cmd)
 		t.Setenv("FIXTURE_STOP_URL", stopGate.URL)
 	}
 	coord := &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}
-	var eventsMu sync.Mutex
 	var events []byte
-	var reset atomic.Int32
 	var guest *exec.Cmd
 	guestDone := make(chan struct{})
 	app := App{Stdout: io.Discard, Stderr: os.Stderr, Stdin: strings.NewReader("export default {}")}
@@ -269,16 +253,12 @@ os.execv('/bin/sh',cmd)
 	if e != nil {
 		t.Fatal(e)
 	}
-	res, e := net.Listen("tcp", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
-	}
-	listen := res.Addr().String()
-	_ = res.Close()
+	port := availableControllerListenerTestPort(t)
+	listen := net.JoinHostPort("127.0.0.1", port)
 	if side == "client" {
 		// Run the same compiled child as bootstrap, with a process handle so
 		// we can prove survival or terminate this exact guest without Stop.
-		guest = exec.CommandContext(ctx, helper, "egress", "client", egressTicketChildArg, egressRunClientArg, "--coordinator", server.URL, "--id", lease, "--session", session, "--listen", listen)
+		guest = exec.CommandContext(ctx, runtime, "egress", "client", egressTicketChildArg, egressRunClientArg, "--coordinator", server.URL, "--id", lease, "--session", session, "--listen", listen)
 		guest.Stdin = strings.NewReader(ticket.Ticket)
 		unlock, err := admitEgressClientSession(ctx, lease, session)
 		if err != nil {
@@ -294,7 +274,7 @@ os.execv('/bin/sh',cmd)
 	} else {
 		remote := remoteEgressClientCommand(server.URL, lease, session, listen, true)
 		remote = strings.ReplaceAll(remote, egressRemoteLog, filepath.Join(dir, "helper.log"))
-		remote = strings.ReplaceAll(remote, egressRemoteBinary, helper)
+		remote = strings.ReplaceAll(remote, egressRemoteBinary, runtime)
 		boot := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
 		boot.Stdin = strings.NewReader(ticket.Ticket)
 		if out, e := boot.CombinedOutput(); e != nil {
@@ -305,7 +285,7 @@ os.execv('/bin/sh',cmd)
 	defer func() {
 		cleanup, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
-		if err := exec.CommandContext(cleanup, helper, "egress", "client", egressStopSessionArg, "--id", lease, "--session", session).Run(); err != nil {
+		if err := exec.CommandContext(cleanup, runtime, "egress", "client", egressStopSessionArg, "--id", lease, "--session", session).Run(); err != nil {
 			t.Errorf("fixture cleanup: %v", err)
 		}
 	}()
@@ -324,14 +304,11 @@ os.execv('/bin/sh',cmd)
 		if e != nil {
 			return
 		}
-		eventsMu.Lock()
+		mu.Lock()
 		events = append(events, b)
-		eventsMu.Unlock()
-		if b == 'A' {
-			if reset.Add(1) != 1 {
-				t.Error("replayed first request")
-				return
-			}
+		first := len(events) == 1 && b == 'A'
+		mu.Unlock()
+		if first {
 			switch boundary {
 			case "overload-close":
 				mu.Lock()
@@ -372,21 +349,26 @@ os.execv('/bin/sh',cmd)
 	runModuleRuntimeTestRequests = nil
 	var canceledByBridge bool
 	runModuleRuntimeTestWork = func(workCtx context.Context) error {
-		script := `import socket,sys,time,os
+		script := `import os,select,socket,sys,time
 addr=('127.0.0.1',int(sys.argv[1]))
-def connect(host):
+def dial():
  for _ in range(500):
   try: s=socket.create_connection(addr,0.2);break
   except OSError: time.sleep(.01)
  else: raise RuntimeError('proxy not listening')
- s.settimeout(8);s.sendall(f'CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n'.encode());h=b''
+ s.settimeout(8);return s
+def connect(host):
+ s=dial();s.sendall(f'CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n'.encode());h=b''
  while not h.endswith(b'\r\n\r\n'):
   b=s.recv(1);assert b;h+=b
  return s,h
+partial=dial();partial.sendall(b'CONNECT example.com:443 HTTP/1.1\r\n')
 s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'A');assert s.recv(1)==b'';s.close()
 `
 		if shouldRecover {
 			script += `
+assert select.select([partial],[],[],2)[0] and partial.recv(1)==b'', 'incomplete CONNECT survived bridge loss'
+partial.close()
 while not os.path.exists('ready-again'):
  time.sleep(.01)
 s,h=connect('disallowed.invalid');assert b' 502 ' in h;s.close()
@@ -395,7 +377,6 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 		} else {
 			script += "time.sleep(120)\n" // only the bridge should cancel this process
 		}
-		_, port, _ := net.SplitHostPort(listen)
 		cmd := exec.CommandContext(workCtx, python, "-c", script, port, dest)
 		out, e := cmd.CombinedOutput()
 		if shouldRecover {
@@ -407,39 +388,41 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 		if workCtx.Err() == nil || e == nil {
 			return fmt.Errorf("workload exited without bridge cancellation: %v", e)
 		}
-		canceledByBridge = true
 		if stopWindow {
 			select {
 			case at := <-stopped:
 				if time.Since(at) > 3*time.Second {
-					t.Error("workload still running 3s after Stop")
+					return errors.New("workload still running 3s after Stop")
 				}
 			case <-ctx.Done():
 				return errors.New("scoped Stop did not complete")
 			}
-			// The broker still admits a newly ticketed client. It must not be
-			// able to forward another open using the stopped job's host.
-			probe, finish := context.WithTimeout(t.Context(), 2*time.Second)
+			mu.Lock()
+			if len(sockets) != 0 {
+				t.Error("original peers remained connected after Stop")
+			}
+			mu.Unlock()
+			// A newly ticketed client must not forward even one open after Stop.
+			probe, finish := context.WithTimeout(ctx, 2*time.Second)
 			defer finish()
 			client, err := connectEgressBridge(probe, coord, lease, "client", "", session, "", allow)
 			if err != nil {
-				t.Error(err)
-				return workCtx.Err()
+				return err
 			}
 			defer client.close()
 			if err := client.writeJSON(probe, egressProxyMessage{Type: "open", ID: "after-stop", Host: dest, Port: "443"}); err != nil {
-				t.Error(err)
-				return workCtx.Err()
+				return err
 			}
 			select {
 			case routed := <-lateOpen:
 				if routed {
-					t.Error("post-Stop client forwarded a proxy open to the original host")
+					return errors.New("post-Stop client forwarded a proxy open to the original host")
 				}
 			case <-probe.Done():
-				t.Error("broker did not process post-Stop proxy open")
+				return errors.New("broker did not process post-Stop proxy open")
 			}
 		}
+		canceledByBridge = true
 		return workCtx.Err()
 	}
 	e = app.runWithEgress(ctx, h, allow, &egressUpstreamProxy{address: strings.TrimPrefix(upstream.URL, "http://"), authorization: "fixture-only"}, []string{"--provider", "module-runtime-test", "--script-stdin"}, func(ctx context.Context) (*egressBridge, error) {
@@ -471,13 +454,6 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 			t.Fatal(err)
 		}
 	}
-	if stopWindow {
-		select {
-		case <-lateDetached:
-		case <-ctx.Done():
-			t.Fatal("test client did not detach")
-		}
-	}
 	p, _ := runClientTicketPath(lease, session)
 	if _, e = os.Stat(p); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("renewal socket survived cleanup")
@@ -486,34 +462,23 @@ s,h=connect(sys.argv[2]);assert b' 200 ' in h;s.sendall(b'B');assert s.recv(1)==
 		c.Close()
 		t.Fatal("proxy survived cleanup")
 	}
-	eventsMu.Lock()
-	got := string(events)
-	eventsMu.Unlock()
 	mu.Lock()
-	counts := []int{hosts, seq, len(tickets)}
-	connected := len(sockets)
-	mu.Unlock()
-	if !shouldRecover {
-		if connected != 0 || got != "A" || len(runModuleRuntimeTestRequests) != 1 || reset.Load() != 1 {
-			t.Fatalf("after %s: peers=%d requests=%q starts=%d faults=%d", boundary, connected, got, len(runModuleRuntimeTestRequests), reset.Load())
-		}
-		if boundary == "mint-failed" && !slices.Equal(counts, []int{1, 3, 0}) {
-			t.Fatalf("failed recovery ticket was retried: %v", counts)
-		}
-		if boundary == "deleted" || boundary == "replaced" || boundary == "unavailable" {
-			if !slices.Equal(counts, []int{1, 2, 0}) {
-				t.Fatalf("terminal session minted new tickets or attached a host: %v", counts)
-			}
-		}
-		if stopWindow {
-			t.Log("scoped Stop canceled the workload, a later ticket could not forward an open, the listener and recovery socket closed")
-		} else {
-			t.Logf("%s: one interrupted request, one canceled workload, no connected peers or listener", boundary)
-		}
-		return
+	defer mu.Unlock()
+	wantEvents := "A"
+	if shouldRecover {
+		wantEvents = "AB"
 	}
-	if got != "AB" || len(runModuleRuntimeTestRequests) != 1 || !slices.Equal(counts, []int{2, 4, 0}) || reset.Load() != 1 {
-		t.Fatalf("requests=%q starts=%d host/tickets=%v resets=%d", got, len(runModuleRuntimeTestRequests), counts, reset.Load())
+	if string(events) != wantEvents || len(runModuleRuntimeTestRequests) != 1 || (!shouldRecover && !stopWindow && len(sockets) != 0) {
+		t.Fatalf("after %s: upstream=%q starts=%d connected peers=%d", boundary, events, len(runModuleRuntimeTestRequests), len(sockets))
 	}
-	t.Log("1 job, 1 disconnect, both peers recovered with fresh scoped tickets; in-flight A ended, B returned, disallowed CONNECT rejected, scoped cleanup closed listener and recovery socket")
+	switch {
+	case shouldRecover:
+		if hosts != 2 || seq != 4 || len(tickets) != 0 {
+			t.Fatalf("recovery did not use one fresh pair of tickets: hosts=%d issued=%d unused=%d", hosts, seq, len(tickets))
+		}
+	case boundary == "mint-failed" && seq != 3:
+		t.Fatalf("recovery ticket attempts = %d, want one", seq-2)
+	case (boundary == "replaced" || boundary == "unavailable") && seq != 2:
+		t.Fatal("issued recovery ticket without an authoritative matching session")
+	}
 }

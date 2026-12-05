@@ -406,6 +406,29 @@ func TestEgressDaemonSupervisorStripsDesktopPasswordEnvironment(t *testing.T) {
 	}
 }
 
+func TestEgressClientCancellationClosesIncompleteRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, proxy := net.Pipe()
+	defer client.Close()
+	defer proxy.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		newTestEgressClientBridge().handleProxyConn(ctx, proxy)
+	}()
+	// net.Pipe's write completes only after the handler consumes these bytes.
+	if _, err := io.WriteString(client, "CONNECT example.com:443 HTTP/1.1\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("incomplete proxy headers kept the handler alive after cancellation")
+	}
+}
+
 func TestEgressRequestHostPort(t *testing.T) {
 	connect := &http.Request{Method: http.MethodConnect, Host: "discord.com:443"}
 	host, port, err := egressRequestHostPort(connect)
