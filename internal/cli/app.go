@@ -17,8 +17,10 @@ type App struct {
 	synthesizedFlagInputs bool
 
 	runOutcome             *shardRunOutcome
+	runLeaseTarget         *runLeaseHandoff
 	shardOwnsLeaseCleanup  bool // set only by shard; not derived from --label
 	runEnvDenylist         []string
+	runLiteralArgv         bool // controller-built invocation; never infer shell operators
 	egressClientRuntime    bool
 	workspaceOwnerAcquirer func(context.Context, SSHTarget, string, io.Writer) (*workspaceOwner, error)
 	sshReadinessWaiter     func(context.Context, *SSHTarget, io.Writer, string, time.Duration) error

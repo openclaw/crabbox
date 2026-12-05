@@ -69,11 +69,11 @@ const LEGACY_AZURE_NOBLE_GEN2_IMAGE =
   "Canonical:0001-com-ubuntu-server-noble:24_04-lts-gen2:latest";
 const DEFAULT_AZURE_WINDOWS_IMAGE =
   "MicrosoftWindowsServer:windowsserver2022:2022-datacenter-smalldisk-g2:latest";
-const AZURE_TRUFFLEHOG_VERSION = "3.100.0";
+const AZURE_TRUFFLEHOG_VERSION = "3.100.1";
 const AZURE_TRUFFLEHOG_AMD64_SHA256 =
-  "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb";
+  "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69";
 const AZURE_TRUFFLEHOG_ARM64_SHA256 =
-  "aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd";
+  "017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452";
 
 export function azureLinuxCloudInit(config: LeaseConfig): string {
   return cloudInit(config, azureLinuxTruffleHogBootstrap());

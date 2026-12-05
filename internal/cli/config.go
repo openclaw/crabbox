@@ -34,6 +34,7 @@ type Config struct {
 	externalDesktopCredentialName string
 	externalDesktopCredential     transientSecret
 	externalDesktopEnvDenylist    []string
+	runEnvDenylist                []string // controller-only names for this invocation, never loaded from project config
 	providerExplicit              bool
 	providerDefaultsApplied       string
 	TargetOS                      string
@@ -81,6 +82,7 @@ type Config struct {
 	imageExplicit                 bool
 	AWSRegion                     string
 	AWSStockImage                 bool
+	AWSNestedVirtualization       bool
 	AWSAMI                        string
 	AWSSnapshot                   string
 	AWSSGID                       string
@@ -228,6 +230,7 @@ type Config struct {
 	appleVMMemoryExplicit         bool
 	appleVMDiskExplicit           bool
 	MXC                           MXCConfig
+	UTM                           UTMConfig
 	Multipass                     MultipassConfig
 	multipassImageExplicit        bool
 	Machine0                      Machine0Config
@@ -1734,6 +1737,7 @@ func baseConfig() Config {
 		AppleContainer: initialAppleContainerConfig(containerImage),
 		AppleVM:        initialAppleVMConfig(osImageSpecs[osImage].AppleVMImage, osImageSpecs[osImage].AppleVMSHA256),
 		MXC:            defaultMXCConfig(),
+		UTM:            defaultUTMConfig(),
 		Multipass:      initialMultipassConfig(multipassImage),
 		Machine0:       defaultMachine0Config(),
 		Tart:           initialTartConfig(),
@@ -1878,6 +1882,7 @@ type fileConfig struct {
 	AppleVM                  *fileAppleVMConfig                  `yaml:"appleVM,omitempty"`
 	AppleVZLegacy            *fileAppleVMConfig                  `yaml:"appleVZ,omitempty"`
 	MXC                      *fileMXCConfig                      `yaml:"mxc,omitempty"`
+	UTM                      *fileUTMConfig                      `yaml:"utm,omitempty"`
 	Multipass                *fileMultipassConfig                `yaml:"multipass,omitempty"`
 	Machine0                 *fileMachine0Config                 `yaml:"machine0,omitempty"`
 	Tart                     *fileTartConfig                     `yaml:"tart,omitempty"`
@@ -1929,15 +1934,16 @@ type fileHetznerConfig struct {
 }
 
 type fileAWSConfig struct {
-	Region          string   `yaml:"region,omitempty"`
-	AMI             string   `yaml:"ami,omitempty"`
-	StockImage      *bool    `yaml:"stockImage,omitempty"`
-	SecurityGroupID string   `yaml:"securityGroupId,omitempty"`
-	SubnetID        string   `yaml:"subnetId,omitempty"`
-	InstanceProfile string   `yaml:"instanceProfile,omitempty"`
-	RootGB          int32    `yaml:"rootGB,omitempty"`
-	SSHCIDRs        []string `yaml:"sshCIDRs,omitempty"`
-	MacHostID       string   `yaml:"macHostId,omitempty"`
+	Region               string   `yaml:"region,omitempty"`
+	AMI                  string   `yaml:"ami,omitempty"`
+	StockImage           *bool    `yaml:"stockImage,omitempty"`
+	NestedVirtualization *bool    `yaml:"nestedVirtualization,omitempty"`
+	SecurityGroupID      string   `yaml:"securityGroupId,omitempty"`
+	SubnetID             string   `yaml:"subnetId,omitempty"`
+	InstanceProfile      string   `yaml:"instanceProfile,omitempty"`
+	RootGB               int32    `yaml:"rootGB,omitempty"`
+	SSHCIDRs             []string `yaml:"sshCIDRs,omitempty"`
+	MacHostID            string   `yaml:"macHostId,omitempty"`
 }
 
 type fileParallelsConfig struct {
@@ -2814,6 +2820,10 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 			cfg.AWSStockImage = *file.AWS.StockImage
 			recordConfigInput(cfg, "aws", inputSource, true)
 		}
+		if file.AWS.NestedVirtualization != nil {
+			cfg.AWSNestedVirtualization = *file.AWS.NestedVirtualization
+			recordConfigInput(cfg, "aws", inputSource, true)
+		}
 		configInputFileString(cfg, "aws", inputSource, &cfg.AWSAMI, file.AWS.AMI)
 		configInputFileString(cfg, "aws", inputSource, &cfg.AWSSGID, file.AWS.SecurityGroupID)
 		configInputFileString(cfg, "aws", inputSource, &cfg.AWSSubnetID, file.AWS.SubnetID)
@@ -3629,6 +3639,13 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 		}
 	}
 	{
+		applied, err := cfg.UTM.applyFile(file.UTM, trusted)
+		recordConfigInput(cfg, "utm", inputSource, applied.InputAccepted)
+		if err != nil {
+			return err
+		}
+	}
+	{
 		applied, err := cfg.Multipass.applyFile(file.Multipass)
 		recordConfigInput(cfg, "multipass", inputSource, applied.InputAccepted)
 		if applied.Image {
@@ -4179,6 +4196,10 @@ func applyEnv(cfg *Config) error {
 	}
 	if value, ok := getenvBool("CRABBOX_AWS_STOCK_IMAGE"); ok {
 		cfg.AWSStockImage = value
+		recordConfigInput(cfg, "aws", configInputEnvironment, true)
+	}
+	if value, ok := getenvBool("CRABBOX_AWS_NESTED_VIRTUALIZATION"); ok {
+		cfg.AWSNestedVirtualization = value
 		recordConfigInput(cfg, "aws", configInputEnvironment, true)
 	}
 	cfg.AWSAMI = configInputEnvString(cfg, "aws", cfg.AWSAMI, "CRABBOX_AWS_AMI")
@@ -4950,6 +4971,13 @@ func applyEnv(cfg *Config) error {
 	{
 		applied, err := cfg.MXC.applyEnv()
 		recordConfigInput(cfg, "mxc", configInputEnvironment, applied.InputAccepted)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		applied, err := cfg.UTM.applyEnv()
+		recordConfigInput(cfg, "utm", configInputEnvironment, applied.InputAccepted)
 		if err != nil {
 			return err
 		}

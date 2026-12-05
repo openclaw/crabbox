@@ -1937,6 +1937,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
   provider: aws
   mode: vm
   launchable: pytorch
+  installJupyter: true
   startupScript: setup.sh
   releaseAction: stop
   target: host
@@ -1952,7 +1953,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := stdout.String()
-	want := "nvidia_brev cli=/usr/local/bin/brev org=example-org type=gpu gpu_name=L40S provider=aws mode=vm launchable=pytorch startup_script=setup.sh release_action=stop target=host user=ubuntu work_root=/work/brev auth_mode=cli auth_status=unchecked readiness=unchecked"
+	want := "nvidia_brev cli=/usr/local/bin/brev org=example-org type=gpu gpu_name=L40S provider=aws mode=vm launchable=pytorch install_jupyter=true startup_script=setup.sh release_action=stop target=host user=ubuntu work_root=/work/brev auth_mode=cli auth_status=unchecked readiness=unchecked"
 	if !strings.Contains(text, want) {
 		t.Fatalf("config show missing nvidia-brev summary: %q", text)
 	}
@@ -1973,19 +1974,20 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 	}
 	var got struct {
 		NvidiaBrev struct {
-			CLI           string `json:"cli"`
-			Auth          string `json:"auth"`
-			Org           string `json:"org"`
-			Type          string `json:"type"`
-			GPUName       string `json:"gpuName"`
-			Provider      string `json:"provider"`
-			Mode          string `json:"mode"`
-			Launchable    string `json:"launchable"`
-			StartupScript string `json:"startupScript"`
-			ReleaseAction string `json:"releaseAction"`
-			Target        string `json:"target"`
-			User          string `json:"user"`
-			WorkRoot      string `json:"workRoot"`
+			CLI            string `json:"cli"`
+			Auth           string `json:"auth"`
+			Org            string `json:"org"`
+			Type           string `json:"type"`
+			GPUName        string `json:"gpuName"`
+			Provider       string `json:"provider"`
+			Mode           string `json:"mode"`
+			Launchable     string `json:"launchable"`
+			InstallJupyter bool   `json:"installJupyter"`
+			StartupScript  string `json:"startupScript"`
+			ReleaseAction  string `json:"releaseAction"`
+			Target         string `json:"target"`
+			User           string `json:"user"`
+			WorkRoot       string `json:"workRoot"`
 		} `json:"nvidiaBrev"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
@@ -1999,6 +2001,7 @@ func TestConfigShowIncludesNvidiaBrevWithoutSecretSurface(t *testing.T) {
 		got.NvidiaBrev.Provider != "aws" ||
 		got.NvidiaBrev.Mode != "vm" ||
 		got.NvidiaBrev.Launchable != "pytorch" ||
+		!got.NvidiaBrev.InstallJupyter ||
 		got.NvidiaBrev.StartupScript != "setup.sh" ||
 		got.NvidiaBrev.ReleaseAction != "stop" ||
 		got.NvidiaBrev.Target != "host" ||

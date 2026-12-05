@@ -166,19 +166,26 @@ func (q *runEventPublisher) postEvent(ctx context.Context, coord *CoordinatorCli
 }
 
 func postRunEvent(ctx context.Context, coord *CoordinatorClient, runID string, input CoordinatorRunEventInput) error {
-	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
-	defer cancel()
 	attempts := 1
 	if input.ID != "" {
 		attempts = runEventAppendAttempts
 	}
+	return retryRunWrite(ctx, attempts, func(ctx context.Context) error {
+		_, err := coord.AppendRunEvent(ctx, runID, input)
+		return err
+	})
+}
+
+func retryRunWrite(ctx context.Context, attempts int, write func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
+	defer cancel()
 	var err error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		requestCtx, requestCancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
-		_, err = coord.AppendRunEvent(requestCtx, runID, input)
+		err = write(requestCtx)
 		requestCancel()
 		if err == nil || !runRecorderFinishRetryable(err) || attempt+1 == attempts {
 			return err
