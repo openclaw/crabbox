@@ -18994,7 +18994,7 @@ func TestSpritesUnikraftBindingFileValues(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("token: fixture-file\n"), &input); err != nil {
 		t.Fatal(err)
 	}
-	if input != (fileSpritesConfig{}) || reflect.TypeFor[fileSpritesConfig]().NumField() != 2 {
+	if input != (fileSpritesConfig{}) || reflect.TypeFor[fileSpritesConfig]().NumField() != 3 {
 		t.Fatal("Sprites token gained YAML input")
 	}
 	for _, raw := range []string{"{}", "{memoryMB: null}", "{memoryMB: invalid}"} {
