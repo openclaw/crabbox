@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -277,5 +278,26 @@ func TestResolvedTargetPasswordStaysOutOfRunAndCacheEnvironment(t *testing.T) {
 	values := allowedRemoteEnvForTarget(cfg, target)
 	if _, ok := values["ROUTED_SCREEN_PASSWORD"]; ok || values["SAFE_REMOTE_VALUE"] != "preserved" {
 		t.Fatalf("resolved cache environment=%#v", values)
+	}
+}
+
+func TestRunWarnsAboutSelectedCredentialPlaceholder(t *testing.T) {
+	probe := setupProbeAdmission(t, nil)
+	isolateRunTestUserDirs(t, t.TempDir())
+	const placeholder = "oc-sent-v2.synthetic_fixture.end"
+	t.Setenv("TEST_JOB_KEY", placeholder)
+	t.Setenv("TEST_JOB_LABEL", "oc-sent-v2.ordinary.text.end")
+	t.Setenv("UNSELECTED_KEY", placeholder)
+	var output bytes.Buffer
+	app := App{Stdout: &output, Stderr: &output}
+	if err := app.Run(t.Context(), []string{"run", "--provider", probe.Spec().Name, "--no-sync", "--no-hydrate", "--allow-env", "TEST_JOB_*", "--", "true"}); err != nil {
+		t.Fatal(err)
+	}
+	log := output.String()
+	if !strings.Contains(log, "warning: TEST_JOB_KEY is a protected credential placeholder") || strings.Contains(log, "warning: TEST_JOB_LABEL") || strings.Contains(log, "UNSELECTED_KEY") || strings.Contains(log, placeholder) {
+		t.Fatal("expected a name-only warning for the selected placeholder")
+	}
+	if env := probe.execution.req.Env; env["TEST_JOB_KEY"] != placeholder || env["TEST_JOB_LABEL"] != "oc-sent-v2.ordinary.text.end" {
+		t.Fatal("the warning must not change the workload environment")
 	}
 }

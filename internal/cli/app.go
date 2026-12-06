@@ -19,6 +19,7 @@ type App struct {
 	runOutcome             *shardRunOutcome
 	runLeaseTarget         *runLeaseHandoff
 	shardOwnsLeaseCleanup  bool // set only by shard; not derived from --label
+	plainRun               bool // top-level run, not a command launched by egress
 	runEnvDenylist         []string
 	runLiteralArgv         bool // controller-built invocation; never infer shell operators
 	egressClientRuntime    bool
@@ -79,6 +80,7 @@ func (a App) Run(ctx context.Context, args []string) (err error) {
 		return help
 	}
 
+	a.plainRun = args[0] == "run"
 	return a.runKong(ctx, args)
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -132,6 +133,16 @@ func allowedRemoteEnvForTarget(cfg Config, target SSHTarget) map[string]string {
 	values := allowedRemoteEnv(cfg)
 	removeEnvironmentKeys(values, target.ChildEnvDenylist...)
 	return values
+}
+
+var credentialPlaceholder = regexp.MustCompile(`^oc-sent-v2\.[A-Za-z0-9_-]+\.end$`)
+
+func warnCredentialPlaceholders(w io.Writer, env map[string]string) {
+	for _, name := range sortedEnvNames(env) {
+		if credentialPlaceholder.MatchString(env[name]) {
+			fmt.Fprintf(w, "warning: %s is a protected credential placeholder, not a usable credential on its own. Use crabbox egress run with the credential owner's proxy, or route the app through an existing bridge.\n", name)
+		}
+	}
 }
 
 func selectRunEnv(allow []string, profilePaths []string, explicitAllow bool) (runEnvSelection, error) {

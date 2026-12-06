@@ -976,6 +976,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return Exit(7, "create run identity: %v", err)
 	}
 	applyRunExecutionMetadata(&envSelection, strings.TrimSpace(*leaseIDFlag), executionRunID, requestedSlug)
+	if a.plainRun {
+		warnCredentialPlaceholders(a.Stderr, envSelection.Effective)
+	}
 	envHelperName := strings.TrimSpace(*envHelper)
 	if envHelperName != "" && len(envSelection.Profile) == 0 {
 		return Exit(2, "--env-helper requires --env-from-profile values selected by --allow-env")
