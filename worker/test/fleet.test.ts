@@ -51249,13 +51249,11 @@ describe("fleet run history", () => {
     await fleet.ready();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    storage.beforeGet = async (key) => {
-      if (key === "run:run_blocked") {
-        entered.resolve();
-        await release.promise;
-      }
-    };
-    const blocker = fleet.fetch(request("GET", "/v1/runs/run_blocked"));
+    const runtime = (fleet as unknown as { runtime: CoordinatorRuntime }).runtime;
+    const blocker = runtime.runExclusive(async () => {
+      entered.resolve();
+      await release.promise;
+    });
     await entered.promise;
     let consumed = 0;
     const uploads = Array.from({ length: 32 }, (_, index) => {
@@ -51291,6 +51289,41 @@ describe("fleet run history", () => {
       const responses = await Promise.all(uploads);
       expect(responses.every((response) => response.status === 404)).toBe(true);
       expect(consumed).toBe(32);
+    }
+  });
+
+  it("admits and finishes a run while an unrelated history read is stalled", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    storage.beforeGet = async (key) => {
+      if (key === "run:run_blocked") {
+        entered.resolve();
+        await release.promise;
+      }
+    };
+    const history = fleet.fetch(request("GET", "/v1/runs/run_blocked"));
+    await entered.promise;
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const runID = "run_" + "a".repeat(32);
+    try {
+      const admitted = fleet.fetch(request("PUT", `/v1/runs/${runID}`, { headers, body: {} }));
+      let admittedStatus = 0;
+      void admitted.then((response) => {
+        admittedStatus = response.status;
+        return response;
+      });
+      await vi.waitFor(() => expect(admittedStatus).toBe(201), { timeout: 1000 });
+      const finished = await fleet.fetch(
+        request("POST", `/v1/runs/${runID}/finish`, { headers, body: { exitCode: 0 } }),
+      );
+      expect(finished.status).toBe(200);
+      expect(finished.headers.get("server-timing")).toMatch(/handler;dur=[\d.]+, fleet;dur=[\d.]+/);
+    } finally {
+      release.resolve();
+      await history;
     }
   });
 
@@ -51429,9 +51462,21 @@ describe("fleet run history", () => {
       "run_000000000295",
     ]);
     expect(storage.listOptions).toEqual([
-      { prefix: "run:", limit: 128, noCache: true },
-      { prefix: "run:", limit: 128, noCache: true, startAfter: "run:run_000000000127" },
-      { prefix: "run:", limit: 128, noCache: true, startAfter: "run:run_000000000255" },
+      { prefix: "run:", limit: 128, noCache: true, allowConcurrency: true },
+      {
+        prefix: "run:",
+        limit: 128,
+        noCache: true,
+        allowConcurrency: true,
+        startAfter: "run:run_000000000127",
+      },
+      {
+        prefix: "run:",
+        limit: 128,
+        noCache: true,
+        allowConcurrency: true,
+        startAfter: "run:run_000000000255",
+      },
     ]);
 
     storage.resetListOptions();
@@ -51445,9 +51490,21 @@ describe("fleet run history", () => {
     expect(portalHTML).not.toContain("run_000000000261");
     expect(portalHTML).not.toContain("run_000000000299");
     expect(storage.listOptions).toEqual([
-      { prefix: "run:", limit: 128, noCache: true },
-      { prefix: "run:", limit: 128, noCache: true, startAfter: "run:run_000000000127" },
-      { prefix: "run:", limit: 128, noCache: true, startAfter: "run:run_000000000255" },
+      { prefix: "run:", limit: 128, noCache: true, allowConcurrency: true },
+      {
+        prefix: "run:",
+        limit: 128,
+        noCache: true,
+        allowConcurrency: true,
+        startAfter: "run:run_000000000127",
+      },
+      {
+        prefix: "run:",
+        limit: 128,
+        noCache: true,
+        allowConcurrency: true,
+        startAfter: "run:run_000000000255",
+      },
     ]);
   });
 

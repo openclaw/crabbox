@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- Run: carry the Linux command lifecycle over one framed SSH conversation, read cached helper pages during boot, and prevent history reads from blocking admission or finish, with coordinator timing headers for stall attribution. [PR 3287](https://github.com/openclaw/crabbox/pull/3287).
 - Run: overlap Linux helper verification with workspace ownership and batch cache discovery, terminal telemetry, and helper cleanup to reduce reusable command overhead. [PR 3286](https://github.com/openclaw/crabbox/pull/3286).
 - AWS: overlap snapshot-fork image, ingress, and quota preparation and observe available temporary AMIs sooner without extending the readiness deadline. [PR 3281](https://github.com/openclaw/crabbox/pull/3281).
 - SSH: reuse lease-owned connections for workspace control and file copies, and avoid an extra TCP round trip during inspection while preserving fresh readiness and cancellation checks. [PR 3283](https://github.com/openclaw/crabbox/pull/3283).

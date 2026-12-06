@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"os/exec"
 	"path"
 	"strconv"
 	"strings"
@@ -26,12 +27,13 @@ const runtimeArtifactsEnv = "CRABBOX_RUNTIME_ARTIFACTS"
 type nativeRuntimeContextKey struct{}
 
 type remoteNativeRuntime struct {
-	target   SSHTarget
-	nonce    string
-	path     string
-	shell    wslStageShell
-	identity runtimeartifact.Identity
-	cachePin bool
+	target       SSHTarget
+	nonce        string
+	path         string
+	shell        wslStageShell
+	identity     runtimeartifact.Identity
+	cachePin     bool
+	conversation *nativeConversation
 }
 
 func (r *remoteNativeRuntime) command(args ...string) string {
@@ -54,6 +56,9 @@ func (r *remoteNativeRuntime) runCommand(nonce string, commandBytes int, inputBy
 }
 
 func (r *remoteNativeRuntime) close(ctx context.Context) error {
+	if r.conversation != nil {
+		defer r.conversation.Close()
+	}
 	cleanupCtx, cancel := wslStageCleanupContext(ctx, 15*time.Second, 5*time.Second)
 	defer cancel()
 	var err error
@@ -74,6 +79,9 @@ func (r *remoteNativeRuntime) close(ctx context.Context) error {
 
 func (r *remoteNativeRuntime) runPOSIX(ctx context.Context, script string, stdout io.Writer) error {
 	command := remotePOSIXControlCommand(script)
+	if r.conversation != nil && r.conversation.usable() {
+		return r.conversation.call(ctx, command, nil, 0, false, stdout, io.Discard)
+	}
 	if isWindowsWSL2Target(r.target) {
 		budget, err := nativeRuntimeTransportBudget(ctx)
 		if err != nil {
@@ -173,6 +181,18 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 	probeCtx, cancelProbe := context.WithTimeout(ctx, sshTransportPreparationTimeout)
 	defer cancelProbe()
 	runtime := &remoteNativeRuntime{target: target}
+	defer func() {
+		requested, _ := ctx.Value(nativeConversationRequestedKey{}).(bool)
+		if err == nil && installed != nil && requested && target.TargetOS == targetLinux {
+			if installed.conversation == nil {
+				installed.conversation, err = startNativeConversation(probeCtx, installed, installed.command("conversation"))
+			}
+			if err != nil {
+				err = errors.Join(err, installed.close(ctx))
+				installed = nil
+			}
+		}
+	}()
 	if isWindowsWSL2Target(target) {
 		runtime.shell, err = discoverNativeWSLShell(probeCtx, target)
 		if err != nil {
@@ -196,6 +216,25 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 				return nil, errors.New("runtime source does not fulfill the requested capability identity")
 			}
 		}
+	}
+	requested, _ := ctx.Value(nativeConversationRequestedKey{}).(bool)
+	if requested && cachedArtifact != nil {
+		runtime.cachePin = true
+		remote = runtime
+		script := nativeRuntimeCacheRootScript + "[ \"$(uname -m)\" = x86_64 ] || exit 80\n" + nativeRuntimeCacheProbeBody(runtime, `"$cache/crabbox-runtime-`+nonce+`"`)
+		script = strings.Replace(script, "printf 'CBX-CACHE-MISS\\n'; exit 0", "exit 80", 1)
+		script = strings.Replace(script, `"$directory/crabbox" `+shellQuote(remoteruntime.Command)+` identity`, `exec "$directory/crabbox" `+shellQuote(remoteruntime.Command)+` conversation`, 1)
+		runtime.conversation, err = startNativeConversation(probeCtx, runtime, remotePOSIXControlCommand(script))
+		if err == nil {
+			return runtime, nil
+		}
+		// No user command or owner request has been sent. A cache miss alone
+		// permits ordinary artifact installation; transport/identity failures fail closed.
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 80 {
+			return nil, err
+		}
+		err = nil
 	}
 	discovery := "uname -m\nif command -v gzip >/dev/null 2>&1; then printf 'gzip\\n'; else printf 'raw\\n'; fi"
 	if cache {

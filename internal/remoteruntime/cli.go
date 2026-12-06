@@ -38,6 +38,12 @@ type request struct {
 // RunCLI is an internal entry point. Command bytes and workload input arrive on
 // stdin, never in arguments; stdout and stderr belong exclusively to the worker.
 func RunCLI(ctx context.Context, args []string, stdin, stdout, stderr *os.File) int {
+	if len(args) == 1 && args[0] == "conversation" {
+		if err := ServeConversation(ctx, stdin, stdout); err != nil {
+			return failureCode
+		}
+		return 0
+	}
 	if len(args) == 1 && args[0] == "identity" {
 		if err := json.NewEncoder(stdout).Encode(Identity{Protocol, runtime.GOOS, runtime.GOARCH, runtime.GOOS == "linux"}); err != nil {
 			return failureCode

@@ -118,6 +118,9 @@ func workspaceOwnerCommandLimit(target SSHTarget, action workspaceOwnerAction) s
 
 func (t sshWorkspaceOwnerTransport) Do(ctx context.Context, req workspaceOwnerRemoteRequest) (string, error) {
 	ctx = contextWithoutWorkspaceOwner(ctx)
+	if req.Action == workspaceOwnerRenew {
+		ctx = context.WithValue(ctx, nativeConversationKey{}, (*nativeConversation)(nil))
+	}
 	ctx, cancel := context.WithTimeout(ctx, workspaceOwnerTransportCallBudget(t))
 	defer cancel()
 	// Keep owner control independent of the workload's multiplexed connection.

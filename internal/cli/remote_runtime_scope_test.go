@@ -667,28 +667,52 @@ func TestNativeRuntimeLinuxAdmission(t *testing.T) {
 	}
 }
 
-func TestNativePreparationOverlapsOwnerAndPreservesCancellation(t *testing.T) {
+func TestNativeLinuxAdmissionCarriesConversationWithoutOwner(t *testing.T) {
 	s := testNativeRuntimeScope()
 	s.manifest = "fixture"
 	s.ready = func(context.Context, *SSHTarget, io.Writer) error { return nil }
-	installed, acquired := make(chan struct{}), make(chan struct{})
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	done := make(chan struct{})
+	close(done)
+	stream := &nativeConversation{input: writer, done: done, closed: make(chan struct{}), cancel: func() {}}
 	s.install = func(ctx context.Context, target SSHTarget, _ runtimeartifact.Source) (*remoteNativeRuntime, error) {
-		close(installed)
-		select {
-		case <-acquired:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if requested, _ := ctx.Value(nativeConversationRequestedKey{}).(bool); !requested {
+			t.Error("ownerless Linux command did not request framing")
 		}
+		return &remoteNativeRuntime{target: target, conversation: stream}, nil
+	}
+	ctx := context.WithValue(runtimeLeaseContext(t.Context(), "lease"), nativeRuntimeScopeKey{}, s)
+	target := SSHTarget{Host: "example.invalid", TargetOS: targetLinux}
+	ctx, err = s.prepareCommandRuntime(ctx, &target, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Value(nativeConversationKey{}) != stream || workspaceOwnerFromContext(ctx) != nil {
+		t.Fatal("framed admission depended on a workspace owner")
+	}
+	if err := s.finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativePreparationPrecedesOwnerAndPreservesCancellation(t *testing.T) {
+	s := testNativeRuntimeScope()
+	s.manifest = "fixture"
+	s.ready = func(context.Context, *SSHTarget, io.Writer) error { return nil }
+	installed := false
+	s.install = func(ctx context.Context, target SSHTarget, _ runtimeartifact.Source) (*remoteNativeRuntime, error) {
+		installed = true
 		return &remoteNativeRuntime{target: target}, nil
 	}
 	ctx := context.WithValue(runtimeLeaseContext(t.Context(), "lease"), nativeRuntimeScopeKey{}, s)
 	target := SSHTarget{Host: "fixture", TargetOS: targetLinux}
-	owned, target, owner, _, err := s.prepareAlongsideOwner(ctx, target, io.Discard, func(ctx context.Context, target SSHTarget) (*workspaceOwner, error) {
-		close(acquired)
-		select {
-		case <-installed:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	owned, target, owner, _, err := s.prepareLifecycleOwner(ctx, target, io.Discard, func(ctx context.Context, target SSHTarget) (*workspaceOwner, error) {
+		if !installed {
+			t.Fatal("owner admitted before helper identity")
 		}
 		ownerCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -711,40 +735,24 @@ func TestNativePreparationOverlapsOwnerAndPreservesCancellation(t *testing.T) {
 	}
 }
 
-func TestNativePreparationJoinsBothFailurePaths(t *testing.T) {
+func TestNativePreparationStopsBeforeOwnerOnFailure(t *testing.T) {
 	for _, failure := range []string{"owner", "installation"} {
 		t.Run(failure, func(t *testing.T) {
 			s := testNativeRuntimeScope()
 			s.manifest = "fixture"
 			s.ready = func(context.Context, *SSHTarget, io.Writer) error { return nil }
 			expected := errors.New("fixture " + failure)
-			joined := make(chan struct{})
-			started := make(chan struct{})
-			s.install = func(ctx context.Context, _ SSHTarget, _ runtimeartifact.Source) (*remoteNativeRuntime, error) {
-				defer close(joined)
-				close(started)
+			s.install = func(ctx context.Context, target SSHTarget, _ runtimeartifact.Source) (*remoteNativeRuntime, error) {
 				if failure == "installation" {
 					return nil, expected
 				}
-				<-ctx.Done()
-				return nil, ctx.Err()
+				return &remoteNativeRuntime{target: target}, nil
 			}
+			acquired := false
 			ctx := context.WithValue(runtimeLeaseContext(t.Context(), "lease"), nativeRuntimeScopeKey{}, s)
-			_, _, _, _, err := s.prepareAlongsideOwner(ctx, SSHTarget{TargetOS: targetLinux}, io.Discard, func(ctx context.Context, _ SSHTarget) (*workspaceOwner, error) {
-				if failure == "owner" {
-					<-started
-					return nil, expected
-				}
-				<-ctx.Done()
-				return nil, ctx.Err()
-			})
-			if !errors.Is(err, expected) {
-				t.Fatalf("lost failure: %v", err)
-			}
-			select {
-			case <-joined:
-			default:
-				t.Fatal("installation not joined")
+			_, _, _, _, err := s.prepareLifecycleOwner(ctx, SSHTarget{TargetOS: targetLinux}, io.Discard, func(context.Context, SSHTarget) (*workspaceOwner, error) { acquired = true; return nil, expected })
+			if !errors.Is(err, expected) || acquired != (failure == "owner") {
+				t.Fatalf("err=%v acquired=%v", err, acquired)
 			}
 		})
 	}

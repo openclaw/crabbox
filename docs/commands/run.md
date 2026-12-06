@@ -1146,8 +1146,8 @@ include `blockedStage`, `resourceExhaustion`, and `retryLikely` when classifiabl
 For `run --id <lease> --no-sync`, the final `runnerTotalMs` also includes local
 preparation and terminal history confirmation. Its named phases partition wall
 time, including waits for concurrent telemetry, without double counting.
-When helper verification overlaps workspace-owner acquisition, `runtime.prepare`
-measures the foreground wait for both, including preparation failures.
+For framed Linux runs, `runtime.prepare` measures helper preparation and owner
+acquisition, including failures before workload admission.
 `commandMs` measures command execution rather than its preceding preparation.
 Coordinator-backed runs first emit a checked snapshot with
 `terminalPending: true`, then emit the final timing snapshot after terminal

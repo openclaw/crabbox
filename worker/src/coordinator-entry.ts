@@ -22,6 +22,7 @@ import {
   isPairingGrantRequest,
   pairingRequestBodyBytes,
 } from "./pairing";
+import { withRunTiming } from "./run-timing";
 import { runtimeAdapterProxyPath, runtimeAdapterRelayMethodAllowed } from "./runtime-adapter-relay";
 import { serveDisabledResponse, serveBodyLimit } from "./serve";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
@@ -39,11 +40,13 @@ export async function routeCoordinatorRequest(
   fleetFetch: CoordinatorFetch,
   authContext: AuthRequestContext = {},
 ): Promise<Response> {
-  const prepared = await prepareCoordinatorRequest(request, env, authContext);
-  if ("response" in prepared) {
-    return prepared.response;
-  }
-  return fleetFetch(prepared.request);
+  return withRunTiming(request, "coordinator", async () => {
+    const prepared = await prepareCoordinatorRequest(request, env, authContext);
+    if ("response" in prepared) {
+      return prepared.response;
+    }
+    return fleetFetch(prepared.request);
+  });
 }
 
 export async function prepareCoordinatorRequest(

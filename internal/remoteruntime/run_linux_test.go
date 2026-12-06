@@ -432,3 +432,46 @@ func nativeEnvironment(t *testing.T) []string {
 	}
 	return env
 }
+
+func TestConversationNativeCancellationAndRecovery(t *testing.T) {
+	for _, method := range []string{"disconnect", "remote cancel"} {
+		t.Run(method, func(t *testing.T) {
+			_, input, reader := conversationFixture(t)
+			nonce := nativeNonce(t)
+			source := "printf '%s' $$; exec sleep 30\n"
+			command := nativeCommand(t, nonce, source, nil, 0, true, true)
+			words := make([]string, len(command.Args))
+			for i, word := range command.Args {
+				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
+			}
+			conversationSend(t, input, 1, "exec "+strings.Join(words, " "), source, true)
+			frame, err := reader.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(frame.Body)
+			pid, parseErr := strconv.Atoi(string(data))
+			if err != nil || parseErr != nil {
+				t.Fatalf("pid %q: %v %v", data, err, parseErr)
+			}
+			if method == "disconnect" {
+				_ = input.Close()
+			} else {
+				_ = nativeControl(t, nonce, "cancel")
+			}
+			code, _, _ := conversationRead(t, reader, 1)
+			if code != failureCode {
+				t.Fatalf("cancel exit %d", code)
+			}
+			completion := nativeControl(t, nonce, "observe")
+			parsed, err := ParseCompletion(completion, nonce)
+			if err != nil || parsed.State != "canceled" {
+				t.Fatalf("completion %q: %v", completion, err)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("worker %d remains: %v", pid, err)
+			}
+			_ = nativeControl(t, nonce, "retire")
+		})
+	}
+}
