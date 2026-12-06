@@ -799,6 +799,11 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 			if !reflect.DeepEqual(document["apt"], want) {
 				t.Fatalf("APT policy = %#v, want primary HTTPS with the separate security archive", document["apt"])
 			}
+			install := strings.Index(got, "crabbox_install_packages bubblewrap")
+			sandbox := strings.Index(got, "--unshare-user --unshare-net --ro-bind / / -- /bin/true")
+			if install < 0 || sandbox <= install || strings.Index(got, "touch /var/lib/crabbox/bootstrapped") <= sandbox {
+				t.Fatal("stock AWS Linux must install and exercise Bubblewrap before marking the workspace ready")
+			}
 		})
 	}
 	for _, provider := range []string{"gcp", "hetzner", "azure"} {

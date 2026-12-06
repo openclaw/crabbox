@@ -48,14 +48,15 @@ export function awsUserData(config: LeaseConfig): string {
     return macOSUserData(config);
   }
   // Custom images retain their sources. Keep security separate; cloud-init otherwise uses primary.
-  const aptConfig =
+  const stockUbuntu =
     config.provider === "aws" &&
     config.target === "linux" &&
     !config.awsPrivate &&
     config.os === "ubuntu:26.04" &&
     config.architecture === "amd64" &&
-    config.selectedImage?.source === "stock"
-      ? `apt:
+    config.selectedImage?.source === "stock";
+  const aptConfig = stockUbuntu
+    ? `apt:
   primary:
     - arches: [amd64]
       uri: https://archive.ubuntu.com/ubuntu/
@@ -63,8 +64,13 @@ export function awsUserData(config: LeaseConfig): string {
     - arches: [amd64]
       uri: http://security.ubuntu.com/ubuntu/
 `
-      : "";
-  return cloudInit(config, "", aptConfig);
+    : "";
+  // Use Ubuntu's packaged Bubblewrap without changing the host's sandbox policy.
+  const sandboxBootstrap = stockUbuntu
+    ? `${config.desktop || config.browser ? "" : indentRuncmdScript(sharedLinuxOptionalPackages())}    crabbox_install_packages bubblewrap
+    runuser -u ${shellQuote(config.sshUser)} -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
+    : "";
+  return cloudInit(config, sandboxBootstrap, aptConfig);
 }
 
 export async function awsRunInstancesUserData(config: LeaseConfig): Promise<string> {

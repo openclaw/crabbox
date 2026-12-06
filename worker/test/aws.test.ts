@@ -2952,6 +2952,14 @@ describe("aws provider", () => {
       expect(atob(userData).length).toBeLessThan(16 * 1024);
       const decoded = await gunzipBase64(userData);
       expect(decoded).toContain("crabbox-configure-desktop-theme");
+      const sandbox = decoded.indexOf("--unshare-user --unshare-net --ro-bind / / -- /bin/true");
+      const install = decoded.indexOf("crabbox_install_packages bubblewrap");
+      expect(install >= 0 || sandbox >= 0).toBe(aptOverride);
+      expect(
+        install >= 0 &&
+          sandbox > install &&
+          decoded.indexOf("touch /var/lib/crabbox/bootstrapped") > sandbox,
+      ).toBe(aptOverride);
       expect(decoded.includes("\napt:\n")).toBe(aptOverride);
       expect(
         decoded.includes(
