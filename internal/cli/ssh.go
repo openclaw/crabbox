@@ -2508,12 +2508,13 @@ func ShellWords(words []string) []string {
 }
 
 func remoteMkdir(workdir string) string {
-	return "mkdir -p " + shellPathQuote(workdir)
+	// Keep new workspace directories private without changing the caller's umask.
+	return "(umask 077; mkdir -p " + shellPathQuote(workdir) + ")"
 }
 
 func remoteResetWorkdir(workdir string) string {
 	parent := filepath.ToSlash(filepath.Dir(workdir))
-	script := "set -eu\nmkdir -p " + shellPathQuote(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\nmkdir -p " + shellPathQuote(workdir)
+	script := "set -eu\n" + remoteMkdir(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\n" + remoteMkdir(workdir)
 	return remotePortableShellInvocation(script, nil)
 }
 
@@ -2653,7 +2654,7 @@ if [ -d "$workdir" ]; then
   fi
 fi
 require_empty_seed_destination
-mkdir -p "$parent"
+(umask 077; mkdir -p "$parent")
 tmp="$(mktemp -d "$parent/.seed.XXXXXX")"
 transport_error="$tmp.transport-error"
 cleanup_seed() { rm -rf -- "$tmp"; rm -f -- "$transport_error"; }
@@ -2901,7 +2902,7 @@ func remoteWriteSyncManifestsNewWithMetadataMode(workdir, finalizeToken, metadat
 	if len(coldProbe) != 0 && coldProbe[0] {
 		probe = remoteColdSyncProbe(workdir)
 	}
-	script := "set -e\n" + probe + "mkdir -p " + shellPathQuote(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + `mkdir -p "$meta_dir"
+	script := "set -e\n" + probe + remoteMkdir(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + `mkdir -p "$meta_dir"
 ` + remoteSyncAbandonedMetadataCleanup() + `
 if ! IFS= read -r manifest_len; then
   echo "invalid sync manifest length" >&2
@@ -3034,7 +3035,7 @@ with open(sys.argv[2], "wb") as handle:
 		cleanup = remotePlainSyncAbandonedMetadataCleanup()
 		shellCommand = remoteHermeticPOSIXControlCommand
 	}
-	script := "set -e\n" + mkdir + shellPathQuote(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + mkdir + "\"$meta_dir\"\n" +
+	script := "set -e\n(umask 077; " + mkdir + shellPathQuote(workdir) + ")\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + mkdir + "\"$meta_dir\"\n" +
 		cleanup + "\n" +
 		pythonCommand + shellQuote(python) + " \"$meta_dir/" + manifestName + "\" \"$meta_dir/" + deletedName + "\"\n"
 	return shellCommand(script)

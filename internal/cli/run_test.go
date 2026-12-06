@@ -635,7 +635,7 @@ func TestRunCommandRetriesIdempotentRemoteWorkdirCreation(t *testing.T) {
 remote=""
 for arg do remote="$arg"; done
 case "$remote" in
-  "mkdir -p "*)
+  "mkdir -p "*|\(umask\ *mkdir\ -p*)
     if [ ! -e "$CRABBOX_FAKE_SSH_MKDIR_COMMAND" ]; then
       printf '%s\n' "$remote" > "$CRABBOX_FAKE_SSH_MKDIR_COMMAND"
     fi
@@ -5367,7 +5367,7 @@ for arg do cmd="$arg"; done
 input="$(cat)"
 printf '%s\n%s\n---\n' "$cmd" "$input" >> "$CRABBOX_FAKE_SSH_LOG"
 case "$cmd" in
-  mkdir\ -p*|cd\ *|\(cd\ *|bash\ -lc*|/bin/bash\ -lc*|/usr/bin/env\ *) printf '%s' "$input" | sh -c "$cmd"; exit $? ;;
+  mkdir\ -p*|\(umask\ *mkdir\ -p*|cd\ *|\(cd\ *|bash\ -lc*|/bin/bash\ -lc*|/usr/bin/env\ *) printf '%s' "$input" | sh -c "$cmd"; exit $? ;;
 esac
 exit 0
 `
