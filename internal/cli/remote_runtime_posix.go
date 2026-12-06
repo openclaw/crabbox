@@ -97,6 +97,14 @@ func (p *sshTransportPreparation) runNative(ctx context.Context, target SSHTarge
 	// exit acknowledges both operations; lost output or exit remains ambiguous.
 	settle := p.native.command("control", remoteruntime.Protocol, p.nativeNonce, action) + " && " +
 		p.native.command("control", remoteruntime.Protocol, p.nativeNonce, "retire")
+	owner := workspaceOwnerFromContext(ctx)
+	quiescent, _ := ctx.Value(workspaceOwnerSettlementKey{}).(*bool)
+	if owner != nil && quiescent != nil {
+		inspect := remotePOSIXControlCommand(remoteWorkspaceOwnerPOSIX(workspaceOwnerRemoteRequest{
+			Action: workspaceOwnerInspect, Key: owner.key, Token: owner.token, TTL: owner.ttl,
+		}))
+		settle += " && " + remotePOSIXControlCommand("owner_response=$("+inspect+") && [ \"$owner_response\" = OWNED ]")
+	}
 	cleanupErr := p.native.runPOSIX(cleanupCtx, settle, &record)
 	if cleanupErr == nil {
 		_, cleanupErr = remoteruntime.ParseCompletion(record.Bytes(), p.nativeNonce)
@@ -111,5 +119,8 @@ func (p *sshTransportPreparation) runNative(ctx context.Context, target SSHTarge
 		return errors.Join(runErr, context.Cause(ctx), reason)
 	}
 	p.retirementUnconfirmed = false
+	if owner != nil && quiescent != nil {
+		*quiescent = owner.Err() == nil
+	}
 	return errors.Join(runErr, context.Cause(ctx))
 }

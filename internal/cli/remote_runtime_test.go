@@ -182,7 +182,7 @@ func TestNativeRuntimeUploadAndVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := &remoteNativeRuntime{target: target, nonce: nonce, path: "/tmp/crabbox-runtime-" + nonce + "/crabbox"}
+			h := &remoteNativeRuntime{target: target, nonce: nonce, path: "/tmp/crabbox-runtime-" + nonce + " quoted 'path \\ with spaces/crabbox"}
 			t.Cleanup(func() {
 				if err := h.close(t.Context()); err != nil {
 					t.Error(err)
@@ -208,7 +208,7 @@ func TestNativeRuntimeUploadAndVerification(t *testing.T) {
 			if tc.short {
 				size++
 			}
-			upload := sshTransportPreparation{command: nativeRuntimeUploadCommand(nonce, size, int64(len(payload)), tc.compressed), direct: bytes.NewReader(transportBytes)}
+			upload := sshTransportPreparation{command: remotePOSIXControlCommand(nativeRuntimeUploadPathScript(h.path, nonce, size, int64(len(payload)), tc.compressed)), direct: bytes.NewReader(transportBytes)}
 			_, err = upload.runOnce(t.Context(), target, "2", "1", io.Discard, io.Discard, false)
 			if tc.short || tc.damaged {
 				if err == nil {
@@ -267,6 +267,7 @@ func TestNativeRuntimeUploadPreparation(t *testing.T) {
 	payload := []byte{0, 13, 10, 128, 255, 'x'}
 	for _, wsl := range []bool{false, true} {
 		r := &remoteNativeRuntime{nonce: strings.Repeat("a", 32), target: SSHTarget{TargetOS: targetLinux}}
+		r.path = "/tmp/crabbox-runtime-" + r.nonce + "/crabbox"
 		if wsl {
 			r.target.TargetOS, r.target.WindowsMode, r.shell = targetWindows, windowsModeWSL2, wslStagePowerShell
 		}
@@ -285,7 +286,7 @@ func TestNativeRuntimeUploadPreparation(t *testing.T) {
 			if len(transport.command) >= wslStageLauncherCommandLimit || !strings.HasPrefix(transport.command, "& ([ScriptBlock]::Create(") {
 				t.Fatal("WSL upload bypassed the selected PowerShell route")
 			}
-		} else if transport.command != nativeRuntimeUploadCommand(r.nonce, int64(len(payload)), 15, true) {
+		} else if transport.command != remotePOSIXControlCommand(nativeRuntimeUploadPathScript(r.path, r.nonce, int64(len(payload)), 15, true)) {
 			t.Fatal("Linux uploader changed its command")
 		}
 		for range 2 {

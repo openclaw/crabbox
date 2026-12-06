@@ -6,20 +6,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/openclaw/crabbox/internal/runtimeartifact"
 )
 
 func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
-	root := t.TempDir()
-	cache := filepath.Join(root, "cache")
+	root := filepath.Join(t.TempDir(), "home with 'quotes \\ and spaces")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, ".crabbox-runtime-cache")
 	run := func(script string) (string, error) {
 		t.Helper()
-		script = strings.ReplaceAll(script, `cache="/tmp/crabbox-runtime-cache-$(id -u)"`, "cache="+shellQuote(cache))
-		out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(), "HOME="+root)
+		out, err := cmd.CombinedOutput()
 		return string(out), err
+	}
+	if out, err := run(nativeRuntimeCacheRootScript); err != nil {
+		t.Fatalf("cache root: %v: %s", err, out)
 	}
 	newRuntime := func(body string) *remoteNativeRuntime {
 		t.Helper()
@@ -27,7 +33,7 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &remoteNativeRuntime{nonce: nonce, path: "/tmp/crabbox-runtime-" + nonce + "/crabbox"}
+		r := &remoteNativeRuntime{nonce: nonce, path: filepath.Join(cache, "crabbox-runtime-"+nonce, "crabbox")}
 		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(r.path)) })
 		if body != "" {
 			if err := os.Mkdir(filepath.Dir(r.path), 0700); err != nil {
@@ -46,6 +52,10 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 	first := newRuntime("#!/bin/sh\nprintf first\n")
 	if out, err := run(nativeRuntimeCachePublishScript(first)); err != nil {
 		t.Fatalf("publish: %v: %s", err, out)
+	}
+	// Invocation cleanup (and loss of /tmp at boot) must leave the disk cache.
+	if out, err := run(nativeRuntimeRemovePathScript(first.path, first.nonce)); err != nil {
+		t.Fatalf("cleanup: %v: %s", err, out)
 	}
 	pin := newRuntime("")
 	pin.identity = first.identity
@@ -71,7 +81,7 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 				if invalid == "partial" {
 					err = os.WriteFile(filepath.Join(cache, "artifact"), nil, 0500)
 				} else {
-					err = os.Symlink(first.path, filepath.Join(cache, "artifact"))
+					err = os.Symlink(second.path, filepath.Join(cache, "artifact"))
 				}
 				if err != nil {
 					t.Fatal(err)

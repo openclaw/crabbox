@@ -2058,7 +2058,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if a.workspaceOwnerAcquirer != nil {
 			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
 		} else {
-			lifecycleOwner, err = acquireWorkspaceOwner(ctx, target, leaseID, a.Stderr)
+			acquire := acquireWorkspaceOwner
+			if freshPR.Empty() && runtimeScope.selected() {
+				acquire = acquireWorkspaceOwnerWithActions
+			}
+			lifecycleOwner, err = acquire(ctx, target, leaseID, a.Stderr)
 		}
 		if err != nil {
 			return recordFailure(err)
@@ -2083,7 +2087,14 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if !freshPR.Empty() {
 		workdir = remoteJoin(cfg, leaseID, freshPR.WorkdirName())
 	} else {
-		state, stateErr := readActionsWorkspaceState(ctx, target, leaseID)
+		var state actionsHydrationState
+		var stateErr error
+		if lifecycleOwner != nil && lifecycleOwner.actionsWorkspace != nil && ownerReadyRoute == nativeRuntimeRouteKey(target) {
+			state = *lifecycleOwner.actionsWorkspace
+			stateErr = lifecycleOwner.actionsWorkspaceErr
+		} else {
+			state, stateErr = readActionsWorkspaceState(ctx, target, leaseID)
+		}
 		if stateErr != nil && (directorySync || localGitSeed) {
 			source := "directory sync"
 			if localGitSeed {
@@ -3069,7 +3080,9 @@ afterSync:
 	if !portableBorrowStarted.IsZero() {
 		portableTimings.FirstCommandMs = min(time.Since(portableBorrowStarted).Milliseconds(), int64((30*time.Minute)/time.Millisecond))
 	}
-	a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	if !(*noSync && lifecycleOwner != nil && ownerReadyRoute == nativeRuntimeRouteKey(target)) {
+		a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	}
 	refreshRunLeaseClaimEndpoint(leaseID, &server, target)
 	if resolved, err := resolveNetworkTarget(ctx, cfg, server, target); err != nil {
 		return recordFailure(err)
@@ -3321,8 +3334,10 @@ afterSync:
 	commandStart = time.Now()
 	phaseTracker.currentStart = commandStart
 	commandCtx := ctx
+	var commandOwnerQuiescent bool
+	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
 	if commandSetup != "" {
-		commandCtx = context.WithValue(ctx, workspaceCommandSetupKey{}, commandSetup)
+		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
 	commandExecuting.Store(false)
@@ -3481,8 +3496,13 @@ afterSync:
 		commandFailurePhases = timings.commandPhases
 	}
 	timeline.advance("workspace.inspect")
-	if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
-		return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+	if ownerErr := lifecycleOwner.Err(); ownerErr != nil {
+		return recordFailure(ownerErr)
+	}
+	if !commandOwnerQuiescent {
+		if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
+			return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+		}
 	}
 	timeline.advance("artifacts")
 	artifactStartedAt := time.Now()
