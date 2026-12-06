@@ -455,6 +455,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	timeline := newRunTimeline(time.Now())
 	timelineEnabled := false
 	runtimeScope := newNativeRuntimeScope()
+	if runtimeScope.selected() {
+		a.Stderr = &synchronizedFanoutWriter{writers: []io.Writer{a.Stderr}}
+	}
 	ctx = context.WithValue(ctx, nativeRuntimeScopeKey{}, runtimeScope)
 	ctx = contextWithoutNativeRuntimeAdmission(context.WithValue(ctx, nativeRuntimeLeaseKey{}, ""))
 	operationCtx := ctx
@@ -1199,7 +1202,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return
 		}
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ownerParentCtx), lifecycleOwner.quiesceTimeout())
-		closeErr = lifecycleOwner.Close(releaseCtx)
+		closeErr = runtimeScope.closeWorkspaceOwner(releaseCtx, leaseID, lifecycleOwner)
 		cancel()
 		if closeErr != nil {
 			runFailure = recordRunFailure(&runFailure, closeErr)
@@ -2021,7 +2024,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return prepareRunRuntime()
 	}
 	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
-	if runtimeScope.selected() && nativeSupervisorTarget(target) {
+	parallelOwnerPreparation := runtimeScope.selected() && target.TargetOS == targetLinux &&
+		shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend)
+	if runtimeScope.selected() && nativeSupervisorTarget(target) && !parallelOwnerPreparation {
 		target = bootstrapNetworkTarget(cfg, server, target)
 		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
@@ -2032,8 +2037,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return nil
 		}
 		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		connectStartedAt := time.Now()
 		timeline.advance("connect.ssh")
@@ -2053,27 +2060,41 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
 			}
 		}
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		ownerParentCtx = ctx
 		if timelineEnabled {
 			startInitialTelemetry(ctx, target)
 		}
 		timeline.advance("workspace.acquire")
-		if a.workspaceOwnerAcquirer != nil {
-			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
-		} else {
+		acquireOwner := func(ownerCtx context.Context, ownerTarget SSHTarget) (*workspaceOwner, error) {
+			if a.workspaceOwnerAcquirer != nil {
+				return a.workspaceOwnerAcquirer(ownerCtx, ownerTarget, leaseID, a.Stderr)
+			}
 			acquire := acquireWorkspaceOwner
 			if freshPR.Empty() && runtimeScope.selected() {
 				acquire = acquireWorkspaceOwnerWithActions
 			}
-			lifecycleOwner, err = acquire(ctx, target, leaseID, a.Stderr)
+			return acquire(ownerCtx, ownerTarget, leaseID, a.Stderr)
+		}
+		if parallelOwnerPreparation {
+			// Keep the joined preparation wait visible on either failure path.
+			timeline.advance("runtime.prepare")
+			var prepared time.Duration
+			ctx, target, lifecycleOwner, prepared, err = runtimeScope.prepareAlongsideOwner(ctx, target, a.Stderr, acquireOwner)
+			timings.preparation.runtimePrepare += prepared
+		} else {
+			lifecycleOwner, err = acquireOwner(ctx, target)
 		}
 		if err != nil {
 			return recordFailure(err)
 		}
-		ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		if !parallelOwnerPreparation {
+			ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		}
 		ownerReadyRoute = nativeRuntimeRouteKey(target)
 		return nil
 	}
@@ -3342,6 +3363,17 @@ afterSync:
 	commandCtx := ctx
 	var commandOwnerQuiescent bool
 	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
+	if recorder.runID != "" && recorder.telemetryRequested && target.TargetOS == targetLinux {
+		commandCtx = context.WithValue(commandCtx, nativeSettlementObserverKey{}, &nativeSettlementObserver{
+			script:  remoteLeaseTelemetryScript(),
+			prepare: recorder.stopTelemetrySampler,
+			capture: func(output string) {
+				recorder.telemetryEnd = parseLeaseTelemetry(output, time.Now().UTC(), "ssh-linux")
+				recorder.recordTelemetrySample(recorder.telemetryEnd)
+				recorder.telemetryEndFrozen = true
+			},
+		})
+	}
 	if commandSetup != "" {
 		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}

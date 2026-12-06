@@ -1,6 +1,10 @@
 package cli
 
-import "path"
+import (
+	"path"
+
+	"github.com/openclaw/crabbox/internal/remoteruntime"
+)
 
 // Keep the artifact and its private pins on the same persistent filesystem.
 // A tmpfs /tmp loses bytes at boot and cannot hard-link to the disk cache.
@@ -14,8 +18,11 @@ if [ ! -e "$cache" ] && [ ! -L "$cache" ]; then mkdir -m 700 -- "$cache" || [ -d
 `
 
 func nativeRuntimeCacheProbeScript(r *remoteNativeRuntime) string {
-	directory := shellQuote(path.Dir(r.path))
-	return nativeRuntimeCacheRootScript + `miss() { printf 'CBX-CACHE-MISS\n'; exit 0; }
+	return nativeRuntimeCacheRootScript + nativeRuntimeCacheProbeBody(r, shellQuote(path.Dir(r.path)))
+}
+
+func nativeRuntimeCacheProbeBody(r *remoteNativeRuntime, directory string) string {
+	return `miss() { printf 'CBX-CACHE-MISS\n'; exit 0; }
 [ -f "$cache/artifact" ] && [ ! -L "$cache/artifact" ] && [ -O "$cache/artifact" ] || miss
 directory=` + directory + `
 mkdir -m 700 -- "$directory" || exit 74
@@ -28,13 +35,24 @@ if ln -- "$cache/artifact" "$directory/crabbox" &&
   elif command -v shasum >/dev/null 2>&1; then digest=$(shasum -a 256 -- "$directory/crabbox"); fi
   digest=${digest#\\}
   if [ "${digest%% *}" = ` + shellQuote(r.identity.SHA256) + ` ]; then
-    ` + r.command("identity") + `
+    "$directory/crabbox" ` + shellQuote(remoteruntime.Command) + ` identity
     exit $?
   fi
 fi
-` + nativeRuntimeRemovePathScript(r.path, r.nonce) + `
+` + nativeRuntimeRemoveDirectoryScript(`"$directory"`, r.nonce) + `
 miss
 `
+}
+
+// The optimistic digest is used only on its matching architecture. A different
+// architecture reports a miss, then follows normal artifact selection/upload.
+func nativeRuntimeCacheDiscoveryScript(r *remoteNativeRuntime) string {
+	return `architecture=$(uname -m)
+printf '%s\n' "$architecture"
+if command -v gzip >/dev/null 2>&1; then printf 'gzip\n'; else printf 'raw\n'; fi
+` + nativeRuntimeCacheRootScript + `printf '%s\n' "$cache"
+if [ "$architecture" != x86_64 ]; then printf 'CBX-CACHE-MISS\n'; exit 0; fi
+` + nativeRuntimeCacheProbeBody(r, `"$cache/crabbox-runtime-`+r.nonce+`"`)
 }
 
 func nativeRuntimeCachePublishScript(r *remoteNativeRuntime) string {
