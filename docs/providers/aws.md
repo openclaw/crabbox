@@ -695,6 +695,13 @@ readiness preflight, API, AWS-GO gate, and live canary are in
 | Windows WSL2 | `--windows-mode wsl2`; launches on nested-virtualization families (`c8i`/`m8i`/`m8i-flex`/`r8i`); POSIX sync and commands run inside WSL with the Linux image Node/npm baseline. |
 | macOS | Non-root SSH commands, portable workspace ownership, and Node/npm baseline. Requires an available EC2 Mac Dedicated Host in the region; On-Demand only. Admin-authenticated broker requests can pin any host with `CRABBOX_HOST_ID` / `aws.macHostId` (`CRABBOX_AWS_MAC_HOST_ID` is a legacy alias); normal broker users can pin a host with an exact coordinator allocation record for that host, their current org, and the requested region. See the host ownership rules below. |
 
+On newly provisioned AWS Linux SSH leases, Crabbox workload login shells inside
+the lease work root (normally `/work/crabbox`) use the current workspace's
+private `.crabbox/runs/tmp` directory when `TMPDIR` is not set. This puts tools
+such as `mktemp` on the workspace filesystem and keeps their files within the
+ready-pool workspace cleanup. An explicit `TMPDIR` still wins. Paths that
+explicitly use `/tmp` are still subject to that mount's limits.
+
 Managed macOS commands use the image's SSH user (normally `ec2-user`) and its
 writable work root. Bootstrap installs Node 24.22.3, matching the Linux developer
 recipe's LTS baseline, when Node or npm is missing. Both Intel and Apple Silicon

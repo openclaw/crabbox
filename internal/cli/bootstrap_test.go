@@ -787,8 +787,8 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 				if _, ok := document["apt"]; ok {
 					t.Fatal("custom image or unqualified target must retain its APT policy")
 				}
-				if got != cloudInit(cfg, "ssh-ed25519 test") {
-					t.Fatal("excluded image must retain the ordinary cloud-init bytes")
+				if got != cloudInitWithExtras(cfg, "ssh-ed25519 test", "", "", awsLinuxWorkloadTempFile(cfg)) {
+					t.Fatal("excluded image must retain the ordinary cloud-init bytes apart from the AWS workload profile")
 				}
 				return
 			}
@@ -820,6 +820,9 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 			}
 			if _, ok := document["apt"]; ok {
 				t.Fatal("AWS archive policy must not change another provider")
+			}
+			if strings.Contains(got, "/etc/profile.d/crabbox-workload-tmp.sh") {
+				t.Fatal("AWS workload profile must not change another provider")
 			}
 		})
 	}
