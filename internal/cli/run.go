@@ -3083,7 +3083,9 @@ retrySync:
 afterSync:
 	if exactOrigin.Target != "" {
 		if err := runSSHQuiet(ctx, target, verifyRangeCheckout(workdir, exactOrigin.Target, exactOrigin.Tree)); err != nil {
-			return recordFailure(Exit(6, "exact Git checkout %s not verified; command not started", exactOrigin.Target))
+			return recordFailure(Exit(6, "could not confirm the box is using the requested commit, so your command did not run. "+
+				"Try again on a fresh box without --id. If you haven't pushed your commit, replace BASE with the full ID of the public commit you started from and add: "+
+				"--no-hydrate --git-seed-range BASE..%s", exactOrigin.Target))
 		}
 	}
 	if localGitSeed {

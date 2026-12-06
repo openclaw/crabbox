@@ -332,7 +332,7 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 			}
 			err = app.runCommand(context.Background(), args)
 			if tc.delete && (!tc.published || tc.missingGit) {
-				if err == nil || !(strings.Contains(err.Error(), "origin could not serve exact Git commit") || strings.Contains(err.Error(), "not verified; command not started")) || strings.Contains(stdout.String(), "workload-reached") {
+				if err == nil || !(strings.Contains(err.Error(), "origin could not serve exact Git commit") || strings.Contains(err.Error(), "--no-hydrate --git-seed-range BASE.."+head)) || strings.Contains(stdout.String(), "workload-reached") {
 					t.Fatalf("unavailable exact checkout admitted workload: %v\n%s\n%s", err, stdout.String(), stderr.String())
 				}
 				if tc.explicit || tc.name == "unpublished-warm" {
