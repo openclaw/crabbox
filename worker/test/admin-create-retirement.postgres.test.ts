@@ -362,6 +362,19 @@ it("retires lost-token creates through real auth, CLI, PostgreSQL and provider H
           fenced: true,
           cleanup: "confirmed",
         });
+        const audit = await request("/v1/admin/leases?state=released");
+        expect(audit.status).toBe(200);
+        expect((await audit.json()).leases).toContainEqual(
+          expect.objectContaining({
+            id: positive.id,
+            releaseAttribution: {
+              reason: "admin-retire-create",
+              actor: { auth: "admin-token" },
+              at: expect.any(String),
+              requestID: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            },
+          }),
+        );
         expect(
           (await active!.runtime.storage.get<LeaseRecord>("lease:" + positive.id))
             ?.cleanupCompletedAt,

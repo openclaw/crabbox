@@ -34878,6 +34878,89 @@ describe("fleet lease identity and idle", () => {
     expect(await ambiguous.text()).toContain("ambiguous slug wanted");
   });
 
+  it.each(["release", "cancel-create"] as const)(
+    "retains the first %s decision only for admin readback",
+    async (action) => {
+      const storage = new MemoryStorage();
+      const owner = "alice@example.com";
+      const id = "cbx_aabbcc000001";
+      const token = "cat_aa000000000000000000000000000001";
+      const generation = "90000000-0000-4000-8000-000000000001";
+      const lease = testLease({
+        id,
+        owner,
+        org: "example-org",
+        createAttemptID: token,
+        createAttemptGeneration: generation,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      storage.seed(`lease:${id}`, lease);
+      storage.seed(`create-attempt:${id}`, {
+        version: 1,
+        requestedLeaseID: id,
+        token,
+        owner,
+        org: lease.org,
+        state: "pending",
+        canonicalLeaseID: id,
+        generation,
+        cloudID: lease.cloudID,
+        createdAt: lease.createdAt,
+        updatedAt: lease.updatedAt,
+      });
+      const env = {
+        CRABBOX_ADMIN_TOKEN: "test-admin-token",
+        CRABBOX_DEFAULT_ORG: "example-org",
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-identity",
+        CRABBOX_TRUSTED_USER_ORG: "example-org",
+        CRABBOX_TRUSTED_PROXY_SECRET: "test-proxy-secret",
+      } as Env;
+      const fleet = testFleet(storage, { hetzner: fakeProvider() }, env);
+      const send = (req: Request) =>
+        routeCoordinatorRequest(req, env, (r) => fleet.fetch(r), { trustedProxy: true });
+      const user = { "x-test-identity": owner, "x-crabbox-proxy-secret": "test-proxy-secret" };
+      const admin = { authorization: "Bearer test-admin-token" };
+      const adminPath = "/v1/admin/leases?state=released";
+      const released = await send(
+        request("POST", `/v1/leases/${id}/${action}`, {
+          headers: {
+            ...user,
+            "x-crabbox-owner": "forged@example.com",
+            "x-request-id": "untrusted",
+          },
+          body: action === "release" ? { delete: true } : { createAttemptID: token },
+        }),
+      );
+      expect(released.status).toBe(200);
+      expect((await released.json()).lease).not.toHaveProperty("releaseAttribution");
+      const readAudit = async () =>
+        (await (await send(request("GET", adminPath, { headers: admin }))).json()).leases[0];
+      const audit = (await readAudit()).releaseAttribution;
+      expect(audit).toMatchObject({
+        reason: action,
+        actor: { auth: "proxy", owner },
+        requestID: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      });
+      expect(released.headers.get("x-crabbox-release-request-id")).toBe(audit.requestID);
+      await fleet.alarm();
+      const repeated = await send(
+        request("POST", `/v1/admin/leases/${id}/release`, {
+          headers: admin,
+          body: { delete: true },
+        }),
+      );
+      expect(repeated.status).toBe(200);
+      expect(await readAudit()).toMatchObject({
+        cleanupStatus: "complete",
+        releaseAttribution: audit,
+      });
+      const ordinary = await send(request("GET", `/v1/leases/${id}`, { headers: user }));
+      expect(ordinary.status).toBe(200);
+      expect((await ordinary.json()).lease).not.toHaveProperty("releaseAttribution");
+      expect((await send(request("GET", adminPath, { headers: user }))).status).toBe(403);
+    },
+  );
+
   describe("admin create retirement", () => {
     const id = "cbx_ca1100000099";
     const token = "cat_99000000000000000000000000000099";

@@ -9,6 +9,8 @@ import {
   leaseCleanupBlockedMessage,
   leaseCleanupRefusalTerminalMs,
   completeLeaseProviderCleanup,
+  leaseReleaseAttribution,
+  markLeaseReleased,
 } from "./lease-cleanup";
 import { putLeaseRecord } from "./lease-record-store";
 import { ProviderCleanupRefusedError } from "./provider-provisioning";
@@ -24,7 +26,13 @@ import {
   type ProvisioningMaterialBinding,
   type SealedProvisioningMaterial,
 } from "./provisioning-material";
-import type { CreateAttemptRecord, Env, LeaseRecord, Provider } from "./types";
+import type {
+  CreateAttemptRecord,
+  Env,
+  LeaseRecord,
+  LeaseReleaseAttribution,
+  Provider,
+} from "./types";
 
 const claimDuration = 45_000;
 const retryDelay = 15_000;
@@ -219,7 +227,7 @@ export async function cancelProvisioningOperation(
   transaction: CoordinatorStorageView,
   lease: LeaseRecord,
   at: number,
-  options: { deleteServer: boolean; keep?: boolean } = { deleteServer: true },
+  options: { deleteServer: boolean; keep?: boolean; attribution: LeaseReleaseAttribution },
 ): Promise<LeaseRecord | undefined> {
   const operation = await transaction.get<LeaseProvisioningOperation>(
     provisioningOperationKey(lease.id),
@@ -238,7 +246,6 @@ export async function cancelProvisioningOperation(
   await putProvisioningOperation(transaction, operation, previous);
   const released: LeaseRecord = {
     ...lease,
-    state: "released",
     releasedAt: new Date(at).toISOString(),
     endedAt: new Date(at).toISOString(),
     updatedAt: new Date(at).toISOString(),
@@ -246,6 +253,7 @@ export async function cancelProvisioningOperation(
     ...(options.keep === undefined ? {} : { keep: options.keep }),
     provisioningResourceMayExist: true,
   };
+  markLeaseReleased(released, options.attribution);
   updateCleanupMetadata(
     released,
     operation.step.phase,
@@ -360,16 +368,19 @@ export class LeaseProvisioningController {
       const attempt = lease.createAttemptID
         ? await transaction.get<CreateAttemptRecord>(`create-attempt:${leaseID}`)
         : undefined;
+      const expired = Date.parse(lease.expiresAt) <= now || now >= operation.deadline;
       const canceled =
         operation.canceledAt !== undefined ||
         lease.state !== "provisioning" ||
-        Date.parse(lease.expiresAt) <= now ||
-        now >= operation.deadline ||
+        expired ||
         (lease.createAttemptID !== undefined && !matchesAttempt(attempt, lease));
       const previous = structuredClone(operation);
       if (canceled) operation.canceledAt ??= now;
       if (canceled && lease.state === "provisioning") {
-        lease.state = "released";
+        markLeaseReleased(
+          lease,
+          leaseReleaseAttribution(expired ? "provisioning-deadline" : "provisioning-canceled"),
+        );
         lease.releaseDeletesServer = true;
         lease.provisioningResourceMayExist = true;
         lease.updatedAt = new Date(now).toISOString();

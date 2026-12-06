@@ -1,5 +1,38 @@
 import { lifetimeRuntimeMs } from "./lease-lifetime";
-import type { LeaseRecord } from "./types";
+import type { LeaseRecord, LeaseReleaseAttribution } from "./types";
+
+const releaseRequestIDs = new WeakMap<Request, string>();
+
+export function releaseRequestID(request: Request): string | undefined {
+  return releaseRequestIDs.get(request);
+}
+
+export function leaseReleaseAttribution(
+  reason: LeaseReleaseAttribution["reason"],
+  request?: Request,
+): LeaseReleaseAttribution {
+  const requestID = (request && releaseRequestID(request)) ?? crypto.randomUUID();
+  if (request) releaseRequestIDs.set(request, requestID);
+  const auth = request?.headers.get("x-crabbox-auth");
+  const owner = request?.headers.get("x-crabbox-owner");
+  // Bearer requests can carry an owner label, not a verified individual identity.
+  const actor: LeaseReleaseAttribution["actor"] =
+    owner && (auth === "github" || auth === "proxy" || auth === "device")
+      ? { auth, owner }
+      : {
+          auth: request
+            ? request.headers.get("x-crabbox-admin") === "true"
+              ? "admin-token"
+              : "shared-token"
+            : "coordinator",
+        };
+  return { at: new Date().toISOString(), requestID, actor, reason };
+}
+
+export function markLeaseReleased(lease: LeaseRecord, attribution?: LeaseReleaseAttribution): void {
+  if (lease.state !== "released" && attribution) lease.releaseAttribution ??= attribution;
+  lease.state = "released";
+}
 
 // Outlives the longest in-flight create that could still change resources:
 // 25 minutes creating, 5 minutes deploy settling, and 30 minutes confirming absence.

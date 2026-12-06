@@ -58,6 +58,8 @@ export function publicLeaseRecord(record: LeaseRecord): PublicLeaseRecord {
   delete publicRecord.fixedCreateIntentHash;
   delete publicRecord.createAttemptID;
   delete publicRecord.createAttemptGeneration;
+  delete publicRecord.releaseAttribution;
+  delete publicRecord.runtimeAdapterDeleteAttribution;
   return publicRecord;
 }
 
