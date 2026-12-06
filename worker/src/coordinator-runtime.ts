@@ -324,8 +324,8 @@ export async function bufferCoordinatorRequestBody(request: Request): Promise<Re
 
 export interface CoordinatorSocketHandlers {
   message(data: string | ArrayBuffer | Blob): Promise<void> | void;
-  close(code: number, reason: string): void;
-  error(): void;
+  close(code: number, reason: string, wasClean?: boolean): void;
+  error(error?: unknown): void;
 }
 
 export interface CoordinatorWebSocketUpgrade {
@@ -498,10 +498,10 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
       void handlers.message(event.data);
     });
     socket.addEventListener("close", (event) => {
-      handlers.close(event.code, event.reason);
+      handlers.close(event.code, event.reason, event.wasClean);
     });
-    socket.addEventListener("error", () => {
-      handlers.error();
+    socket.addEventListener("error", (event) => {
+      handlers.error(event.error);
     });
   }
 
