@@ -120,6 +120,77 @@ func TestWorkspaceOwnerControlPreservesUnsupportedRoutes(t *testing.T) {
 	}
 }
 
+func TestLeaseWorkspaceOwnerControlSurvivesInvocations(t *testing.T) {
+	isolateRunTestUserDirs(t, t.TempDir())
+	leaseDir, err := ensureTestboxLeaseDirectory("cbx_012345abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closeLeaseSSHControlMasters(context.Background(), leaseDir); err != nil {
+			t.Error(err)
+		}
+	})
+	server := newForwardSSHServer(t, "fixture")
+	close(server.release)
+	server.enableReadinessSessions(t, t.TempDir(), true)
+	target := SSHTarget{Host: "127.0.0.1", Port: strconv.Itoa(server.port()), User: "fixture", TargetOS: targetLinux,
+		FallbackPorts: []string{}, DisableHostKeyChecking: true, KnownHostsFile: filepath.Join(leaseDir, "known_hosts")}
+	var controlPath string
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		control, closeControl, err := startWorkspaceOwnerControl(ctx, target)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if !control.ownerControlPersist || control.ownerControlPath == "" || control.ownerControlPath == sshControlPath(target) {
+			t.Fatal("lease control must have a separate reusable socket")
+		}
+		if controlPath != "" && controlPath != control.ownerControlPath {
+			t.Fatal("invocation changed the lease control socket")
+		}
+		controlPath = control.ownerControlPath
+		cancel()
+		// Cleanup still works after cancellation and does not close lease access.
+		if err := runSSHQuiet(context.WithoutCancel(ctx), control, "exit 0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := closeControl(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.mu.Lock()
+	handshakes := len(server.users)
+	server.mu.Unlock()
+	if handshakes != 1 {
+		t.Fatalf("two invocations used %d control authentications, want one", handshakes)
+	}
+	if err := closeLeaseSSHControlMasters(t.Context(), leaseDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(controlPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lease cleanup left control socket: %v", err)
+	}
+	// An unprepared caller must select its fallback before naming the socket.
+	unavailable := newForwardSSHServer(t, "other-fixture")
+	close(unavailable.release)
+	fallback := target
+	fallback.Port = strconv.Itoa(unavailable.port())
+	fallback.FallbackPorts = []string{target.Port}
+	control, closeControl, err := startWorkspaceOwnerControl(t.Context(), fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeControl()
+	if control.Port != target.Port || control.ownerControlPath != controlPath {
+		t.Fatal("control socket was not bound to the resolved fallback endpoint")
+	}
+	if err := runSSHQuiet(t.Context(), control, "exit 0"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkspaceOwnerControlSupportsOlderSSH(t *testing.T) {
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {

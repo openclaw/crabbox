@@ -18,10 +18,19 @@ that is actually available, and reuse project-defined hydration when it pays off
 There is no special slow-network mode. On SSH leases the CLI enables
 `ControlMaster` with a `ControlPersist`
 window (10 minutes) so repeated readiness probes, sync helpers, and commands
-reuse one connection instead of paying a fresh handshake each time. Connection
-multiplexing is disabled only when a target requires an auth secret. Streaming
+reuse one connection instead of paying a fresh handshake each time. Targets
+requiring isolated authentication retain their separate connections. Streaming
 commands retry coordinator-provided SSH fallback ports, just like readiness and
 helper probes.
+
+Ordinary managed SSH leases also reuse that connection for `cp`. Workspace
+ownership uses a separate control-only connection across CLI invocations, so
+renewal and cancellation stay independent of workload channels. Both connections
+expire after ten idle minutes and close during local lease cleanup. Explicit
+provider SSH configuration, secret-based authentication, authoritative known-host
+files, native Windows, and exported forwards keep their existing transport policy.
+`inspect` still reads current coordinator/provider state and runs the guest
+readiness command; it does not cache a previous ready result.
 
 When you use a broker (coordinator), `crabbox attach` and lease heartbeats use a
 single authenticated coordinator WebSocket (`/v1/control`) instead of repeated
@@ -247,3 +256,12 @@ bin/crabbox run --id swift-crab --timing-json -- pnpm test:changed:max
 
 For warm leases, sync fingerprints and package caches should make repeated runs
 much faster than cold runs.
+
+To compare two CLI builds against the same existing Linux SSH lease, run
+`python3 scripts/perf/lease-command-overhead.py --binary bin/crabbox --lease cbx_…`.
+It records a first invocation separately, then ten warm samples each of JSON
+inspection, a no-sync `true`, and a 1 KiB upload. The first invocation can already
+have a warm SSH connection; measuring fresh-lease readiness requires starting
+the measurement immediately after lease acquisition. The script removes its
+uploaded file but leaves the lease running for the next build. Compare complete
+process times from the same client and region, including run-history completion.

@@ -26,6 +26,12 @@ single `SANDBOX:PATH` operand to the remote side and transfers over the resolved
 transport. Both upload and download preserve the existing cp syntax. `-L`
 follows host-side symlinks during upload.
 
+Ordinary managed POSIX leases let the private copy session reuse the lease's
+workload SSH master. Its socket is scoped to the lease, endpoint, credentials,
+and host trust, and local lease cleanup closes it. Provider-configured routes,
+secret-based authentication, native Windows/WSL2, authoritative known-host files,
+and exported forwards retain their existing connection policy.
+
 Crabbox prefers local rsync 3.4.3 or newer and rejects older clients for data
 transfer because known sender and receiver vulnerabilities cross the lease
 trust boundary. From POSIX operator hosts to native Linux or macOS leases, when local
@@ -214,12 +220,17 @@ redirected-file stream behavior. No SSH service setting or client timeout change
 
 ## Workspace-owner setup failures
 
-On direct POSIX routes, workspace-owner acquire, inspect, renew, and release
-requests share a private foreground SSH connection for that owner. This
-connection is independent of workload and file-transfer connections. It uses
-`ControlPersist=no`; acquisition failure and owner release terminate and join
-the owned process tree before removing its temporary configuration and socket.
-Cancellation still allows ownership cleanup before the connection closes.
+On ordinary managed POSIX leases, workspace-owner acquire, inspect, renew, and
+release requests share a lease-owned control-only SSH connection across CLI
+invocations. This connection stays independent of workload and file-transfer
+connections, expires after ten idle minutes, and closes during local lease
+cleanup. Endpoint, credential, or host-trust changes select a different socket.
+
+Direct routes without canonical per-lease credentials retain a private
+foreground connection for that owner. It uses `ControlPersist=no`; acquisition
+failure and owner release terminate and join the owned process tree before
+removing its temporary configuration and socket. Cancellation still allows
+ownership cleanup before that connection closes.
 If an SSH wrapper exits before keeping the master alive, startup joins and cleans
 it before falling back to direct owner-control connections with multiplexing
 disabled. Cancellation and cleanup failures still stop acquisition.
