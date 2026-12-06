@@ -4,6 +4,7 @@
 
 ### Added
 
+- Docker Sandbox: opt in to Docker Cloud Sandboxes for remote execution, archive sync, results, and owned-resource cleanup. [PR 2863](https://github.com/openclaw/crabbox/pull/2863). Thanks @steipete and @coygeek.
 - AWS: opt in to SSH over Session Manager with `aws.sshTransport: ssm` for private direct leases, with scoped session cleanup and retained checkpoint recovery. [PR 3128](https://github.com/openclaw/crabbox/pull/3128). Thanks @ggettert.
 - Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
 - AWS: opt in to Linux nested virtualization on supported Intel instance families with `--aws-nested-virtualization` or `aws.nestedVirtualization`. [PR 3210](https://github.com/openclaw/crabbox/pull/3210). Thanks @robojarvis.
