@@ -20,7 +20,7 @@ func TestNativeConversationHandshakeAndCommands(t *testing.T) {
 	if err != nil {
 		t.Skip("Python protocol peer unavailable")
 	}
-	for _, mode := range []string{"valid", "duplex", "wrong architecture", "wrong path", "unknown identity field", "lost result"} {
+	for _, mode := range []string{"valid", "duplex", "wrong architecture", "wrong path", "unknown identity field", "lost result", "stderr"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -28,6 +28,10 @@ func TestNativeConversationHandshakeAndCommands(t *testing.T) {
 			writeExecutable(t, filepath.Join(dir, "ssh"), "#!"+python+` 
 import sys,os,json,struct,subprocess
 mode=os.environ['CONVERSATION_MODE']
+if mode=='stderr':
+ sys.stderr.write('secret-user@fixture.invalid: Connection refused\n')
+ sys.stderr.flush()
+ sys.exit(255)
 def send(kind,meta,data=b''):
  h=json.dumps(dict(version=1,kind=kind,size=len(data),meta=meta)).encode()
  sys.stdout.buffer.write(b'CBXR'+struct.pack('>I',len(h))+h+data);sys.stdout.buffer.flush()
@@ -53,10 +57,21 @@ while True:
  send('result',dict(sequence=req['sequence'],code=p.returncode))
 `)
 			target := SSHTarget{Host: "fixture.invalid", Port: "22", TargetOS: targetLinux}
+			if mode == "stderr" {
+				target.User = "secret-user"
+				target.AuthSecret = true
+			}
 			r := &remoteNativeRuntime{target: target, nonce: "fixture", identity: runtimeartifact.Identity{Target: runtimeartifact.Target{OS: "linux", Arch: "amd64"}}}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			s, err := startNativeConversation(ctx, r, "fixture")
+			if mode == "stderr" {
+				if err == nil || !strings.Contains(err.Error(), "Connection refused") || strings.Contains(err.Error(), "secret-user") {
+					t.Fatalf("ssh diagnostic: %v", err)
+				}
+				t.Log(err)
+				return
+			}
 			if mode != "valid" && mode != "lost result" && mode != "duplex" {
 				if err == nil {
 					_ = s.Close()
