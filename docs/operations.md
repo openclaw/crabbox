@@ -586,6 +586,7 @@ with `CRABBOX_OVH_PROJECT_ID` and `CRABBOX_OVH_REGION`. Node additionally requir
 
 GitHub OAuth start routes remain unauthenticated so a new user can bootstrap login.
 GitHub membership verification shares a 15-second deadline across account, organization, and team-page requests, including response bodies. A stalled check fails closed and releases its shared in-flight entry so later requests can retry; it never extends an expired success-cache entry.
+Requests already waiting on an incomplete check can share one fresh verification within the first waiter's original deadline. The failed request is not replayed; a denial, timeout, or outstanding rate limit does not trigger recovery.
 OAuth uses the same deadline owner: code exchange gets its own 15-second budget,
 and each post-exchange attempt shares 15 seconds across identity, verified-email,
 and membership lookups. Code exchange is never automatically retried; a timeout
