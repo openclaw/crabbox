@@ -172,6 +172,23 @@ func TestLeaseWorkspaceOwnerControlSurvivesInvocations(t *testing.T) {
 	if _, err := os.Lstat(controlPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lease cleanup left control socket: %v", err)
 	}
+	// An unprepared caller must select its fallback before naming the socket.
+	unavailable := newForwardSSHServer(t, "other-fixture")
+	close(unavailable.release)
+	fallback := target
+	fallback.Port = strconv.Itoa(unavailable.port())
+	fallback.FallbackPorts = []string{target.Port}
+	control, closeControl, err := startWorkspaceOwnerControl(t.Context(), fallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeControl()
+	if control.Port != target.Port || control.ownerControlPath != controlPath {
+		t.Fatal("control socket was not bound to the resolved fallback endpoint")
+	}
+	if err := runSSHQuiet(t.Context(), control, "exit 0"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestWorkspaceOwnerControlSupportsOlderSSH(t *testing.T) {

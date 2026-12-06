@@ -35,6 +35,9 @@ func startWorkspaceOwnerControl(ctx context.Context, target SSHTarget) (SSHTarge
 		target.ownerControlPath = ""
 	}
 	if !relay && sshControlLeaseDirectory(target) != "" {
+		if err := resolveSSHPortNoInput(ctx, &target, workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption, io.Discard); err != nil {
+			return target, noop, err
+		}
 		if err := ensureSSHControlDirectory(target); err != nil {
 			return target, noop, err
 		}
