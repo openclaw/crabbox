@@ -18295,6 +18295,30 @@ describe("fleet lease identity and idle", () => {
     },
   );
 
+  it("lets pending events run before reading the next usage history page", async () => {
+    const storage = new MemoryStorage();
+    const createdAt = new Date().toISOString();
+    for (let index = 0; index < 129; index++) {
+      const id = "cbx_" + index.toString(16).padStart(12, "0");
+      storage.seed(
+        "lease:" + id,
+        testLease({ id, state: "expired", createdAt, endedAt: createdAt }),
+      );
+    }
+    const order: string[] = [];
+    storage.beforeList = async (options) => {
+      if (options?.prefix !== "lease:") return;
+      order.push("page");
+      if (!options.startAfter) setImmediate(() => order.push("event"));
+    };
+    const response = await testFleet(storage).fetch(
+      request("GET", "/v1/usage?scope=all", { headers: { "x-crabbox-admin": "true" } }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ usage: { leases: 129 } });
+    expect(order).toEqual(["page", "event", "page"]);
+  });
+
   it("keeps a time-independent superset of every maintenance consumer", () => {
     const date = (offset: number) => new Date(Date.now() + offset).toISOString();
     const policy = newLeaseLifetime({} as Env, new Date(Date.now()), false, {
