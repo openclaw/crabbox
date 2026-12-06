@@ -38,8 +38,8 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 		{name: "unpublished-hydration", delete: true, hydrate: true},
 		{name: "unpublished-explicit", delete: true, hydrate: true, explicit: true},
 		{name: "local-base-script", delete: true, hydrate: true, localBase: true},
-		{name: "local-base-many-exclusions", delete: true, hydrate: true, localBase: true, manyExcluded: true},
-		{name: "local-base-retry-exclusions", delete: true, hydrate: true, localBase: true, manyExcluded: true, dropPublish: true},
+		{name: "local-base-many-exclusions", delete: true, hydrate: true, localBase: true, manyExcluded: true, explicit: true},
+		{name: "local-base-retry-exclusions", delete: true, hydrate: true, localBase: true, manyExcluded: true, dropPublish: true, explicit: true},
 		{name: "local-base-explicit", delete: true, hydrate: true, localBase: true, explicit: true},
 		{name: "local-base-no-hydrate", delete: true, localBase: true},
 		{name: "local-base-unavailable", delete: true, hydrate: true, localBase: true, unavailableBase: true},
@@ -48,6 +48,10 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 		{name: "published-delta", published: true, delete: true},
 		{name: "github-ssh-origin", published: true, delete: true, githubSSH: true},
 		{name: "unpublished", delete: true},
+		{name: "selected-range", delete: true, githubSSH: true},
+		{name: "relative-range", delete: true, githubSSH: true},
+		{name: "file-only-ssh", delete: true},
+		{name: "unserved-range-base", delete: true, githubSSH: true},
 		{name: "delete-disabled", published: true},
 		{name: "missing-git", published: true, delete: true, missingGit: true},
 	} {
@@ -63,6 +67,10 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 				runGit(t, f.source, "commit", "-qm", "published excluded files")
 				f.b = gitOutput(f.source, "rev-parse", "HEAD")
 				runGit(t, f.source, "push", "--quiet", "origin", "HEAD:refs/heads/fixture-base")
+			}
+			if tc.name == "unserved-range-base" {
+				runGit(t, f.source, "commit", "--allow-empty", "-qm", "not at origin")
+				f.b = gitOutput(f.source, "rev-parse", "HEAD")
 			}
 			payload := strings.Repeat("unchanged seed payload\n", 32768)
 			mustWriteTestFile(t, filepath.Join(f.source, "payload.txt"), payload)
@@ -96,6 +104,8 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			}
 			if tc.githubSSH {
 				runGit(t, f.source, "remote", "set-url", "origin", "git@github.com:example-org/project.git")
+			} else if tc.name == "file-only-ssh" {
+				runGit(t, f.source, "remote", "set-url", "origin", "git@example.test:project.git")
 			}
 			if refs := gitOutput(f.source, "for-each-ref", "--contains="+head, "refs/remotes/origin"); refs != "" {
 				t.Fatalf("detached fixture has a containing tracking ref: %s", refs)
@@ -120,6 +130,10 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			isolateRunTestUserDirs(t, root)
 			remoteRoot := filepath.Join(root, "remote")
 			workdir := filepath.Join(remoteRoot, "cbx_detached_seed", repo.Name)
+			if tc.name == "relative-range" {
+				remoteRoot = "remote"
+				t.Setenv("CRABBOX_TEST_REMOTE_CWD", root)
+			}
 			configPath := filepath.Join(root, "config.yaml")
 			baseRef := "main"
 			if tc.unavailableBase {
@@ -161,6 +175,7 @@ jobs:
 				t.Fatal(err)
 			}
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(binDir, "ssh"), `#!/bin/bash
+if [[ -n "$CRABBOX_TEST_REMOTE_CWD" ]]; then cd "$CRABBOX_TEST_REMOTE_CWD" || exit 1; fi
 probe="$1"
 for depth in 1 2 3 4 5 6 7 8; do
   case "$probe" in
@@ -227,7 +242,8 @@ while [ "$#" -gt 0 ]; do
 done
 last=$((${#args[@]} - 1))
 args[$last]="${args[$last]#*:}"
-git -C "${args[$last]}" rev-parse --verify HEAD > "$CRABBOX_SEED_BEFORE_RSYNC" 2>/dev/null || true
+: > "$CRABBOX_SEED_BEFORE_RSYNC"
+if test -d "${args[$last]}/.git"; then git -C "${args[$last]}" rev-parse --verify HEAD > "$CRABBOX_SEED_BEFORE_RSYNC"; fi
 exec ` + shellQuote(realRsync) + ` "${args[@]}"
 `
 			if err := os.WriteFile(filepath.Join(binDir, "rsync"), []byte(rsyncScript), 0o755); err != nil {
@@ -285,13 +301,60 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 				}
 				args = append([]string{"--id", "cbx_detached_seed", "--stop-after", "always"}, args...)
 			}
-			err = app.runCommand(context.Background(), args)
-			if tc.unavailableBase {
-				if err == nil || !strings.Contains(err.Error(), "cannot verify Actions workspace Git root and origin") || strings.Contains(stdout.String(), "workload-reached") {
-					t.Fatalf("unavailable base admitted workload: err=%v stdout=%s", err, stdout.String())
+			if tc.name == "unserved-range-base" {
+				err := app.runCommand(t.Context(), []string{"--provider", providerName, "--no-hydrate", "--git-seed-range", f.b + ".." + head, "--shell", "--", "printf workload-reached"})
+				if err == nil || !strings.Contains(err.Error(), "unpublished range not sent") || strings.Contains(stdout.String(), "workload-reached") || gitOutput(workdir, "cat-file", "-t", head) != "" {
+					t.Fatalf("private range not withheld: %v / %s", err, stdout.String())
 				}
-				if _, err := os.Lstat(filepath.Join(workdir, ".git")); !os.IsNotExist(err) {
-					t.Fatalf("unavailable base published Git metadata: %v", err)
+				return
+			}
+			if tc.name == "file-only-ssh" {
+				err := app.runCommand(t.Context(), []string{"--provider", providerName, "--no-hydrate", "--shell", "--", "test ! -e .git && test -f untracked.txt && printf workload-reached"})
+				if err != nil || !strings.Contains(stdout.String(), "workload-reached") {
+					t.Fatalf("file-only sync failed: %v; %s", err, stdout.String())
+				}
+				return
+			}
+			if tc.name == "selected-range" || tc.name == "relative-range" {
+				args = []string{"--provider", providerName, "--no-hydrate", "--git-seed-range", f.b + ".." + head, "--shell", "--", "test ! -e untracked.txt && test ! -e other/omit.txt && test -f deleted.txt && test \"$(cat modified.txt)\" = base && printf workload-reached"}
+				if err := app.runCommand(t.Context(), args); err != nil || !strings.Contains(stdout.String(), "workload-reached") {
+					t.Fatalf("selected range: %v\n%s\n%s", err, stdout.String(), stderr.String())
+				}
+				requireGitOutput(t, workdir, head, "rev-parse", "HEAD")
+				requireGitOutput(t, workdir, f.b, "rev-parse", "HEAD^")
+				if gitOutput(workdir, "cat-file", "-t", f.c) != "" {
+					t.Fatal("unselected sibling commit transferred")
+				}
+				return
+			}
+			if tc.name == "unpublished" {
+				args = []string{"--provider", providerName, "--no-hydrate", "--shell", "--", "printf workload-reached"}
+			}
+			err = app.runCommand(context.Background(), args)
+			if tc.delete && (!tc.published || tc.missingGit) {
+				if err == nil || !(strings.Contains(err.Error(), "origin could not serve exact Git commit") || strings.Contains(err.Error(), "not verified; command not started")) || strings.Contains(stdout.String(), "workload-reached") {
+					t.Fatalf("unavailable exact checkout admitted workload: %v\n%s\n%s", err, stdout.String(), stderr.String())
+				}
+				if tc.explicit || tc.name == "unpublished-warm" {
+					requireGitOutput(t, workdir, f.b, "rev-parse", "HEAD")
+				}
+				if tc.unavailableBase {
+					if _, e := os.Lstat(filepath.Join(workdir, ".git")); !os.IsNotExist(e) {
+						t.Fatalf("unavailable base published metadata: %v", e)
+					}
+				}
+				if tc.dropPublish {
+					if _, e := os.Stat(filepath.Join(root, "dropped-publication")); e != nil {
+						t.Fatal("publication transport failure not exercised", e)
+					}
+				}
+				if tc.manyExcluded {
+					if _, e := os.Lstat(filepath.Join(workdir, "other")); !os.IsNotExist(e) {
+						t.Fatal("excluded ancestor files present", e)
+					}
+				}
+				if !tc.published && gitOutput(workdir, "cat-file", "-t", head) != "" {
+					t.Fatal("private commit transferred without range selection")
 				}
 				requireGitOutput(t, f.source, sourceIndex, "write-tree")
 				requireGitOutput(t, f.source, refsBefore, "show-ref")
@@ -301,27 +364,11 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 			if err != nil {
 				t.Fatalf("sync: %v\n%s\n%s", err, stdout.String(), stderr.String())
 			}
-			if tc.dropPublish {
-				if _, err := os.Stat(filepath.Join(root, "dropped-publication")); err != nil {
-					t.Fatalf("publication transport failure was not exercised: %v", err)
-				}
-			}
 			seeded, err := os.ReadFile(beforeRsync)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.hydrate && !tc.published {
-				requireGitOutput(t, workdir, f.b, "rev-parse", "HEAD")
-				if gitOutput(workdir, "cat-file", "-t", head) != "" {
-					t.Fatal("private Git history was transferred")
-				}
-				if (tc.name == "unpublished-hydration" || tc.localBase) && !strings.Contains(stderr.String(), "local Actions Git baseline="+f.b) {
-					t.Fatal("baseline identity was not reported")
-				}
-				if !strings.Contains(stdout.String(), "workload-reached") {
-					t.Fatal("private workload was not reached")
-				}
-			} else if tc.published && tc.delete && !tc.missingGit {
+			if tc.published && tc.delete && !tc.missingGit {
 				if strings.TrimSpace(string(seeded)) != head {
 					t.Fatalf("detached commit was not seeded before rsync: %q", seeded)
 				}
@@ -348,9 +395,6 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 				if len(seeded) != 0 {
 					t.Fatalf("ineligible seed materialized a checkout: %q", seeded)
 				}
-				if tc.delete && !strings.Contains(stderr.String(), "git origin fallback reason=exact_commit_unavailable") {
-					t.Fatalf("unavailable seed did not fall back safely: stderr=%s", stderr.String())
-				}
 			}
 			for name, want := range map[string]string{"payload.txt": payload, "modified.txt": "local dirty bytes\n", "untracked.txt": "new local bytes\n", "tracked.txt": "B\n"} {
 				if got, err := os.ReadFile(filepath.Join(workdir, name)); err != nil || string(got) != want {
@@ -360,11 +404,6 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 			for _, name := range []string{"deleted.txt", "other/omit.txt", "other/private.txt", ".git/crabbox/sync-fingerprint"} {
 				if _, err := os.Lstat(filepath.Join(workdir, name)); !os.IsNotExist(err) {
 					t.Fatalf("unexpected remote path %s: %v", name, err)
-				}
-			}
-			if tc.manyExcluded {
-				if _, err := os.Lstat(filepath.Join(workdir, "other")); !os.IsNotExist(err) {
-					t.Fatalf("excluded published files remain: %v", err)
 				}
 			}
 			if tc.hydrate {
