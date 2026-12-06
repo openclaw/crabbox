@@ -429,6 +429,16 @@ a stalled lifecycle operation cannot accumulate whole run logs from every caller
 Bodyless reads and direct lease create, heartbeat, and release routes bypass this
 upload queue, and reading an upload never holds the lifecycle mutex.
 
+History GETs also bypass the lifecycle mutex: retained-history scans must not stall
+run admission or terminal recording. Legacy attribution repair still commits in a
+storage transaction. Run API responses include `Server-Timing`: `coordinator` is
+outer request wall time (including authentication and dispatch), `fleet` includes
+the Cloudflare upload/lifecycle queues, and `handler` is the route handler. These
+nested durations overlap; subtract them to attribute queue/dispatch versus handler
+waits, and compare `coordinator` with client wall time to estimate external transit.
+Node responses include `coordinator` and `handler`; transport response streaming
+after headers is outside these durations. Existing response bodies are unchanged.
+
 Event polling and control subscriptions seek directly to the requested sequence
 and read at most the requested page without filling the storage cache. Legacy
 lease attribution scans events in bounded pages, retaining lease identities only.

@@ -2084,7 +2084,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			// Keep the joined preparation wait visible on either failure path.
 			timeline.advance("runtime.prepare")
 			var prepared time.Duration
-			ctx, target, lifecycleOwner, prepared, err = runtimeScope.prepareAlongsideOwner(ctx, target, a.Stderr, acquireOwner)
+			ctx, target, lifecycleOwner, prepared, err = runtimeScope.prepareLifecycleOwner(ctx, target, a.Stderr, acquireOwner)
 			timings.preparation.runtimePrepare += prepared
 		} else {
 			lifecycleOwner, err = acquireOwner(ctx, target)

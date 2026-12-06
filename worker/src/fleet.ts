@@ -58,6 +58,7 @@ import {
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
+import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
 import { SSHHostCoordinator } from "./ssh-host";
@@ -1432,6 +1433,10 @@ export class FleetCoordinator {
   }
 
   async fetch(request: Request): Promise<Response> {
+    return withRunTiming(request, "handler", () => this.fetchRoute(request));
+  }
+
+  private async fetchRoute(request: Request): Promise<Response> {
     try {
       if (hostCredentialRequest(request)) {
         if (!hostCredentialRouteAllowed(request))
@@ -21182,11 +21187,15 @@ export class FleetCoordinator {
     accept: (run: RunRecord) => Promise<boolean>,
   ): Promise<RunRecord[]> {
     const recent: RunRecord[] = [];
-    await this.visitStorageRecords<RunRecord>("run:", async (run) => {
-      if (await accept(run)) {
-        retainRecentRun(recent, run, limit);
-      }
-    });
+    await this.visitStorageRecords<RunRecord>(
+      "run:",
+      async (run) => {
+        if (await accept(run)) {
+          retainRecentRun(recent, run, limit);
+        }
+      },
+      { allowConcurrency: true },
+    );
     return recent;
   }
 
@@ -21667,9 +21676,13 @@ export class FleetCoordinator {
       return undefined;
     }
     const leaseIDs = new Set<string>();
-    await this.visitStorageRecords<RunEventRecord>(runEventPrefix(run.id), (event) => {
-      if (event.leaseID && validLeaseID(event.leaseID)) leaseIDs.add(event.leaseID);
-    });
+    await this.visitStorageRecords<RunEventRecord>(
+      runEventPrefix(run.id),
+      (event) => {
+        if (event.leaseID && validLeaseID(event.leaseID)) leaseIDs.add(event.leaseID);
+      },
+      { allowConcurrency: true },
+    );
     if (validLeaseID(run.leaseID)) {
       leaseIDs.add(run.leaseID);
     }
@@ -22615,6 +22628,10 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
   }
 
   override async fetch(request: Request): Promise<Response> {
+    return withRunTiming(request, "fleet", () => this.fetchQueued(request));
+  }
+
+  private async fetchQueued(request: Request): Promise<Response> {
     const bridgeFailure = await this.prepareBridgeRequest(request);
     if (bridgeFailure) return bridgeFailure;
     const publishesEvents = coordinatorRequestPublishesRunEvents(request);

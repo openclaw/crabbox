@@ -172,20 +172,33 @@ hosts therefore keep at most one cached artifact, plus pins for active or
 unconfirmed invocations. Hosts without a SHA-256 utility retain verified upload
 and readback on each invocation.
 
-On reusable Linux runs, helper verification overlaps workspace-owner acquisition
-after readiness succeeds. Both operations must finish before workload admission;
-either failure cancels and joins the other operation. Cache discovery can verify
-and identify the expected architecture's artifact on the same SSH channel.
-Terminal telemetry shares the nonce-checked settlement channel, and acknowledged
-owner release shares its channel with removal of this invocation's helper pins.
-Unconfirmed command retirement or owner release still retains recovery state.
-Run admission and terminal history confirmation remain acknowledged before exit.
+Managed Linux boot scripts start bounded read-ahead of an existing cached helper
+in a transient service under its owning UID and GID. It reads at most 64 MiB for
+20 seconds, runs alongside boot, and never executes the artifact. Missing, unsafe,
+or root-owned cache entries are skipped. Admission still checks the digest and
+identity; read-ahead grants no execution authority. Existing images need the new
+boot script before they gain this optimization.
+
+Reusable Linux runs keep one framed helper conversation open after readiness.
+A matching cached helper is pinned and digest-verified before that channel starts
+its identity handshake. Owner acquisition and the Actions marker, watched commands,
+nonce-bound settlement and terminal telemetry, and acknowledged owner release with
+pin removal use the same conversation. The helper frames stdout and stderr separately
+from control results, so workload bytes cannot forge acknowledgements. A cache miss
+uses verified installation before opening the conversation.
+
+Owner renewals retain an independent transport. Controller cancellation or exit
+closes the conversation writer and reaches the watched supervisor through a surviving
+SSH master. Failed requests are never replayed; nonce-bound recovery and fenced owner
+cleanup can use independent SSH after stream loss. Unconfirmed retirement or release
+retains the executable and stage locator. Coordinator admission and signed terminal
+history confirmation remain acknowledged before exit. Existing WSL2 and CLI-only
+installations retain their transport behavior.
 
 Successful readiness checks are reused within one invocation for the same lease
 and transport identity. Readiness is checked
 again when the workspace owner changes; a new route or lease requires its own
-preparation. Metadata and workloads can use normal SSH multiplexing, while each
-supervised workload keeps its own watched input channel. Only the controller
+preparation. Metadata and workloads can use normal SSH multiplexing. Only the controller
 holds that channel's pipe writer, so its exit still delivers EOF through a
 surviving SSH master. On cancellation, the controller closes the writer before
 waiting for SSH to exit, so the remote supervisor can observe EOF without

@@ -1,5 +1,13 @@
 {{include:linuxAptQuiesce}}
 
+# Read cached helper pages during boot; admission still verifies every byte.
+for cache in /home/*/.crabbox-runtime-cache; do
+  [ -d "$cache" ] && [ ! -L "$cache" ] && [ -f "$cache/artifact" ] && [ ! -L "$cache/artifact" ] || continue
+  uid=$(stat -c %u -- "$cache") || continue
+  [ "$uid" != 0 ] && [ "$(stat -c %u -- "$cache/artifact")" = "$uid" ] || continue
+  systemd-run --quiet --collect --no-block --unit="crabbox-runtime-prefetch-$uid" --property="User=$uid" --property="Group=$uid" /usr/bin/timeout 20s /usr/bin/dd if="$cache/artifact" of=/dev/null bs=1M count=64 status=none >/dev/null 2>&1 || true
+done
+
 # bootcmd precedes write_files. Queue the unit without waiting for cloud-config,
 # which supplies the script, users, SSH keys, and APT configuration it needs.
 # Order after cloud-config without requiring its success, like cloud-final.

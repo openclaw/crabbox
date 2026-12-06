@@ -214,58 +214,6 @@ func nativeSupervisorTarget(target SSHTarget) bool {
 	return target.TargetOS == targetLinux || isWindowsWSL2Target(target)
 }
 
-// Owner control has its own finite transport lifetime and needs no supervisor.
-// Join preparation on every outcome, including cancellation or a busy owner.
-func (s *nativeRuntimeScope) prepareAlongsideOwner(ctx context.Context, target SSHTarget, stderr io.Writer, acquire func(context.Context, SSHTarget) (*workspaceOwner, error)) (context.Context, SSHTarget, *workspaceOwner, time.Duration, error) {
-	type prepared struct {
-		ctx     context.Context
-		target  SSHTarget
-		elapsed time.Duration
-		err     error
-	}
-	done := make(chan prepared, 1)
-	prepareCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ownerCtx, cancelOwner := context.WithCancel(ctx)
-	go func() {
-		start := time.Now()
-		current := target
-		admitted, err := s.prepareCommandRuntime(prepareCtx, &current, stderr)
-		if err != nil {
-			cancelOwner()
-		}
-		done <- prepared{admitted, current, time.Since(start), err}
-	}()
-	owner, ownerErr := acquire(ownerCtx, target)
-	if owner != nil {
-		closeTransport := owner.closeTransport
-		owner.closeTransport = func() error {
-			defer cancelOwner()
-			if closeTransport != nil {
-				return closeTransport()
-			}
-			return nil
-		}
-	} else {
-		cancelOwner()
-		if ownerErr == nil {
-			ownerErr = errors.New("workspace owner acquisition returned no handle")
-		}
-	}
-	if ownerErr != nil {
-		cancel()
-	}
-	result := <-done
-	if err := errors.Join(ownerErr, result.err); err != nil {
-		return ctx, result.target, owner, result.elapsed, err
-	}
-	// Installation's child context is joined and canceled here. Carry only its
-	// admission on the owner's live context, preserving fencing cancellation.
-	owned := contextWithWorkspaceOwner(owner.Context(), owner)
-	owned = context.WithValue(owned, nativeRuntimeAdmissionKey{}, result.ctx.Value(nativeRuntimeAdmissionKey{}))
-	return owned, result.target, owner, result.elapsed, nil
-}
-
 func contextWithoutNativeRuntimeAdmission(ctx context.Context) context.Context {
 	return context.WithValue(ctx, nativeRuntimeAdmissionKey{}, (*nativeRuntimeAdmission)(nil))
 }
@@ -370,6 +318,9 @@ func (s *nativeRuntimeScope) closeWorkspaceOwner(ctx context.Context, lease stri
 			select {
 			case <-entry.done:
 				if entry.runtime != nil && entry.retain == nil && entry.err == nil && key.route == nativeRuntimeRouteKey(owner.target) {
+					if entry.runtime.conversation != nil {
+						ctx = context.WithValue(ctx, nativeConversationKey{}, entry.runtime.conversation)
+					}
 					cleanup += remotePOSIXControlCommand(nativeRuntimeRemovePathScript(entry.runtime.path, entry.runtime.nonce)) + " || exit $?\n"
 				} else {
 					ok = false
@@ -446,6 +397,15 @@ func (s *nativeRuntimeScope) finish(ctx context.Context) error {
 	for key := range s.entries {
 		leases[key.lease] = true
 	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, entry := range s.entries {
+			if entry.runtime != nil && entry.runtime.conversation != nil {
+				_ = entry.runtime.conversation.Close()
+			}
+		}
+	}()
 	s.mu.Unlock()
 	var result error
 	for lease := range leases {

@@ -1021,6 +1021,7 @@ type sshTransportPreparation struct {
 	stage                 *wslStageSpool
 	native                *remoteNativeRuntime
 	nativeNonce           string
+	nativeInputSize       int64
 	// replay borrows a finite input owner; its caller closes it after dispatch.
 	replay *replayableSSHInput
 }
@@ -1140,6 +1141,29 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
+		input, err := p.reset()
+		if err != nil {
+			return false, err
+		}
+		size := p.nativeInputSize
+		if p.direct != nil {
+			size, err = p.direct.Seek(0, io.SeekEnd)
+			if err == nil {
+				_, err = p.direct.Seek(0, io.SeekStart)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
+		p.dispatched, p.retirementUnconfirmed = true, true
+		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic)
+		if s.usable() {
+			p.retirementUnconfirmed = false
+		}
+		return false, finish(err)
+	}
 	defer func() {
 		// Keep the existing cause when cancellation follows a zero exit. Failed
 		// commands need canonical state only; caller causes can contain private details.
@@ -3496,7 +3520,7 @@ func exitCode(err error) int {
 			return status.ExitStatus()
 		}
 	}
-	return 1
+	return ExitCodeForError(err, 1)
 }
 
 func parseServerID(s string) (int64, bool) {

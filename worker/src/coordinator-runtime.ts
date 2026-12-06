@@ -121,6 +121,9 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   const method = request.method.toUpperCase();
   // These routes commit with storage transactions; subscriber authorization may use GitHub.
   if (coordinatorRequestPublishesRunEvents(request)) return "direct";
+  // History can scan retained runs/events. Attribution repair is transactional;
+  // these reads must not hold the global lifecycle mutex across that scan.
+  if (method === "GET" && path[0] === "v1" && path[1] === "runs") return "direct";
   // Both writes commit transactionally without publishing an event or changing lease state.
   if (
     path.length === 4 &&

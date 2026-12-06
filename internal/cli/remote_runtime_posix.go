@@ -45,7 +45,7 @@ func (r *remoteNativeRuntime) prepareCommand(command string, input io.ReadSeeker
 	// command stages cannot distinguish retirement from a delayed launch.
 	return sshTransportPreparation{
 		command: r.runCommand(nonce, len(command), size, limit.execution, "preflight", "watched"),
-		replay:  frame, native: r, nativeNonce: nonce,
+		replay:  frame, native: r, nativeNonce: nonce, nativeInputSize: int64(len(command)) + size,
 	}, nil
 }
 
