@@ -1111,6 +1111,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	var hydratedByActions bool
 	var lifecycleOwner *workspaceOwner
 	var acquired, releaseResolvedLease, keepFailedLease bool
+	var teardownAccepted bool
 	ownerParentCtx := ctx
 	// Hand the exact post-run claim snapshot back to shard. Must not reread disk
 	// at release time — that rediscovers authority and breaks ABA fencing.
@@ -1131,7 +1132,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if leaseID == "" || cleanup.Stopped || returnedPool {
 			return
 		}
-		reason := "automatic cleanup did not complete"
+		label, reason := "lease recovery", "automatic cleanup did not complete"
 		switch {
 		case cleanup.Err != nil:
 			reason += ": " + cleanup.Err.Error()
@@ -1145,6 +1146,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			if err != nil {
 				reason += ": " + err.Error()
 			}
+		case teardownAccepted:
+			label, reason = "lease release pending", asyncReleaseReason
 		case cleanup.Attempted:
 			reason = "provider did not confirm the lease stopped"
 		case strings.TrimSpace(*stopAfter) != "":
@@ -1172,7 +1175,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			finalTimingReport = &report
 		}
 		finalTimingReport.LeaseRetainedReason = reason
-		fmt.Fprintf(a.Stderr, "lease recovery provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
+		fmt.Fprintf(a.Stderr, "%s provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", label, cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
 	}()
 	defer func() {
 		if lifecycleOwner == nil && !runtimeScope.hasLease(leaseID) {
@@ -1663,6 +1666,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		releaseErr = errors.Join(releaseErr, runtimeScope.afterRelease(releaseCtx, leaseID, sshBackend, outcome, releaseErr))
 		cleanup.Err = releaseErr
 		cleanup.Stopped = outcome.Terminal
+		teardownAccepted = outcome.TeardownAccepted
 		if cleanup.Err == nil || cleanup.Stopped {
 			policy, ok := sshBackend.(ReleaseLeaseWorkspacePolicy)
 			if !ok || !policy.PreservesSSHWorkspaceAfterRelease() {
@@ -1676,6 +1680,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			phase, message := string(RunPhaseCleanup), "leaseStopped=false; lease retained or cleanup unconfirmed"
 			if cleanup.Stopped {
 				phase, message = "released", "leaseStopped=true; lease recovery ended"
+			} else if teardownAccepted {
+				message = "leaseStopped=false; " + asyncReleaseReason
 			}
 			recorder.Event("lease.released", phase, message)
 		}
@@ -4951,6 +4957,8 @@ func cleanupReleasedCoordinatorLeaseArtifacts(ctx context.Context, stderr io.Wri
 	}
 	return nil
 }
+
+const asyncReleaseReason = "release accepted; cleanup continues automatically"
 
 type leaseCleanupResult struct {
 	Attempted bool
