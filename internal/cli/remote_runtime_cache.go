@@ -2,11 +2,13 @@ package cli
 
 import "path"
 
-// Keep one artifact per remote user. Each invocation pins its own inode before
-// verification, so replacement cannot change an active run's control binary.
+// Keep the artifact and its private pins on the same persistent filesystem.
+// A tmpfs /tmp loses bytes at boot and cannot hard-link to the disk cache.
 const nativeRuntimeCacheRootScript = `set -eu
 umask 077
-cache="/tmp/crabbox-runtime-cache-$(id -u)"
+[ -n "$HOME" ] && [ -d "$HOME" ] && [ -O "$HOME" ] || exit 74
+[ "$((0$(stat -Lc %a -- "$HOME") & 0022))" = 0 ] || exit 74
+cache="$HOME/.crabbox-runtime-cache"
 if [ ! -e "$cache" ] && [ ! -L "$cache" ]; then mkdir -m 700 -- "$cache" || [ -d "$cache" ]; fi
 [ -d "$cache" ] && [ ! -L "$cache" ] && [ -O "$cache" ] && [ "$(stat -c %a -- "$cache")" = 700 ] || exit 74
 `
@@ -24,12 +26,13 @@ if ln -- "$cache/artifact" "$directory/crabbox" &&
   digest=
   if command -v sha256sum >/dev/null 2>&1; then digest=$(sha256sum -- "$directory/crabbox")
   elif command -v shasum >/dev/null 2>&1; then digest=$(shasum -a 256 -- "$directory/crabbox"); fi
+  digest=${digest#\\}
   if [ "${digest%% *}" = ` + shellQuote(r.identity.SHA256) + ` ]; then
     ` + r.command("identity") + `
     exit $?
   fi
 fi
-` + nativeRuntimeRemoveScript(r.nonce) + `
+` + nativeRuntimeRemovePathScript(r.path, r.nonce) + `
 miss
 `
 }

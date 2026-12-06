@@ -116,6 +116,17 @@ Do not bake scenario state:
 Anything that varies per repository, per lockfile, or per run does not belong in
 a shared image.
 
+The Linux native supervisor is a machine capability that can be baked. Run
+`crabbox run --id <lease> --no-sync -- true` with a complete CLI/runtime-pack
+installation before capturing the image, under the same remote user that later
+leases use. Its verified helper remains in `$HOME/.crabbox-runtime-cache` on the
+user's disk, so native checkpoints and boot images preserve it even when `/tmp`
+is tmpfs. A fork checks the expected digest and runtime identity and creates its
+own private hard-link pin before use; a mismatching helper is replaced. Each
+invocation removes its own pin after confirmed cleanup and leaves the reusable
+artifact. Images captured with the older `/tmp` cache need one run and recapture
+to gain this benefit.
+
 ## Runtime caches belong outside the image
 
 Dependency state changes far more often than machine capabilities, so it lives

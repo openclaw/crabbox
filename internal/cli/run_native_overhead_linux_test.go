@@ -5,7 +5,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,18 +95,16 @@ func main() {
 	b.lease.SSH.Port = startTCPReadinessFixture(t)
 	log := filepath.Join(dir, "calls")
 	t.Setenv("NATIVE_CALLS", log)
-	t.Setenv("NATIVE_CACHE_ROOT", filepath.Join(dir, "runtime-cache"))
 	writeExecutable(t, filepath.Join(dir, "ssh"), `#!/bin/sh
 printf 'CALL %s\n' "$*" >> "$NATIVE_CALLS"
 for arg; do remote=$arg; done
 case "$remote" in *'/usr/local/bin/crabbox-ready'*) exit 0;; esac
-remote=$(printf %s "$remote" | sed "s#/tmp/crabbox-runtime-cache-#$NATIVE_CACHE_ROOT-#g")
 exec /bin/sh -c "$remote"
 `)
 	counts := make([]int, 4)
 	for run := range counts {
 		if run == 2 {
-			cached := filepath.Join(dir, fmt.Sprintf("runtime-cache-%d", os.Geteuid()), "artifact")
+			cached := filepath.Join(os.Getenv("HOME"), ".crabbox-runtime-cache", "artifact")
 			if err := os.Remove(cached); err != nil {
 				t.Fatal(err)
 			}
