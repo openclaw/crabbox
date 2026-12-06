@@ -20,7 +20,7 @@
 
 ### Fixed
 
-- AWS: overlap snapshot-fork image, ingress, and quota preparation and observe available temporary AMIs sooner without extending the readiness deadline.
+- AWS: overlap snapshot-fork image, ingress, and quota preparation and observe available temporary AMIs sooner without extending the readiness deadline. [PR 3281](https://github.com/openclaw/crabbox/pull/3281).
 - Claims: accept unchanged Windows ReFS claim files while still rejecting changed or replaced files. [PR 3276](https://github.com/openclaw/crabbox/pull/3276). Thanks @paulcam206.
 - SSH: deliver watched-input EOF to the remote supervisor on cancellation without waiting for a surviving multiplexed connection's next keepalive. [PR 3279](https://github.com/openclaw/crabbox/pull/3279).
 - Run: honor the coordinator's `Retry-After` cooldown (up to eight seconds) between run-finish attempts, so a brief overload no longer turns a successful command into a recording failure. [PR 3270](https://github.com/openclaw/crabbox/pull/3270). Thanks @daniel-lxs.
