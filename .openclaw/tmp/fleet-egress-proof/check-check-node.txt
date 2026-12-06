@@ -1,0 +1,4 @@
+
+> @openclaw/crabbox-worker@0.85.0 check:node
+> tsc --noEmit -p tsconfig.node.json
+

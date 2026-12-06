@@ -1,0 +1,11 @@
+runtime ready http://127.0.0.1:38961
+opened host
+opened client
+{"name":"idle","frames":24,"p50":0.2738520000000335,"p95":1.1616960000000063,"max":2.66977200000008}
+{"name":"slow","frames":2,"p50":0.2916380000000345,"p95":0.2916380000000345,"max":0.29589500000008684,"httpStarted":936.405949,"released":2140.290299,"httpFinished":2144.62996}
+{"name":"gate","frames":2,"p50":1202.3376159999998,"p95":1202.3376159999998,"max":1202.384767,"httpStarted":2144.69629,"released":3346.935007,"httpFinished":3349.814004}
+{"name":"usage-empty","frames":4,"p50":0.3531900000002679,"p95":0.7723600000003898,"max":0.7839170000002014,"httpStarted":3350.056919,"httpFinished":3353.247072,"results":[{"http":200,"received":3353.247072,"leases":1}]}
+seeded 512 terminal rows, sample row JSON bytes: 4614 ms: 15.9
+{"name":"usage-full-0","frames":4,"p50":0.38241500000003725,"p95":0.8784200000000055,"max":1.4374400000001515,"httpStarted":3369.865104,"httpFinished":3377.902892,"results":[{"http":200,"received":3377.902892,"leases":513}]}
+{"name":"usage-queued","frames":8,"p50":2.008577999999943,"p95":12.09444399999984,"max":12.114724999999908,"httpStarted":3378.454942,"httpFinished":3400.131254,"results":[{"http":200,"received":3398.530338,"leases":513},{"http":200,"received":3400.096131,"leases":513},{"http":200,"received":3400.131254,"leases":513},{"http":200,"received":3400.00257,"leases":513}]}
+durable markers: 110 timeline markers: 7

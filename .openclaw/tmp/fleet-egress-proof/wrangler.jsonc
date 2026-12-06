@@ -1,0 +1,14 @@
+{
+  "name": "isolated-fleet-proof",
+  "main": "worker.ts",
+  "compatibility_date": "2026-04-30",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "alias": {
+    "cpu-features": "./cpu-features.cjs",
+    "./agent.js": "../../../worker/src/ssh2-agent.cjs",
+    "./crypto/build/Release/sshcrypto.node": "../../../worker/src/ssh2-native.cjs",
+    "./crypto/poly1305.js": "../../../worker/src/ssh2-poly1305.cjs"
+  }
+}

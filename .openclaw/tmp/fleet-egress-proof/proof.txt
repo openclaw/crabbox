@@ -1,0 +1,53 @@
+Crabbox issue https://github.com/openclaw/crabbox/issues/3305
+Local Fleet protected egress proof, 2026-12-06 UTC
+
+VERDICT
+Real GET /v1/usage load reproduced a multi-second coordinator-side block on already-open egress sockets; fixed for this workload by yielding between its bounded storage pages. This does not identify the production coordinator or prove usage traffic caused the observed Discord HTTPS tail. It does not measure DNS, TCP dial, TLS, or an actual external destination.
+
+Source and runtime
+Upstream main verified with git ls-remote: c997a33361192713dced6e5b4a2702e508fc617e
+Candidate: 235817832c34302e0bbdfb7333ab42a0fd5bf162 (parent is the above SHA)
+Branch: openclaw/protected-egress-fleet-delay-repro
+Node v24.22.3, Wrangler 4.171.0, Miniflare 5.20261201.0-beta, workerd 1.20261203.1 (workerd 2026-12-03), SQLite Durable Objects.
+Repository compatibility date 2026-04-30 with nodejs_compat. The scratch Wrangler dry-run only aliases an unrelated optional native SSH CPU addon; no SSH was exercised.
+Implementation session: https://team.openclaw.ai/chat/roboclaw/~key/subagent/ed5bc887-8a73-4115-8f1c-df09f5643c19
+Original discussion: https://team.openclaw.ai/chat/roboclaw/~key/task-protected-egress-https-timeouts-s64250757
+
+Method
+Production Worker auth/routing and FleetDurableObject egress ticket, real WebSocket upgrade and frame forwarding (actual ws client connections to the loopback worker) in a single SQLite DO. Both peers open and report connected. Every text client-to-host frame and binary host-to-client frame carries a correlated ID; receivers assert identical body/type/direction, unique delivery. Only fixture setup/observational markers and two controls use a wrapper. No storage mocks. No extra await was inserted in the production scan other than the candidate change. The external driver sent both directions about every 10 ms while real HTTP ran. 34,000 terminal records at 4,614 bytes each as JSON (~157 MB) plus one live lease; repeated GET /v1/usage scans returned HTTP 200 and reported 34,001 leases. Single-request and 12-request burst scenarios; main additionally reproduced four-request burst, max 860 ms. The recorded October audit estimated 34,000 records/~155 MB, not 12 simultaneous usage requests; the burst is a deliberately concurrent stress condition.
+
+Frames: p50 / p95 / max, ms (individual data in JSON)
+Main (main-regression):
+  idle 0.481 / 1.383 / 3.484; empty report max 1.037; slow control max 0.478; deliberate gate max 1201.944.
+  single scan 0: 59.295 / 208.686 / 228.018; 0 of 46 overlapping forwards during scan.
+  single scan 1: 107.647 / 218.245 / 228.350; 0 of 44 overlapping forwards during scan.
+  single scan 2: 102.753 / 212.369 / 222.480; 0 of 44 overlapping forwards during scan.
+  12 queued reports: 1656.172 / 3156.812 / 3325.770 (668 frames); HTTP batch 3362.704 ms.
+Candidate on exact commit (final-regression):
+  idle 0.268 / 1.084 / 2.839; empty report max 0.897; slow control max 0.523; deliberate gate max 1202.046.
+  single scan 0: 1.514 / 2.064 / 3.063; 48 of 48 overlapping forwards during scan.
+  single scan 1: 1.752 / 2.631 / 2.993; 50 of 50 overlapping forwards during scan.
+  single scan 2: 1.643 / 1.957 / 2.062; 46 of 46 overlapping forwards during scan.
+  12 queued reports: 1.576 / 54.260 / 213.516 (622 frames); HTTP batch 3119.260 ms. Worst frame still waited within the first scan, then forwarded before its end rather than waiting for the complete batch.
+Candidate repeat (final-repeat):
+  single scans: 144 of 144 overlapping frames forwarded before their scan completed; worst single frame 3.143 ms.
+  12 queued reports: 1.518 / 2.358 / 23.561 (554 frames); HTTP batch 2766.388 ms.
+
+Causal examples (relative ms from each Node time origin; DO wall timestamps are rounded to 1 ms)
+Main slow/negative: same lifecycle AsyncMutex held across actual synthetic HTTP upstream I/O. Upstream held 991.082; client sent 991.184 and host received 991.621; upstream allowed to reply 2192.180. Reverse frame also arrived while held.
+Main explicit gate/positive: DO blockConcurrencyWhile wrapping the same upstream; upstream held 2198.763; client sent 2198.793; upstream allowed to reply 3398.794; DO WebSocket handler entered ~3399.222, host received 3400.736. Reverse frame also held until release. This artificial control is not the product repro.
+Main real usage: scan 1 held lifecycle turn ~6603.222 to ~6835.222; client sent 6619.493; corresponding WebSocket callback entered ~6836.222; host got it 6837.747. The route did not explicitly call blockConcurrencyWhile. Main 12-request burst: first scan entered ~7076.222; host sent 7093.969; final scan ended ~10419.222; that callback entered ~10419.222 by wall resolution but ordered after final scan-leave in the log; client received 10419.739.
+Exact candidate real usage: scan 1 entered ~7674.095; client sent 7692.854; corresponding WebSocket callback entered ~7694.095; host got it 7694.684, before scan leave ~7935.095. Same ordering for the reverse direction and all other overlapping frames in single scans. Candidate burst worst frame sent 8188.989; callback entered ~8402.095; client received 8402.505 while the first scan continued until ~8638.095.
+
+Explanation and history
+The Fleet lifecycle AsyncMutex is a plain JS mutex, not the native DO input gate, and forwarding does not acquire it. Awaiting an ordinary upstream operation while holding that mutex did not block frames. The production route's default storage reads may gate during I/O; in local workerd simply setting allowConcurrency:true on these native SQLite reads was insufficient (no overlapping forward; 12-request burst max 2642.245 ms). The local SQLite-backed storage promises and per-record visitor chain can keep an isolate turn busy. A real event-loop yield (setImmediate) between the existing 128-record pages restored interleaving while retaining default per-read gating, the report's queue and its current authorization/filtering. No bridge path or admission transaction moved; no lease/session/principal/destination check, revocation behavior, storage schema, or version changed. The targeted report did not own an atomic storage transaction; actual provisioning admission remains transactional and unmodified, and other Fleet paths were not ruled out.
+Former overload mitigation: https://github.com/openclaw/crabbox/pull/2782 removed per-lease alarm lookups; https://github.com/openclaw/crabbox/pull/2786 and https://github.com/openclaw/crabbox/pull/2788 indexed maintenance/current lookups while retaining history for usage (docs/diagnostics/coordinator-overload.md); https://github.com/openclaw/crabbox/pull/2932 moved capacity diagnostics away from native transactions; https://github.com/openclaw/crabbox/pull/3287 moved run history reads off the lifecycle queue. These protections are retained.
+
+Verification
+Real-runtime ordering assertion on main exited 1 (0/134 overlapped frames forwarded before scan ends); candidate exited 0 twice (144/144 on each run). Committed CI test also red on main: second page started before pending event, even though report counted all 129 records; green on candidate with page/event/page ordering and all rows retained. Affected Vitest: 5 files, 1,961 passed. Format, lint, Worker and Node type checks, git diff --check passed. Full Vitest: 5,246 passed, 10 skipped, 2 failures in aws-fetch-client.test.ts:674 (two 5 s network failure cases); targeted clean-main rerun reproduced both same failures. No GitHub write or deployment.
+
+Reproduction files in this directory: worker.ts, wrangler.jsonc, cpu-features.cjs, run.cjs. On the selected revision, with npm ci --prefix worker already run, use Node v24.22.3 (npm exec --prefix worker --yes --package=node@24.22.3 -- node ... also works). From repository root:
+  proof="$PWD/.openclaw/tmp/fleet-egress-proof"
+  WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="$proof/wrangler-logs" node worker/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config "$proof/wrangler.jsonc" --outdir "$proof/bundle"
+  CHECK_INTERLEAVING=1 RESULT="$proof/reproduced.json" node "$proof/run.cjs"
+Default ROWS=34000, ROUNDS=3, BURST=12. Main should fail the explicit overlap assertion; candidate should pass; both controls must pass on either revision. The runtime uses an ephemeral SQLite store and denies outbound fetches apart from the synthetic local service binding; the runner terminates both peers and disposes Miniflare in finally. Generated bundle dirs removed after verification; raw traces, logs and harness retained. No production credentials, leases, external destination traffic or jobs created.

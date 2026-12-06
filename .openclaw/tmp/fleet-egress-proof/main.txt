@@ -1,0 +1,15 @@
+runtime ready http://127.0.0.1:33061
+opened host
+opened client
+{"name":"idle","frames":24,"p50":0.2786190000001625,"p95":1.0511890000000221,"max":2.9463680000000068}
+{"name":"slow","frames":2,"p50":0.45919000000003507,"p95":0.45919000000003507,"max":0.4705869999997958,"httpStarted":1120.783206,"released":2326.258047,"httpFinished":2352.636034}
+{"name":"gate","frames":2,"p50":1201.569571,"p95":1201.569571,"max":1201.6194569999998,"httpStarted":2352.731337,"released":3555.077406,"httpFinished":3557.982712}
+{"name":"usage-empty","frames":4,"p50":0.37470299999995405,"p95":0.8485849999997299,"max":0.8691859999998996,"httpStarted":3558.274921,"httpFinished":3561.840639,"results":[{"http":200,"received":3561.840639,"leases":1}]}
+seeded 34000 terminal rows, sample row JSON bytes: 4614 ms: 2844.2
+{"name":"usage-full-0","frames":48,"p50":97.53115700000035,"p95":206.38662100000056,"max":216.47483999999986,"httpStarted":6406.842126,"httpFinished":6634.558308,"results":[{"http":200,"received":6634.558308,"leases":34001}]}
+{"name":"usage-full-1","frames":46,"p50":98.28432900000007,"p95":199.03822899999977,"max":209.11814500000037,"httpStarted":6635.522817,"httpFinished":6855.128692,"results":[{"http":200,"received":6855.128692,"leases":34001}]}
+{"name":"usage-full-2","frames":48,"p50":91.77294499999971,"p95":201.99972900000012,"max":212.12380200000007,"httpStarted":6856.055064,"httpFinished":7078.827989,"results":[{"http":200,"received":7078.827989,"leases":34001}]}
+{"name":"usage-full-3","frames":46,"p50":98.99923399999989,"p95":199.77154100000007,"max":209.84341500000028,"httpStarted":7079.630575,"httpFinished":7300.144284,"results":[{"http":200,"received":7300.144284,"leases":34001}]}
+{"name":"usage-full-4","frames":48,"p50":91.84395200000017,"p95":202.0840250000001,"max":212.19103300000006,"httpStarted":7300.801371,"httpFinished":7523.350359,"results":[{"http":200,"received":7523.350359,"leases":34001}]}
+{"name":"usage-queued","frames":180,"p50":412.3790790000003,"p95":819.711084999999,"max":859.8839619999999,"httpStarted":7524.248719,"httpFinished":8409.751807,"results":[{"http":200,"received":8406.551568,"leases":34001},{"http":200,"received":8409.485176,"leases":34001},{"http":200,"received":8409.661952,"leases":34001},{"http":200,"received":8409.751807,"leases":34001}]}
+durable markers: 930 timeline markers: 7

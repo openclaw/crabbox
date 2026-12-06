@@ -1,0 +1,14 @@
+
+> @openclaw/crabbox-worker@0.85.0 test
+> vitest run test/fleet.test.ts -t lets pending events run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/worker[39m
+
+ [32m✓[39m test/fleet.test.ts [2m([22m[2m1792 tests[22m[2m | [22m[33m1791 skipped[39m[2m)[22m[32m 17[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m1791 skipped[39m[90m (1792)[39m
+[2m   Start at [22m 21:01:41
+[2m   Duration [22m 751ms[2m (transform 63%, import 34%, tests 3%)[22m
+

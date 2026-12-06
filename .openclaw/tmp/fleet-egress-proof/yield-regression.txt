@@ -1,0 +1,16 @@
+runtime ready http://127.0.0.1:36291
+opened host
+opened client
+{"name":"idle","frames":24,"p50":0.2933709999999792,"p95":1.1578400000000784,"max":2.8619710000000396}
+{"name":"slow","frames":2,"p50":0.2642069999999421,"p95":0.2642069999999421,"max":0.2923789999999826,"httpStarted":955.128178,"released":2159.060766,"httpFinished":2173.103769}
+{"name":"gate","frames":2,"p50":1202.6273860000001,"p95":1202.6273860000001,"max":1202.6467860000002,"httpStarted":2173.19764,"released":3376.53952,"httpFinished":3423.144355}
+{"name":"usage-empty","frames":4,"p50":0.35426300000017363,"p95":1.517500999999811,"max":2.5111540000002606,"httpStarted":3423.47321,"httpFinished":3428.411891,"results":[{"http":200,"received":3428.411891,"leases":1}]}
+seeded 34000 terminal rows, sample row JSON bytes: 4614 ms: 3025.2
+{"name":"usage-full-0","frames":50,"p50":1.3443710000001374,"p95":1.9315520000000106,"max":2.2481189999998605,"httpStarted":6454.365879,"httpFinished":6692.235678,"results":[{"http":200,"received":6692.235678,"leases":34001}]}
+{"name":"usage-full-1","frames":52,"p50":1.6911520000003293,"p95":2.10917900000004,"max":2.1463450000001103,"httpStarted":6692.758023,"httpFinished":6940.153276,"results":[{"http":200,"received":6940.153276,"leases":34001}]}
+{"name":"usage-full-2","frames":48,"p50":1.554286000000502,"p95":1.8251829999999245,"max":1.8739370000002964,"httpStarted":6940.649281,"httpFinished":7167.829666,"results":[{"http":200,"received":7167.829666,"leases":34001}]}
+{"name":"usage-queued","frames":558,"p50":1.4088970000002519,"p95":2.0541769999999815,"max":20.488368999999693,"httpStarted":7168.303428,"httpFinished":9962.369337,"results":[{"http":200,"received":7432.365707,"leases":34001},{"http":200,"received":7659.547755,"leases":34001},{"http":200,"received":7887.186829,"leases":34001},{"http":200,"received":8578.238436,"leases":34001},{"http":200,"received":8816.944862,"leases":34001},{"http":200,"received":9055.053419,"leases":34001},{"http":200,"received":9292.916047,"leases":34001},{"http":200,"received":9514.875927,"leases":34001},{"http":200,"received":9730.418403,"leases":34001},{"http":200,"received":8119.043181,"leases":34001},{"http":200,"received":8349.636925,"leases":34001},{"http":200,"received":9962.369337,"leases":34001}]}
+durable markers: 1532 timeline markers: 7
+{"name":"usage-full-0","scanMs":234.91051100000004,"sentDuring":46,"forwardedBeforeScanFinished":46,"bothDirections":true}
+{"name":"usage-full-1","scanMs":244.79135000000042,"sentDuring":46,"forwardedBeforeScanFinished":46,"bothDirections":true}
+{"name":"usage-full-2","scanMs":224.69310700000005,"sentDuring":42,"forwardedBeforeScanFinished":42,"bothDirections":true}

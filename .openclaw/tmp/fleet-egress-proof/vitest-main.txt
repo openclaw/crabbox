@@ -1,0 +1,1878 @@
+
+> @openclaw/crabbox-worker@0.85.0 test
+> vitest run test/fleet.test.ts -t lets pending events run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/worker[39m
+
+ [31m❯[39m test/fleet.test.ts [2m([22m[2m1792 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m1791 skipped[39m[2m)[22m[32m 65[2mms[22m[39m
+   [2m[90m↓[39m[22m coordinator storage failure responses [2m(10)[22m
+     [2m[90m↓[39m[22m classifies a caught lease-read failure without replay: Error: Network connection lost
+     [2m[90m↓[39m[22m classifies a caught lease-read failure without replay: Error: Internal error in Durable Object storage caused object to be reset.
+     [2m[90m↓[39m[22m classifies a caught lease-read failure without replay: Error: storage temporarily unavailable
+     [2m[90m↓[39m[22m classifies a caught lease-read failure without replay: Error: storage overloaded
+     [2m[90m↓[39m[22m preserves the POST run-event retry contract without replay
+     [2m[90m↓[39m[22m preserves the PUT run-event retry contract without replay
+     [2m[90m↓[39m[22m returns a retryable heartbeat failure without replaying a committed lease write
+     [2m[90m↓[39m[22m does not classify unmarked Node errors as Cloudflare storage failures
+     [2m[90m↓[39m[22m keeps provider retryability flags out of storage error classification
+     [2m[90m↓[39m[22m keeps unexpected application failures as 500
+   [2m[90m↓[39m[22m terminal budget settlement [2m(4)[22m
+     [2m[90m↓[39m[22m preserves the last observation when maintenance completes legacy failed cleanup
+     [2m[90m↓[39m[22m preserves observed runtime for a late release and repeated cleanup: never-allocated
+     [2m[90m↓[39m[22m preserves observed runtime for a late release and repeated cleanup: cloud-gone
+     [2m[90m↓[39m[22m keeps a rollover reservation until expiry cleanup succeeds, then retries idempotently
+   [2m[90m↓[39m[22m fleet cleanup inspection [2m(72)[22m
+     [2m[90m↓[39m[22m missing public IP recovery route [2m(59)[22m
+       [2m[90m↓[39m[22m binds opt-in capacity minimums on POST lease requests and replays
+       [2m[90m↓[39m[22m binds opt-in capacity minimums on PUT lease requests and replays
+       [2m[90m↓[39m[22m rejects concurrent replay that changes minimums after initial lookup: {"minVCPUs":8}
+       [2m[90m↓[39m[22m rejects concurrent replay that changes minimums after initial lookup: {}
+       [2m[90m↓[39m[22m keeps legacy fixed lease identity when resource minimums are omitted or zero
+       [2m[90m↓[39m[22m keeps recovery provider reads outside the lifecycle queue
+       [2m[90m↓[39m[22m permits owner acknowledgement while retaining the original lease owner
+       [2m[90m↓[39m[22m permits admin acknowledgement while retaining the original lease owner
+       [2m[90m↓[39m[22m denies manager@example.com acknowledgement even though the lease is shared
+       [2m[90m↓[39m[22m denies viewer@example.com acknowledgement even though the lease is shared
+       [2m[90m↓[39m[22m denies device acknowledgement before provider access
+       [2m[90m↓[39m[22m accepts an expired blocked active lease
+       [2m[90m↓[39m[22m accepts an expired blocked released lease
+       [2m[90m↓[39m[22m accepts an expired blocked failed lease
+       [2m[90m↓[39m[22m rejects live expiry with 409 without provider access
+       [2m[90m↓[39m[22m rejects invalid expiry with 409 without provider access
+       [2m[90m↓[39m[22m rejects running cleanup with 409 without provider access
+       [2m[90m↓[39m[22m rejects unblocked active with 409 without provider access
+       [2m[90m↓[39m[22m rejects unblocked failed with 409 without provider access
+       [2m[90m↓[39m[22m rejects provisioning with 409 without provider access
+       [2m[90m↓[39m[22m rejects explicit retention with 409 without provider access
+       [2m[90m↓[39m[22m replacement lease races [2m(12)[22m
+         [2m[90m↓[39m[22m rejects a changed owner at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed org at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed provider at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed cloudID at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed scope at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed region at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed createdAt at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed lifecycle at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed expiry at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed retention at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed start at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed state at the commit boundary without writing
+       [2m[90m↓[39m[22m in-place lease races [2m(12)[22m
+         [2m[90m↓[39m[22m rejects a changed owner at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed org at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed provider at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed cloudID at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed scope at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed region at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed createdAt at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed lifecycle at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed expiry at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed retention at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed start at the commit boundary without writing
+         [2m[90m↓[39m[22m rejects a changed state at the commit boundary without writing
+       [2m[90m↓[39m[22m rejects a registered lease with 501
+       [2m[90m↓[39m[22m rejects a unbound lease with 501
+       [2m[90m↓[39m[22m rejects a unsupported lease with 501
+       [2m[90m↓[39m[22m rejects malformed recovery body {}
+       [2m[90m↓[39m[22m rejects malformed recovery body {"action":"delete","expectedClaimFingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+       [2m[90m↓[39m[22m rejects malformed recovery body {"action":"acknowledge-missing-resource"}
+       [2m[90m↓[39m[22m rejects malformed recovery body {"action":"acknowledge-missing-resource","expectedClaimFingerprint":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+       [2m[90m↓[39m[22m rejects malformed recovery body {"action":"acknowledge-missing-resource","expectedClaimFingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+       [2m[90m↓[39m[22m rejects malformed recovery body {"action":"acknowledge-missing-resource","expectedClaimFingerprint":123}
+       [2m[90m↓[39m[22m returns 404 for an unknown recovery lease
+       [2m[90m↓[39m[22m maps provider identity refusal to 409 without lifecycle or claim edits
+       [2m[90m↓[39m[22m uses the Azure lease's original scope and region rather than changed deployment defaults
+       [2m[90m↓[39m[22m rejects recovery without the original Azure scope before client access
+       [2m[90m↓[39m[22m rejects recovery without the original Azure region before client access
+     [2m[90m↓[39m[22m allows owner to inspect cleanup without refresh or release
+     [2m[90m↓[39m[22m allows manage share to inspect cleanup without refresh or release
+     [2m[90m↓[39m[22m allows admin to inspect cleanup without refresh or release
+     [2m[90m↓[39m[22m denies cleanup inspection to a view-only share before provider access
+     [2m[90m↓[39m[22m denies cleanup inspection to a unshared org member before provider access
+     [2m[90m↓[39m[22m denies cleanup inspection to a unrelated user before provider access
+     [2m[90m↓[39m[22m denies cleanup inspection to a owner in another org before provider access
+     [2m[90m↓[39m[22m denies device tokens access to cleanup diagnostics even with owner headers
+     [2m[90m↓[39m[22m returns 404 for an unknown lease without provider access
+     [2m[90m↓[39m[22m returns 501 for an unsupported hook only after authorization
+     [2m[90m↓[39m[22m returns 501 for a registered lease without invoking the provider
+     [2m[90m↓[39m[22m returns 501 for a unbound lease without invoking the provider
+     [2m[90m↓[39m[22m routes Azure cleanup inspection to the original subscription and resource group
+   [2m[90m↓[39m[22m runtime adapter relay [2m(57)[22m
+     [2m[90m↓[39m[22m revalidates active admin control sockets against the current grant source
+     [2m[90m↓[39m[22m revokes active admin sockets when a new deployment forwards a new grant version
+     [2m[90m↓[39m[22m reconciles idle admin sockets during direct scheduled alarms
+     [2m[90m↓[39m[22m preserves the forwarded admin grant version during Worker scheduled maintenance
+     [2m[90m↓[39m[22m does not let an alarm race roll back a newly forwarded admin grant version
+     [2m[90m↓[39m[22m revalidates idle admin controls before broadcasting subscribed run events
+     [2m[90m↓[39m[22m revalidates idle admin viewers before forwarding agent data
+     [2m[90m↓[39m[22m revokes active shared-token WebVNC, Code, and egress bridges after rotation
+     [2m[90m↓[39m[22m revalidates backend agents before forwarding viewer traffic
+     [2m[90m↓[39m[22m revalidates active GitHub-admin backend agents against the user grant
+     [2m[90m↓[39m[22m fails closed active non-admin GitHub WebVNC and egress bridges after revocation
+     [2m[90m↓[39m[22m rejects a WebVNC upgrade revoked before its buffered desktop frames flush
+     [2m[90m↓[39m[22m WebVNC opening frames across coordinator reconstruction [2m(7)[22m
+       [2m[90m↓[39m[22m delivers opening frames once after reconstruction: "RFB 003.008\n"
+       [2m[90m↓[39m[22m delivers opening frames once after reconstruction: "RFB "
+       [2m[90m↓[39m[22m does not reset a greeting consumed while the agent handler resumes
+       [2m[90m↓[39m[22m delivers a greeting when a viewer attaches during Blob normalization
+       [2m[90m↓[39m[22m keeps legacy paired attachments usable without pending greeting state
+       [2m[90m↓[39m[22m resets the agent retryably on attachment failure
+       [2m[90m↓[39m[22m resets the agent retryably on opening buffer overflow
+     [2m[90m↓[39m[22m restores unambiguous hibernated bridge sockets after validating lease state
+     [2m[90m↓[39m[22m fails closed restored egress sessions without current manage access
+     [2m[90m↓[39m[22m revokes stale admin grants on every restored principal-bearing bridge
+     [2m[90m↓[39m[22m rejects hibernated Code viewers whose portal session logged out
+     [2m[90m↓[39m[22m rejects hibernated WebVNC viewers after their bearer viewer session expires
+     [2m[90m↓[39m[22m rejects hibernated WebVNC viewers when their bearer viewer session record is gone
+     [2m[90m↓[39m[22m closes active WebVNC viewer traffic at the bearer viewer session deadline
+     [2m[90m↓[39m[22m closes active WebVNC viewer traffic when its bearer viewer session is revoked
+     [2m[90m↓[39m[22m closes idle WebVNC viewer sockets when the bearer viewer session alarm expires
+     [2m[90m↓[39m[22m paginates WebVNC viewer auth cleanup and alarm discovery
+     [2m[90m↓[39m[22m rejects restored shared-token bridges after credential rotation
+     [2m[90m↓[39m[22m rejects restored GitHub-admin backend agents after user-grant revocation
+     [2m[90m↓[39m[22m reconciles hibernated viewer principals against the current lease share
+     [2m[90m↓[39m[22m fails closed ambiguous and invalid hibernated bridge sockets
+     [2m[90m↓[39m[22m retries transient restored-lease reconciliation without dropping sockets
+     [2m[90m↓[39m[22m rejects omitted restored messages and ignores their delayed closes
+     [2m[90m↓[39m[22m issues owner-scoped tickets and proxies only typed lifecycle requests
+     [2m[90m↓[39m[22m rejects oversized adapter frames before parsing unknown fields
+     [2m[90m↓[39m[22m bounds pending relay work, applies backpressure, and removes aborted requests
+     [2m[90m↓[39m[22m recovers only inactive expired provisional runtime adapter claims
+     [2m[90m↓[39m[22m isolates ordinary relay capacity by owner while preserving delete capacity
+     [2m[90m↓[39m[22m deletes a generation-bound adapter workspace through the JSON release API
+     [2m[90m↓[39m[22m routes portal Delete through the bound adapter and keeps deregistration as fallback
+     [2m[90m↓[39m[22m accepts only an owner-scoped exact confirmed-absence completion
+     [2m[90m↓[39m[22m keeps completion fenced until a generation-scoped delete dispatch expires
+     [2m[90m↓[39m[22m keeps the delete fence after an ambiguous connector timeout
+     [2m[90m↓[39m[22m keeps delete intent after a post-send adapter disconnect and retries to confirmation
+     [2m[90m↓[39m[22m revokes expired leases while retaining adapter delete retries
+     [2m[90m↓[39m[22m expires leases before waiting for a due adapter delete retry
+     [2m[90m↓[39m[22m revokes restored bridge sockets from durable terminal lease state
+     [2m[90m↓[39m[22m keeps a dispatched portal delete binding fenced until completion
+     [2m[90m↓[39m[22m keeps a reconciling delete binding fenced until completion
+     [2m[90m↓[39m[22m serializes concurrent upstream rejections without abandoning delete intent
+     [2m[90m↓[39m[22m keeps the registration when the relay rejects local adapter ownership
+     [2m[90m↓[39m[22m keeps adapter 404s pending until an exact generation confirms absence
+     [2m[90m↓[39m[22m lets manage-share users delete through the lease owner's adapter
+     [2m[90m↓[39m[22m returns JSON for relay-generated timeout and disconnect responses
+     [2m[90m↓[39m[22m sends a streamed request only to the adapter connected after body consumption
+   [31m❯[39m fleet lease identity and idle [2m(1157)[22m
+     [2m[90m↓[39m[22m keeps transient Hetzner create failures recoverable
+     [2m[90m↓[39m[22m retains a newly created lease key when the server ID is unknown
+     [2m[90m↓[39m[22m retains newly created shared Hetzner workspace keys after readiness rollback
+     [2m[90m↓[39m[22m keeps ordinary Hetzner leases IP-ready while the server is still initializing
+     [2m[90m↓[39m[22m treats already-absent partial Hetzner server and SSH key cleanup as complete
+     [2m[90m↓[39m[22m continues Hetzner server-type fallback after rolling back a readiness timeout
+     [2m[90m↓[39m[22m retains the exact newly created Hetzner SSH key id when immediate cleanup fails
+     [2m[90m↓[39m[22m retries persisted Hetzner SSH key cleanup before forgetting the failed lease
+     [2m[90m↓[39m[22m retains the SSH key and marks the resource uncertain when Hetzner rollback fails
+     [2m[90m↓[39m[22m does not delete a reused Hetzner SSH key after partial-server rollback
+     [2m[90m↓[39m[22m uses the terminating Hetzner fallback error to decide retryability
+     [2m[90m↓[39m[22m treats a conflicting shared Hetzner SSH key as terminal
+     [2m[90m↓[39m[22m recovers Hetzner SSH key uniqueness races by key identity
+     [2m[90m↓[39m[22m rejects a canonical Hetzner uniqueness race without lease ownership
+     [2m[90m↓[39m[22m rejects a canonical Hetzner key name reserved for another lease
+     [2m[90m↓[39m[22m binds canonical Hetzner SSH key reuse, creation, and deletion to lease labels
+     [2m[90m↓[39m[22m reuses a differently named Hetzner SSH key with the same identity
+     [2m[90m↓[39m[22m preserves workspace readiness when its SSH key is reused under another name
+     [2m[90m↓[39m[22m exposes recorded Hetzner cleanup through authenticated release, alarm and owner GET only
+     [2m[90m↓[39m[22m retries a rejected Hetzner DELETE429 through broker backoff and fresh ownership
+     [2m[90m↓[39m[22m retries a rejected Hetzner DELETE409 on a later alarm
+     [2m[90m↓[39m[22m retries a rejected Hetzner DELETE423 on a later alarm
+     [2m[90m↓[39m[22m rechecks Hetzner ownership after a rejected DELETE before any new mutation
+     [2m[90m↓[39m[22m retains lost acknowledgement on a retried Hetzner DELETE without replaying the rejected attempt
+     [2m[90m↓[39m[22m retains Hetzner dispatch uncertainty if persisting rejection fails
+     [2m[90m↓[39m[22m requires durable fresh dispatch evidence before retrying a rejected Hetzner DELETE
+     [2m[90m↓[39m[22m retains broker Hetzner cleanup debt on dispatch storage failure
+     [2m[90m↓[39m[22m retains broker Hetzner cleanup debt on action storage failure
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after cleanup owner changes
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after lease incarnation changes
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after generation changes
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after server changes
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after provider changes
+     [2m[90m↓[39m[22m fences stale Hetzner action evidence and completion after owner changes
+     [2m[90m↓[39m[22m fences stale Hetzner canonical key lookup before key DELETE
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with unchanged
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with reordered journal
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with cleanup owner
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with server
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with receipt
+     [2m[90m↓[39m[22m asserts Hetzner canonical key cleanup before DELETE with provisioning owner
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with unchanged
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with reordered journal
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with cleanup owner
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with server
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with receipt
+     [2m[90m↓[39m[22m asserts Hetzner retained ID key cleanup before DELETE with provisioning owner
+     [2m[90m↓[39m[22m keeps the expected Hetzner journal unchanged when confirmation persistence fails
+     [2m[90m↓[39m[22m retries real Hetzner key cleanup under a fresh claim with its confirmed journal
+     [2m[90m↓[39m[22m fences stale Hetzner final publication after key cleanup returns
+     [2m[90m↓[39m[22m retries real Hetzner key-only cleanup after definite create rejection (retention: none)
+     [2m[90m↓[39m[22m retries real Hetzner key-only cleanup after definite create rejection (retention: after failure)
+     [2m[90m↓[39m[22m retries real Hetzner key-only cleanup after definite create rejection (retention: during create)
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with resource uncertainty
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with missing no-resource evidence
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with retained legacy missing evidence
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with unknown delete dispatch
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with conflicting cloud ID
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with outstanding request
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with missing key ID
+     [2m[90m↓[39m[22m rejects real Hetzner key-only bypass with shared key
+     [2m[90m↓[39m[22m fences real Hetzner key-only mutation after owner changes
+     [2m[90m↓[39m[22m fences real Hetzner key-only mutation after resource evidence changes
+     [2m[90m↓[39m[22m fences real Hetzner key-only mutation after journal changes
+     [2m[90m↓[39m[22m treats an already-absent Hetzner server as successful cleanup
+     [2m[90m↓[39m[22m finishes retained key cleanup when a validated Hetzner server disappears
+     [2m[90m↓[39m[22m deletes a persisted Hetzner server before its retained SSH key
+     [2m[90m↓[39m[22m refuses to delete a persisted Hetzner server owned by another lease
+     [2m[90m↓[39m[22m refuses to delete a persisted Hetzner server owned by another slug
+     [2m[90m↓[39m[22m accepts the encoded provider label for a long Hetzner lease slug
+     [2m[90m↓[39m[22m handles a legacy Hetzner lease with its canonical name
+     [2m[90m↓[39m[22m handles a legacy Hetzner lease with its unexpected name
+     [2m[90m↓[39m[22m retains unknown Hetzner provisioning identity without rediscovery or key deletion
+     [2m[90m↓[39m[22m retains a Hetzner SSH key when persisted server cleanup fails
+     [2m[90m↓[39m[22m records a shared Hetzner key's actual name so cleanup retains it
+     [2m[90m↓[39m[22m reserves the shared workspace provider key from ordinary leases
+     [2m[90m↓[39m[22m derives a lease-scoped provider key for direct leases that omit one
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsUseStockImage
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsAMI
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsSGID
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsSubnetID
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsProfile
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsInstanceTypes
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsRequireSSM
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsSSMBootstrapCommand
+     [2m[90m↓[39m[22m requires admin auth for brokered aws selector awsSSMLogGroup
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpProject
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpImage
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpNetwork
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpSubnet
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpTags
+     [2m[90m↓[39m[22m requires admin auth for brokered gcp selector gcpServiceAccount
+     [2m[90m↓[39m[22m requires admin auth for brokered azure selector azureImage
+     [2m[90m↓[39m[22m requires admin auth for brokered azure selector azureOSDisk
+     [2m[90m↓[39m[22m preserves brokered aws selector awsUseStockImage for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsAMI for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsSGID for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsSubnetID for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsProfile for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsInstanceTypes for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsRequireSSM for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsSSMBootstrapCommand for admins
+     [2m[90m↓[39m[22m preserves brokered aws selector awsSSMLogGroup for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpProject for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpImage for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpNetwork for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpSubnet for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpTags for admins
+     [2m[90m↓[39m[22m preserves brokered gcp selector gcpServiceAccount for admins
+     [2m[90m↓[39m[22m preserves brokered azure selector azureImage for admins
+     [2m[90m↓[39m[22m preserves brokered azure selector azureOSDisk for admins
+     [2m[90m↓[39m[22m does not treat coordinator aws defaults as caller-supplied selectors
+     [2m[90m↓[39m[22m does not treat coordinator gcp defaults as caller-supplied selectors
+     [2m[90m↓[39m[22m does not treat coordinator azure defaults as caller-supplied selectors
+     [2m[90m↓[39m[22m rejects removed Azure disk request before allocation
+     [2m[90m↓[39m[22m rejects removed Azure disk default before allocation
+     [2m[90m↓[39m[22m allows brokered Azure location selection without admin auth
+     [2m[90m↓[39m[22m provisions missing-org workspaces without applying broker selector restrictions
+     [2m[90m↓[39m[22m requires admin auth for custom provider key names before provider preparation
+     [2m[90m↓[39m[22m only deletes provider keys canonically bound to the released lease
+     [2m[90m↓[39m[22m rejects AWS key-only cleanup after the authenticated account changes
+     [2m[90m↓[39m[22m reads and verifies cloud ownership before AWS release
+     [2m[90m↓[39m[22m requires the persisted raw GCP instance id to match before release deletion
+     [2m[90m↓[39m[22m routes Azure release through its companion-aware ownership cleanup
+     [2m[90m↓[39m[22m persists Azure provider scope before provisioning
+     [2m[90m↓[39m[22m fails legacy Azure release closed when provider scope was never persisted
+     [2m[90m↓[39m[22m terminalizes legacy unscoped Azure cleanup for manual resolution
+     [2m[90m↓[39m[22m fails cloud release closed when ownership does not match the lease
+     [2m[90m↓[39m[22m completes AWS and GCP release only when the exact primary resource is absent
+     [2m[90m↓[39m[22m retains Azure cleanup when a missing VM leaves companion ownership unprovable
+     [2m[90m↓[39m[22m fails cloud release closed on provider read errors
+     [2m[90m↓[39m[22m fails AWS release closed on a non-instance not-found DELETE
+     [2m[90m↓[39m[22m adapts workspaces onto owner-scoped lease lifecycle
+     [2m[90m↓[39m[22m keeps accepted workspace creates successful when post-persist maintenance fails
+     [2m[90m↓[39m[22m keeps an organization-wide workspace spare while demand is active
+     [2m[90m↓[39m[22m keeps separate workspace spares for active profiles in one organization
+     [2m[90m↓[39m[22m routes workspaces through each configured brokered provider
+     [2m[90m↓[39m[22m rejects malformed workspace request bodies
+     [2m[90m↓[39m[22m keeps delete pending until concurrent workspace provisioning settles
+     [2m[90m↓[39m[22m blocks provisioning when delete wins before lease reservation
+     [2m[90m↓[39m[22m provisions a persisted workspace reservation from the durable alarm
+     [2m[90m↓[39m[22m redacts legacy provider diagnostics from workspace responses
+     [2m[90m↓[39m[22m waits for an unexpired provisioning claim when no lease was written
+     [2m[90m↓[39m[22m retries a persisted lease when the provider request never started
+     [2m[90m↓[39m[22m backs off provider recovery errors after the ambiguity deadline
+     [2m[90m↓[39m[22m retries failed provisioning after confirmed provider absence
+     [2m[90m↓[39m[22m retries provisioning provisioning after confirmed provider absence
+     [2m[90m↓[39m[22m does not recover an expired lease while its provider request claim is active
+     [2m[90m↓[39m[22m does not start provider provisioning after workspace release wins
+     [2m[90m↓[39m[22m revokes workspace terminals from the shared release transition
+     [2m[90m↓[39m[22m caps concurrent workspace terminal attachments before upgrading
+     [2m[90m↓[39m[22m rejects cross-origin browser terminal handshakes
+     [2m[90m↓[39m[22m bounds WebSocket close reasons by UTF-8 bytes
+     [2m[90m↓[39m[22m bounds terminal output until the client acknowledges forwarded bytes
+     [2m[90m↓[39m[22m starts the native VNC viewer timeout after readiness and accepts loopback broker URLs
+     [2m[90m↓[39m[22m tries every configured SSH port before delaying terminal readiness
+     [2m[90m↓[39m[22m recovers incomplete clones in a neutral Crabbox workspace
+     [2m[90m↓[39m[22m retries transient workspace admission failures without poisoning the workspace ID
+     [2m[90m↓[39m[22m refuses late workspace provisioning that cannot recover before hard TTL
+     [2m[90m↓[39m[22m rejects a conflicting non-workspace lease using the reserved workspace lease ID
+     [2m[90m↓[39m[22m reserves workspace lease IDs before asynchronous provisioning starts
+     [2m[90m↓[39m[22m does not advertise an expired active workspace as ready during cleanup
+     [2m[90m↓[39m[22m recovers and releases an interrupted provider resource after release intent persisted
+     [2m[90m↓[39m[22m keeps failed workspace cleanup retryable until provider deletion succeeds
+     [2m[90m↓[39m[22m keeps deletion pending while recovering a provider resource after provisioning failure
+     [2m[90m↓[39m[22m quarantines legacy workspaces and cleans recoverable and prewarmed resources
+     [2m[90m↓[39m[22m uses provider-owned GCP recovery instead of project-wide label inventory
+     [2m[90m↓[39m[22m falls back from incompatible machine-image restore to an active C3 lease
+     [2m[90m↓[39m[22m returns 422 after all fixed-ID GCP candidates are rejected and never reinserts on replay
+     [2m[90m↓[39m[22m retains 500 and cleanup custody when a fixed-ID GCP operation becomes unobservable
+     [2m[90m↓[39m[22m guards Hyperdisk machine-image capture in createLeaseImage without provider requests
+     [2m[90m↓[39m[22m guards Hyperdisk machine-image capture in createCheckpointImage without provider requests
+     [2m[90m↓[39m[22m preserves quoted GCP billing errors in lease failures and HTTP responses
+     [2m[90m↓[39m[22m preserves quoted GCP billing errors in lease failures and HTTP responses
+     [2m[90m↓[39m[22m starts aws idle expiry at activation after slow provisioning
+     [2m[90m↓[39m[22m starts azure idle expiry at activation after slow provisioning
+     [2m[90m↓[39m[22m starts gcp idle expiry at activation after slow provisioning
+     [2m[90m↓[39m[22m starts hetzner idle expiry at activation after slow provisioning
+     [2m[90m↓[39m[22m starts daytona idle expiry at activation after slow provisioning
+     [2m[90m↓[39m[22m persists the active GCP fallback zone before provider mutation
+     [2m[90m↓[39m[22m rejects a GCP publication claim outside the persisted zone
+     [2m[90m↓[39m[22m rejects a GCP publication claim outside the persisted project
+     [2m[90m↓[39m[22m preserves original AWS root disk through durable publication: success
+     [2m[90m↓[39m[22m preserves original AWS root disk through durable publication: changed
+     [2m[90m↓[39m[22m preserves original AWS root disk through durable publication: foreign lease
+     [2m[90m↓[39m[22m preserves original AWS root disk through durable publication: readiness failure
+     [2m[90m↓[39m[22m publishes exact GCP fallback identity before the lease becomes active
+     [2m[90m↓[39m[22m keeps GCP uncertainty in interrupted-create recovery until a later lookup is visible
+     [2m[90m↓[39m[22m preserves a captured GCP raw id when the mandatory strict reread fails
+     [2m[90m↓[39m[22m retries a transient strict reread with the already captured GCP raw id
+     [2m[90m↓[39m[22m rejects unbound GCP capture when the lease or durable attempt drifts
+     [2m[90m↓[39m[22m never probes unbound GCP recovery for legacy, tokenless, workspace, active, or claimed leases
+     [2m[90m↓[39m[22m rejects a GCP cleanup claim with a missing numeric resource id
+     [2m[90m↓[39m[22m rejects a GCP cleanup claim with a blank numeric resource id
+     [2m[90m↓[39m[22m rejects a GCP cleanup claim with a malformed numeric resource id
+     [2m[90m↓[39m[22m rejects a GCP cleanup claim with a noncanonical numeric resource id
+     [2m[90m↓[39m[22m accepts a GCP cleanup claim with a canonical numeric resource id
+     [2m[90m↓[39m[22m keeps an incomplete uncertain GCP cleanup claim unbound and recoverable
+     [2m[90m↓[39m[22m persists and retries an exact funded-provider cleanup claim
+     [2m[90m↓[39m[22m retains an exact cleanup claim after the lease state changes during provisioning
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=true, changed=none)
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=false, changed=none)
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=true, changed=cloudID)
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=true, changed=region)
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=true, changed=providerProject)
+     [2m[90m↓[39m[22m preserves exact cleanup custody after provisioning fails (pending=true, changed=providerResourceID)
+     [2m[90m↓[39m[22m rejects a cleanup claim for a different provider
+     [2m[90m↓[39m[22m retains AWS allocation history when readiness fails without making a timeout retryable
+     [2m[90m↓[39m[22m carries resource minimums from the lease HTTP request through AWS candidate selection
+     [2m[90m↓[39m[22m cleans up constrained AWS readiness with unverified type undefined
+     [2m[90m↓[39m[22m cleans up constrained AWS readiness with unverified type t3.small
+     [2m[90m↓[39m[22m returns an exact AWS cleanup claim when readiness rollback fails
+     [2m[90m↓[39m[22m preserves a direct AWS allocation claim when readiness and termination both report missing (private=false)
+     [2m[90m↓[39m[22m preserves a direct AWS allocation claim when readiness and termination both report missing (private=true)
+     [2m[90m↓[39m[22m backs off durable Hetzner server and SSH key cleanup after rollback failure
+     [2m[90m↓[39m[22m preserves pending Hetzner server and key cleanup after a no-delete release until explicit deletion
+     [2m[90m↓[39m[22m preserves pending Hetzner key only cleanup after a no-delete release until explicit deletion
+     [2m[90m↓[39m[22m does not reschedule workspace alarms for retained pending key cleanup
+     [2m[90m↓[39m[22m persists failed Hetzner workspace resources for durable rollback cleanup
+     [2m[90m↓[39m[22m fails deterministic workspace provisioning errors without waiting for the lease TTL
+     [2m[90m↓[39m[22m retries transient workspace provisioning failures when no resource can exist
+     [2m[90m↓[39m[22m does not retry workspace cost-limit failures
+     [2m[90m↓[39m[22m bounds workspace records per owner and prunes old terminal reservations
+     [2m[90m↓[39m[22m schedules terminal workspace retention cleanup
+     [2m[90m↓[39m[22m detaches a retained lease when its terminal workspace record is pruned
+     [2m[90m↓[39m[22m keeps workspace-owned leases behind workspace deletion and cleans retained resources
+     [2m[90m↓[39m[22m routes portal release of a workspace lease through workspace cleanup state
+     [2m[90m↓[39m[22m schedules claimed workspace provisioning from the claim deadline
+     [2m[90m↓[39m[22m expires an interrupted workspace resource after identity is recovered without an IP
+     [2m[90m↓[39m[22m does not report a recovered initializing server as ready when it already has an IP
+     [2m[90m↓[39m[22m expires interrupted workspace recovery through normal lease cleanup
+     [2m[90m↓[39m[22m registers client-owned leases without granting the coordinator provider lifecycle
+     [2m[90m↓[39m[22m expires registered leases without invoking a provider
+     [2m[90m↓[39m[22m keeps a retained registered bridge alive past its original deadline after heartbeat
+     [2m[90m↓[39m[22m fails interrupted deployment provisioning when no provider resource exists
+     [2m[90m↓[39m[22m expires a fenced pre-dispatch reservation with no-resource completion
+     [2m[90m↓[39m[22m ends the client wait before the deployment settle window for resource recovery
+     [2m[90m↓[39m[22m does not reconcile same-version long-running AWS Mac provisioning
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=none, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=during, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=after, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=retain, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=retainDuring, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=during, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=after, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=retain, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for fixed with release=retainDuring, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=none, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=during, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=after, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=retain, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=retainDuring, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=during, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=after, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=retain, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=retainDuring, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=none, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=during, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=after, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=retain, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=retainDuring, responseLost=true, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=during, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=after, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=retain, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for legacy with release=retainDuring, responseLost=false, cancelAttempt=false
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=during, responseLost=true, cancelAttempt=true
+     [2m[90m↓[39m[22m retains managed Daytona uncertain-create cleanup for ordinary with release=after, responseLost=true, cancelAttempt=true
+     [2m[90m↓[39m[22m preserves managed Daytona cleanup across restart during create-response
+     [2m[90m↓[39m[22m preserves managed Daytona cleanup across restart during readiness
+     [2m[90m↓[39m[22m keeps managed Daytona cleanup unresolved after key context loss
+     [2m[90m↓[39m[22m keeps managed Daytona cleanup unresolved after organization context loss
+     [2m[90m↓[39m[22m keeps managed Daytona cleanup unresolved after api context loss
+     [2m[90m↓[39m[22m keeps managed Daytona cleanup unresolved after legacy context loss
+     [2m[90m↓[39m[22m keeps checking after an empty interrupted provisioning lookup
+     [2m[90m↓[39m[22m records the coordinator version only while provider provisioning is active
+     [2m[90m↓[39m[22m recovers and cleans an owned resource after interrupted deployment
+     [2m[90m↓[39m[22m does not let legacy interrupted recovery success overwrite active provisioning ownership
+     [2m[90m↓[39m[22m does not let legacy interrupted recovery failure overwrite active provisioning ownership
+     [2m[90m↓[39m[22m backs off interrupted provisioning recovery when provider inventory fails
+     [2m[90m↓[39m[22m uses only authoritative scoped AWS recovery for an interrupted public no-ID lease
+     [2m[90m↓[39m[22m retains cleanup debt after incomplete AWS inventory (absence window elapsed: false)
+     [2m[90m↓[39m[22m retains cleanup debt after incomplete AWS inventory (absence window elapsed: true)
+     [2m[90m↓[39m[22m does not let registration overwrite another owner or managed lease
+     [2m[90m↓[39m[22m persists an immutable runtime adapter binding on registered leases
+     [2m[90m↓[39m[22m keeps expired leases active when provider cleanup fails and retries later
+     [2m[90m↓[39m[22m expires leases only after provider cleanup succeeds
+     [2m[90m↓[39m[22m schedules another cleanup alarm when more than one claim batch is due
+     [2m[90m↓[39m[22m keeps heartbeats flowing while expiry cleanup runs and reconciles AWS ingress
+     [2m[90m↓[39m[22m keeps provider cleanup failures active even when the cloud instance is already gone
+     [2m[90m↓[39m[22m schedules the real expiry before stale cleanup retry metadata
+     [2m[90m↓[39m[22m exposes coordinator admission step timings on the persisted lease timeline
+     [2m[90m↓[39m[22m persists creation events through owner heartbeat and exposes the lease timeline
+     [2m[90m↓[39m[22m clears cleanup retry metadata when an active lease heartbeats
+     [2m[90m↓[39m[22m offers providers heartbeat request source and active lease access state
+     [2m[90m↓[39m[22m does not run retained reconciliation before its persisted deadline
+     [2m[90m↓[39m[22m re-arms the alarm when retained reconciliation throws (failure persistence unavailable: false)
+     [2m[90m↓[39m[22m re-arms the alarm when retained reconciliation throws (failure persistence unavailable: true)
+     [2m[90m↓[39m[22m does not postpone the first AWS orphan sweep alarm on repeated scheduling
+     [2m[90m↓[39m[22m serializes Azure deferred cleanup persistence with alarm reconciliation
+     [2m[90m↓[39m[22m fails legacy Azure deferred cleanup closed without a persisted claim and scope
+     [2m[90m↓[39m[22m bootstraps AWS orphan sweep maintenance from the Worker cron route
+     [2m[90m↓[39m[22m reports AWS orphan sweep candidates from the coordinator alarm without delete enabled
+     [2m[90m↓[39m[22m keeps tag-only AWS orphan sweep candidates report-only in delete mode
+     [2m[90m↓[39m[22m quarantines an exactly owned AWS candidate before releasing it
+     [2m[90m↓[39m[22m terminates AWS orphan sweep candidates with exact coordinator ownership
+     [2m[90m↓[39m[22m deletes only coordinator-owned Azure orphan sweep candidates
+     [2m[90m↓[39m[22m keeps Azure orphan release diagnostics out of console warnings
+     [2m[90m↓[39m[22m keeps Azure candidates report-only when provider labels do not match the lease
+     [2m[90m↓[39m[22m preserves Azure quarantine state when inventory fails
+     [2m[90m↓[39m[22m clears Azure quarantine scopes absent from a successful inventory
+     [2m[90m↓[39m[22m backs off Azure inventory while its reconciliation circuit is open
+     [2m[90m↓[39m[22m preserves AWS quarantine when EC2 Mac host inventory fails
+     [2m[90m↓[39m[22m releases stale pending EC2 Mac hosts during the AWS orphan sweep
+     [2m[90m↓[39m[22m keeps tag-only EC2 Mac hosts report-only in release mode
+     [2m[90m↓[39m[22m does not terminate an active AWS lease just because launch tags are stale
+     [2m[90m↓[39m[22m does not terminate an active AWS lease when the provider lease tag is stale
+     [2m[90m↓[39m[22m creates leases through the public route with slug and idle metadata
+     [2m[90m↓[39m[22m bounds historical lease reads for /v1/usage?scope=all
+     [2m[90m↓[39m[22m bounds historical lease reads for /v1/ready-pools
+     [2m[90m↓[39m[22m bounds historical lease reads for /v1/admin/lease-audit?provider=aws
+[31m     [31m×[31m lets pending events run before reading the next usage history page[39m[32m 60[2mms[22m[39m
+     [2m[90m↓[39m[22m keeps a time-independent superset of every maintenance consumer
+     [2m[90m↓[39m[22m updates membership, deletion, and transaction rollback with lease writes
+     [2m[90m↓[39m[22m backfills bounded pages and keeps fallback until the last page
+     [2m[90m↓[39m[22m keeps alarm, discovery, access, slug and registration equivalent across index modes
+     [2m[90m↓[39m[22m does no history page reads for maintenance, alarm, changed-CIDR heartbeat or slug at scale
+     [2m[90m↓[39m[22m prunes stale membership only in maintenance and retries a concurrent membership write
+     [2m[90m↓[39m[22m issues lease index writes in superset-safe order for stores without coalescing
+     [2m[90m↓[39m[22m batches lease index writes only on coalescing storage and otherwise orders them by success
+     [2m[90m↓[39m[22m keeps indexed discovery hydration outside the input gate
+     [2m[90m↓[39m[22m restarts an unfinished backfill from the beginning when the runtime generation changes
+     [2m[90m↓[39m[22m sweeps stale index entries on an interval instead of every maintenance pass
+     [2m[90m↓[39m[22m restarts an active audit from the beginning when the runtime generation changes
+     [2m[90m↓[39m[22m audits the lease maintenance index immediately when the runtime generation changes
+     [2m[90m↓[39m[22m restarts backfill after a version change and audits missing members across bounded passes
+     [2m[90m↓[39m[22m does not count concurrent settlement as missing audit membership
+     [2m[90m↓[39m[22m indexes lease writes through the coordinator write funnel
+     [2m[90m↓[39m[22m reconciles alarms without per-lease reads of settled lease history
+     [2m[90m↓[39m[22m streams ordered run logs on demand and stops reading after cancellation
+     [2m[90m↓[39m[22m bounds portal tail reads (terminal: false)
+     [2m[90m↓[39m[22m bounds portal tail reads (terminal: true)
+     [2m[90m↓[39m[22m preserves sparse Unicode tails (5 units)
+     [2m[90m↓[39m[22m preserves sparse Unicode tails (4 units)
+     [2m[90m↓[39m[22m preserves sparse Unicode tails (6 units)
+     [2m[90m↓[39m[22m preserves sparse Unicode tails (12288 units)
+     [2m[90m↓[39m[22m uses legacy scalar fallback
+     [2m[90m↓[39m[22m uses terminal scalar fallback
+     [2m[90m↓[39m[22m uses invalid-terminal scalar fallback
+     [2m[90m↓[39m[22m uses missing scalar fallback
+     [2m[90m↓[39m[22m keeps empty chunks authoritative (terminal: false)
+     [2m[90m↓[39m[22m keeps empty chunks authoritative (terminal: true)
+     [2m[90m↓[39m[22m keeps the selected terminal prefix throughout a tail read
+     [2m[90m↓[39m[22m releases pin (success)
+     [2m[90m↓[39m[22m releases pin (run)
+     [2m[90m↓[39m[22m releases pin (chunks)
+     [2m[90m↓[39m[22m releases pin (scalar)
+     [2m[90m↓[39m[22m defers terminal run pruning until every log reader closes
+     [2m[90m↓[39m[22m bounds per-lease bridge history caches and reloads evicted hydration markers
+     [2m[90m↓[39m[22m creates leases with bounded scans after bulky terminal history
+     [2m[90m↓[39m[22m runs alarm maintenance with bounded scans after bulky terminal history
+     [2m[90m↓[39m[22m schedules leases admitted while prepared maintenance waits for provider cleanup
+     [2m[90m↓[39m[22m registers, borrows, and returns ready-pool leases
+     [2m[90m↓[39m[22m generates managed linux pool identities through the provider target contract
+     [2m[90m↓[39m[22m generates managed windows pool identities through the provider target contract
+     [2m[90m↓[39m[22m generates provider-owned typed identities and rejects unsupported or incomplete evidence
+     [2m[90m↓[39m[22m observes and persists GCP evidence for generated and supplied typed identities
+     [2m[90m↓[39m[22m validates typed input and lease access before provider observation
+     [2m[90m↓[39m[22m maps provider observation failures to typed-route 502 responses
+     [2m[90m↓[39m[22m maps provider observation errors only after the final lease CAS
+     [2m[90m↓[39m[22m fences every lease incarnation field before persisting observed GCP evidence
+     [2m[90m↓[39m[22m keeps equal evidence idempotent and rejects conflicting or missing observations
+     [2m[90m↓[39m[22m reauthorizes typed identity requests after provider observation
+     [2m[90m↓[39m[22m requires register-identity to reload the lease after observation
+     [2m[90m↓[39m[22m never observes provider provenance on non-registration ready-pool routes
+     [2m[90m↓[39m[22m derives strict GCP image and snapshot identities without binding fallback zones
+     [2m[90m↓[39m[22m runs GCP image and snapshot cohorts through ready, drain, release, and cleanup
+     [2m[90m↓[39m[22m separates GCP source namespaces and drains mismatched typed leases
+     [2m[90m↓[39m[22m persists canonical architecture on newly provisioned leases
+     [2m[90m↓[39m[22m rejects unsupported typed provider cohorts before persisting desired capacity
+     [2m[90m↓[39m[22m requires manage ownership for typed generation, registration, and borrowing
+     [2m[90m↓[39m[22m recomputes exact typed seed metadata and rejects mismatches on every mutation route
+     [2m[90m↓[39m[22m keeps typed register, borrow, heartbeat, and return exact and separate from legacy pools
+     [2m[90m↓[39m[22m retains inspectable interrupted create custody after a reset at preparing
+     [2m[90m↓[39m[22m retains inspectable interrupted create custody after a reset at provider-request
+     [2m[90m↓[39m[22m retains inspectable interrupted create custody after a reset at resource-captured
+     [2m[90m↓[39m[22m keeps borrowed leases exclusive across pool protocols (typed source: false)
+     [2m[90m↓[39m[22m keeps borrowed leases exclusive across pool protocols (typed source: true)
+     [2m[90m↓[39m[22m enforces pool borrow deadlines on ready return before maintenance (typed: false, offset: 0)
+     [2m[90m↓[39m[22m enforces pool borrow deadlines on ready return before maintenance (typed: true, offset: 0)
+     [2m[90m↓[39m[22m enforces pool borrow deadlines on ready return before maintenance (typed: false, offset: 1)
+     [2m[90m↓[39m[22m enforces pool borrow deadlines on ready return before maintenance (typed: true, offset: 1)
+     [2m[90m↓[39m[22m releases expired pool borrows before maintenance (typed: false, result: drain)
+     [2m[90m↓[39m[22m releases expired pool borrows before maintenance (typed: true, result: drain)
+     [2m[90m↓[39m[22m releases expired pool borrows before maintenance (typed: false, result: release)
+     [2m[90m↓[39m[22m releases expired pool borrows before maintenance (typed: true, result: release)
+     [2m[90m↓[39m[22m does not re-register quarantined leases across pool protocols (typed source: false)
+     [2m[90m↓[39m[22m does not re-register quarantined leases across pool protocols (typed source: true)
+     [2m[90m↓[39m[22m does not borrow duplicate capacity left by older coordinators (typed source: false)
+     [2m[90m↓[39m[22m does not borrow duplicate capacity left by older coordinators (typed source: true)
+     [2m[90m↓[39m[22m serializes cross-protocol borrow behind a pending borrow (typed source: false)
+     [2m[90m↓[39m[22m serializes cross-protocol borrow behind a pending borrow (typed source: true)
+     [2m[90m↓[39m[22m serializes cross-protocol register behind a pending borrow (typed source: false)
+     [2m[90m↓[39m[22m serializes cross-protocol register behind a pending borrow (typed source: true)
+     [2m[90m↓[39m[22m derives typed providers from identity and rejects explicit mismatches before state changes
+     [2m[90m↓[39m[22m isolates typed desired capacity and structurally matches reordered fill-claim identities
+     [2m[90m↓[39m[22m migrates aws typed desired capacity with stored provider undefined without double-filling
+     [2m[90m↓[39m[22m migrates aws typed desired capacity with stored provider aws without double-filling
+     [2m[90m↓[39m[22m migrates gcp typed desired capacity with stored provider undefined without double-filling
+     [2m[90m↓[39m[22m migrates gcp typed desired capacity with stored provider gcp without double-filling
+     [2m[90m↓[39m[22m keeps the untyped desired-capacity key byte-for-byte compatible
+     [2m[90m↓[39m[22m keeps typed desired keys fixed-size, deterministic, and provider-separated
+     [2m[90m↓[39m[22m preserves exact length-framed typed desired key vectors
+     [2m[90m↓[39m[22m drains typed entries immediately when their authoritative lease image or return identity changes
+     [2m[90m↓[39m[22m drains invalid typed ready returns while explicit drain and release skip identity reads
+     [2m[90m↓[39m[22m keeps new aws typed Durable Object state invisible to shipped legacy enumeration after rollback
+     [2m[90m↓[39m[22m keeps new gcp typed Durable Object state invisible to shipped legacy enumeration after rollback
+     [2m[90m↓[39m[22m shares exact UTF-8 length-framed seed vectors with the Go client
+     [2m[90m↓[39m[22m atomically caps concurrent ready-pool fill claims and accepts compatible providers
+     [2m[90m↓[39m[22m preserves an outstanding fill claim when ready capacity rises
+     [2m[90m↓[39m[22m preserves but does not count an outstanding incompatible fill claim
+     [2m[90m↓[39m[22m keeps a pre-deploy busy pool entry exempt from heartbeat quarantine
+     [2m[90m↓[39m[22m does not impose a heartbeat deadline on a legacy borrow request
+     [2m[90m↓[39m[22m heartbeats borrowed pool entries, quarantines abandoned borrows, and prunes them
+     [2m[90m↓[39m[22m does not let a stale ready-pool status write overwrite a newer registration
+     [2m[90m↓[39m[22m requires manage access to borrow and drain ready-pool leases
+     [2m[90m↓[39m[22m keeps colliding exact org labels isolated across shares, runs, and filters
+     [2m[90m↓[39m[22m quarantines legacy org records but preserves admin cleanup
+     [2m[90m↓[39m[22m does not treat missing org identity as an org share
+     [2m[90m↓[39m[22m shares leases with explicit users or the owning org
+     [2m[90m↓[39m[22m revokes only unauthorized live viewers after an API share removal
+     [2m[90m↓[39m[22m revokes idle backend agents when their manager loses manage access
+     [2m[90m↓[39m[22m revokes a live egress session when manage access is downgraded
+     [2m[90m↓[39m[22m revokes org-only live viewers after a portal share update
+     [2m[90m↓[39m[22m rejects late Tailscale metadata after confirmed cleanup in released state
+     [2m[90m↓[39m[22m rejects late Tailscale metadata after confirmed cleanup in expired state
+     [2m[90m↓[39m[22m rejects late Tailscale metadata after confirmed cleanup in failed state
+     [2m[90m↓[39m[22m rejects late Tailscale metadata after confirmed cleanup in active state
+     [2m[90m↓[39m[22m fences Tailscale metadata against a replaced lease generation
+     [2m[90m↓[39m[22m requires manage access for shared lease heartbeat and Tailscale metadata updates
+     [2m[90m↓[39m[22m atomically binds release mutations to an optional expected provider
+     [2m[90m↓[39m[22m atomically binds heartbeat mutations to an optional expected provider
+     [2m[90m↓[39m[22m atomically binds Tailscale mutations to an optional expected provider
+     [2m[90m↓[39m[22m requires manage access for lease metadata writes
+     [2m[90m↓[39m[22m mints brokered Tailscale keys, records non-secret metadata, and accepts readiness updates
+     [2m[90m↓[39m[22m exposes admin Tailscale preflight without leaking minted keys
+     [2m[90m↓[39m[22m redacts admin Tailscale preflight oauth token response diagnostics
+     [2m[90m↓[39m[22m redacts admin Tailscale preflight create auth key response diagnostics
+     [2m[90m↓[39m[22m redacts admin Tailscale preflight oauth token fetch diagnostics
+     [2m[90m↓[39m[22m redacts admin Tailscale preflight create auth key fetch diagnostics
+     [2m[90m↓[39m[22m restricts Daytona snapshot bootstrap to confirmed, bounded admin requests
+     [2m[90m↓[39m[22m does not trust client-posted Tailscale device IDs for privileged cleanup
+     [2m[90m↓[39m[22m does not hold the state transition lock while minting a Tailscale key
+     [2m[90m↓[39m[22m removes a retained release canceled before provider preparation
+     [2m[90m↓[39m[22m removes a release canceled after provider preparation
+     [2m[90m↓[39m[22m keeps cancellation authoritative when Tailscale preparation later fails
+     [2m[90m↓[39m[22m persists requested market and a valid host key before provider fallback (leading zero: false)
+     [2m[90m↓[39m[22m persists requested market and a valid host key before provider fallback (leading zero: true)
+     [2m[90m↓[39m[22m omits capacity market from hetzner lease records
+     [2m[90m↓[39m[22m omits capacity market from daytona lease records
+     [2m[90m↓[39m[22m omits SSH host keys when a provider cannot inject them before boot
+     [2m[90m↓[39m[22m core chooses the key cleanup retry delay from current allocation uncertainty (false)
+     [2m[90m↓[39m[22m core chooses the key cleanup retry delay from current allocation uncertainty (true)
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: public uncertainty marker
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: private uncertainty marker
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: owned key without pending cleanup
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: observed allocation
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: unowned canonical key
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: shared key
+     [2m[90m↓[39m[22m classifies AWS provisioning failure evidence: foreign Hetzner key failure
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: 7/
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: 7/123
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: 0/
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: -1/
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: NaN/
+     [2m[90m↓[39m[22m classifies Hetzner key-only evidence against current identity: undefined/
+     [2m[90m↓[39m[22m limits SSH host-key injection to authoritative provider paths
+     [2m[90m↓[39m[22m rejects a concurrent create with the same lease ID
+     [2m[90m↓[39m[22m replays an identical fixed lease create without a second provider create
+     [2m[90m↓[39m[22m persists real Hetzner HTTP 412 failure evidence (key delete fails: false)
+     [2m[90m↓[39m[22m persists real Hetzner HTTP 412 failure evidence (key delete fails: true)
+     [2m[90m↓[39m[22m persists real Hetzner HTTP 503 failure evidence (key delete fails: false)
+     [2m[90m↓[39m[22m replays only the identical legacy fixed intent with an overlong requested slug
+     [2m[90m↓[39m[22m rejects fixed lease keep drift without another provider create
+     [2m[90m↓[39m[22m rejects normalized fixed lease slug drift without another provider create
+     [2m[90m↓[39m[22m joins a concurrent fixed lease create while provisioning
+     [2m[90m↓[39m[22m marks provisioning leases failed when provider create fails
+     [2m[90m↓[39m[22m redacts provider credentials before persisting and returning provisioning failures
+     [2m[90m↓[39m[22m redacts legacy stored diagnostics from lease get and list responses
+     [2m[90m↓[39m[22m reclaims an ordinary queued release for synchronous force-admin deletion
+     [2m[90m↓[39m[22m keeps an active cleanup owner fenced from force-admin deletion
+     [2m[90m↓[39m[22m arms cleanup claim recovery and retries before the rest of maintenance completes
+     [2m[90m↓[39m[22m keeps deferred release cleanup retryable after provider failure
+     [2m[90m↓[39m[22m re-observes a released resource before publishing cleanup completion
+     [2m[90m↓[39m[22m re-observes a expired resource before publishing cleanup completion
+     [2m[90m↓[39m[22m re-observes a active resource before publishing cleanup completion
+     [2m[90m↓[39m[22m re-observes a provisioning resource before publishing cleanup completion
+     [2m[90m↓[39m[22m accepts a confirmed expired cleanup without another provider call
+     [2m[90m↓[39m[22m captures one legacy GCP cleanup identity before strict release for manual release
+     [2m[90m↓[39m[22m captures one legacy GCP cleanup identity before strict release for expiry
+     [2m[90m↓[39m[22m publishes gcp cleanup only under its original owner after unchanged
+     [2m[90m↓[39m[22m publishes gcp cleanup only under its original owner after cleanup claim
+     [2m[90m↓[39m[22m publishes gcp cleanup only under its original owner after provisioning owner
+     [2m[90m↓[39m[22m publishes hetzner cleanup only under its original owner after unchanged
+     [2m[90m↓[39m[22m publishes hetzner cleanup only under its original owner after cleanup claim
+     [2m[90m↓[39m[22m publishes hetzner cleanup only under its original owner after provisioning owner
+     [2m[90m↓[39m[22m finishes legacy GCP manual release cleanup on unchanged exact absence
+     [2m[90m↓[39m[22m finishes legacy GCP expiry cleanup on unchanged exact absence
+     [2m[90m↓[39m[22m blocks manual release finalization when exact absence races scope drift
+     [2m[90m↓[39m[22m blocks manual release finalization when exact absence races server id drift
+     [2m[90m↓[39m[22m blocks manual release finalization when exact absence races cleanup claim drift
+     [2m[90m↓[39m[22m blocks manual release finalization when exact absence races provisioning owner drift
+     [2m[90m↓[39m[22m blocks expiry finalization when exact absence races scope drift
+     [2m[90m↓[39m[22m blocks expiry finalization when exact absence races server id drift
+     [2m[90m↓[39m[22m blocks expiry finalization when exact absence races cleanup claim drift
+     [2m[90m↓[39m[22m blocks expiry finalization when exact absence races provisioning owner drift
+     [2m[90m↓[39m[22m retains a captured legacy GCP identity when the mandatory second lookup is absent
+     [2m[90m↓[39m[22m retains captured legacy GCP identity when strict release observes a replacement
+     [2m[90m↓[39m[22m fences legacy GCP identity capture against cleanup claim drift
+     [2m[90m↓[39m[22m fences legacy GCP identity capture against lease incarnation drift
+     [2m[90m↓[39m[22m fences legacy GCP identity capture against equal concurrent capture
+     [2m[90m↓[39m[22m fences legacy GCP identity capture against different concurrent capture
+     [2m[90m↓[39m[22m fences legacy GCP identity capture against malformed concurrent capture
+     [2m[90m↓[39m[22m retries transient legacy GCP cleanup failure before capture without rebinding identity
+     [2m[90m↓[39m[22m retries transient legacy GCP cleanup failure after capture without rebinding identity
+     [2m[90m↓[39m[22m does not observe legacy cleanup identity for registered lease
+     [2m[90m↓[39m[22m does not observe legacy cleanup identity for provisioning lease
+     [2m[90m↓[39m[22m does not observe legacy cleanup identity for uncertain provisioning metadata
+     [2m[90m↓[39m[22m leaves non-capable providers and provisioning-owned leases on their existing paths
+     [2m[90m↓[39m[22m does not queue provider cleanup for a no-delete release
+     [2m[90m↓[39m[22m exposes release cleanup status for confirmed deletion without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for completed cleanup with provisioning fai… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for completion timestamp with stale access without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for historical release without completion p… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for historical no-resource release without … without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for completion timestamp with retryable pro… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for retained resource without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for pending creation before allocation iden… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for late allocation awaiting its create own… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for current cleanup claim after an earlier … without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for actual cleanup failure without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for settled creation with uncertain allocat… without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for abandoned creation observed by recovery without changing its record
+     [2m[90m↓[39m[22m exposes release cleanup status for unknown cleanup error without changing its record
+     [2m[90m↓[39m[22m preserves registered release access without provider cleanup proof
+     [2m[90m↓[39m[22m canonicalizes retryable no-resource cancellation without provider cleanup
+     [2m[90m↓[39m[22m can release a provisioning lease before cloud resources are known
+     [2m[90m↓[39m[22m does not infer no-resource completion for a legacy provisioning record
+     [2m[90m↓[39m[22m does not reactivate a provisioning lease released while provider create is pending
+     [2m[90m↓[39m[22m preserves aws provider-key ownership during provisioning cancellation cleanup
+     [2m[90m↓[39m[22m preserves hetzner provider-key ownership during provisioning cancellation cleanup
+     [2m[90m↓[39m[22m preserves hetzner provider-key ownership during provisioning cancellation cleanup
+     [2m[90m↓[39m[22m rejects a no-delete release after provisioning cleanup has started
+     [2m[90m↓[39m[22m does not reactivate a provisioning lease released while create finalization is pending
+     [2m[90m↓[39m[22m preserves heartbeat updates while create finalization is pending
+     [2m[90m↓[39m[22m buffers Cloudflare heartbeat bodies before serializing state transitions
+     [2m[90m↓[39m[22m preserves no-delete releases while provider create is pending
+     [2m[90m↓[39m[22m does not overwrite a released provisioning lease when provider create later fails
+     [2m[90m↓[39m[22m keeps released state when cleanup after a provisioning release fails
+     [2m[90m↓[39m[22m keeps failed state when cleanup after provisioning expiry fails
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "tag:bad!" before minting or provisioning
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "ci" before minting or provisioning
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "tag:foo_bar" before minting or provisioning
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "tag:1foo" before minting or provisioning
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "tag:-foo" before minting or provisioning
+     [2m[90m↓[39m[22m rejects malformed explicit Tailscale tag "" before minting or provisioning
+     [2m[90m↓[39m[22m rejects brokered Tailscale tags outside the coordinator allowlist
+     [2m[90m↓[39m[22m resolves omitted brokered Tailscale tags against the coordinator defaults
+     [2m[90m↓[39m[22m resolves omitted with built-in tag allowed brokered Tailscale tags against the coordinator defaults
+     [2m[90m↓[39m[22m resolves empty brokered Tailscale tags against the coordinator defaults
+     [2m[90m↓[39m[22m resolves allowed brokered Tailscale tags against the coordinator defaults
+     [2m[90m↓[39m[22m returns Tailscale OAuth failures before provisioning and preserves the unbound create attempt
+     [2m[90m↓[39m[22m translates brokered Tailscale oauth token tag ownership denials without raw diagnostics
+     [2m[90m↓[39m[22m translates brokered Tailscale create auth key tag ownership denials without raw diagnostics
+     [2m[90m↓[39m[22m reports brokered Tailscale disabled when OAuth secrets are absent
+     [2m[90m↓[39m[22m combines detected AWS outbound IPv4 with the authenticated IPv6 request source
+     [2m[90m↓[39m[22m uses additive AWS ingress reconciliation while creates can overlap
+     [2m[90m↓[39m[22m records the authenticated AWS account before preparing a linux lease
+     [2m[90m↓[39m[22m records the authenticated AWS account before preparing a macos lease
+     [2m[90m↓[39m[22m rejects a malformed existing AWS scope before provider mutation
+     [2m[90m↓[39m[22m rejects a conflicting existing AWS scope before provider mutation
+     [2m[90m↓[39m[22m does not reuse cached AWS identity when authorizing bound recovery
+     [2m[90m↓[39m[22m rejects absent unbound AWS recovery as unresolved (private=false)
+     [2m[90m↓[39m[22m rejects absent unbound AWS recovery as unresolved (private=false)
+     [2m[90m↓[39m[22m rejects absent unbound AWS recovery as unresolved (private=true)
+     [2m[90m↓[39m[22m recovers a present owned unbound AWS resource (private=false)
+     [2m[90m↓[39m[22m recovers a present owned unbound AWS resource (private=false)
+     [2m[90m↓[39m[22m recovers a present owned unbound AWS resource (private=true)
+     [2m[90m↓[39m[22m freshly verifies bound public no-ID recovery before accepting absence
+     [2m[90m↓[39m[22m rejects ambiguous public no-ID AWS recovery
+     [2m[90m↓[39m[22m rejects a public no-ID AWS resource with mismatched ownership labels
+     [2m[90m↓[39m[22m keeps explicitly pinned AWS SSH CIDRs authoritative when refreshing lease access
+     [2m[90m↓[39m[22m replaces dynamic IPv4 with incoming IPv4
+     [2m[90m↓[39m[22m retains dynamic IPv4 with incoming IPv6
+     [2m[90m↓[39m[22m replaces dynamic IPv6 with incoming IPv6
+     [2m[90m↓[39m[22m retains dynamic IPv6 with incoming IPv4
+     [2m[90m↓[39m[22m keeps pinned CIDRs authoritative across…
+     [2m[90m↓[39m[22m retains multiple incoming CIDRs from on…
+     [2m[90m↓[39m[22m does not preserve invalid stored CIDRs
+     [2m[90m↓[39m[22m keeps IPv4 SSH ingress when an HTTP heartbeat arrives over IPv6
+     [2m[90m↓[39m[22m reports each AWS fallback region before provisioning mutates it
+     [2m[90m↓[39m[22m keeps retained unknown AWS access additive and ignores unrelated regions
+     [2m[90m↓[39m[22m refuses scheduled AWS ingress writes after the authenticated account changes
+     [2m[90m↓[39m[22m keeps reconciliation additive when legacy metadata may resolve to an explicit AWS group
+     [2m[90m↓[39m[22m keeps an unscoped legacy AWS anchor additive beside a scoped lease
+     [2m[90m↓[39m[22m prunes stale CIDRs from a single auto-managed AWS group
+     [2m[90m↓[39m[22m keeps runner and workspace AWS groups separate (named metadata: true)
+     [2m[90m↓[39m[22m keeps runner and workspace AWS groups separate (named metadata: false)
+     [2m[90m↓[39m[22m reconciles shared AWS group ports with different sources
+     [2m[90m↓[39m[22m reconciles shared AWS group ports with equal sources
+     [2m[90m↓[39m[22m reconciles shared AWS group ports with reordered equal sources
+     [2m[90m↓[39m[22m reconciles shared AWS group ports with different reconciliation modes
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during DescribeInstances (betweenPolls=false)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during DescribeInstances (betweenPolls=true)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during DescribeInstanceInformation (betweenPolls=false)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during DescribeInstanceInformation (betweenPolls=true)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during SendCommand (betweenPolls=false)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during GetCommandInvocation (betweenPolls=false)
+     [2m[90m↓[39m[22m stops AWS readiness after authority ends during GetCommandInvocation (betweenPolls=true)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when release interrupts address readiness (fallback=false, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when release interrupts address readiness (fallback=true, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when release interrupts address readiness (fallback=false, lateError=true, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when cancel interrupts address readiness (fallback=false, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when cancel interrupts address readiness (fallback=true, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when cancel interrupts address readiness (fallback=false, lateError=true, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when retain interrupts address readiness (fallback=false, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when retain interrupts address readiness (fallback=true, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when retain interrupts address readiness (fallback=false, lateError=true, cleanupPending=false)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when release interrupts address readiness (fallback=false, lateError=false, cleanupPending=true)
+     [2m[90m↓[39m[22m keeps AWS allocation custody when expire interrupts address readiness (fallback=false, lateError=false, cleanupPending=false)
+     [2m[90m↓[39m[22m recovers legacy AWS scope after the forward cleanup refusal without skipping failed key cleanup (keep=false)
+     [2m[90m↓[39m[22m recovers legacy AWS scope after the forward cleanup refusal without skipping failed key cleanup (keep=true)
+     [2m[90m↓[39m[22m refuses legacy AWS recovery without explicit delete intent (false)
+     [2m[90m↓[39m[22m refuses legacy AWS recovery without explicit delete intent (undefined)
+     [2m[90m↓[39m[22m requires admin authority before GET AWS recovery evidence reads
+     [2m[90m↓[39m[22m requires admin authority before POST AWS recovery evidence reads
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with missing event and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with conflicting events and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with incomplete pagination and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with truncated event and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with wrong account and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with wrong Region and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with wrong instance and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with wrong lease tags and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with wrong key and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with missing provider-key tag and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with access denied and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with network failure and preserves cleanup evidence
+     [2m[90m↓[39m[22m refuses AWS legacy recovery with oversized response and preserves cleanup evidence
+     [2m[90m↓[39m[22m uses one AWS credential snapshot for STS, CloudTrail, and current instance absence
+     [2m[90m↓[39m[22m revalidates AWS allocation evidence instead of trusting an inspected fingerprint
+     [2m[90m↓[39m[22m fences legacy AWS recovery admin grants across provider lookup (rotate=true)
+     [2m[90m↓[39m[22m fences legacy AWS recovery admin grants across eligibility read (rotate=true)
+     [2m[90m↓[39m[22m fences legacy AWS recovery admin grants across audit read (rotate=true)
+     [2m[90m↓[39m[22m fences legacy AWS recovery admin grants across audit read (rotate=false)
+     [2m[90m↓[39m[22m refuses legacy AWS recovery without an admitted admin grant version
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe key replacement
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe active allocation
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe active cleanup
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe completed cleanup
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe retained disposition
+     [2m[90m↓[39m[22m fences AWS recovery after refreshed reads observe audit transaction failure
+     [2m[90m↓[39m[22m completes matching account-bound AWS cleanup when the historical instance lookup is empty
+     [2m[90m↓[39m[22m retains settled AWS cleanup debt when absence is untrusted because the historical lease has no account sco…
+     [2m[90m↓[39m[22m retains settled AWS cleanup debt when absence is untrusted because the current AWS account conflicts with …
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because the authenticated account changed
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because the persisted region is missing
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because the persisted region changed
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because EC2 returned malformed empty XML
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because EC2 reported a different owner account
+     [2m[90m↓[39m[22m retains AWS access evidence when cleanup authority fails because the scoped credentials were revoked aft…
+     [2m[90m↓[39m[22m retries malformed AWS inventory reads and completes after a canonical response
+     [2m[90m↓[39m[22m retries AWS cleanup after transient STS failure
+     [2m[90m↓[39m[22m retains AWS cleanup evidence when SSH key ownership contradicts the lease
+     [2m[90m↓[39m[22m retries AWS cleanup after a transient termination operation failure
+     [2m[90m↓[39m[22m retries AWS cleanup after a transient SSH key deletion failure
+     [2m[90m↓[39m[22m keeps one snapshot when credentials rotate during termination confirmation
+     [2m[90m↓[39m[22m terminates an owned unbound historical AWS instance when it is still present
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=false, recovered=false, appears=false)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=false, recovered=false, appears=true)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=false, recovered=true, appears=false)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=false, recovered=true, appears=true)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=true, recovered=false, appears=false)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=true, recovered=false, appears=true)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=true, recovered=true, appears=false)
+     [2m[90m↓[39m[22m keeps a newly allocated AWS instance owned during visibility propagation (private=true, recovered=true, appears=true)
+     [2m[90m↓[39m[22m retries AWS allocation cleanup after persistent empty visibility reads
+     [2m[90m↓[39m[22m retries AWS cleanup when termination is not acknowledged (private=false)
+     [2m[90m↓[39m[22m retries AWS cleanup when termination is not acknowledged (private=true)
+     [2m[90m↓[39m[22m publishes AWS Mac allocation in its prepared account scope (ready)
+     [2m[90m↓[39m[22m publishes AWS Mac allocation in its prepared account scope (retain)
+     [2m[90m↓[39m[22m publishes AWS Mac allocation in its prepared account scope (changed-scope)
+     [2m[90m↓[39m[22m retains known AWS allocation when lease storage fails during publication
+     [2m[90m↓[39m[22m retains known AWS allocation when lease storage fails during recheck
+     [2m[90m↓[39m[22m preserves AWS callback failure ownership and cause (publication)
+     [2m[90m↓[39m[22m preserves AWS callback failure ownership and cause (readiness-recheck)
+     [2m[90m↓[39m[22m preserves AWS callback failure ownership and cause (scope-conflict)
+     [2m[90m↓[39m[22m allows ingress during eu-west-1 expiry deletion but fences its terminal commit
+     [2m[90m↓[39m[22m allows ingress during eu-west-1 cancel deletion but fences its terminal commit
+     [2m[90m↓[39m[22m allows ingress during us-east-1 expiry deletion but fences its terminal commit
+     [2m[90m↓[39m[22m allows ingress during us-east-1 cancel deletion but fences its terminal commit
+     [2m[90m↓[39m[22m releases an unrelated AWS lease while a new instance waits for its address
+     [2m[90m↓[39m[22m fences release during an AWS ingress write but not the following address wait
+     [2m[90m↓[39m[22m measures queued AWS ingress separately from permission API calls
+     [2m[90m↓[39m[22m refreshes queued AWS ingress after an earlier release removes a lease
+     [2m[90m↓[39m[22m keeps regionless AWS access in its original region during create fallback
+     [2m[90m↓[39m[22m preserves definite exact-type AWS rejection on token-bound replay (InsufficientInstanceCapacity)
+     [2m[90m↓[39m[22m preserves definite exact-type AWS rejection on token-bound replay (Unsupported)
+     [2m[90m↓[39m[22m preserves definite exact-type AWS rejection on token-bound replay (VcpuLimitExceeded)
+     [2m[90m↓[39m[22m keeps unknown public AWS allocation outcomes ambiguous (transport)
+     [2m[90m↓[39m[22m keeps unknown public AWS allocation outcomes ambiguous (server error)
+     [2m[90m↓[39m[22m keeps unknown public AWS allocation outcomes ambiguous (malformed capacity error)
+     [2m[90m↓[39m[22m keeps unknown public AWS allocation outcomes ambiguous (missing instance)
+     [2m[90m↓[39m[22m keeps unknown public AWS allocation outcomes ambiguous (missing instance id)
+     [2m[90m↓[39m[22m preserves provider-confirmed azure rejection on token-bound replay
+     [2m[90m↓[39m[22m preserves provider-confirmed hetzner rejection on token-bound replay
+     [2m[90m↓[39m[22m keeps a definite provider rejection ambiguous when the failed lease cannot be persisted
+     [2m[90m↓[39m[22m admits AWS leases in request-first region order: us-west-1 / true / []
+     [2m[90m↓[39m[22m admits AWS leases in request-first region order: us-west-1 / false / []
+     [2m[90m↓[39m[22m admits AWS leases in request-first region order: us-west-1 / false / [ 'us-west-1', 'eu-west-1' ]
+     [2m[90m↓[39m[22m admits AWS leases in request-first region order: eu-west-1 / true / []
+     [2m[90m↓[39m[22m admits AWS leases in request-first region order: undefined / true / []
+     [2m[90m↓[39m[22m resolves the AWS fallback region's own image (stock)
+     [2m[90m↓[39m[22m resolves the AWS fallback region's own image (promoted)
+     [2m[90m↓[39m[22m resolves the AWS fallback region's own image (stale promotion)
+     [2m[90m↓[39m[22m resolves the AWS fallback region's own image (missing stock)
+     [2m[90m↓[39m[22m uses a stock image when an automatic AWS promotion disappeared during RunInstances
+     [2m[90m↓[39m[22m uses a stock image when an automatic AWS promotion disappeared during DescribeImages
+     [2m[90m↓[39m[22m uses a stock image when an automatic AWS promotion disappeared during empty DescribeImages
+     [2m[90m↓[39m[22m does not replace a required or unproven missing AWS image (request)
+     [2m[90m↓[39m[22m does not replace a required or unproven missing AWS image (environment)
+     [2m[90m↓[39m[22m does not replace a required or unproven missing AWS image (capability)
+     [2m[90m↓[39m[22m does not replace a required or unproven missing AWS image (permission error)
+     [2m[90m↓[39m[22m persists each AWS fallback region before RunInstances
+     [2m[90m↓[39m[22m rejects AWS provisioning before mutation when credentials move to another account
+     [2m[90m↓[39m[22m uses one credential snapshot per AWS regional provisioning attempt
+     [2m[90m↓[39m[22m does not enter another AWS Region when the key ownership contradicts the lease
+     [2m[90m↓[39m[22m does not enter another AWS Region when key deletion is temporarily unavailable
+     [2m[90m↓[39m[22m fences AWS provisioning after cancellation while account verification is blocked
+     [2m[90m↓[39m[22m cleans a canonical AWS key imported while cancellation wins
+     [2m[90m↓[39m[22m recovers an interrupted AWS fallback create in its persisted region after restart
+     [2m[90m↓[39m[22m does not mutate AWS when fallback-region persistence fails
+     [2m[90m↓[39m[22m fences interrupted provisioning recovery when the AWS region changes
+     [2m[90m↓[39m[22m aborts AWS dispatch when ordinary POST cancellation wins before the target fence
+     [2m[90m↓[39m[22m aborts AWS dispatch when fixed PUT release wins before the target fence
+     [2m[90m↓[39m[22m reports AWS cancel-create in eu-west-1 before writing ingress
+     [2m[90m↓[39m[22m reports AWS cancel-create in us-east-1 before writing ingress
+     [2m[90m↓[39m[22m reports AWS release in eu-west-1 before writing ingress
+     [2m[90m↓[39m[22m reports AWS release in us-east-1 before writing ingress
+     [2m[90m↓[39m[22m records an existing canonical AWS key before honoring a canceled create
+     [2m[90m↓[39m[22m reconciles AWS ingress after the final overlapping create drains
+     [2m[90m↓[39m[22m recovers additive AWS ingress from rule limits without retrying instance creation
+     [2m[90m↓[39m[22m preserves distinct pending AWS ingress targets until each reconciles
+     [2m[90m↓[39m[22m keeps managed AWS group names distinct in pending reconciliation
+     [2m[90m↓[39m[22m retains every attempted AWS region for cleanup when provisioning fails
+     [2m[90m↓[39m[22m fences a release behind AWS ingress reconciliation and preserves the newer work
+     [2m[90m↓[39m[22m applies a heartbeat after an older AWS ingress reconciliation snapshot
+     [2m[90m↓[39m[22m handles concurrent same-source heartbeats during pending AWS ingress (complete=true)
+     [2m[90m↓[39m[22m handles concurrent same-source heartbeats during pending AWS ingress (complete=false)
+     [2m[90m↓[39m[22m preserves active AWS lease SSH ingress CIDRs while creating another lease
+     [2m[90m↓[39m[22m starts provider access TTL when the snapshot is published
+     [2m[90m↓[39m[22m lets providers choose additive access reconciliation for unknown active lease state
+     [2m[90m↓[39m[22m enforces shared override admission: eligible shared override
+     [2m[90m↓[39m[22m enforces shared override admission: normalized legacy member
+     [2m[90m↓[39m[22m enforces shared override admission: legacy admin without override
+     [2m[90m↓[39m[22m enforces shared override admission: override without admin
+     [2m[90m↓[39m[22m enforces shared override admission: ordinary owner
+     [2m[90m↓[39m[22m enforces shared override admission: disabled admin limit
+     [2m[90m↓[39m[22m enforces shared override admission: legacy org exhaustion
+     [2m[90m↓[39m[22m enforces shared override admission: finite owner allowance
+     [2m[90m↓[39m[22m enforces shared override admission: fleet spend
+     [2m[90m↓[39m[22m enforces shared override admission: owner spend
+     [2m[90m↓[39m[22m enforces shared override admission: org spend
+     [2m[90m↓[39m[22m admits a previously refused lease after settlement under CRABBOX_MAX_MONTHLY_USD
+     [2m[90m↓[39m[22m admits a previously refused lease after settlement under CRABBOX_MAX_MONTHLY_USD_PER_OWNER
+     [2m[90m↓[39m[22m admits a previously refused lease after settlement under CRABBOX_MAX_MONTHLY_USD_PER_ORG
+     [2m[90m↓[39m[22m counts in-flight provider access reservations against active lease limits
+     [2m[90m↓[39m[22m cancels a quota-rejected fixed admission without reserving usage and fences replay after restart
+     [2m[90m↓[39m[22m releases an exact fixed admission without resolving another lease's colliding slug
+     [2m[90m↓[39m[22m keeps expired managed leases inside active limits and rejects heartbeat revival
+     [2m[90m↓[39m[22m rejects a pinned host carrying a active lease with keep=false cloudID=i-kept
+     [2m[90m↓[39m[22m rejects a pinned host carrying a active lease with keep=true cloudID=i-kept
+     [2m[90m↓[39m[22m rejects a pinned host carrying a provisioning lease with keep=true cloudID=i-kept
+     [2m[90m↓[39m[22m rejects a pinned host carrying a released lease with keep=true cloudID=i-kept
+     [2m[90m↓[39m[22m rejects a pinned host carrying a released lease with keep=true cloudID=
+     [2m[90m↓[39m[22m rejects a pinned host carrying a released lease with keep=false cloudID=i-kept
+     [2m[90m↓[39m[22m repairs dangling lease association during pinned create
+     [2m[90m↓[39m[22m repairs dangling access snapshot during pinned create
+     [2m[90m↓[39m[22m repairs released cleanup complete during pinned create
+     [2m[90m↓[39m[22m repairs expired without an instance during pinned create
+     [2m[90m↓[39m[22m preserves an in-flight active host association without an instance ID
+     [2m[90m↓[39m[22m preserves an in-flight provisioning host association without an instance ID
+     [2m[90m↓[39m[22m inspects and safely clears admin hosts reservations
+     [2m[90m↓[39m[22m inspects and safely clears admin mac-hosts reservations
+     [2m[90m↓[39m[22m clears a dangling host snapshot without force and leaves other hosts untouched
+     [2m[90m↓[39m[22m rechecks host occupancy when concurrent creates reserve the same host
+     [2m[90m↓[39m[22m only replays a pinned Mac under the same fixed ID and intent
+     [2m[90m↓[39m[22m refuses legacy cross-ID adoption bindings during replay
+     [2m[90m↓[39m[22m refuses legacy cross-ID adoption bindings during cancel
+     [2m[90m↓[39m[22m host pin authorization: same org allocation
+     [2m[90m↓[39m[22m host pin authorization: other org allocation
+     [2m[90m↓[39m[22m host pin authorization: other region allocation
+     [2m[90m↓[39m[22m host pin authorization: ambiguous legacy allocation org
+     [2m[90m↓[39m[22m host pin authorization: allocation host does not match its stor…
+     [2m[90m↓[39m[22m host pin authorization: unsupported allocation version
+     [2m[90m↓[39m[22m host pin authorization: no allocation
+     [2m[90m↓[39m[22m host pin authorization: historical leases alone do not authoriz…
+     [2m[90m↓[39m[22m host pin authorization: admin can pin a host with only historic…
+     [2m[90m↓[39m[22m host pin authorization: other org managed history
+     [2m[90m↓[39m[22m host pin authorization: other region managed history
+     [2m[90m↓[39m[22m host pin authorization: registered history
+     [2m[90m↓[39m[22m host pin authorization: legacy ambiguous org
+     [2m[90m↓[39m[22m lists visible retained leases before applying the current-view limit
+     [2m[90m↓[39m[22m bounds history reads and preserves lease list selection: /v1/leases admin=false
+     [2m[90m↓[39m[22m bounds history reads and preserves lease list selection: /v1/leases admin=true
+     [2m[90m↓[39m[22m bounds history reads and preserves lease list selection: /v1/admin/leases admin=true
+     [2m[90m↓[39m[22m bounds summary pages across large and invisible lease histories without changing detail
+     [2m[90m↓[39m[22m resolves a slug through bounded history pages and preserves ambiguity checks
+     [2m[90m↓[39m[22m admin create retirement [2m(21)[22m
+       [2m[90m↓[39m[22m fences a absent request without a token or provider call
+       [2m[90m↓[39m[22m fences a pending request without a token or provider call
+       [2m[90m↓[39m[22m fences a canceled request without a token or provider call
+       [2m[90m↓[39m[22m preserves a conflicting revision
+       [2m[90m↓[39m[22m preserves a conflicting owner
+       [2m[90m↓[39m[22m preserves a conflicting org
+       [2m[90m↓[39m[22m preserves a conflicting newer
+       [2m[90m↓[39m[22m preserves a conflicting workspace
+       [2m[90m↓[39m[22m preserves a conflicting mismatch
+       [2m[90m↓[39m[22m preserves a conflicting checkpoint
+       [2m[90m↓[39m[22m fences POST admission already waiting in provider preparation
+       [2m[90m↓[39m[22m fences PUT admission already waiting in provider preparation
+       [2m[90m↓[39m[22m keeps retirement complete when POST resumes after reservation
+       [2m[90m↓[39m[22m keeps retirement complete when PUT resumes after reservation
+       [2m[90m↓[39m[22m requires admin authority and a canonical ID for GET
+       [2m[90m↓[39m[22m requires admin authority and a canonical ID for POST
+       [2m[90m↓[39m[22m rejects spoofed admin headers on GET retirement
+       [2m[90m↓[39m[22m rejects spoofed admin headers on POST retirement
+       [2m[90m↓[39m[22m refuses a different bound generation before cleanup
+       [2m[90m↓[39m[22m cleans up only the reviewed bound generation
+       [2m[90m↓[39m[22m keeps existing cleanup pending without disturbing its claim
+     [2m[90m↓[39m[22m persists a cancel-before-create tombstone and rejects the later create without provisioning
+     [2m[90m↓[39m[22m lets a new cancellation supersede a foreign unbound tombstone
+     [2m[90m↓[39m[22m never lets a tombstone or mismatched token delete an older exact lease
+     [2m[90m↓[39m[22m replays the same ordinary create attempt without provisioning twice
+     [2m[90m↓[39m[22m replays a bound provisioning create before missing provider configuration is validated
+     [2m[90m↓[39m[22m replays a bound active create before missing provider configuration is validated
+     [2m[90m↓[39m[22m returns the terminal create response for a bound failed attempt before provider validation
+     [2m[90m↓[39m[22m unwinds an attempt binding after pre-provision preparation fails
+     [2m[90m↓[39m[22m replays a concurrently bound ordinary create attempt without a second provision or cancel
+     [2m[90m↓[39m[22m keeps legacy ordinary creates without attempt tokens compatible
+     [2m[90m↓[39m[22m generation-fences normal release before release side effects
+     [2m[90m↓[39m[22m generation-fences normal release before release mutation
+     [2m[90m↓[39m[22m generation-fences portal release across retained reactivation
+     [2m[90m↓[39m[22m generation-fences registered lease release by registration ID
+     [2m[90m↓[39m[22m isolates create attempts by owner and organization while allowing an admin with the exact token
+     [2m[90m↓[39m[22m lets cancellation win during slow ordinary config preparation before lease reservation
+     [2m[90m↓[39m[22m lets cancellation win during slow fixed config preparation before lease reservation
+     [2m[90m↓[39m[22m rejects foreign owner, organization, and provider releases without canceling fixed preparation
+     [2m[90m↓[39m[22m applies a racing unbound attempt tombstone to legacy ordinary POST without crossing lifecycle ownership
+     [2m[90m↓[39m[22m applies a racing unbound attempt tombstone to fixed PUT without crossing lifecycle ownership
+     [2m[90m↓[39m[22m fences a delayed duplicate fixed create after release during reserved preparation
+     [2m[90m↓[39m[22m does not project a missing canonical fixed lease as confirmed cleanup
+     [2m[90m↓[39m[22m cancels after ordinary reservation and deletes a provider resource that completes late
+     [2m[90m↓[39m[22m cancels after fixed reservation and deletes a provider resource that completes late
+     [2m[90m↓[39m[22m preserves confirmed failed cleanup when provider creation publishes late
+     [2m[90m↓[39m[22m preserves confirmed expired cleanup when provider creation publishes late
+     [2m[90m↓[39m[22m retains an explicit cleanup claim from a provider failure that arrives after cancellation
+     [2m[90m↓[39m[22m retains Hetzner cleanup identity from a provider failure that arrives after cancellation
+     [2m[90m↓[39m[22m retains uncertain AWS outcome metadata from a failure that arrives after cancellation
+     [2m[90m↓[39m[22m persists the cleanup claim before a canceled tombstone write can fail
+     [2m[90m↓[39m[22m recovers a canceled in-flight pre-identity create after coordinator restart
+     [2m[90m↓[39m[22m recovers a canceled failed uncertain pre-identity create after coordinator restart
+     [2m[90m↓[39m[22m keeps owned-key cleanup behind the settle window after failing an interrupted create
+     [2m[90m↓[39m[22m ends an already-observed hostless AWS wait without waiting for its cleanup retry
+     [2m[90m↓[39m[22m terminalizes an interrupted AWS create on the first restart tick (late resource=false)
+     [2m[90m↓[39m[22m terminalizes an interrupted AWS create on the first restart tick (late resource=true)
+     [2m[90m↓[39m[22m recovers a canceled legacy create after runtime reconstruction without a deployment change
+     [2m[90m↓[39m[22m persists the cancel tombstone and cleanup claim before deletion so maintenance can resume
+     [2m[90m↓[39m[22m preserves a replacement after ordinary cancellation unbinds a reserved attempt
+     [2m[90m↓[39m[22m does not let an unbound canceled attempt squat an ID across tenants or lifecycles
+     [2m[90m↓[39m[22m keeps pending and canonical-bound create attempts as global ID blockers
+     [2m[90m↓[39m[22m only applies target-matching promoted AWS images
+     [2m[90m↓[39m[22m uses server-type scoped promoted AWS macOS images when creating leases
+     [2m[90m↓[39m[22m passes promoted AWS macOS images for fallback candidates
+     [2m[90m↓[39m[22m honors explicitly pinned AWS SSH ingress CIDRs without adding the request source
+     [2m[90m↓[39m[22m records per-request GCP project without filling Worker-owned defaults
+     [2m[90m↓[39m[22m defaults only the GCP project during lease preparation
+     [2m[90m↓[39m[22m records requested type and provider fallback attempts on resolved leases
+     [2m[90m↓[39m[22m scopes non-admin usage to the current owner and org
+     [2m[90m↓[39m[22m keeps admin user usage cross-org unless an org is explicit
+     [2m[90m↓[39m[22m reports marketplace gateway status with credits disabled by default
+     [2m[90m↓[39m[22m returns marketplace preview quotes for smart routing candidates
+     [2m[90m↓[39m[22m rejects marketplace quotes with HTTP 409 while the gateway is disabled
+     [2m[90m↓[39m[22m returns HTTP 400 with the validation code for malformed quote input
+     [2m[90m↓[39m[22m resolves owner-scoped slugs and heartbeat extends idle expiry
+     [2m[90m↓[39m[22m keeps lease telemetry history bounded to the latest samples
+     [2m[90m↓[39m[22m preserves whole-sample precedence for lease history and current telemetry ties
+     [2m[90m↓[39m[22m hides exact lease IDs and lists from other non-admin users
+     [2m[90m↓[39m[22m renders the portal with only the current owner leases
+     [2m[90m↓[39m[22m renders AWS mac host capacity on the portal when configured
+     [2m[90m↓[39m[22m omits stale external runners from portal home but keeps them in the API on cloudflare (admin: false)
+     [2m[90m↓[39m[22m omits stale external runners from portal home but keeps them in the API on cloudflare (admin: true)
+     [2m[90m↓[39m[22m omits stale external runners from portal home but keeps them in the API on shared (admin: false)
+     [2m[90m↓[39m[22m omits stale external runners from portal home but keeps them in the API on shared (admin: true)
+     [2m[90m↓[39m[22m bounds visible external runner history before portal and API selection on cloudflare
+     [2m[90m↓[39m[22m bounds visible external runner history before portal and API selection on shared
+     [2m[90m↓[39m[22m gets external runners directly and stops legacy or unscoped scans early on cloudflare
+     [2m[90m↓[39m[22m gets external runners directly and stops legacy or unscoped scans early on shared
+     [2m[90m↓[39m[22m prunes old external runners regardless of stale flag in resumable uncached batches on cloudflare
+     [2m[90m↓[39m[22m prunes old external runners regardless of stale flag in resumable uncached batches on shared
+     [2m[90m↓[39m[22m preserves a revived external runner (stale=false) and schedules sync-only maintenance
+     [2m[90m↓[39m[22m preserves a revived external runner (stale=true) and schedules sync-only maintenance
+     [2m[90m↓[39m[22m reconciles org inventories across owners but keeps legacy sync owner-scoped on cloudflare
+     [2m[90m↓[39m[22m reconciles org inventories across owners but keeps legacy sync owner-scoped on shared
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope null before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope "" before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope "owner" before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope "ORG" before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope false before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope 1 before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope {} before writing
+     [2m[90m↓[39m[22m rejects invalid runner inventory scope undefined before writing
+     [2m[90m↓[39m[22m bounds foreign-owner sync writes and rechecks revival (admin: false)
+     [2m[90m↓[39m[22m bounds foreign-owner sync writes and rechecks revival (admin: true)
+     [2m[90m↓[39m[22m deduplicates newest visible runners before filters and backfills capped results on cloudflare
+     [2m[90m↓[39m[22m deduplicates newest visible runners before filters and backfills capped results on shared
+     [2m[90m↓[39m[22m uses exactly two runner scans for duplicate-heavy inventories and bounded results on cloudflare
+     [2m[90m↓[39m[22m uses exactly two runner scans for duplicate-heavy inventories and bounded results on shared
+     [2m[90m↓[39m[22m keeps decisive runner keys when copies change between the two scans on cloudflare
+     [2m[90m↓[39m[22m keeps decisive runner keys when copies change between the two scans on shared
+     [2m[90m↓[39m[22m uses exactly two empty runner scans on cloudflare
+     [2m[90m↓[39m[22m uses exactly two empty runner scans on shared
+     [2m[90m↓[39m[22m treats runners older than the freshness boundary as stale without mutating storage on cloudflare
+     [2m[90m↓[39m[22m treats runners older than the freshness boundary as stale without mutating storage on shared
+     [2m[90m↓[39m[22m syncs external runner visibility and marks missing runners stale
+     [2m[90m↓[39m[22m bounds runner sync history and writes while preserving legacy output on cloudflare
+     [2m[90m↓[39m[22m bounds runner sync history and writes while preserving legacy output on shared
+     [2m[90m↓[39m[22m attempts all runner writes after a rejection and repairs the remaining row on retry
+     [2m[90m↓[39m[22m does not write runners after a history page read fails
+     [2m[90m↓[39m[22m renders external runner detail pages for visible runners
+     [2m[90m↓[39m[22m round-trips missing, literal, and legacy org runner links without collisions
+     [2m[90m↓[39m[22m shows non-owned runner leases only in the admin portal
+     [2m[90m↓[39m[22m defaults the portal lease table to all leases when none are active
+     [2m[90m↓[39m[22m renders lease detail pages with run logs and stop controls
+     [2m[90m↓[39m[22m redacts Daytona SSH access tokens from portal lease details
+     [2m[90m↓[39m[22m redacts Daytona SSH access tokens from user and admin lease lists
+     [2m[90m↓[39m[22m returns a refreshed Daytona SSH token when resolving an expiring lease
+     [2m[90m↓[39m[22m keeps Daytona SSH tokens out of shared lease responses without refreshing them
+     [2m[90m↓[39m[22m fails closed without an isolated Code origin while retaining health and bridge tickets
+     [2m[90m↓[39m[22m blocks Code HTTP and WebSocket proxying for invalid origin templates
+     [2m[90m↓[39m[22m redirects owners, managers, and admins to the isolated Code origin
+     [2m[90m↓[39m[22m bootstraps a one-time lease-scoped Code session on an isolated origin
+     [2m[90m↓[39m[22m downgrades stale admin grants in durable Code viewer tickets and sessions
+     [2m[90m↓[39m[22m revokes isolated Code viewer access end to end when the portal session logs out
+     [2m[90m↓[39m[22m keeps bridge tickets usable after endpoint binding mismatches
+     [2m[90m↓[39m[22m accepts query bridge tickets only when the legacy compatibility flag is enabled
+     [2m[90m↓[39m[22m stops code bridge polling after terminal status responses
+     [2m[90m↓[39m[22m prefers dedicated upgrade bridge tickets over bearer credentials
+     [2m[90m↓[39m[22m uses bearer bridge tickets when the dedicated header is absent
+     [2m[90m↓[39m[22m ignores query-string bridge tickets
+     [2m[90m↓[39m[22m allows query-string bridge tickets only in compatibility mode
+     [2m[90m↓[39m[22m uses a VS Code-compatible CSP for code proxy responses
+     [2m[90m↓[39m[22m scopes the VS Code token cookie to the active ID or slug Code path
+     [2m[90m↓[39m[22m forwards browser headers without Crabbox auth context to code-server
+     [2m[90m↓[39m[22m strips Crabbox auth context from Code proxy bridge messages
+     [2m[90m↓[39m[22m rejects a revoked backend agent before Code HTTP forwarding
+     [2m[90m↓[39m[22m revalidates non-admin GitHub grants with x-crabbox-github-sealed-credential when agent bridge tickets are consumed
+     [2m[90m↓[39m[22m revalidates non-admin GitHub grants with x-crabbox-github-credential-token when agent bridge tickets are consumed
+     [2m[90m↓[39m[22m binds shared-token bridge tickets to the credential active at creation
+     [2m[90m↓[39m[22m rejects bridge tickets whose cached admin grant was revoked
+     [2m[90m↓[39m[22m creates scoped egress tickets and reports bridge status
+     [2m[90m↓[39m[22m keeps egress status on the latest ticketed session
+     [2m[90m↓[39m[22m rejects replaced egress sessions while allowing active-session reconnects
+     [2m[90m↓[39m[22m keeps replaced egress session tombstones across coordinator restarts
+     [2m[90m↓[39m[22m persists a disconnected active egress session across coordinator restarts
+     [2m[90m↓[39m[22m honors a tombstone over an inconsistent stored active egress session
+     [2m[90m↓[39m[22m keeps the persisted active egress session during restart reconciliation
+     [2m[90m↓[39m[22m nonfatally resets ambiguous restored egress sessions without tombstoning them
+     [2m[90m↓[39m[22m tracks one restored egress session when no active record exists
+     [2m[90m↓[39m[22m rejects a tombstoned hibernated egress socket during restart reconciliation
+     [2m[90m↓[39m[22m bounds replaced egress session tombstones per lease
+     [2m[90m↓[39m[22m keeps egress cleanup bounded across retirement and none storage failure
+     [2m[90m↓[39m[22m keeps egress cleanup bounded across retirement and active-egress-session storage failure
+     [2m[90m↓[39m[22m keeps egress cleanup bounded across retirement and replaced-egress-sessions storage failure
+     [2m[90m↓[39m[22m keeps egress cleanup bounded across retirement and reactivation storage failure
+     [2m[90m↓[39m[22m keeps replaced egress session tombstones on bridge authorization revocation
+     [2m[90m↓[39m[22m does not let an older egress session replace a newer current session
+     [2m[90m↓[39m[22m requires manage access to reset a WebVNC bridge
+     [2m[90m↓[39m[22m bootstraps a one-use bearer WebVNC viewer session without GitHub OAuth
+     [2m[90m↓[39m[22m serializes the bearer viewer session deadline into the WebVNC socket attachment
+     [2m[90m↓[39m[22m fails closed for invalid bearer WebVNC viewer bootstrap grants
+     [2m[90m↓[39m[22m keeps existing GitHub portal WebVNC sessions compatible
+     [2m[90m↓[39m[22m serves WebVNC pages only for desktop leases and requires an agent upgrade
+     [2m[90m↓[39m[22m opens a credential-free macOS viewer through the server-authenticated bridge
+     [2m[90m↓[39m[22m copies a clean ACL-controlled WebVNC URL without creating a credential handoff
+     [2m[90m↓[39m[22m preserves WebVNC credential handoffs for legacy browser-authenticated viewers
+     [2m[90m↓[39m[22m buffers initial WebVNC bridge bytes until the viewer attaches
+     [2m[90m↓[39m[22m converts WebVNC Blob frames before forwarding
+     [2m[90m↓[39m[22m resets the WebVNC bridge when the viewer goes away
+     [2m[90m↓[39m[22m keeps pool inventory admin-only
+     [2m[90m↓[39m[22m lists AWS EC2 Mac Dedicated Hosts through an admin route
+     [2m[90m↓[39m[22m rejects unsupported provider-neutral host scopes
+     [2m[90m↓[39m[22m lists AWS EC2 Mac host offerings through an admin route
+     [2m[90m↓[39m[22m lists AWS EC2 Mac Dedicated Host service quotas through an admin route
+     [2m[90m↓[39m[22m falls back to listing EC2 service quotas for unknown Mac host families
+     [2m[90m↓[39m[22m reports no Mac host quota when a known quota code is absent in the region
+     [2m[90m↓[39m[22m reports the coordinator AWS identity through an admin route
+     [2m[90m↓[39m[22m reports the policy target for an assumed AWS role identity
+     [2m[90m↓[39m[22m allocates AWS EC2 Mac Dedicated Hosts through an admin route
+     [2m[90m↓[39m[22m dry-runs AWS EC2 Mac host allocation through an admin route
+     [2m[90m↓[39m[22m redacts AWS EC2 Mac host dry-run authorization failures
+     [2m[90m↓[39m[22m discovers an availability zone before allocating an AWS EC2 Mac Dedicated Host
+     [2m[90m↓[39m[22m does not retry paid AWS EC2 Mac host allocation after AllocateHosts returns a host
+     [2m[90m↓[39m[22m releases AWS EC2 Mac Dedicated Hosts only when AWS confirms success
+     [2m[90m↓[39m[22m finalizes an AWS Mac host claim after provider release outlives a storage failure
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with missing claim
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with wrong-region claim
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with different-host claim
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with missing AWS account namespace
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with different AWS account namespace
+     [2m[90m↓[39m[22m refuses admin EC2 Mac host release with stale provider ownership
+     [2m[90m↓[39m[22m rejects AWS EC2 Mac host release when AWS reports an unsuccessful release
+     [2m[90m↓[39m[22m rejects EC2 Mac host allocation when no availability zones are offered
+     [2m[90m↓[39m[22m creates, waits, and promotes AWS images through admin routes
+     [2m[90m↓[39m[22m serves transactional AWS promotion on a dedicated fail-closed route
+     [2m[90m↓[39m[22m rejects shared-token transactional promotion before provider or storage mutation
+     [2m[90m↓[39m[22m rejects transactional promotion for Azure before provider mutation
+     [2m[90m↓[39m[22m stores declared image capabilities in the selectable AWS image catalog
+     [2m[90m↓[39m[22m stores catalog-only variants with explicit selectors without replacing the default
+     [2m[90m↓[39m[22m rejects transactional fields for direct catalog-only AWS promotion without mutation
+     [2m[90m↓[39m[22m serves catalog-only promotion on its dedicated coordinator route
+     [2m[90m↓[39m[22m serializes image mutations across provider awaits
+     [2m[90m↓[39m[22m rejects missing, detached, or conflicting catalog variant selectors
+     [2m[90m↓[39m[22m rejects prototype-shaped promotion capability names
+     [2m[90m↓[39m[22m activates catalog-only images only through explicit variant selectors
+     [2m[90m↓[39m[22m preserves ordinary and variant roles when they share an AMI ID
+     [2m[90m↓[39m[22m clears catalog-only selector metadata on ordinary re-promotion
+     [2m[90m↓[39m[22m moves a catalog-only AMI to one canonical variant scope
+     [2m[90m↓[39m[22m does not publish a new variant when stale-role cleanup fails
+     [2m[90m↓[39m[22m rolls back catalog-only replacement when the final variant write fails
+     [2m[90m↓[39m[22m keeps the previous ordinary default when variant cleanup fails
+     [2m[90m↓[39m[22m keeps the previous ordinary default when the new default write fails
+     [2m[90m↓[39m[22m re-reads regional capability history after provider validation
+     [2m[90m↓[39m[22m keeps same-string AMI history and cleanup within the effective Region
+     [2m[90m↓[39m[22m preserves capability inventory through ordinary to variant to ordinary routes
+     [2m[90m↓[39m[22m records the exact promoted AWS image selected for a lease
+     [2m[90m↓[39m[22m clears primary AMI metadata when AWS starts a different promoted fallback image
+     [2m[90m↓[39m[22m includes failed AWS region attempts in provider startup timing
+     [2m[90m↓[39m[22m promotes and selects Azure OS disk snapshots by target, architecture, and location
+     [2m[90m↓[39m[22m rejects catalog-only Azure image promotion
+     [2m[90m↓[39m[22m selects promoted Azure ARM64 snapshots over the configured fallback image
+     [2m[90m↓[39m[22m rejects brokered Azure ARM64 leases when neither a promoted snapshot nor image exists
+     [2m[90m↓[39m[22m rejects Azure promotion metadata that conflicts with the recorded snapshot scope
+     [2m[90m↓[39m[22m rejects Azure snapshot promotion without Crabbox catalog ownership
+     [2m[90m↓[39m[22m removes Azure promotion records when deleting their snapshot
+     [2m[90m↓[39m[22m preserves catalog capabilities when re-promoting an older image
+     [2m[90m↓[39m[22m captures and restores AWS image defaults without clobbering a newer promotion
+     [2m[90m↓[39m[22m restores cross-region AWS default aliases without overwriting a concurrent promotion
+     [2m[90m↓[39m[22m applies receipt-only retirement scope us-east-2/true/undefined
+     [2m[90m↓[39m[22m applies receipt-only retirement scope eu-west-1/false/undefined
+     [2m[90m↓[39m[22m applies receipt-only retirement scope us-east-2/false/undefined
+     [2m[90m↓[39m[22m applies receipt-only retirement scope undefined/false/undefined
+     [2m[90m↓[39m[22m applies receipt-only retirement scope eu-west-1/false/eu-west-1
+     [2m[90m↓[39m[22m applies receipt-only retirement scope undefined/false/eu-west-1
+     [2m[90m↓[39m[22m applies receipt-only retirement scope us-east-2/false/eu-west-1
+     [2m[90m↓[39m[22m orders rowless retirement and republication at frozen time undefined/undefined
+     [2m[90m↓[39m[22m orders rowless retirement and republication at frozen time eu-west-1/undefined
+     [2m[90m↓[39m[22m orders rowless retirement and republication at frozen time undefined/eu-west-1
+     [2m[90m↓[39m[22m orders rowless retirement and republication at frozen time eu-west-1/eu-west-1
+     [2m[90m↓[39m[22m keeps image markers, catalog, and checkpoint pins atomic on failed global retirement
+     [2m[90m↓[39m[22m keeps image markers, catalog, and checkpoint pins atomic on failed regional retirement
+     [2m[90m↓[39m[22m keeps image markers, catalog, and checkpoint pins atomic on failed publication watermark
+     [2m[90m↓[39m[22m keeps image markers, catalog, and checkpoint pins atomic on failed publication alias
+     [2m[90m↓[39m[22m does not restore a revision retired by an overlapping rollback
+     [2m[90m↓[39m[22m does not restore a failed revision after the same image is republished
+     [2m[90m↓[39m[22m does not restore a saved revision after explicit AWS promotion retirement
+     [2m[90m↓[39m[22m does not restore a saved revision after explicit AWS provider deletion
+     [2m[90m↓[39m[22m upgrades revisionless AWS defaults through capture, restore, and stale rejection
+     [2m[90m↓[39m[22m does not restore a deleted receipt-only revisionless AWS default
+     [2m[90m↓[39m[22m CAS-clears a newly promoted AWS default when capture found no previous image
+     [2m[90m↓[39m[22m rejects stale AWS image CAS before enabling Fast Snapshot Restore
+     [2m[90m↓[39m[22m resolves promoted Windows images according to the Windows OS selector: undefined
+     [2m[90m↓[39m[22m resolves promoted Windows images according to the Windows OS selector: ubuntu:26.04
+     [2m[90m↓[39m[22m resolves promoted Windows images according to the Windows OS selector: windows-server:2022
+     [2m[90m↓[39m[22m resolves promoted Windows images according to the Windows OS selector: windows-server:2025
+     [2m[90m↓[39m[22m clears stale promoted Windows 2025 selection for explicit windows-server:2022
+     [2m[90m↓[39m[22m clears stale promoted Windows 2025 selection for explicit windows-server:2025
+     [2m[90m↓[39m[22m rejects image capability requirements with stock Windows selector windows-server:2022
+     [2m[90m↓[39m[22m rejects image capability requirements with stock Windows selector windows-server:2025
+     [2m[90m↓[39m[22m selects the newest promoted AWS image satisfying every requirement
+     [2m[90m↓[39m[22m rejects unsatisfied image requirements before reserving or creating a lease
+     [2m[90m↓[39m[22m rejects invalid AWS stock image requests before paid work: {"awsUseStockImage":"true"}
+     [2m[90m↓[39m[22m rejects invalid AWS stock image requests before paid work: {"awsUseStockImage":true,"awsAMI":"ami-explicit"}
+     [2m[90m↓[39m[22m rejects invalid AWS stock image requests before paid work: {"awsUseStockImage":true,"awsSnapshot":"snap-explicit"}
+     [2m[90m↓[39m[22m rejects invalid AWS stock image requests before paid work: {"awsUseStockImage":true,"imageRequirements":{"browser":true}}
+     [2m[90m↓[39m[22m rejects invalid AWS stock image requests before paid work: {"awsUseStockImage":true,"provider":"gcp"}
+     [2m[90m↓[39m[22m stock image requests never consult promoted images or retain their identity
+     [2m[90m↓[39m[22m rejects capability selection when an operator AMI override is configured
+     [2m[90m↓[39m[22m scopes promoted AWS macOS images by target, architecture, and server type
+     [2m[90m↓[39m[22m uses described AWS macOS image architecture when promoting external AMIs
+     [2m[90m↓[39m[22m promotes AWS images with query target macos and no request body
+     [2m[90m↓[39m[22m promotes AWS images with query target mac and no request body
+     [2m[90m↓[39m[22m promotes AWS images with query target  DARWIN  and no request body
+     [2m[90m↓[39m[22m promotes AWS images with query target osx and no request body
+     [2m[90m↓[39m[22m enables Fast Snapshot Restore when promoting an AWS image
+     [2m[90m↓[39m[22m validates accumulated capabilities before enabling Fast Snapshot Restore
+     [2m[90m↓[39m[22m returns current AWS Fast Snapshot Restore status for promoted images
+     [2m[90m↓[39m[22m requires Fast Snapshot Restore availability zones when no defaults are configured
+     [2m[90m↓[39m[22m scopes external Linux AWS promotions to the default portable OS
+     [2m[90m↓[39m[22m treats legacy created Linux AWS images without OS metadata as Ubuntu 24.04
+     [2m[90m↓[39m[22m does not write ARM Linux AWS promotions to the legacy x86 key
+     [2m[90m↓[39m[22m uses the promoted AWS image in the requested region when creating leases
+     [2m[90m↓[39m[22m uses ARM64 promoted AWS Linux images for ARM leases
+     [2m[90m↓[39m[22m does not use the legacy x86 AWS promoted image for ARM leases
+     [2m[90m↓[39m[22m passes provider-native checkpoint snapshot fields into new leases
+     [2m[90m↓[39m[22m rejects snapshot-backed lease fields for non-admin users
+     [2m[90m↓[39m[22m deletes AWS images through admin routes
+     [2m[90m↓[39m[22m does not claim AWS images that fail ownership or promotion validation
+     [2m[90m↓[39m[22m claims AWS snapshot inputs before provider deletion and reuses them on retry
+     [2m[90m↓[39m[22m retries AWS provider cleanup when persisting provider progress fails
+     [2m[90m↓[39m[22m retries partial AWS catalog deletion and removes only records for the claimed image
+     [2m[90m↓[39m[22m reroutes implicit AWS image GET and deletion to stored Regions
+     [2m[90m↓[39m[22m prefers current-Region ordinary metadata when an AMI ID exists in multiple Regions
+     [2m[90m↓[39m[22m prefers a current-Region variant over an ordinary fallback from another Region
+     [2m[90m↓[39m[22m uses external variant metadata for implicit reads without granting delete ownership
+     [2m[90m↓[39m[22m retires external AWS variants without deleting the provider image
+     [2m[90m↓[39m[22m rolls back catalog-only retirement when any metadata delete fails
+     [2m[90m↓[39m[22m fails closed when image catalog storage is not transactional
+     [2m[90m↓[39m[22m rejects catalog-only retirement for non-AWS providers
+     [2m[90m↓[39m[22m rejects an invalid explicit catalog-only retirement Region
+     [2m[90m↓[39m[22m removes ordinary and variant catalog metadata after provider image deletion
+     [2m[90m↓[39m[22m rolls back post-provider-delete catalog cleanup on metadata failure
+     [2m[90m↓[39m[22m rejects deleting AWS images without Crabbox ownership metadata
+     [2m[90m↓[39m[22m creates Azure and GCP native disk snapshots through admin routes by default
+     [2m[90m↓[39m[22m rejects Azure managed image creation from active leases
+     [2m[90m↓[39m[22m rejects unsupported native image providers before constructing provider clients
+     [2m[90m↓[39m[22m rejects invalid native image strategies
+     [2m[90m↓[39m[22m keeps accepting disk_snapshot as a native image strategy alias
+     [2m[90m↓[39m[22m deletes provider-native images using provider query routing
+     [2m[90m↓[39m[22m rejects deleting provider-native images without Crabbox ownership metadata
+     [2m[90m↓[39m[22m maps missing provider-native images to 404
+     [2m[90m↓[39m[22m rejects invalid image provider query routing
+     [2m[90m↓[39m[22m rejects deleting the promoted AWS image
+     [2m[90m↓[39m[22m rejects deleting a promoted AWS image even when a created-image record also exists
+     [2m[90m↓[39m[22m rejects deleting scoped promoted AWS images
+     [2m[90m↓[39m[22m mints broker-owned artifact upload URLs without exposing secrets
+     [2m[90m↓[39m[22m keeps artifact sha256 optional for an omitted digest
+     [2m[90m↓[39m[22m keeps artifact sha256 optional for a blank digest
+     [2m[90m↓[39m[22m normalizes an uppercase artifact sha256 before binding it to the upload grant
+     [2m[90m↓[39m[22m returns the artifact route's normal 400 error for a too short sha256
+     [2m[90m↓[39m[22m returns the artifact route's normal 400 error for a too long sha256
+     [2m[90m↓[39m[22m returns the artifact route's normal 400 error for a non-hex sha256
+     [2m[90m↓[39m[22m returns the artifact route's normal 400 error for a whitespace-padded sha256
+     [2m[90m↓[39m[22m isolates artifact grants by opaque organization and owner identities
+     [2m[90m↓[39m[22m keeps missing-org artifact grants distinct from the literal unknown org
+     [2m[90m↓[39m[22m rejects an empty artifact owner identity
+     [2m[90m↓[39m[22m reports artifact broker setup errors without provider-specific local credentials
+     [2m[90m↓[39m[22m requires an R2 endpoint before minting artifact upload URLs
+     [2m[90m↓[39m[22m caps aggregate artifact upload bytes before minting grants
+   [2m[90m↓[39m[22m fleet run history [2m(88)[22m
+     [2m[90m↓[39m[22m replays an idempotent event after a lost commit acknowledgement without duplicating output
+     [2m[90m↓[39m[22m rolls back an event together with its sequence counter on storage failure
+     [2m[90m↓[39m[22m keeps event retries actor-bound and stable across later appends and terminal finish
+     [2m[90m↓[39m[22m validates idempotent event IDs and preserves legacy append behavior
+     [2m[90m↓[39m[22m bounds event-history materialization for http reads
+     [2m[90m↓[39m[22m bounds event-history materialization for control reads
+     [2m[90m↓[39m[22m bounds event-history materialization for legacy attribution reads
+     [2m[90m↓[39m[22m does not accumulate uploaded run bodies behind a busy lifecycle queue
+     [2m[90m↓[39m[22m admits and finishes a run while an unrelated history read is stalled
+     [2m[90m↓[39m[22m returns a structured failure when an event request body disconnects
+     [2m[90m↓[39m[22m keeps live telemetry, reads, heartbeats and release available during a stalled run upload
+     [2m[90m↓[39m[22m pages run history and lease detail scans while retaining only the newest matches
+     [2m[90m↓[39m[22m prunes 128 expired terminal log payloads per pass while preserving records and events
+     [2m[90m↓[39m[22m binds real leases and preserves owner audits without any event append
+     [2m[90m↓[39m[22m recovers a caller-known run admission without restarting its history
+     [2m[90m↓[39m[22m terminalizes an abandoned admission atomically (already stored=false)
+     [2m[90m↓[39m[22m terminalizes an abandoned admission atomically (already stored=true)
+     [2m[90m↓[39m[22m rejects abandoned-admission binding changes and advanced runs
+     [2m[90m↓[39m[22m preserves resolved lease attribution for an absent abandoned admission
+     [2m[90m↓[39m[22m rolls back abandoned admission when terminal event persistence fails
+     [2m[90m↓[39m[22m keeps run admission bound to its original caller and request after lease attribution
+     [2m[90m↓[39m[22m commits POST run admission and its first event together
+     [2m[90m↓[39m[22m commits PUT run admission and its first event together
+     [2m[90m↓[39m[22m rejects invalid requested run identity "run_short"
+     [2m[90m↓[39m[22m rejects invalid requested run identity "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     [2m[90m↓[39m[22m rejects invalid requested run identity "42"
+     [2m[90m↓[39m[22m creates early run sessions and appends durable events
+     [2m[90m↓[39m[22m gives lease owners read-only audit access to shared-user runs
+     [2m[90m↓[39m[22m allows use-share users to create validated lease-attributed runs
+     [2m[90m↓[39m[22m blocks use-share users from re-tagging unrelated runs into lease owner audits
+     [2m[90m↓[39m[22m reconstructs backing lease audit access for legacy runs
+     [2m[90m↓[39m[22m lets admins record a replacement lease outside their owner scope
+     [2m[90m↓[39m[22m streams run events and lease heartbeats over a control websocket
+     [2m[90m↓[39m[22m serializes control heartbeat provider validation with its mutation
+     [2m[90m↓[39m[22m canonicalizes exact provider aliases for control heartbeats
+     [2m[90m↓[39m[22m records finished runs and serves logs
+     [2m[90m↓[39m[22m persists signed terminal receipts and rejects conflicting finishes
+     [2m[90m↓[39m[22m preserves finalized run metadata when late events arrive after exit 0 (signed: true)
+     [2m[90m↓[39m[22m preserves finalized run metadata when late events arrive after exit 17 (signed: true)
+     [2m[90m↓[39m[22m preserves finalized run metadata when late events arrive after exit 0 (signed: false)
+     [2m[90m↓[39m[22m still marks unfinished runs failed when a failure event arrives
+     [2m[90m↓[39m[22m keeps committed logs under concurrent identical terminal finishes
+     [2m[90m↓[39m[22m preserves terminal logs after an ambiguous finish commit (signed: true, reread fails: false)
+     [2m[90m↓[39m[22m preserves terminal logs after an ambiguous finish commit (signed: false, reread fails: false)
+     [2m[90m↓[39m[22m preserves terminal logs after an ambiguous finish commit (signed: true, reread fails: true)
+     [2m[90m↓[39m[22m preserves terminal logs after an ambiguous finish commit (signed: false, reread fails: true)
+     [2m[90m↓[39m[22m does not acknowledge an ambiguous finish after its owner changes
+     [2m[90m↓[39m[22m does not acknowledge an ambiguous finish after its org changes
+     [2m[90m↓[39m[22m does not acknowledge an ambiguous finish after its slug changes
+     [2m[90m↓[39m[22m does not acknowledge an ambiguous finish after its terminalFinishSHA256 changes
+     [2m[90m↓[39m[22m rejects a finish if its run binding changes before the terminal transaction
+     [2m[90m↓[39m[22m atomically rolls back terminal evidence when the run record write fails
+     [2m[90m↓[39m[22m keeps missing terminal receipts ambiguous and rejects unverifiable evidence
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched provider bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched lease bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched slug bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched run bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched command bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched exit code bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched duration bindings
+     [2m[90m↓[39m[22m rejects signed terminal receipts with mismatched log bindings
+     [2m[90m↓[39m[22m rejects unknown and oversized terminal receipt fields
+     [2m[90m↓[39m[22m appends live run telemetry samples and preserves them on finish
+     [2m[90m↓[39m[22m renders run telemetry ties with stored samples over start and end over stored samples
+     [2m[90m↓[39m[22m accepts Go nil slices in passing test results
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: ascii
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: unicode
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: malformed
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: two-byte-tail
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: three-byte-tail
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: four-byte-tail
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: replacement-expansion
+     [2m[90m↓[39m[22m commits the Go FinishRun UTF-8 wire golden: exact-cap
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: é minus 1 bytes
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: € minus 1 bytes
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: € minus 2 bytes
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: 😀 minus 1 bytes
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: 😀 minus 2 bytes
+     [2m[90m↓[39m[22m bounds stored UTF-8 tails at whole codepoints: 😀 minus 3 bytes
+     [2m[90m↓[39m[22m normalizes stored logs without losing literal replacements or BOMs (true)
+     [2m[90m↓[39m[22m normalizes stored logs without losing literal replacements or BOMs (false)
+     [2m[90m↓[39m[22m normalizes stored logs without losing literal replacements or BOMs (false)
+     [2m[90m↓[39m[22m normalizes stored logs without losing literal replacements or BOMs (false)
+     [2m[90m↓[39m[22m normalizes stored logs without losing literal replacements or BOMs (true)
+     [2m[90m↓[39m[22m records chunked run logs so failures do not disappear from long output
+     [2m[90m↓[39m[22m records resolved lease metadata instead of caller-supplied fallback guesses
+     [2m[90m↓[39m[22m hides run records and logs from other non-admin users
+     [2m[90m↓[39m[22m bounds stored result summaries
+   [2m[90m↓[39m[22m fleet identity [2m(63)[22m
+     [2m[90m↓[39m[22m reports owner and org from request context
+     [2m[90m↓[39m[22m reports forwarded GitHub auth mode
+     [2m[90m↓[39m[22m reports forwarded GitHub token expiry when present
+     [2m[90m↓[39m[22m rejects admin routes without an admin token context
+     [2m[90m↓[39m[22m renders provider traffic lights on the admin portal page
+     [2m[90m↓[39m[22m requires admin access for the admin portal page
+     [2m[90m↓[39m[22m audits expired AWS leases against cloud state
+     [2m[90m↓[39m[22m audits expired Azure leases against cloud state
+     [2m[90m↓[39m[22m starts GitHub login and keeps polling secret server-side
+     [2m[90m↓[39m[22m atomically limits pending GitHub logins per caller
+     [2m[90m↓[39m[22m shares the caller limit across CLI and portal GitHub login
+     [2m[90m↓[39m[22m reclaims expired attempts from the caller limit
+     [2m[90m↓[39m[22m keeps a global pending GitHub login backstop across callers
+     [2m[90m↓[39m[22m rejects a missing GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a remote host GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a https GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a default port GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a short path secret GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a query GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m rejects a fragment GitHub CLI loopback redirect
+     [2m[90m↓[39m[22m requires a canonical public origin before GitHub login starts
+     [2m[90m↓[39m[22m rejects GitHub callbacks from a different origin before code exchange
+     [2m[90m↓[39m[22m reports missing signing material before GitHub login starts
+     [2m[90m↓[39m[22m rejects a shared token reused as GitHub signing material
+     [2m[90m↓[39m[22m sets a portal session cookie after GitHub login
+     [2m[90m↓[39m[22m does not transfer durable ownership when a verified email moves between accounts
+     [2m[90m↓[39m[22m drops portal return targets containing CRLF
+     [2m[90m↓[39m[22m drops portal return targets containing CR
+     [2m[90m↓[39m[22m drops portal return targets containing LF
+     [2m[90m↓[39m[22m drops portal return targets containing NUL
+     [2m[90m↓[39m[22m drops portal return targets containing DEL
+     [2m[90m↓[39m[22m requires a POST before clearing the portal session
+     [2m[90m↓[39m[22m cleans expired GitHub login attempts before rate limiting
+     [2m[90m↓[39m[22m requires GitHub org membership before completing login
+     [2m[90m↓[39m[22m binds allowed-member token release to the browser confirmation
+     [2m[90m↓[39m[22m rejects GitHub login when only public or unverified emails are available
+     [2m[90m↓[39m[22m does not fall back to a public email when GitHub email lookup fails
+     [2m[90m↓[39m[22m honors configured GitHub user token TTL
+     [2m[90m↓[39m[22m falls back to the default org when allowed org config is empty
+     [2m[90m↓[39m[22m requires configured GitHub team membership before completing login
+     [2m[90m↓[39m[22m mints GitHub login tokens for allowed team members
+     [2m[90m↓[39m[22m reports provider secret readiness without exposing secret values
+     [2m[90m↓[39m[22m reports the Daytona account-default snapshot as unverified without a lookup
+     [2m[90m↓[39m[22m rejects a inactive Daytona snapshot before PUT provider dispatch
+     [2m[90m↓[39m[22m rejects a inactive Daytona snapshot before POST provider dispatch
+     [2m[90m↓[39m[22m rejects a missing Daytona snapshot before PUT provider dispatch
+     [2m[90m↓[39m[22m rejects a missing Daytona snapshot before POST provider dispatch
+     [2m[90m↓[39m[22m rejects a unknown Daytona snapshot before PUT provider dispatch
+     [2m[90m↓[39m[22m rejects a unknown Daytona snapshot before POST provider dispatch
+     [2m[90m↓[39m[22m rejects a unreadable Daytona snapshot before PUT provider dispatch
+     [2m[90m↓[39m[22m rejects a unreadable Daytona snapshot before POST provider dispatch
+     [2m[90m↓[39m[22m rejects a network Daytona snapshot before PUT provider dispatch
+     [2m[90m↓[39m[22m rejects a network Daytona snapshot before POST provider dispatch
+     [2m[90m↓[39m[22m reports AWS capacity quota readiness before a lease is requested
+     [2m[90m↓[39m[22m reports a configured but unusable Daytona fallback without leaking its key
+     [2m[90m↓[39m[22m rejects path-bearing AWS regions before signed requests
+     [2m[90m↓[39m[22m rejects a new slug before calling the provider
+     [2m[90m↓[39m[22m rejects a new requestedSlug alias before calling the provider
+     [2m[90m↓[39m[22m rejects a new punctuation-only slug before calling the provider
+     [2m[90m↓[39m[22m rejects a new punctuation-only requestedSlug alias before calling the provider
+     [2m[90m↓[39m[22m registers an external lease whose existing slug exceeds the create bound
+     [2m[90m↓[39m[22m fails brokered Azure leases with provider_not_configured before constructing Azure
+     [2m[90m↓[39m[22m fails brokered Daytona leases with provider_not_configured before constructing Daytona
+   [2m[90m↓[39m[22m authoritative lease provider metadata [2m(19)[22m
+     [2m[90m↓[39m[22m freshly attests AWS instance-profile state: false
+     [2m[90m↓[39m[22m freshly attests AWS instance-profile state: true
+     [2m[90m↓[39m[22m fails closed when the fresh AWS instance does not match lease ownership
+     [2m[90m↓[39m[22m fails closed when AWS omits authoritative instance-profile state
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: recorded account and Region
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: matching instance without recorded acco…
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: legacy account
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: malformed scope
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: different account
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: different Region
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: incomplete page
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: malformed pagination
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: malformed response
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: provider error
+     [2m[90m↓[39m[22m distinguishes scoped AWS observations from unresolved lookups: provider deadline
+     [2m[90m↓[39m[22m rechecks the lease after EC2 replies: share revoked
+     [2m[90m↓[39m[22m rechecks the lease after EC2 replies: instance rebound
+     [2m[90m↓[39m[22m rechecks the lease after EC2 replies: lease released
+     [2m[90m↓[39m[22m omits authoritative metadata for terminal AWS leases without a provider lookup
+   [2m[90m↓[39m[22m OVH coordinator leases [2m(37)[22m
+     [2m[90m↓[39m[22m reports missing coordinator configuration without calling OVH
+     [2m[90m↓[39m[22m rejects an OS the configured image cannot satisfy as a client conflict
+     [2m[90m↓[39m[22m reserves TTL times the explicit rate and records the lease identity
+     [2m[90m↓[39m[22m keeps unbudgeted fallback estimates advisory
+     [2m[90m↓[39m[22m admits a budgeted lease with an explicit total hourly rate
+     [2m[90m↓[39m[22m refuses a lease over budget before any OVH mutation
+     [2m[90m↓[39m[22m rejects compute-only OVH catalog pricing under CRABBOX_MAX_MONTHLY_USD
+     [2m[90m↓[39m[22m rejects compute-only OVH catalog pricing under CRABBOX_MAX_MONTHLY_USD_PER_OWNER
+     [2m[90m↓[39m[22m rejects compute-only OVH catalog pricing under CRABBOX_MAX_MONTHLY_USD_PER_ORG
+     [2m[90m↓[39m[22m rounds a short OVH lease's explicit rate up before budget admission
+     [2m[90m↓[39m[22m admits consecutive leases that share a public key
+     [2m[90m↓[39m[22m counts an active OVH lease against the next admission
+     [2m[90m↓[39m[22m reports usage by provider and flavor
+     [2m[90m↓[39m[22m keeps a heartbeating lease and reaps it at idle expiry
+     [2m[90m↓[39m[22m reaps at TTL even while the lease stays busy
+     [2m[90m↓[39m[22m deletes the instance on release and settles committed cost
+     [2m[90m↓[39m[22m settles a rejected create with nothing left behind
+     [2m[90m↓[39m[22m settles a flavor rejection without requesting anything billable
+     [2m[90m↓[39m[22m retries an unremoved key after a rejected create until it is gone
+     [2m[90m↓[39m[22m finds and deletes an instance created behind a lost response
+     [2m[90m↓[39m[22m never adopts a same-named instance from another allocation
+     [2m[90m↓[39m[22m keeps a billed instance recoverable when the create answers with no body
+     [2m[90m↓[39m[22m replays a fixed create without a second instance
+     [2m[90m↓[39m[22m settles a lost create only after the absence window
+     [2m[90m↓[39m[22m deletes an instance that fails before getting a public address
+     [2m[90m↓[39m[22m never activates a recovered ERROR instance and deletes it
+     [2m[90m↓[39m[22m keeps the allocation identity when an instance is renamed during readiness
+     [2m[90m↓[39m[22m refuses cleanup requested by another owner in the org, including after a restart
+     [2m[90m↓[39m[22m refuses cleanup requested by another owner and org, including after a restart
+     [2m[90m↓[39m[22m makes no OVH mutation once superseded by a newer cleanup claim
+     [2m[90m↓[39m[22m makes no OVH mutation once superseded by a release that now retains the instance
+     [2m[90m↓[39m[22m leaves leases registered before OVH joined the coordinator untouched
+     [2m[90m↓[39m[22m refuses to delete an instance whose identity changed and keeps cleanup open
+     [2m[90m↓[39m[22m refuses cleanup after the coordinator moves to another project
+     [2m[90m↓[39m[22m refuses to settle when the credentials no longer see the project
+     [2m[90m↓[39m[22m lists OVH inventory and reports read-only readiness
+     [2m[90m↓[39m[22m keeps OVH run history provider identity
+   [2m[90m↓[39m[22m synthetic acknowledgement reliability [2m(77)[22m
+     [2m[90m↓[39m[22m serves lease reads and mutations while maintenance discovery waits on workspace: history
+     [2m[90m↓[39m[22m serves lease reads and mutations while maintenance discovery waits on active-egress-session: history
+     [2m[90m↓[39m[22m serves lease reads and mutations while maintenance discovery waits on replaced-egress-sessions: history
+     [2m[90m↓[39m[22m serves lease reads and mutations while maintenance discovery waits on lease: history
+     [2m[90m↓[39m[22m rereads a deleted workspace before quarantining a discovered legacy record
+     [2m[90m↓[39m[22m rereads a current-org workspace before quarantining a discovered legacy record
+     [2m[90m↓[39m[22m rereads a already-released workspace before quarantining a discovered legacy record
+     [2m[90m↓[39m[22m rereads a updated workspace before quarantining a discovered legacy record
+     [2m[90m↓[39m[22m publishes neither transaction state nor an alarm job after a callback failure
+     [2m[90m↓[39m[22m publishes neither transaction state nor an alarm job after a alarm failure
+     [2m[90m↓[39m[22m publishes only the committed alarm job after a serialization retry
+     [2m[90m↓[39m[22m preserves durable data and queued work when a transaction's native alarm read fails
+     [2m[90m↓[39m[22m preserves an earlier http acknowledgement wake when delayed maintenance fails
+     [2m[90m↓[39m[22m preserves an earlier control acknowledgement wake when delayed maintenance fails
+     [2m[90m↓[39m[22m preserves an earlier release acknowledgement wake when delayed maintenance fails
+     [2m[90m↓[39m[22m anchors a queued maintenance retry to failure time while none acknowledgement races it
+     [2m[90m↓[39m[22m anchors a queued maintenance retry to failure time while http acknowledgement races it
+     [2m[90m↓[39m[22m anchors a queued maintenance retry to failure time while control acknowledgement races it
+     [2m[90m↓[39m[22m anchors a queued maintenance retry to failure time while release acknowledgement races it
+     [2m[90m↓[39m[22m reports a failed runtime-owned retry wake and preserves cleanup debt for reconstruction
+     [2m[90m↓[39m[22m fails http heartbeat acknowledgement on native alarm failure (consumed=false)
+     [2m[90m↓[39m[22m fails control heartbeat acknowledgement on native alarm failure (consumed=false)
+     [2m[90m↓[39m[22m fails http heartbeat acknowledgement on native alarm failure (consumed=true)
+     [2m[90m↓[39m[22m fails control heartbeat acknowledgement on native alarm failure (consumed=true)
+     [2m[90m↓[39m[22m does not acknowledge unchanged-source renewal when ingress intent persistence fails
+     [2m[90m↓[39m[22m does not acknowledge unchanged-source renewal when ingress alarm persistence fails
+     [2m[90m↓[39m[22m publishes native alarm bookkeeping only for the committed serialization attempt
+     [2m[90m↓[39m[22m keeps queued jobs, native alarms and durable data unchanged after native failure
+     [2m[90m↓[39m[22m keeps queued jobs, native alarms and durable data unchanged after callback rollback
+     [2m[90m↓[39m[22m acknowledges the terminal commit despite a subscribed socket serializeAttachment failure
+     [2m[90m↓[39m[22m acknowledges the terminal commit despite a subscribed socket deserializeAttachment failure
+     [2m[90m↓[39m[22m ignores retired notification callbacks with cached attachments even when close fails
+     [2m[90m↓[39m[22m arms http heartbeats without global storage scans
+     [2m[90m↓[39m[22m arms control heartbeats without global storage scans
+     [2m[90m↓[39m[22m retries failed runtime-owned maintenance without losing queued cleanup
+     [2m[90m↓[39m[22m rearms http heartbeat with a consumed alarm job and a timestamp overdue by 0ms after reconstruction
+     [2m[90m↓[39m[22m rearms http heartbeat with a consumed alarm job and a timestamp overdue by 1000ms after reconstruction
+     [2m[90m↓[39m[22m rearms control heartbeat with a consumed alarm job and a timestamp overdue by 0ms after reconstruction
+     [2m[90m↓[39m[22m rearms control heartbeat with a consumed alarm job and a timestamp overdue by 1000ms after reconstruction
+     [2m[90m↓[39m[22m rearms release with a consumed alarm job and a timestamp overdue by 0ms after reconstruction
+     [2m[90m↓[39m[22m rearms release with a consumed alarm job and a timestamp overdue by 1000ms after reconstruction
+     [2m[90m↓[39m[22m accepts release delete=true with bounded storage work and an immediate wakeup
+     [2m[90m↓[39m[22m accepts release delete=false with bounded storage work and an immediate wakeup
+     [2m[90m↓[39m[22m recovers queued cleanup after reconstruction (alarm write failure=false)
+     [2m[90m↓[39m[22m recovers queued cleanup after reconstruction (alarm write failure=true)
+     [2m[90m↓[39m[22m arms refreshed AWS ingress without scanning unrelated workspaces (prior alarm offset undefined)
+     [2m[90m↓[39m[22m arms refreshed AWS ingress without scanning unrelated workspaces (prior alarm offset -100)
+     [2m[90m↓[39m[22m arms refreshed AWS ingress without scanning unrelated workspaces (prior alarm offset 500)
+     [2m[90m↓[39m[22m arms refreshed AWS ingress without scanning unrelated workspaces (prior alarm offset 60000)
+     [2m[90m↓[39m[22m keeps run and release progress during repeated heartbeats with slow unrelated workspace: pages
+     [2m[90m↓[39m[22m keeps run and release progress during repeated heartbeats with slow unrelated lease: pages
+     [2m[90m↓[39m[22m serializes heartbeat arming behind an in-flight full reconciliation
+     [2m[90m↓[39m[22m serializes release arming behind an in-flight full reconciliation
+     [2m[90m↓[39m[22m keeps a queued deletion wakeup across heartbeat and full reconciliation
+     [2m[90m↓[39m[22m does not rearm elapsed prewarm retry history after a full maintenance pass
+     [2m[90m↓[39m[22m uses the durable provisioning wake for an expired controller-owned lease
+     [2m[90m↓[39m[22m defers a pool wake whose owner records are missing without dropping its evidence
+     [2m[90m↓[39m[22m consumes a malformed provisioning due value null
+     [2m[90m↓[39m[22m consumes a malformed provisioning due value false
+     [2m[90m↓[39m[22m consumes a malformed provisioning due value 0
+     [2m[90m↓[39m[22m consumes a malformed provisioning due value {"kind":"pool-access","operationID":"synthetic-invalid"}
+     [2m[90m↓[39m[22m backs off only the same overdue alarm candidate and resets on future work
+     [2m[90m↓[39m[22m keeps future alarm deadlines during overdue backoff (0 ms scan)
+     [2m[90m↓[39m[22m keeps future alarm deadlines during overdue backoff (6000 ms scan)
+     [2m[90m↓[39m[22m backs off clamped overdue aws-ingress work without delaying future wakes
+     [2m[90m↓[39m[22m backs off clamped overdue azure-cleanup work without delaying future wakes
+     [2m[90m↓[39m[22m backs off clamped overdue lease work without delaying future wakes
+     [2m[90m↓[39m[22m backs off clamped overdue run-prune work without delaying future wakes
+     [2m[90m↓[39m[22m preserves heartbeat delete deadlines (undefined retry, undefined dispatch)
+     [2m[90m↓[39m[22m preserves heartbeat delete deadlines (-1000 retry, undefined dispatch)
+     [2m[90m↓[39m[22m preserves heartbeat delete deadlines (500 retry, undefined dispatch)
+     [2m[90m↓[39m[22m preserves heartbeat delete deadlines (-1000 retry, 5000 dispatch)
+     [2m[90m↓[39m[22m does not back off advancing run-prune batches
+     [2m[90m↓[39m[22m keeps request arms and provisioning wakes immediate during an alarm backoff streak
+     [2m[90m↓[39m[22m preserves a request wake admitted during a maintenance backoff pass
+     [2m[90m↓[39m[22m preserves the overdue streak across a heartbeat admitted during maintenance
+     [2m[90m↓[39m[22m reconstructs queued AWS deletion and ingress reconciliation from durable intent
+   [2m[90m↓[39m[22m portable bounded ready-pool access [2m(15)[22m
+     [2m[90m↓[39m[22m advances an obsolete ready-pool wake to the backing lease rotation deadline
+     [2m[90m↓[39m[22m advances an obsolete active pool-grant wake without revoking valid access
+     [2m[90m↓[39m[22m issues hashed pending authority, acknowledges once, and never renews through heartbeat
+     [2m[90m↓[39m[22m publishes the provider's rotated workspace only after access activation
+     [2m[90m↓[39m[22m binds receipts to owner, lease, public key and current authorization
+     [2m[90m↓[39m[22m retains capacity and cleanup across uncertain installation and expired display retention
+     [2m[90m↓[39m[22m requires provider fencing before return becomes ready, then issues a fresh generation
+     [2m[90m↓[39m[22m fences delayed installation invalidated by return without publishing it
+     [2m[90m↓[39m[22m expires at equality despite healthy heartbeats and caps authority by token expiry
+     [2m[90m↓[39m[22m rolls back grant, entry, generation, counters and wake on a compound write failure
+     [2m[90m↓[39m[22m reuses concurrent capacity claims, hashes them, and checks size at registration and borrow
+     [2m[90m↓[39m[22m quarantines unacknowledged receipts, rotates near-TTL capacity, and retains cleanup after restart
+     [2m[90m↓[39m[22m rejects acknowledgement under shorter authorization and validates completion telemetry
+     [2m[90m↓[39m[22m keeps cleanup retries scheduled and rejects re-registration of draining capacity
+     [2m[90m↓[39m[22m fails closed on protocol conflicts, absent opt-in and unsupported providers
+   [2m[90m↓[39m[22m atomic legacy lease admission [2m(13)[22m
+     [2m[90m↓[39m[22m atomically rolls back every admission write and retries without reallocating
+     [2m[90m↓[39m[22m atomically rolls back every publication write and retries without reallocating
+     [2m[90m↓[39m[22m resolves a lost admission acknowledgement by exact reread
+     [2m[90m↓[39m[22m resolves a lost publication acknowledgement by exact reread
+     [2m[90m↓[39m[22m retains uncertainty when admission commits but its authoritative reread fails
+     [2m[90m↓[39m[22m retains uncertainty when publication commits but its authoritative reread fails
+     [2m[90m↓[39m[22m does not acknowledge publication after attempt owner changes during lost acknowledgement
+     [2m[90m↓[39m[22m does not acknowledge publication after attempt org changes during lost acknowledgement
+     [2m[90m↓[39m[22m does not acknowledge publication after attempt token changes during lost acknowledgement
+     [2m[90m↓[39m[22m does not acknowledge publication after attempt generation changes during lost acknowledgement
+     [2m[90m↓[39m[22m does not acknowledge publication after attempt state changes during lost acknowledgement
+     [2m[90m↓[39m[22m bounds transient publication retries and retains cleanup authority without false success
+     [2m[90m↓[39m[22m keeps cancellation authoritative after delayed provisioning
+   [2m[90m↓[39m[22m lease admission deadline [2m(8)[22m
+     [2m[90m↓[39m[22m fences a stalled 1 mutex acquisition (replay) and permits same-token retry
+     [2m[90m↓[39m[22m fences a stalled 2 mutex acquisition (attempt reservation) and permits same-token retry
+     [2m[90m↓[39m[22m fences a stalled 3 mutex acquisition (lease admission) and permits same-token retry
+     [2m[90m↓[39m[22m fences a stalled 1 mutex acquisition (capability-aware) and permits same-token retry
+     [2m[90m↓[39m[22m fences a stalled 1 mutex acquisition (fixed-ID) and permits same-token retry
+     [2m[90m↓[39m[22m fences expiry during queued transaction before the first admission write
+     [2m[90m↓[39m[22m fences expiry during transaction reads before the first admission write
+     [2m[90m↓[39m[22m waits for an admission already committing when its deadline fires
+   [2m[90m↓[39m[22m provider deadlines and mutex ownership [2m(8)[22m
+     [2m[90m↓[39m[22m releases the lifecycle mutex after a stalled image promotion times out
+     [2m[90m↓[39m[22m does not hold the mutex during stalled Mac host verifiedIdentity
+     [2m[90m↓[39m[22m does not hold the mutex during stalled Mac host listMacHosts
+     [2m[90m↓[39m[22m fences a Mac host ownership change to updatedAt between read and release
+     [2m[90m↓[39m[22m fences a Mac host ownership change to hostID between read and release
+     [2m[90m↓[39m[22m fences a Mac host ownership change to region between read and release
+     [2m[90m↓[39m[22m fences a Mac host ownership change to providerScope between read and release
+     [2m[90m↓[39m[22m fences a Mac host ownership change to createAttemptGeneration between read and release
+   [2m[90m↓[39m[22m maximum lifetime safety net [2m(40)[22m
+     [2m[90m↓[39m[22m enforces an explicit admin canary with global mode off while preserving controls
+     [2m[90m↓[39m[22m enforces an explicit admin canary with global mode report while preserving controls
+     [2m[90m↓[39m[22m confirms an issued stop quickly, then falls back to the retry cadence
+     [2m[90m↓[39m[22m records and exposes failed readiness without stopping or revoking the lease, then retries
+     [2m[90m↓[39m[22m discards pre-deadline readiness retries when enforcement rolls back to report
+     [2m[90m↓[39m[22m admits only admin-created, bounded on-demand AWS canaries and binds fixed replay
+     [2m[90m↓[39m[22m keeps lifetime readback admin-only and uses provider observations
+     [2m[90m↓[39m[22m reads the original retained volume after termination and refuses another account
+     [2m[90m↓[39m[22m reports without stopping and never enrolls historical resources
+     [2m[90m↓[39m[22m rejects api deletion during a lifetime readiness claim and accepts a later retry
+     [2m[90m↓[39m[22m rejects portal deletion during a lifetime readiness claim and accepts a later retry
+     [2m[90m↓[39m[22m rejects api deletion during a lifetime stop claim and accepts a later retry
+     [2m[90m↓[39m[22m rejects portal deletion during a lifetime stop claim and accepts a later retry
+     [2m[90m↓[39m[22m rejects api deletion during a lifetime retention claim and accepts a later retry
+     [2m[90m↓[39m[22m rejects portal deletion during a lifetime retention claim and accepts a later retry
+     [2m[90m↓[39m[22m rechecks concurrent cleanup intent after release authorization (deleting=false)
+     [2m[90m↓[39m[22m rechecks concurrent cleanup intent after release authorization (deleting=true)
+     [2m[90m↓[39m[22m lets ordinary TTL deletion win over lifetime retention: coincident deadlines
+     [2m[90m↓[39m[22m lets ordinary TTL deletion win over lifetime retention: delayed maintenance
+     [2m[90m↓[39m[22m lets ordinary TTL deletion win over lifetime retention: pending readiness
+     [2m[90m↓[39m[22m preserves TTL deletion when expiry arrives during lifetime provider reads
+     [2m[90m↓[39m[22m reconciles shared AWS ingress after lifetime deletion while preserving surviving access
+     [2m[90m↓[39m[22m upgrades v0.75.0 active records through EC2 ingress (retry=none)
+     [2m[90m↓[39m[22m upgrades v0.75.0 retained records through EC2 ingress (retry=none)
+     [2m[90m↓[39m[22m upgrades v0.75.0 retained records through EC2 ingress (retry=revoked)
+     [2m[90m↓[39m[22m upgrades v0.75.0 retained records through EC2 ingress (retry=reassigned)
+     [2m[90m↓[39m[22m persists identity before stop and deletes only after confirmed seven-day retention
+     [2m[90m↓[39m[22m does not start retention on an accepted but unconfirmed stop
+     [2m[90m↓[39m[22m keeps failed stops visible and does not delete an unsupported resource
+     [2m[90m↓[39m[22m refuses a late stop when resource ownership changed during provider reads
+     [2m[90m↓[39m[22m keeps unconfirmed retained compute in fleet, owner and org admission counts
+     [2m[90m↓[39m[22m does not mutate another cleanup claim to publish a warning
+     [2m[90m↓[39m[22m defers overdue lifetime alarms to the durable provisioning owner
+     [2m[90m↓[39m[22m rejects extension after persisted stop intent and retries a lost response
+     [2m[90m↓[39m[22m does not count confirmed stopped time as compute after deletion failure
+     [2m[90m↓[39m[22m retains recovery responsibility when a result arrives after its claim deadline
+     [2m[90m↓[39m[22m honors deletion failure backoff even when unrelated alarms run
+     [2m[90m↓[39m[22m waits for fresh stop confirmation at retention expiry without resetting the disk deadline
+     [2m[90m↓[39m[22m requires admin auth and persists a bounded owner-attributed extension
+     [2m[90m↓[39m[22m preserves the deletion phase through uncertain termination and shutting-down
+   [2m[90m↓[39m[22m bounded pool and image storage scans [2m(8)[22m
+     [2m[90m↓[39m[22m pages all entries and fill claims for mode false
+     [2m[90m↓[39m[22m pages all entries and fill claims for mode true
+     [2m[90m↓[39m[22m pages all entries and fill claims for mode portable
+     [2m[90m↓[39m[22m pages portable borrow candidates and still grants the oldest compatible ready lease
+     [2m[90m↓[39m[22m pages Azure promotions during delete without removing other images or regions
+     [2m[90m↓[39m[22m pages Azure promotions during retire without removing other images or regions
+     [2m[90m↓[39m[22m pages AWS image lookups and deletion, retaining only exact matches and merging history
+     [2m[90m↓[39m[22m pages scoped AWS catalogs and variants and preserves newest-first and ID tie selection
+   [2m[90m↓[39m[22m current lease index and indexed listings [2m(16)[22m
+     [2m[90m↓[39m[22m matches the old current clause across lifecycle and cleanup markers without consulting time
+     [2m[90m↓[39m[22m maintains maintenance with bounded backfill, daily audit and generation restarts
+     [2m[90m↓[39m[22m maintains current with bounded backfill, daily audit and generation restarts
+     [2m[90m↓[39m[22m preserves the deployed maintenance state while the current index backfills
+     [2m[90m↓[39m[22m prunes current membership only after a transaction-fenced reread
+     [2m[90m↓[39m[22m leaves no lease on a failed maintenance membership publish and deletes all keys
+     [2m[90m↓[39m[22m leaves no lease on a failed current membership publish and deletes all keys
+     [2m[90m↓[39m[22m orders mixed membership transitions and coalesces all deletes
+     [2m[90m↓[39m[22m audits a completed current index immediately on generation change
+     [2m[90m↓[39m[22m matches raw sets and newest-first results for every filter combination: /v1/leases admin=false
+     [2m[90m↓[39m[22m matches raw sets and newest-first results for every filter combination: /v1/leases admin=true
+     [2m[90m↓[39m[22m matches raw sets and newest-first results for every filter combination: /v1/admin/leases admin=true
+     [2m[90m↓[39m[22m lists current and active leases without history pages at scale
+     [2m[90m↓[39m[22m continues a registered lease cursor after state changes (indexed=false)
+     [2m[90m↓[39m[22m continues a registered lease cursor after state changes (indexed=true)
+     [2m[90m↓[39m[22m rejects index mode changes and expired readiness but continues raw cursors after readiness
+   [2m[90m↓[39m[22m retained reconciliation admin status [2m(1)[22m
+     [2m[90m↓[39m[22m requires an admin grant and returns status without running maintenance
+   [2m[90m↓[39m[22m retained reconciliation legacy admin status [2m(1)[22m
+     [2m[90m↓[39m[22m exposes the legacy attestation counter and only a configured boolean
+   [2m[90m↓[39m[22m coordinator lease lifetime policy [2m(38)[22m
+     [2m[90m↓[39m[22m extends for the owner, caps the total lifetime and bounds history to ten
+     [2m[90m↓[39m[22m loads an existing AWS record after a policy-only upgrade without rewriting TTL or activity
+     [2m[90m↓[39m[22m extends only the scoped owner to twelve hours without changing the idle clock
+     [2m[90m↓[39m[22m refuses another owner and allows an authenticated admin
+     [2m[90m↓[39m[22m rejects bad extension body {"ttlSeconds":0}
+     [2m[90m↓[39m[22m rejects bad extension body {"ttlSeconds":600,"extendBySeconds":600}
+     [2m[90m↓[39m[22m rejects bad extension body {"extendBySeconds":1.5}
+     [2m[90m↓[39m[22m rejects bad extension body {"extendBySeconds":600,"reason":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+     [2m[90m↓[39m[22m rejects bad extension body {}
+     [2m[90m↓[39m[22m does not extend released leases
+     [2m[90m↓[39m[22m does not extend expired leases
+     [2m[90m↓[39m[22m does not extend failed leases
+     [2m[90m↓[39m[22m does not extend provisioning leases
+     [2m[90m↓[39m[22m denies explicit extension under policy
+     [2m[90m↓[39m[22m reserves the create-time cost at the recorded rate, charging only the increase
+     [2m[90m↓[39m[22m denies owner and admin extensions beyond the fleet budget without partial writes
+     [2m[90m↓[39m[22m denies owner and admin extensions beyond the owner budget without partial writes
+     [2m[90m↓[39m[22m denies owner and admin extensions beyond the org budget without partial writes
+     [2m[90m↓[39m[22m skips auto-extension over CRABBOX_MAX_MONTHLY_USD and returns an expiry notice with one structured log
+     [2m[90m↓[39m[22m skips auto-extension over CRABBOX_MAX_MONTHLY_USD_PER_OWNER and returns an expiry notice with one structured log
+     [2m[90m↓[39m[22m skips auto-extension over CRABBOX_MAX_MONTHLY_USD_PER_ORG and returns an expiry notice with one structured log
+     [2m[90m↓[39m[22m includes the budget notice in a control heartbeat response
+     [2m[90m↓[39m[22m reports a clamped heartbeat idle override without persisting the notice
+     [2m[90m↓[39m[22m fences concurrent extension and heartbeat with explicit first
+     [2m[90m↓[39m[22m fences concurrent extension and heartbeat with auto first
+     [2m[90m↓[39m[22m does not release reserved cost when current policy clamps the lifetime
+     [2m[90m↓[39m[22m rolls back TTL and reservation together when the extension commit fails
+     [2m[90m↓[39m[22m does not replay a creation policy notice on ordinary heartbeats
+     [2m[90m↓[39m[22m keeps registered leases renewable under a 14400-second policy ceiling
+     [2m[90m↓[39m[22m keeps registered leases renewable under a 600-second policy ceiling
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":599,"body":{"extendWhileRunning":true},"env":{},"provider":"hetzner","ttl":3600}
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":600,"body":{"extendWhileRunning":true},"env":{},"provider":"hetzner","ttl":1800}
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":599,"body":{},"env":{},"provider":"hetzner","ttl":1800}
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":599,"body":{"extendWhileRunning":true},"env":{"CRABBOX_LEASE_AUTO_EXTEND":"deny"},"provider":"hetzner","ttl":1800}
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":599,"body":{"extendWhileRunning":true},"env":{"CRABBOX_LEASE_EXTENSION":"deny"},"provider":"hetzner","ttl":1800}
+     [2m[90m↓[39m[22m auto extension respects threshold and policy {"remaining":599,"body":{"extendWhileRunning":true},"env":{},"provider":"daytona","ttl":1800}
+     [2m[90m↓[39m[22m rejects Daytona extension with a creation-time hint
+     [2m[90m↓[39m[22m tightens existing expiry on reads and refuses heartbeat revival
+   [2m[90m↓[39m[22m lease policy creation [2m(5)[22m
+     [2m[90m↓[39m[22m applies only the scoped maximum before AWS creation for alice@example.com
+     [2m[90m↓[39m[22m applies only the scoped maximum before AWS creation for bob@example.com
+     [2m[90m↓[39m[22m clamps hetzner create before provider allocation
+     [2m[90m↓[39m[22m clamps daytona create before provider allocation
+     [2m[90m↓[39m[22m clamps a denied create to defaults without rejecting an old client
+   [2m[90m↓[39m[22m uses the lease policy default for workspace admission
+   [2m[90m↓[39m[22m normalizes workspace duration against policy 86400
+   [2m[90m↓[39m[22m normalizes workspace duration against policy 3600
+   [2m[90m↓[39m[22m normalizes workspace duration against policy 600
+   [2m[90m↓[39m[22m control credential continuation [2m(29)[22m
+     [2m[90m↓[39m[22m retains valid bearer control events and heartbeats
+     [2m[90m↓[39m[22m retains valid github control events and heartbeats
+     [2m[90m↓[39m[22m retains valid proxy control events and heartbeats
+     [2m[90m↓[39m[22m retains valid admin control events and heartbeats
+     [2m[90m↓[39m[22m revokes bearer controls on incoming traffic
+     [2m[90m↓[39m[22m revokes bearer controls on outgoing traffic
+     [2m[90m↓[39m[22m revokes github controls on incoming traffic
+     [2m[90m↓[39m[22m revokes github controls on outgoing traffic
+     [2m[90m↓[39m[22m revalidates queued bearer heartbeats before mutation
+     [2m[90m↓[39m[22m revalidates queued github heartbeats before mutation
+     [2m[90m↓[39m[22m continues a restored current bearer control
+     [2m[90m↓[39m[22m continues a restored current github control
+     [2m[90m↓[39m[22m continues a restored current proxy control
+     [2m[90m↓[39m[22m rejects restored revoked bearer controls
+     [2m[90m↓[39m[22m rejects restored revoked github controls
+     [2m[90m↓[39m[22m rejects restored incomplete bearer controls
+     [2m[90m↓[39m[22m rejects restored incomplete github controls
+     [2m[90m↓[39m[22m revokes GitHub control output after membership
+     [2m[90m↓[39m[22m revokes GitHub control output after expiry
+     [2m[90m↓[39m[22m revokes GitHub control output after secret rotation
+     [2m[90m↓[39m[22m revokes GitHub control output after API error
+     [2m[90m↓[39m[22m revalidates a queued GitHub heartbeat outside the lock after its cached check expires
+     [2m[90m↓[39m[22m rejects legacy controls with no authentication provenance
+     [2m[90m↓[39m[22m enforces bearer control revocation through Cloudflare message dispatch
+     [2m[90m↓[39m[22m enforces github control revocation through Cloudflare message dispatch
+     [2m[90m↓[39m[22m preserves a concurrent run event while writing telemetry
+     [2m[90m↓[39m[22m preserves a concurrent run event while writing legacy attribution
+     [2m[90m↓[39m[22m revalidates restored GitHub controls outside the Cloudflare lifecycle lock
+     [2m[90m↓[39m[22m revokes a Portal-bound control after logout without requiring cookies for API controls
+   [2m[90m↓[39m[22m bounded cleanup refusal [2m(8)[22m
+     [2m[90m↓[39m[22m parks refusals without workspace rearming (workspace=false) and lets explicit stop retry
+     [2m[90m↓[39m[22m parks refusals without workspace rearming (workspace=true) and lets explicit stop retry
+     [2m[90m↓[39m[22m keeps three hours of transient failures retrying (prior refusal=false)
+     [2m[90m↓[39m[22m keeps three hours of transient failures retrying (prior refusal=true)
+     [2m[90m↓[39m[22m reports a transient retry after an explicit stop of blocked cleanup
+     [2m[90m↓[39m[22m keeps every blocked deferred candidate visible until each one finishes
+     [2m[90m↓[39m[22m bounds deferred refusal without changing the healthy lease
+     [2m[90m↓[39m[22m bounds deferred transient without changing the healthy lease
+   [2m[90m↓[39m[22m AWS quote failure diagnostics [2m(5)[22m
+     [2m[90m↓[39m[22m persists and reports fallback after permission_denied
+     [2m[90m↓[39m[22m persists and reports fallback after quote_error
+     [2m[90m↓[39m[22m fails closed for CRABBOX_MAX_MONTHLY_USD but honors an explicit rate
+     [2m[90m↓[39m[22m fails closed for CRABBOX_MAX_MONTHLY_USD_PER_OWNER but honors an explicit rate
+     [2m[90m↓[39m[22m fails closed for CRABBOX_MAX_MONTHLY_USD_PER_ORG but honors an explicit rate
+   [2m[90m↓[39m[22m bounded run log storage [2m(6)[22m
+     [2m[90m↓[39m[22m defaults invalid budgets safely
+     [2m[90m↓[39m[22m evicts by terminal time, protects running logs, and exposes readback on function testFleet(storage = new MemoryStorage(), providers = {}, env = {}, admissionDeadlineMs) {
+	for (const provider of Object.values(providers)) {
+		provider.attachStorage?.(storage);
+	};
+	return new FleetDurableObject({ storage }, {
+		CRABBOX_DEFAULT_ORG: "default-org",
+		...env
+	}, providers, env.CF_VERSION_METADATA?.id, admissionDeadlineMs);
+}
+     [2m[90m↓[39m[22m evicts by terminal time, protects running logs, and exposes readback on function testCoordinator(storage = new MemoryStorage(), providers = {}, env = {}) {
+	for (const provider of Object.values(providers)) {
+		provider.attachStorage?.(storage);
+	};
+	return new __vi_import_16__.FleetCoordinator(new FakeCoordinatorRuntime(storage), {
+		CRABBOX_DEFAULT_ORG: "default-org",
+		...env
+	}, providers, {}, env.CF_VERSION_METADATA?.id);
+}
+     [2m[90m↓[39m[22m converges legacy accounting in bounded pages while finishes continue
+     [2m[90m↓[39m[22m accounts reservations, duplicate finishes, and failed writes without exceeding the budget
+     [2m[90m↓[39m[22m never evicts running logs even when they exceed the budget
+   [2m[90m↓[39m[22m run-log capacity regression [2m(1)[22m
+     [2m[90m↓[39m[22m keeps payload admission within budget and lease cleanup writable
+   [2m[90m↓[39m[22m parks verified Azure scope refusals from legacy state after reconstruction (workspace=false)
+   [2m[90m↓[39m[22m parks verified Azure scope refusals from legacy state after reconstruction (workspace=true)
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m test/fleet.test.ts[2m > [22mfleet lease identity and idle[2m > [22mlets pending events run before reading the next usage history page
+[31m[1mAssertionError[22m: expected [ 'page', 'page' ] to deeply equal [ 'page', 'event', 'page' ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  [[22m
+[2m    "page",[22m
+[32m-   "event",[39m
+[2m    "page",[22m
+[2m  ][22m
+
+[36m [2m❯[22m test/fleet.test.ts:[2m18319:19[22m[39m
+    [90m18317|[39m     expect(response.status).toBe(200);
+    [90m18318|[39m     expect(await response.json()).toMatchObject({ usage: { leases: 129…
+    [90m18319|[39m     expect(order).toEqual(["page", "event", "page"]);
+    [90m   |[39m                   [31m^[39m
+    [90m18320|[39m   });
+    [90m18321|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m1791 skipped[39m[90m (1792)[39m
+[2m   Start at [22m 21:01:39
+[2m   Duration [22m 2.08s[2m (transform 85%, import 12%, tests 3%)[22m
+

@@ -1,0 +1,48 @@
+
+--- 2026-12-06T20:58:30.356Z debug
+🪵  Writing logs to "/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/.openclaw/tmp/fleet-egress-proof/wrangler-logs/wrangler-2026-12-06_20-58-30_356.log"
+---
+
+--- 2026-12-06T20:58:30.356Z warn
+▲ [WARNING] Proxy environment variables detected. We'll use your proxy for fetch requests.
+
+
+---
+
+--- 2026-12-06T20:58:30.373Z debug
+.env file not found at "/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/.env". Continuing... For more details, refer to https://developers.cloudflare.com/workers/wrangler/system-environment-variables/
+---
+
+--- 2026-12-06T20:58:30.373Z debug
+.env file not found at "/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/.env.local". Continuing... For more details, refer to https://developers.cloudflare.com/workers/wrangler/system-environment-variables/
+---
+
+--- 2026-12-06T20:58:30.475Z log
+
+ ⛅️ wrangler 4.171.0
+────────────────────
+---
+
+--- 2026-12-06T20:58:30.487Z debug
+Metrics dispatcher: Dispatching disabled - would have sent {"deviceId":"7f85e93b-65e5-482c-8916-232a79095d81","event":"wrangler command started","timestamp":1796590710486,"properties":{"amplitude_session_id":1796590710479,"amplitude_event_id":0,"wranglerVersion":"4.171.0","wranglerMajorVersion":4,"wranglerMinorVersion":171,"wranglerPatchVersion":0,"osPlatform":"Linux","osVersion":"#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026","nodeVersion":24,"packageManager":"npm","isFirstUsage":false,"configFileType":"jsonc","isCI":false,"isPagesCI":false,"isWorkersCI":false,"isInteractive":false,"hasAssets":false,"agent":null,"argsUsed":["config","dryRun","outdir"],"argsCombination":"config, dryRun, outdir","sanitizedCommand":"deploy","sanitizedArgs":{"dryRun":true,"path":null},"currentAgentSkillsInstalled":null}}.
+---
+
+--- 2026-12-06T20:58:30.762Z log
+Total Upload: 3371.26 KiB / gzip: 680.21 KiB
+---
+
+--- 2026-12-06T20:58:30.768Z log
+No bindings found.
+---
+
+--- 2026-12-06T20:58:30.768Z log
+--dry-run: exiting now.
+---
+
+--- 2026-12-06T20:58:30.768Z debug
+Metrics dispatcher: Dispatching disabled - would have sent {"deviceId":"7f85e93b-65e5-482c-8916-232a79095d81","event":"deploy worker script","timestamp":1796590710768,"properties":{"amplitude_session_id":1796590710768,"amplitude_event_id":0,"wranglerVersion":"4.171.0","wranglerMajorVersion":4,"wranglerMinorVersion":171,"wranglerPatchVersion":0,"osPlatform":"Linux","osVersion":"#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026","nodeVersion":24,"packageManager":"npm","isFirstUsage":false,"configFileType":"none","isCI":false,"isPagesCI":false,"isWorkersCI":false,"isInteractive":false,"hasAssets":false,"agent":null,"category":"Workers","os":"linux:x64","usesTypeScript":true,"durationMs":269,"currentAgentSkillsInstalled":null}}.
+---
+
+--- 2026-12-06T20:58:30.769Z debug
+Metrics dispatcher: Dispatching disabled - would have sent {"deviceId":"7f85e93b-65e5-482c-8916-232a79095d81","event":"wrangler command completed","timestamp":1796590710769,"properties":{"amplitude_session_id":1796590710479,"amplitude_event_id":1,"wranglerVersion":"4.171.0","wranglerMajorVersion":4,"wranglerMinorVersion":171,"wranglerPatchVersion":0,"osPlatform":"Linux","osVersion":"#43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026","nodeVersion":24,"packageManager":"npm","isFirstUsage":false,"configFileType":"jsonc","isCI":false,"isPagesCI":false,"isWorkersCI":false,"isInteractive":false,"hasAssets":false,"agent":null,"argsUsed":["config","dryRun","outdir"],"argsCombination":"config, dryRun, outdir","sanitizedCommand":"deploy","sanitizedArgs":{"dryRun":true,"path":null},"durationMs":394,"currentAgentSkillsInstalled":null}}.
+---

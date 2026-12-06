@@ -1,0 +1,8 @@
+
+> @openclaw/crabbox-worker@0.85.0 format:check
+> oxfmt --check .
+
+Checking formatting...
+
+All matched files use the correct format.
+Finished in 96ms on 246 files using 128 threads.

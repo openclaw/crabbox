@@ -1,0 +1,1217 @@
+{
+  "origin": 1796590711012.009,
+  "revision": "c997a33361192713dced6e5b4a2702e508fc617e",
+  "node": "v24.22.3",
+  "workerd": "workerd 2026-12-03",
+  "miniflare": "5.20261201.0-beta",
+  "count": 512,
+  "padding": 3900,
+  "cases": [
+    {
+      "name": "idle",
+      "frames": 24,
+      "p50": 0.2738520000000335,
+      "p95": 1.1616960000000063,
+      "max": 2.66977200000008
+    },
+    {
+      "name": "slow",
+      "frames": 2,
+      "p50": 0.2916380000000345,
+      "p95": 0.2916380000000345,
+      "max": 0.29589500000008684,
+      "httpStarted": 936.405949,
+      "released": 2140.290299,
+      "httpFinished": 2144.62996
+    },
+    {
+      "name": "gate",
+      "frames": 2,
+      "p50": 1202.3376159999998,
+      "p95": 1202.3376159999998,
+      "max": 1202.384767,
+      "httpStarted": 2144.69629,
+      "released": 3346.935007,
+      "httpFinished": 3349.814004
+    },
+    {
+      "name": "usage-empty",
+      "frames": 4,
+      "p50": 0.3531900000002679,
+      "p95": 0.7723600000003898,
+      "max": 0.7839170000002014,
+      "httpStarted": 3350.056919,
+      "httpFinished": 3353.247072,
+      "results": [
+        {
+          "http": 200,
+          "received": 3353.247072,
+          "leases": 1
+        }
+      ]
+    },
+    {
+      "name": "usage-full-0",
+      "frames": 4,
+      "p50": 0.38241500000003725,
+      "p95": 0.8784200000000055,
+      "max": 1.4374400000001515,
+      "httpStarted": 3369.865104,
+      "httpFinished": 3377.902892,
+      "results": [
+        {
+          "http": 200,
+          "received": 3377.902892,
+          "leases": 513
+        }
+      ]
+    },
+    {
+      "name": "usage-queued",
+      "frames": 8,
+      "p50": 2.008577999999943,
+      "p95": 12.09444399999984,
+      "max": 12.114724999999908,
+      "httpStarted": 3378.454942,
+      "httpFinished": 3400.131254,
+      "results": [
+        {
+          "http": 200,
+          "received": 3398.530338,
+          "leases": 513
+        },
+        {
+          "http": 200,
+          "received": 3400.096131,
+          "leases": 513
+        },
+        {
+          "http": 200,
+          "received": 3400.131254,
+          "leases": 513
+        },
+        {
+          "http": 200,
+          "received": 3400.00257,
+          "leases": 513
+        }
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "event": "peer-open",
+      "at": 806.894216,
+      "role": "host",
+      "sessionID": "egress_proof_main"
+    },
+    {
+      "event": "peer-open",
+      "at": 812.972219,
+      "role": "client",
+      "sessionID": "egress_proof_main"
+    },
+    {
+      "event": "upstream-arrive-held",
+      "at": 940.174913,
+      "name": "slow"
+    },
+    {
+      "event": "upstream-released",
+      "at": 2140.427746,
+      "name": "slow"
+    },
+    {
+      "event": "upstream-arrive-held",
+      "at": 2146.149734,
+      "name": "gate"
+    },
+    {
+      "event": "upstream-released",
+      "at": 3346.977541,
+      "name": "gate"
+    },
+    {
+      "event": "history-seeded",
+      "at": 3369.697402,
+      "count": 512,
+      "padding": 3900,
+      "seedStarted": 3353.810499,
+      "exampleJsonRowBytes": 4614
+    },
+    {
+      "event": "peer-close",
+      "at": 3501.947089,
+      "role": "client",
+      "code": 1006,
+      "reason": ""
+    },
+    {
+      "event": "peer-close",
+      "at": 3501.983554,
+      "role": "host",
+      "code": 1006,
+      "reason": ""
+    }
+  ],
+  "durable": [
+    {
+      "event": "ws-enter",
+      "wall": 1796590711828,
+      "body": "idle:1",
+      "receivedAt": 816.696355
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711828,
+      "body": "idle:1",
+      "receivedAt": 817.001473
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711828,
+      "body": "idle:2",
+      "receivedAt": 817.03263
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711829,
+      "body": "idle:2",
+      "receivedAt": 817.447434
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711837,
+      "body": "idle:3",
+      "receivedAt": 825.290549
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711837,
+      "body": "idle:3",
+      "receivedAt": 825.309979
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711837,
+      "body": "idle:4",
+      "receivedAt": 825.347385
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711837,
+      "body": "idle:4",
+      "receivedAt": 825.371371
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711847,
+      "body": "idle:5",
+      "receivedAt": 835.674072
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711847,
+      "body": "idle:5",
+      "receivedAt": 835.69908
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711847,
+      "body": "idle:6",
+      "receivedAt": 835.74603
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711847,
+      "body": "idle:6",
+      "receivedAt": 835.770647
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711856,
+      "body": "idle:7",
+      "receivedAt": 845.01576
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711857,
+      "body": "idle:7",
+      "receivedAt": 845.027938
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711857,
+      "body": "idle:8",
+      "receivedAt": 845.052165
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711857,
+      "body": "idle:8",
+      "receivedAt": 845.067908
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711867,
+      "body": "idle:9",
+      "receivedAt": 855.397811
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711867,
+      "body": "idle:9",
+      "receivedAt": 855.400695
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711867,
+      "body": "idle:10",
+      "receivedAt": 855.446464
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711867,
+      "body": "idle:10",
+      "receivedAt": 855.448467
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711877,
+      "body": "idle:11",
+      "receivedAt": 865.817919
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711877,
+      "body": "idle:11",
+      "receivedAt": 865.849526
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711877,
+      "body": "idle:12",
+      "receivedAt": 865.88552
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711877,
+      "body": "idle:12",
+      "receivedAt": 865.887363
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711887,
+      "body": "idle:13",
+      "receivedAt": 875.191624
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711887,
+      "body": "idle:13",
+      "receivedAt": 875.205525
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711887,
+      "body": "idle:14",
+      "receivedAt": 875.231995
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711887,
+      "body": "idle:14",
+      "receivedAt": 875.24887
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711897,
+      "body": "idle:15",
+      "receivedAt": 885.554085
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711897,
+      "body": "idle:15",
+      "receivedAt": 885.566764
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711897,
+      "body": "idle:16",
+      "receivedAt": 885.591972
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711897,
+      "body": "idle:16",
+      "receivedAt": 885.612974
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711907,
+      "body": "idle:17",
+      "receivedAt": 895.814063
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711907,
+      "body": "idle:17",
+      "receivedAt": 895.837598
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711907,
+      "body": "idle:18",
+      "receivedAt": 895.873242
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711907,
+      "body": "idle:18",
+      "receivedAt": 895.892851
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711917,
+      "body": "idle:19",
+      "receivedAt": 905.172135
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711917,
+      "body": "idle:19",
+      "receivedAt": 905.184644
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711917,
+      "body": "idle:20",
+      "receivedAt": 905.209291
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711917,
+      "body": "idle:20",
+      "receivedAt": 905.226977
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711927,
+      "body": "idle:21",
+      "receivedAt": 915.483029
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711927,
+      "body": "idle:21",
+      "receivedAt": 915.495448
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711927,
+      "body": "idle:22",
+      "receivedAt": 915.535648
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711927,
+      "body": "idle:22",
+      "receivedAt": 915.544391
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711937,
+      "body": "idle:23",
+      "receivedAt": 925.826091
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711937,
+      "body": "idle:23",
+      "receivedAt": 925.838029
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711937,
+      "body": "idle:24",
+      "receivedAt": 925.86498
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711937,
+      "body": "idle:24",
+      "receivedAt": 925.881074
+    },
+    {
+      "event": "control-enter",
+      "wall": 1796590711949,
+      "name": "slow",
+      "receivedAt": 937.984772
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711952,
+      "body": "slow:25",
+      "receivedAt": 940.443747
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711952,
+      "body": "slow:25",
+      "receivedAt": 940.460432
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590711952,
+      "body": "slow:26",
+      "receivedAt": 940.501724
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590711952,
+      "body": "slow:26",
+      "receivedAt": 940.519681
+    },
+    {
+      "event": "control-leave",
+      "wall": 1796590713154,
+      "name": "slow",
+      "receivedAt": 2143.041634
+    },
+    {
+      "event": "control-enter",
+      "wall": 1796590713157,
+      "name": "gate",
+      "receivedAt": 2145.831967
+    },
+    {
+      "event": "control-leave",
+      "wall": 1796590714360,
+      "name": "gate",
+      "receivedAt": 3348.207009
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714360,
+      "body": "gate:28",
+      "receivedAt": 3348.236513
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714360,
+      "body": "gate:28",
+      "receivedAt": 3348.358326
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714360,
+      "body": "gate:27",
+      "receivedAt": 3348.457395
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714360,
+      "body": "gate:27",
+      "receivedAt": 3348.459338
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714362,
+      "body": "usage-empty:29",
+      "receivedAt": 3350.634496
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714362,
+      "body": "usage-empty:29",
+      "receivedAt": 3350.680005
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714362,
+      "body": "usage-empty:30",
+      "receivedAt": 3350.725143
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714362,
+      "body": "usage-empty:30",
+      "receivedAt": 3350.749309
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714363,
+      "name": "usage-empty-0",
+      "receivedAt": 3351.503492
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714363,
+      "receivedAt": 3351.924685
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714364,
+      "name": "usage-empty-0",
+      "rows": 1,
+      "receivedAt": 3352.384226
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714365,
+      "body": "usage-empty:31",
+      "receivedAt": 3353.567484
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714365,
+      "body": "usage-empty:31",
+      "receivedAt": 3353.598961
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714365,
+      "body": "usage-empty:32",
+      "receivedAt": 3353.653353
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714365,
+      "body": "usage-empty:32",
+      "receivedAt": 3353.673193
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714382,
+      "body": "usage-full-0:33",
+      "receivedAt": 3370.523173
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714382,
+      "body": "usage-full-0:33",
+      "receivedAt": 3370.559607
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714383,
+      "body": "usage-full-0:34",
+      "receivedAt": 3371.176004
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714383,
+      "body": "usage-full-0:34",
+      "receivedAt": 3371.195823
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714383,
+      "name": "usage-full-0-0",
+      "receivedAt": 3371.335193
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714384,
+      "receivedAt": 3372.115445
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714388,
+      "name": "usage-full-0-0",
+      "rows": 513,
+      "receivedAt": 3376.772193
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714390,
+      "body": "usage-full-0:35",
+      "receivedAt": 3378.199327
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714390,
+      "body": "usage-full-0:35",
+      "receivedAt": 3378.213459
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714390,
+      "body": "usage-full-0:36",
+      "receivedAt": 3378.296003
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714390,
+      "body": "usage-full-0:36",
+      "receivedAt": 3378.305267
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714392,
+      "body": "usage-queued:37",
+      "receivedAt": 3380.041736
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714392,
+      "body": "usage-queued:37",
+      "receivedAt": 3380.055757
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714392,
+      "body": "usage-queued:38",
+      "receivedAt": 3380.086393
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714392,
+      "body": "usage-queued:38",
+      "receivedAt": 3380.088316
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714392,
+      "name": "usage-queued-0",
+      "receivedAt": 3380.605243
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714393,
+      "receivedAt": 3381.230402
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714397,
+      "name": "usage-queued-0",
+      "rows": 513,
+      "receivedAt": 3385.043101
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714398,
+      "name": "usage-queued-1",
+      "receivedAt": 3386.243936
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714398,
+      "receivedAt": 3386.827172
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714402,
+      "name": "usage-queued-1",
+      "rows": 513,
+      "receivedAt": 3390.170877
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714402,
+      "name": "usage-queued-2",
+      "receivedAt": 3390.457678
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714403,
+      "receivedAt": 3391.028175
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714405,
+      "name": "usage-queued-2",
+      "rows": 513,
+      "receivedAt": 3393.906891
+    },
+    {
+      "event": "usage-lock-enter",
+      "wall": 1796590714406,
+      "name": "usage-queued-3",
+      "receivedAt": 3394.049856
+    },
+    {
+      "event": "first-native-usage-row",
+      "wall": 1796590714406,
+      "receivedAt": 3394.556246
+    },
+    {
+      "event": "usage-lock-leave",
+      "wall": 1796590714409,
+      "name": "usage-queued-3",
+      "rows": 513,
+      "receivedAt": 3397.345678
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714410,
+      "body": "usage-queued:39",
+      "receivedAt": 3398.216897
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714410,
+      "body": "usage-queued:39",
+      "receivedAt": 3398.220112
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714410,
+      "body": "usage-queued:40",
+      "receivedAt": 3398.222075
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714410,
+      "body": "usage-queued:40",
+      "receivedAt": 3398.223978
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714410,
+      "body": "usage-queued:41",
+      "receivedAt": 3399.84951
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714410,
+      "body": "usage-queued:41",
+      "receivedAt": 3399.878294
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714410,
+      "body": "usage-queued:42",
+      "receivedAt": 3399.880857
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714410,
+      "body": "usage-queued:42",
+      "receivedAt": 3399.883111
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714412,
+      "body": "usage-queued:43",
+      "receivedAt": 3400.374399
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714412,
+      "body": "usage-queued:43",
+      "receivedAt": 3400.379166
+    },
+    {
+      "event": "ws-enter",
+      "wall": 1796590714412,
+      "body": "usage-queued:44",
+      "receivedAt": 3400.395581
+    },
+    {
+      "event": "ws-exit",
+      "wall": 1796590714412,
+      "body": "usage-queued:44",
+      "receivedAt": 3400.398295
+    }
+  ],
+  "frames": [
+    {
+      "name": "idle",
+      "body": "idle:1",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 815.081108,
+      "received": 817.75088
+    },
+    {
+      "name": "idle",
+      "body": "idle:2",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 815.420979,
+      "received": 817.77098
+    },
+    {
+      "name": "idle",
+      "body": "idle:3",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 825.089788,
+      "received": 825.43096
+    },
+    {
+      "name": "idle",
+      "body": "idle:4",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 825.123628,
+      "received": 825.449598
+    },
+    {
+      "name": "idle",
+      "body": "idle:5",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 835.527222,
+      "received": 835.817538
+    },
+    {
+      "name": "idle",
+      "body": "idle:6",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 835.548454,
+      "received": 835.837448
+    },
+    {
+      "name": "idle",
+      "body": "idle:7",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 844.905795,
+      "received": 845.112876
+    },
+    {
+      "name": "idle",
+      "body": "idle:8",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 844.920907,
+      "received": 845.141409
+    },
+    {
+      "name": "idle",
+      "body": "idle:9",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 855.211641,
+      "received": 855.53011
+    },
+    {
+      "name": "idle",
+      "body": "idle:10",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 855.23125,
+      "received": 855.5506
+    },
+    {
+      "name": "idle",
+      "body": "idle:11",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 865.652961,
+      "received": 865.961955
+    },
+    {
+      "name": "idle",
+      "body": "idle:12",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 865.678018,
+      "received": 865.968916
+    },
+    {
+      "name": "idle",
+      "body": "idle:13",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 875.060677,
+      "received": 875.272596
+    },
+    {
+      "name": "idle",
+      "body": "idle:14",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 875.077983,
+      "received": 875.32185
+    },
+    {
+      "name": "idle",
+      "body": "idle:15",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 885.405482,
+      "received": 885.64393
+    },
+    {
+      "name": "idle",
+      "body": "idle:16",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 885.422688,
+      "received": 886.584384
+    },
+    {
+      "name": "idle",
+      "body": "idle:17",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 895.665059,
+      "received": 895.942496
+    },
+    {
+      "name": "idle",
+      "body": "idle:18",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 895.682725,
+      "received": 895.956577
+    },
+    {
+      "name": "idle",
+      "body": "idle:19",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 905.041819,
+      "received": 905.265085
+    },
+    {
+      "name": "idle",
+      "body": "idle:20",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 905.060718,
+      "received": 905.282491
+    },
+    {
+      "name": "idle",
+      "body": "idle:21",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 915.365643,
+      "received": 915.588918
+    },
+    {
+      "name": "idle",
+      "body": "idle:22",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 915.380224,
+      "received": 915.615358
+    },
+    {
+      "name": "idle",
+      "body": "idle:23",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 925.691849,
+      "received": 925.922526
+    },
+    {
+      "name": "idle",
+      "body": "idle:24",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 925.706231,
+      "received": 925.960523
+    },
+    {
+      "name": "slow",
+      "body": "slow:25",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 940.261683,
+      "received": 940.557578
+    },
+    {
+      "name": "slow",
+      "body": "slow:26",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 940.284287,
+      "received": 940.575925
+    },
+    {
+      "name": "gate",
+      "body": "gate:27",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 2146.168793,
+      "received": 3348.55356
+    },
+    {
+      "name": "gate",
+      "body": "gate:28",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 2146.195964,
+      "received": 3348.53358
+    },
+    {
+      "name": "usage-empty",
+      "body": "usage-empty:29",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3350.009638,
+      "received": 3350.793555
+    },
+    {
+      "name": "usage-empty",
+      "body": "usage-empty:30",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3350.039152,
+      "received": 3350.811512
+    },
+    {
+      "name": "usage-empty",
+      "body": "usage-empty:31",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3353.35196,
+      "received": 3353.69813
+    },
+    {
+      "name": "usage-empty",
+      "body": "usage-empty:32",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3353.381054,
+      "received": 3353.734244
+    },
+    {
+      "name": "usage-full-0",
+      "body": "usage-full-0:33",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3369.805574,
+      "received": 3370.683994
+    },
+    {
+      "name": "usage-full-0",
+      "body": "usage-full-0:34",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3369.84285,
+      "received": 3371.28029
+    },
+    {
+      "name": "usage-full-0",
+      "body": "usage-full-0:35",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3377.937264,
+      "received": 3378.278456
+    },
+    {
+      "name": "usage-full-0",
+      "body": "usage-full-0:36",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3377.966207,
+      "received": 3378.348622
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:37",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3378.424516,
+      "received": 3380.277731
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:38",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3378.436975,
+      "received": 3380.445553
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:39",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3387.962198,
+      "received": 3400.056642
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:40",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3387.999193,
+      "received": 3400.113918
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:41",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3398.041283,
+      "received": 3400.342361
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:42",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3398.069816,
+      "received": 3400.34804
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:43",
+      "from": "client",
+      "to": "host",
+      "binary": false,
+      "sent": 3400.152906,
+      "received": 3400.46788
+    },
+    {
+      "name": "usage-queued",
+      "body": "usage-queued:44",
+      "from": "host",
+      "to": "client",
+      "binary": true,
+      "sent": 3400.172145,
+      "received": 3400.472126
+    }
+  ]
+}

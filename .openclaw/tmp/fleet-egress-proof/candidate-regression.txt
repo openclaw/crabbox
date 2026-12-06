@@ -1,0 +1,25 @@
+runtime ready http://127.0.0.1:42971
+opened host
+opened client
+{"name":"idle","frames":24,"p50":0.32938500000000204,"p95":1.0606639999999743,"max":3.293508999999972}
+{"name":"slow","frames":2,"p50":0.3249590000000353,"p95":0.3249590000000353,"max":0.32587999999998374,"httpStarted":971.97945,"released":2177.244941,"httpFinished":2181.235358}
+{"name":"gate","frames":2,"p50":1203.0628509999997,"p95":1203.0628509999997,"max":1203.0798260000001,"httpStarted":2181.309489,"released":3385.15076,"httpFinished":3388.535927}
+{"name":"usage-empty","frames":4,"p50":0.40087199999970835,"p95":1.0462019999999939,"max":1.0522510000000693,"httpStarted":3388.883319,"httpFinished":3392.513244,"results":[{"http":200,"received":3392.513244,"leases":1}]}
+seeded 34000 terminal rows, sample row JSON bytes: 4614 ms: 2770.7
+{"name":"usage-full-0","frames":46,"p50":100.97111399999994,"p95":200.62699200000043,"max":210.73375999999917,"httpStarted":6164.015605,"httpFinished":6384.915242,"results":[{"http":200,"received":6384.915242,"leases":34001}]}
+{"name":"usage-full-1","frames":46,"p50":101.26015899999948,"p95":200.924489,"max":210.02558599999975,"httpStarted":6385.848184,"httpFinished":6606.48787,"results":[{"http":200,"received":6606.48787,"leases":34001}]}
+{"name":"usage-full-2","frames":46,"p50":94.3832940000002,"p95":195.08329099999992,"max":205.18260800000007,"httpStarted":6607.407662,"httpFinished":6823.217871,"results":[{"http":200,"received":6823.217871,"leases":34001}]}
+{"name":"usage-queued","frames":534,"p50":1312.2633409999999,"p95":2511.5147049999996,"max":2642.2452200000007,"httpStarted":6824.012835,"httpFinished":9498.824885,"results":[{"http":200,"received":9492.201242,"leases":34001},{"http":200,"received":9497.873766,"leases":34001},{"http":200,"received":9498.136891,"leases":34001},{"http":200,"received":9498.473818,"leases":34001},{"http":200,"received":9498.501159,"leases":34001},{"http":200,"received":9498.522311,"leases":34001},{"http":200,"received":9498.700258,"leases":34001},{"http":200,"received":9498.723433,"leases":34001},{"http":200,"received":9498.749832,"leases":34001},{"http":200,"received":9498.771966,"leases":34001},{"http":200,"received":9498.7948,"leases":34001},{"http":200,"received":9498.824885,"leases":34001}]}
+durable markers: 1460 timeline markers: 7
+{"name":"usage-full-0","scanMs":217.4245350000001,"sentDuring":42,"forwardedBeforeScanFinished":0,"bothDirections":false}
+{"name":"usage-full-1","scanMs":217.4467879999993,"sentDuring":42,"forwardedBeforeScanFinished":0,"bothDirections":false}
+{"name":"usage-full-2","scanMs":212.5934040000002,"sentDuring":40,"forwardedBeforeScanFinished":0,"bothDirections":false}
+AssertionError [ERR_ASSERTION]: egress did not forward in both directions while real usage scan was in progress
+    at main (/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/.openclaw/tmp/fleet-egress-proof/run.cjs:176:46) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}

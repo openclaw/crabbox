@@ -1,0 +1,78 @@
+
+> @openclaw/crabbox-worker@0.85.0 test
+> vitest run test/aws-fetch-client.test.ts -t preserves a network failure
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/protected-egress-fleet-delay-repro/worker[39m
+
+ [31m❯[39m test/aws-fetch-client.test.ts [2m([22m[2m47 tests[22m[2m | [22m[31m2 failed[39m[2m | [22m[33m45 skipped[39m[2m)[22m[33m 10007[2mms[22m[39m
+   [2m[90m↓[39m[22m hands a parsed HTTP 500 capacity rejection to the next configured type without retrying it (fixed operation=false)
+   [2m[90m↓[39m[22m hands a parsed HTTP 500 capacity rejection to the next configured type without retrying it (fixed operation=true)
+   [2m[90m↓[39m[22m hands a parsed HTTP 503 capacity rejection to the next configured type without retrying it (fixed operation=false)
+   [2m[90m↓[39m[22m hands a parsed HTTP 503 capacity rejection to the next configured type without retrying it (fixed operation=true)
+   [2m[90m↓[39m[22m preserves the SDK retry budget for generic 500 with alternatives
+   [2m[90m↓[39m[22m preserves the SDK retry budget for opaque 503 with alternatives
+   [2m[90m↓[39m[22m preserves the SDK retry budget for incomplete XML with alternatives
+   [2m[90m↓[39m[22m preserves the SDK retry budget for capacity mentioned only in the message with alternatives
+   [2m[90m↓[39m[22m preserves the SDK retry budget for 429 with alternatives
+   [2m[90m↓[39m[22m preserves capacity retries for explicit exact type
+   [2m[90m↓[39m[22m preserves capacity retries for no alternate type or market
+   [2m[90m↓[39m[22m preserves capacity retries for pinned Mac host
+   [2m[90m↓[39m[22m hands capacity rejection to the configured market without retrying Spot (exact type=false)
+   [2m[90m↓[39m[22m hands capacity rejection to the configured market without retrying Spot (exact type=true)
+   [2m[90m↓[39m[22m also hands off capacity between eligible On-Demand candidates
+   [2m[90m↓[39m[22m keeps the final candidate's capacity retries after an earlier handoff
+   [2m[90m↓[39m[22m retains full retries when preflight blocks the larger later type
+   [2m[90m↓[39m[22m retains full retries when preflight blocks the larger type and On-Demand market
+   [2m[90m↓[39m[22m retains full retries when preflight blocks the On-Demand market only
+   [2m[90m↓[39m[22m retains full retries when preflight blocks the larger later On-Demand type
+   [2m[90m↓[39m[22m does not query On-Demand quota when the current Spot candidate succeeds
+   [2m[90m↓[39m[22m hands off past a quota-blocked type without changing attempt history order
+   [2m[90m↓[39m[22m does not use an oversized UTF-8 capacity body to skip retrying, and preserves its response
+   [2m[90m↓[39m[22m bounds the whole response probe without consuming the original (drip=false)
+   [2m[90m↓[39m[22m bounds the whole response probe without consuming the original (drip=true)
+   [2m[90m↓[39m[22m keeps normal retries when the intermediate response body becomes unreadable
+   [2m[90m↓[39m[22m separates credential preparation from the signed request span
+   [2m[90m↓[39m[22m observes normal success without changing request bytes or response (fixed=false)
+   [2m[90m↓[39m[22m observes normal success without changing request bytes or response (fixed=true)
+   [2m[90m↓[39m[22m observes original SDK retries 503 and 429 without changing request bytes or response (fixed=false)
+   [2m[90m↓[39m[22m observes original SDK retries 503 and 429 without changing request bytes or response (fixed=true)
+   [2m[90m↓[39m[22m observes original SDK returns 400 without retry without changing request bytes or response (fixed=false)
+   [2m[90m↓[39m[22m observes original SDK returns 400 without retry without changing request bytes or response (fixed=true)
+   [2m[90m↓[39m[22m records credential failure before signing and preserves the original error
+   [2m[90m↓[39m[22m records signing failure without calling the transport (response policy=false)
+   [2m[90m↓[39m[22m records signing failure without calling the transport (response policy=true)
+[31m   [31m×[31m preserves a network failure without adding retries (response policy=false)[39m[33m 5004[2mms[22m[39m
+[31m   [31m×[31m preserves a network failure without adding retries (response policy=true)[39m[33m 5002[2mms[22m[39m
+   [2m[90m↓[39m[22m attributes interleaved shared-client requests to their deepest operation and lease
+   [2m[90m↓[39m[22m bounds stalled credentials before signing
+   [2m[90m↓[39m[22m bounds a stalled fetch with response policy=false
+   [2m[90m↓[39m[22m bounds a stalled fetch with response policy=true
+   [2m[90m↓[39m[22m keeps the deadline attached through a real stalled response body
+   [2m[90m↓[39m[22m retains caller cancellation and the single-attempt path
+   [2m[90m↓[39m[22m uses the earlier ambient deadline even through a nested scope
+   [2m[90m↓[39m[22m aborts retry backoff within the same call budget
+   [2m[90m↓[39m[22m finishes signing timeout accounting before reporting the failed request
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m test/aws-fetch-client.test.ts[2m > [22mpreserves a network failure without adding retries (response policy=false)
+[41m[1m FAIL [22m[49m test/aws-fetch-client.test.ts[2m > [22mpreserves a network failure without adding retries (response policy=true)
+[31m[1mTestTimeoutError[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m test/aws-fetch-client.test.ts:[2m674:23[22m[39m
+    [90m672|[39m )[33m;[39m
+    [90m673|[39m
+    [90m674|[39m it[33m.[39m[34meach[39m([[35mfalse[39m[33m,[39m [35mtrue[39m])(
+    [90m   |[39m                       [31m^[39m
+    [90m675|[39m   "preserves a network failure without adding retries (response policy…
+    [90m676|[39m   [35masync[39m (responsePolicy) [33m=>[39m {
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[33m45 skipped[39m[90m (47)[39m
+[2m   Start at [22m 21:02:17
+[2m   Duration [22m 10.16s[2m (tests 99%)[22m
+
