@@ -2488,8 +2488,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return true, nil
 	}
 	originDisposition := classifyGitOrigin(repo.RemoteURL)
-	var exactOrigin gitCoherencePlan
 retrySync:
+	var exactOrigin gitCoherencePlan
 	plainManifestMode := directorySync || (!localGitSeed && originDisposition != gitOriginRemoteAttemptSafe)
 	if fullResyncRequested && hydratedByActions && !*syncOnly && !autoHydrateActions {
 		return recordFailure(Exit(2, "--full-resync would invalidate the adopted Actions workspace for %s, but this run cannot rehydrate it; configure actions.workflow and omit --no-hydrate, or use --sync-only", leaseID))
@@ -2648,15 +2648,14 @@ retrySync:
 		}
 		timings.syncSteps.preflight = time.Since(stepStart)
 		coherence, credentialBlocked := syncGitCoherencePlan(cfg, repo)
-		if coherence.seedEnabled() && coherence.Branch == "" && !isWindowsNativeTarget(target) {
-			exactOrigin = coherence
-		}
 		if credentialBlocked {
 			warnCredentialBearingGitSeed(a.Stderr)
 		}
 		overlayDecision := decideGitOverlay(cfg, repo, target, manifest, coherence, credentialBlocked, fullResyncRequested, hydratedByActions)
 		if plainManifestMode {
 			coherence = gitCoherencePlan{}
+		} else if coherence.seedEnabled() && coherence.Branch == "" && !isWindowsNativeTarget(target) {
+			exactOrigin = coherence
 		}
 		syncSourceRoot := repo.Root
 		if localGitSeed {

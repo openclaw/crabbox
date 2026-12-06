@@ -154,8 +154,8 @@ func importGitSeedRange(ctx context.Context, target SSHTarget, workdir string, p
 	prefix := "set -eu\numask 077\n" + remoteGitOriginTransportFunctions() + "\nwd=" + shellAbsolutePath(workdir) + "\n"
 	// Fetch and verify anonymously in an empty lease workspace before any private bytes leave the controller.
 	prepare := prefix + `mkdir -p -- "$wd"
-cd -P -- "$wd"
-test "$(pwd -P)" = "$wd" && test "$(ls -A && printf .)" = . || exit 1
+cd -L -- "$wd"
+test "$(pwd -P)" = "$(pwd -L)" && test "$(ls -A && printf .)" = . || exit 1
 origin_git init -q --template= --object-format=` + shellQuote(p.format) + ` .
 origin_git -c http.followRedirects=false fetch -q --no-tags --depth=1 ` + shellQuote(p.origin) + " " + shellQuote(p.base) + ` </dev/null
 test "$(origin_git rev-parse --verify FETCH_HEAD^{commit})" = ` + shellQuote(p.base)

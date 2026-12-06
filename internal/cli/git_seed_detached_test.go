@@ -49,6 +49,8 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 		{name: "github-ssh-origin", published: true, delete: true, githubSSH: true},
 		{name: "unpublished", delete: true},
 		{name: "selected-range", delete: true, githubSSH: true},
+		{name: "relative-range", delete: true, githubSSH: true},
+		{name: "file-only-ssh", delete: true},
 		{name: "unserved-range-base", delete: true, githubSSH: true},
 		{name: "delete-disabled", published: true},
 		{name: "missing-git", published: true, delete: true, missingGit: true},
@@ -102,6 +104,8 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			}
 			if tc.githubSSH {
 				runGit(t, f.source, "remote", "set-url", "origin", "git@github.com:example-org/project.git")
+			} else if tc.name == "file-only-ssh" {
+				runGit(t, f.source, "remote", "set-url", "origin", "git@example.test:project.git")
 			}
 			if refs := gitOutput(f.source, "for-each-ref", "--contains="+head, "refs/remotes/origin"); refs != "" {
 				t.Fatalf("detached fixture has a containing tracking ref: %s", refs)
@@ -126,6 +130,10 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			isolateRunTestUserDirs(t, root)
 			remoteRoot := filepath.Join(root, "remote")
 			workdir := filepath.Join(remoteRoot, "cbx_detached_seed", repo.Name)
+			if tc.name == "relative-range" {
+				remoteRoot = "remote"
+				t.Setenv("CRABBOX_TEST_REMOTE_CWD", root)
+			}
 			configPath := filepath.Join(root, "config.yaml")
 			baseRef := "main"
 			if tc.unavailableBase {
@@ -167,6 +175,7 @@ jobs:
 				t.Fatal(err)
 			}
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(binDir, "ssh"), `#!/bin/bash
+if [[ -n "$CRABBOX_TEST_REMOTE_CWD" ]]; then cd "$CRABBOX_TEST_REMOTE_CWD" || exit 1; fi
 probe="$1"
 for depth in 1 2 3 4 5 6 7 8; do
   case "$probe" in
@@ -299,7 +308,14 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 				}
 				return
 			}
-			if tc.name == "selected-range" {
+			if tc.name == "file-only-ssh" {
+				err := app.runCommand(t.Context(), []string{"--provider", providerName, "--no-hydrate", "--shell", "--", "test ! -e .git && test -f untracked.txt && printf workload-reached"})
+				if err != nil || !strings.Contains(stdout.String(), "workload-reached") {
+					t.Fatalf("file-only sync failed: %v; %s", err, stdout.String())
+				}
+				return
+			}
+			if tc.name == "selected-range" || tc.name == "relative-range" {
 				args = []string{"--provider", providerName, "--no-hydrate", "--git-seed-range", f.b + ".." + head, "--shell", "--", "test ! -e untracked.txt && test ! -e other/omit.txt && test -f deleted.txt && test \"$(cat modified.txt)\" = base && printf workload-reached"}
 				if err := app.runCommand(t.Context(), args); err != nil || !strings.Contains(stdout.String(), "workload-reached") {
 					t.Fatalf("selected range: %v\n%s\n%s", err, stdout.String(), stderr.String())
