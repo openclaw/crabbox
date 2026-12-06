@@ -17179,7 +17179,10 @@ export class FleetCoordinator {
       ? (requestedOrg ?? (scope === "org" ? requestOrg(request, this.env) : undefined))
       : requestOrg(request, this.env);
     const usage = createUsageSummary({ scope, owner, month, ...(org ? { org } : {}) }, new Date());
-    await this.visitLeaseRecords((lease) => usage.add(lease));
+    // This report only reads history. Local storage may resolve without yielding to bridge events.
+    await this.visitStorageRecords<LeaseRecord>("lease:", usage.add, {
+      betweenPages: () => new Promise<void>((resolve) => setImmediate(resolve)),
+    });
     const summary = usage.finish();
     await new ServeCoordinator(this.state, this.env).labelUsageGroups(summary.byMachine, request);
     return json({
@@ -21015,14 +21018,14 @@ export class FleetCoordinator {
   private async visitStorageRecords<T>(
     prefix: string,
     visitor: (record: T, key: string) => Promise<boolean | void> | boolean | void,
-    options: { allowConcurrency?: boolean } = {},
+    options: { allowConcurrency?: boolean; betweenPages?: () => Promise<void> } = {},
   ): Promise<void> {
-    for await (const [key, record] of coordinatorStorageEntries<T>(this.state.storage, {
-      prefix,
-      limit: storageRecordScanBatchSize,
-      noCache: true,
-      ...options,
-    })) {
+    const { betweenPages, ...readOptions } = options;
+    for await (const [key, record] of coordinatorStorageEntries<T>(
+      this.state.storage,
+      { prefix, limit: storageRecordScanBatchSize, noCache: true, ...readOptions },
+      betweenPages,
+    )) {
       if (prefix === "lease:") this.applyCurrentLeasePolicy(record as LeaseRecord);
       if ((await visitor(record, key)) === false) {
         return;
