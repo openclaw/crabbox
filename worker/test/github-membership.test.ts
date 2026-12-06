@@ -336,7 +336,9 @@ describe("GitHub user-token membership", () => {
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
     vi.stubGlobal("fetch", github);
-    const dispatch = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    const dispatch = vi.fn<() => Promise<Response>>(
+      async () => new Response(null, { status: 200 }),
+    );
     let checks = 0;
     const request = () =>
       routeCoordinatorRequest(tokenRequest(token, "/v1/leases", "POST"), env, dispatch, {
