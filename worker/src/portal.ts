@@ -1,4 +1,5 @@
 import type { PortalExternalRunnerRecord, PortalLeaseRecord } from "./org-records";
+import { cleanupFailureMessage } from "./run-receipt";
 import type { ServeMachineView } from "./serve";
 import { orderedTelemetrySamples } from "./telemetry";
 import type {
@@ -1025,6 +1026,7 @@ export function portalRunDetail(
   events: RunEventRecord[],
   logTail: string,
 ): Response {
+  const cleanup = cleanupFailureMessage(run.cleanupFailure);
   const stateTone = run.state === "succeeded" ? "ok" : run.state === "failed" ? "bad" : "warn";
   const eventRows = events.length
     ? events.map((event) => eventRow(event)).join("")
@@ -1070,12 +1072,14 @@ export function portalRunDetail(
             ${metaRow("server type", run.serverType)}
             ${metaRow("phase", run.phase || run.state)}
             ${metaRow("exit", formatExitCode(run.exitCode))}
-            ${run.blockedStage === "unknown" ? metaRow("area", "command") : run.blockedStage ? metaRow("blocked", run.blockedStage) : ""}
+            ${run.commandStatus !== undefined ? metaRow("command exit", formatExitCode(run.commandStatus)) : ""}
+            ${run.blockedStage === "unknown" ? (cleanup ? "" : metaRow("area", "command")) : run.blockedStage ? metaRow("blocked", run.blockedStage) : ""}
             ${run.retryLikely && run.retryLikely !== "unknown" ? metaRow("retry", run.retryLikely) : ""}
             ${metaRow("started", shortTime(run.startedAt))}
             ${metaRow("duration", formatDuration(run.durationMs))}
             ${metaRow("log", run.logEvicted === "storage_pressure" ? "log evicted under storage pressure" : run.logEvicted ? "log expired under retention policy" : run.logBytes > 0 ? formatBytes(run.logBytes) : "empty")}
           </dl>
+          ${cleanup ? `<p class="detail-note">${escapeHTML(cleanup)}</p>` : ""}
           ${runTelemetryPanel(run.telemetry)}
         </div>
         <div class="panel detail-card run-artifact-card">

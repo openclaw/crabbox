@@ -735,6 +735,8 @@ type CoordinatorRun struct {
 	LogBytes                  int64                      `json:"logBytes"`
 	LogTruncated              bool                       `json:"logTruncated"`
 	LogEvicted                string                     `json:"logEvicted,omitempty"`
+	CommandStatus             *int                       `json:"commandStatus,omitempty"`
+	CleanupFailure            string                     `json:"cleanupFailure,omitempty"`
 	BlockedStage              string                     `json:"blockedStage,omitempty"`
 	RetryLikely               string                     `json:"retryLikely,omitempty"`
 	Results                   *TestResultSummary         `json:"results,omitempty"`
@@ -2620,6 +2622,12 @@ func encodeRunFinish(exitCode int, sync, command time.Duration, log string, trun
 	}
 	if telemetry != nil {
 		body["telemetry"] = telemetry
+	}
+	if classification.CleanupFailure != "" {
+		body["cleanupFailure"] = classification.CleanupFailure
+	}
+	if classification.CommandStatus != nil {
+		body["commandStatus"] = *classification.CommandStatus
 	}
 	if classification.BlockedStage != "" {
 		body["blockedStage"] = classification.BlockedStage

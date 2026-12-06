@@ -56,6 +56,7 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 				if err = os.WriteFile(key, []byte("synthetic SSH artifact"), 0600); err != nil {
 					t.Fatal(err)
 				}
+				var finish CoordinatorRun
 				var posts atomic.Int32
 				var artifactFailure atomic.Bool
 				var releaseEventsMu sync.Mutex
@@ -109,6 +110,9 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 						}
 						_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: strings.TrimPrefix(r.URL.Path, "/v1/runs/"), LeaseID: id, State: "running", Phase: "starting", Command: body.Command}})
 					case strings.HasSuffix(r.URL.Path, "/finish"):
+						if err := json.NewDecoder(r.Body).Decode(&finish); err != nil {
+							t.Error(err)
+						}
 						_ = json.NewEncoder(w).Encode(map[string]any{"run": map[string]any{"id": strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/runs/"), "/finish")}})
 					default:
 						http.NotFound(w, r)
@@ -156,6 +160,15 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 				}
 				if strings.Contains(digest[1], "next: crabbox run ") {
 					t.Errorf("unknown failure advertised a blind rerun\n%s", out)
+				}
+				wantReason := ""
+				if tc.artifactError {
+					wantReason = "local_cleanup"
+				} else if tc.releaseError {
+					wantReason = "release_http_409"
+				}
+				if finish.CleanupFailure != wantReason || finish.CommandStatus == nil || *finish.CommandStatus != 23 {
+					t.Errorf("terminal finish lost command or cleanup result: %+v", finish)
 				}
 				wantPosts := int32(1)
 				if tc.releaseError {
@@ -205,6 +218,14 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 					}
 					if !wantClaim && !errors.Is(readErr, os.ErrNotExist) {
 						t.Errorf("deleted artifact still present: %v", readErr)
+					}
+				}
+				if tc.releaseError && !timing {
+					finish = CoordinatorRun{}
+					err = (App{Stdout: &stdout, Stderr: &stderr}).runCommand(t.Context(), append(args[:len(args)-2], "--sync-only"))
+					assertRunCleanupExitCode(t, err, 7, stdout.String(), stderr.String())
+					if finish.CleanupFailure != wantReason || finish.CommandStatus != nil || finish.BlockedStage != "cleanup" {
+						t.Errorf("sync-only cleanup claimed a workload or lost the cause: %+v", finish)
 					}
 				}
 			})

@@ -1182,6 +1182,12 @@ cleanup error: it can accompany `leaseStopped=true` when the remote resource is
 gone but local finalization failed. An existing workload failure keeps its exit
 code. Accepted pending or retained cleanup does not itself turn a successful
 workload into a command failure.
+For brokered SSH runs, history and the portal distinguish an observed command
+exit from a later cleanup failure. The terminal run record identifies the failed
+cleanup operation and, when known, a safe cause such as permission denied or a
+coordinator HTTP status. It does not upload the client's error text. These
+fields are not part of the signed receipt or the retained command output;
+older records do not acquire a reason retroactively.
 The `lease.released` event carries the same outcome in its message: phase `cleanup`
 means the lease is retained or cleanup is unconfirmed; phase `released` means
 lease recovery has ended. The event type alone does not prove deletion.

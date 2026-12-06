@@ -52925,6 +52925,8 @@ describe("fleet run history", () => {
       commandMs: 20,
       log,
       receipt,
+      commandStatus: 17,
+      cleanupFailure: "release_permission",
     };
     const finish = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/finish`, {
@@ -52948,6 +52950,17 @@ describe("fleet run history", () => {
     );
     expect(duplicate.status).toBe(200);
 
+    expect(storage.value<RunRecord>(`run:${run.id}`)).toMatchObject({
+      commandStatus: 17,
+      cleanupFailure: "release_permission",
+    });
+    const changedDiagnostic = await fleet.fetch(
+      request("POST", `/v1/runs/${run.id}/finish`, {
+        headers: ownerHeaders,
+        body: { ...finishBody, cleanupFailure: "release_timeout" },
+      }),
+    );
+    expect(changedDiagnostic.status).toBe(409);
     const sameSignatureDifferentReceipt = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/finish`, {
         headers: ownerHeaders,

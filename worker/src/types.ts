@@ -1200,6 +1200,8 @@ export interface RunRecord {
   logTruncated: boolean;
   logEvicted?: "storage_pressure" | "retention";
   storedLogBytes?: number;
+  commandStatus?: number;
+  cleanupFailure?: string;
   blockedStage?: string;
   retryLikely?: string;
   results?: TestResultSummary;
@@ -1263,6 +1265,8 @@ export interface RunFinishRequest {
   log?: string;
   logChunks?: string[];
   logTruncated?: boolean;
+  commandStatus?: number;
+  cleanupFailure?: string;
   blockedStage?: string;
   retryLikely?: string;
   results?: TestResultSummary;
