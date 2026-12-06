@@ -72,6 +72,10 @@ func prepareGitSeedRange(ctx context.Context, repo Repo, cfg Config, spec string
 	if h, e := git("rev-parse", "--verify", head+"^{commit}"); e != nil || h != head {
 		return p, Exit(6, "range tip is not a local commit")
 	}
+	// Match the receiver's depth-one fetch: only the base commit and its tree are available there.
+	if err = os.WriteFile(filepath.Join(readerRoot, "shallow"), []byte(base+"\n"), 0600); err != nil {
+		return p, err
+	}
 	if _, e := git("merge-base", "--is-ancestor", base, head); e != nil {
 		return p, Exit(6, "range base is not an ancestor of the selected HEAD")
 	}

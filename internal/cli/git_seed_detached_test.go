@@ -75,6 +75,9 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			payload := strings.Repeat("unchanged seed payload\n", 32768)
 			mustWriteTestFile(t, filepath.Join(f.source, "payload.txt"), payload)
 			runGit(t, f.source, "add", "payload.txt")
+			if tc.name == "selected-range" || tc.name == "relative-range" {
+				runGit(t, f.source, "restore", "--source", f.a, "--staged", "--worktree", "--", "tracked.txt")
+			}
 			if tc.hydrate {
 				runGit(t, f.source, "remote", "set-head", "origin", "main")
 				mustWriteTestFile(t, filepath.Join(f.source, "other/private.txt"), "excluded private commit bytes\n")
@@ -84,6 +87,12 @@ func TestRunDetachedGitSeedPreservesManifestAuthority(t *testing.T) {
 			}
 			runGit(t, f.source, "commit", "-qm", "detached CI commit")
 			head := gitOutput(f.source, "rev-parse", "HEAD")
+			if tc.name == "selected-range" {
+				shallow := t.TempDir()
+				runGit(t, f.source, "clone", "--no-local", "--no-tags", "--depth=2", f.source, shallow)
+				f.source = shallow
+				requireGitOutput(t, f.source, "true", "rev-parse", "--is-shallow-repository")
+			}
 			if tc.localBase {
 				// Match a detached source mirror: borrowed objects, one local base
 				// ref, and an origin URL without any fetched tracking refs.
@@ -316,7 +325,7 @@ exec ` + shellQuote(realRsync) + ` "${args[@]}"
 				return
 			}
 			if tc.name == "selected-range" || tc.name == "relative-range" {
-				args = []string{"--provider", providerName, "--no-hydrate", "--git-seed-range", f.b + ".." + head, "--shell", "--", "test ! -e untracked.txt && test ! -e other/omit.txt && test -f deleted.txt && test \"$(cat modified.txt)\" = base && printf workload-reached"}
+				args = []string{"--provider", providerName, "--no-hydrate", "--git-seed-range", f.b + ".." + head, "--shell", "--", "test ! -e untracked.txt && test ! -e other/omit.txt && test -f deleted.txt && grep -qx A tracked.txt && test \"$(cat modified.txt)\" = base && printf workload-reached"}
 				if err := app.runCommand(t.Context(), args); err != nil || !strings.Contains(stdout.String(), "workload-reached") {
 					t.Fatalf("selected range: %v\n%s\n%s", err, stdout.String(), stderr.String())
 				}
