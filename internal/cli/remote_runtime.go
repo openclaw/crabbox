@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type remoteNativeRuntime struct {
 	path     string
 	shell    wslStageShell
 	identity runtimeartifact.Identity
+	cachePin bool
 }
 
 func (r *remoteNativeRuntime) command(args ...string) string {
@@ -58,7 +60,11 @@ func (r *remoteNativeRuntime) close(ctx context.Context) error {
 	if isWindowsNativeTarget(r.target) {
 		err = r.runWindows(cleanupCtx, windowsFilesystemRemoveScript(r), io.Discard)
 	} else {
-		err = r.runPOSIX(cleanupCtx, nativeRuntimeRemoveScript(r.nonce), io.Discard)
+		script := nativeRuntimeRemovePathScript(r.path, r.nonce)
+		if r.cachePin && r.path == "" {
+			script = nativeRuntimeCacheRootScript + nativeRuntimeRemoveDirectoryScript(`"$cache/crabbox-runtime-`+r.nonce+`"`, r.nonce)
+		}
+		err = r.runPOSIX(cleanupCtx, script, io.Discard)
 	}
 	if err != nil {
 		return fmt.Errorf("remote runtime staging cleanup unconfirmed for %s: %w", r.path, err)
@@ -173,12 +179,50 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 			return nil, err
 		}
 	}
-	architecture := newSynchronizedBuffer(65)
-	if err := runtime.runPOSIX(probeCtx, "uname -m\nif command -v gzip >/dev/null 2>&1; then printf 'gzip\\n'; else printf 'raw\\n'; fi", &architecture); err != nil {
+	cache := target.TargetOS == targetLinux && required.Capability == runtimeartifact.Supervisor
+	nonce, err := randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	runtime.nonce = nonce
+	var cachedArtifact *runtimeartifact.Artifact
+	if cache {
+		// This local hint never replaces the authenticated architecture report.
+		cachedArtifact, _ = artifacts.Open(ctx, runtimeartifact.Target{OS: artifactOS, Arch: "amd64"})
+		if cachedArtifact != nil {
+			defer func() { err = errors.Join(err, cachedArtifact.Close()) }()
+			runtime.identity = cachedArtifact.Identity()
+			if runtime.identity.Target != (runtimeartifact.Target{OS: artifactOS, Arch: "amd64"}) || runtime.identity.Capability != required.Capability || runtime.identity.ProtocolVersion != required.ProtocolVersion || runtime.identity.BuildID != required.BuildID {
+				return nil, errors.New("runtime source does not fulfill the requested capability identity")
+			}
+		}
+	}
+	discovery := "uname -m\nif command -v gzip >/dev/null 2>&1; then printf 'gzip\\n'; else printf 'raw\\n'; fi"
+	if cache {
+		discovery += "\n" + nativeRuntimeCacheRootScript + "printf '%s\\n' \"$cache\"\n"
+	}
+	if cachedArtifact != nil {
+		discovery = nativeRuntimeCacheDiscoveryScript(runtime)
+		runtime.cachePin = true
+		remote = runtime
+	}
+	architecture := newSynchronizedBuffer(16385)
+	if err := runtime.runPOSIX(probeCtx, discovery, &architecture); err != nil {
 		return nil, fmt.Errorf("discover native runtime architecture: %w", err)
 	}
 	arch := ""
-	capabilities := strings.Fields(architecture.String())
+	parts := 3
+	if cachedArtifact != nil {
+		parts = 4
+	}
+	report := strings.SplitN(strings.TrimSuffix(architecture.String(), "\n"), "\n", parts)
+	if cache && (len(report) != parts || !path.IsAbs(report[2]) || strings.ContainsAny(report[2], "\r\n")) {
+		return nil, errors.New("invalid native runtime cache location")
+	}
+	if !cache && len(report) != 2 {
+		return nil, errors.New("invalid native runtime capability report")
+	}
+	capabilities := strings.Fields(strings.Join(report[:min(2, len(report))], "\n"))
 	if len(capabilities) != 2 || capabilities[1] != "gzip" && capabilities[1] != "raw" {
 		return nil, errors.New("invalid native runtime capability report")
 	}
@@ -190,36 +234,46 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 	default:
 		return nil, errors.New("unsupported native runtime architecture")
 	}
-	artifact, err := artifacts.Open(ctx, runtimeartifact.Target{OS: artifactOS, Arch: arch})
+	artifact := cachedArtifact
+	if artifact == nil || arch != "amd64" {
+		artifact, err = artifacts.Open(ctx, runtimeartifact.Target{OS: artifactOS, Arch: arch})
+		if artifact != nil {
+			defer func() { err = errors.Join(err, artifact.Close()) }()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if artifact == nil {
 		return nil, errors.New("runtime source returned no artifact")
 	}
-	defer func() { err = errors.Join(err, artifact.Close()) }()
 	identity := artifact.Identity()
 	if identity.Target != (runtimeartifact.Target{OS: artifactOS, Arch: arch}) || identity.Capability != required.Capability || identity.ProtocolVersion != required.ProtocolVersion || identity.BuildID != required.BuildID {
 		return nil, errors.New("runtime source does not fulfill the requested capability identity")
 	}
 	runtime.identity = identity
-	nonce, err := randomHex(16)
-	if err != nil {
-		return nil, err
-	}
 	runtime.nonce, runtime.path = nonce, "/tmp/crabbox-runtime-"+nonce+"/crabbox"
-	cache := target.TargetOS == targetLinux && required.Capability == runtimeartifact.Supervisor
 	if cache {
+		runtime.path = path.Join(report[2], "crabbox-runtime-"+nonce, "crabbox")
 		remote = runtime // A failed probe may still have created a private pin.
-		hello := newSynchronizedBuffer(4097)
-		if err := runtime.runPOSIX(probeCtx, nativeRuntimeCacheProbeScript(runtime), &hello); err != nil {
-			return nil, fmt.Errorf("probe native runtime cache: %w", err)
-		}
-		if hello.String() != "CBX-CACHE-MISS\n" {
-			if err := validateNativeRuntimeIdentity(hello.Bytes(), arch); err != nil {
-				return nil, err
+		if cachedArtifact != nil && arch == "amd64" {
+			if report[3] != "CBX-CACHE-MISS" {
+				if err := validateNativeRuntimeIdentity([]byte(report[3]), arch); err != nil {
+					return nil, err
+				}
+				return runtime, nil
 			}
-			return runtime, nil
+		} else {
+			hello := newSynchronizedBuffer(4097)
+			if err := runtime.runPOSIX(probeCtx, nativeRuntimeCacheProbeScript(runtime), &hello); err != nil {
+				return nil, fmt.Errorf("probe native runtime cache: %w", err)
+			}
+			if hello.String() != "CBX-CACHE-MISS\n" {
+				if err := validateNativeRuntimeIdentity(hello.Bytes(), arch); err != nil {
+					return nil, err
+				}
+				return runtime, nil
+			}
 		}
 	}
 	var payload io.ReadSeeker = artifact
@@ -285,7 +339,7 @@ func preparePOSIXRuntime(ctx context.Context, target SSHTarget, artifacts runtim
 }
 
 func (r *remoteNativeRuntime) prepareUpload(payload io.ReadSeeker, transportSize, executableSize int64, compressed bool, budget time.Duration) (sshTransportPreparation, *replayableSSHInput, error) {
-	command := nativeRuntimeUploadCommand(r.nonce, transportSize, executableSize, compressed)
+	command := remotePOSIXControlCommand(nativeRuntimeUploadPathScript(r.path, r.nonce, transportSize, executableSize, compressed))
 	var prefix []byte
 	if isWindowsWSL2Target(r.target) {
 		installer := nativeRuntimeUploadScript(r.nonce, transportSize, executableSize, compressed)
@@ -303,12 +357,12 @@ func (r *remoteNativeRuntime) prepareUpload(payload io.ReadSeeker, transportSize
 	return sshTransportPreparation{command: command, replay: input}, input, nil
 }
 
-func nativeRuntimeUploadCommand(nonce string, transportSize, executableSize int64, compressed bool) string {
-	return remotePOSIXControlCommand(nativeRuntimeUploadScript(nonce, transportSize, executableSize, compressed))
+func nativeRuntimeUploadScript(nonce string, transportSize, executableSize int64, compressed bool) string {
+	return nativeRuntimeUploadPathScript("/tmp/crabbox-runtime-"+nonce+"/crabbox", nonce, transportSize, executableSize, compressed)
 }
 
-func nativeRuntimeUploadScript(nonce string, transportSize, executableSize int64, compressed bool) string {
-	directory := shellQuote("/tmp/crabbox-runtime-" + nonce)
+func nativeRuntimeUploadPathScript(executable, nonce string, transportSize, executableSize int64, compressed bool) string {
+	directory := shellQuote(path.Dir(executable))
 	unpack := "mv -- \"$directory/upload.part\" \"$directory/crabbox.part\" || exit 74\n"
 	if compressed {
 		unpack = "gzip -dc -- \"$directory/upload.part\" >\"$directory/crabbox.part\" || exit 74\n" +
@@ -324,8 +378,11 @@ func nativeRuntimeUploadScript(nonce string, transportSize, executableSize int64
 		"mv -- \"$directory/crabbox.part\" \"$directory/crabbox\"\n"
 }
 
-func nativeRuntimeRemoveScript(nonce string) string {
-	directory := shellQuote("/tmp/crabbox-runtime-" + nonce)
+func nativeRuntimeRemovePathScript(executable, nonce string) string {
+	return nativeRuntimeRemoveDirectoryScript(shellQuote(path.Dir(executable)), nonce)
+}
+
+func nativeRuntimeRemoveDirectoryScript(directory, nonce string) string {
 	return "set -eu\ndirectory=" + directory + "\n" +
 		"if [ ! -e \"$directory\" ] && [ ! -L \"$directory\" ]; then exit 0; fi\n" +
 		"[ -d \"$directory\" ] && [ ! -L \"$directory\" ] && [ -O \"$directory\" ] || exit 74\n" +
@@ -355,8 +412,12 @@ func verifyNativeRuntimeBytes(ctx context.Context, runtime *remoteNativeRuntime,
 		}
 		return nil
 	}
-	fields := strings.Fields(output.String())
-	if len(fields) != 2 || fields[0] != identity.SHA256 || fields[1] != runtime.path {
+	filename, prefix := runtime.path, ""
+	if strings.HasPrefix(output.String(), `\`) {
+		prefix = `\`
+		filename = strings.ReplaceAll(filename, `\`, `\\`)
+	}
+	if output.String() != prefix+identity.SHA256+"  "+filename+"\n" {
 		return errors.New("native runtime checksum mismatch")
 	}
 	return nil

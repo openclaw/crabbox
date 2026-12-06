@@ -4015,8 +4015,8 @@ describe("aws provider", () => {
     expect(calls).toEqual([
       "ensure-key",
       "register-snapshot",
-      "wait:ami-transient",
       "security-group",
+      "wait:ami-transient",
       "DescribeInstanceTypes:",
       "RunInstances:ami-transient",
       "DeregisterImage:ami-transient",
@@ -4046,6 +4046,9 @@ describe("aws provider", () => {
       calls.push(`wait:${imageID}`);
       throw new Error("timed out waiting");
     };
+    client.ensureSecurityGroup = async () => "sg-123";
+    (client as unknown as { appliedServiceQuota: () => Promise<number> }).appliedServiceQuota =
+      async () => 999;
     client.ec2 = async (action, params) => {
       calls.push(`${action}:${params?.ImageId ?? ""}`);
       return {};

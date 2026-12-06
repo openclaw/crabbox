@@ -214,6 +214,58 @@ func nativeSupervisorTarget(target SSHTarget) bool {
 	return target.TargetOS == targetLinux || isWindowsWSL2Target(target)
 }
 
+// Owner control has its own finite transport lifetime and needs no supervisor.
+// Join preparation on every outcome, including cancellation or a busy owner.
+func (s *nativeRuntimeScope) prepareAlongsideOwner(ctx context.Context, target SSHTarget, stderr io.Writer, acquire func(context.Context, SSHTarget) (*workspaceOwner, error)) (context.Context, SSHTarget, *workspaceOwner, time.Duration, error) {
+	type prepared struct {
+		ctx     context.Context
+		target  SSHTarget
+		elapsed time.Duration
+		err     error
+	}
+	done := make(chan prepared, 1)
+	prepareCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ownerCtx, cancelOwner := context.WithCancel(ctx)
+	go func() {
+		start := time.Now()
+		current := target
+		admitted, err := s.prepareCommandRuntime(prepareCtx, &current, stderr)
+		if err != nil {
+			cancelOwner()
+		}
+		done <- prepared{admitted, current, time.Since(start), err}
+	}()
+	owner, ownerErr := acquire(ownerCtx, target)
+	if owner != nil {
+		closeTransport := owner.closeTransport
+		owner.closeTransport = func() error {
+			defer cancelOwner()
+			if closeTransport != nil {
+				return closeTransport()
+			}
+			return nil
+		}
+	} else {
+		cancelOwner()
+		if ownerErr == nil {
+			ownerErr = errors.New("workspace owner acquisition returned no handle")
+		}
+	}
+	if ownerErr != nil {
+		cancel()
+	}
+	result := <-done
+	if err := errors.Join(ownerErr, result.err); err != nil {
+		return ctx, result.target, owner, result.elapsed, err
+	}
+	// Installation's child context is joined and canceled here. Carry only its
+	// admission on the owner's live context, preserving fencing cancellation.
+	owned := contextWithWorkspaceOwner(owner.Context(), owner)
+	owned = context.WithValue(owned, nativeRuntimeAdmissionKey{}, result.ctx.Value(nativeRuntimeAdmissionKey{}))
+	return owned, result.target, owner, result.elapsed, nil
+}
+
 func contextWithoutNativeRuntimeAdmission(ctx context.Context) context.Context {
 	return context.WithValue(ctx, nativeRuntimeAdmissionKey{}, (*nativeRuntimeAdmission)(nil))
 }
@@ -297,6 +349,49 @@ func (s *nativeRuntimeScope) retain(runtime *remoteNativeRuntime, reason error) 
 		default:
 		}
 	}
+}
+
+// Release first fences out further work, then removes only this invocation's
+// pins on the same channel. Ambiguous release/cleanup keeps the normal retry
+// and retention path; the persistent artifact is never removed here.
+func (s *nativeRuntimeScope) closeWorkspaceOwner(ctx context.Context, lease string, owner *workspaceOwner) error {
+	transport, ok := owner.transport.(sshWorkspaceOwnerTransport)
+	if !ok || owner.target.TargetOS != targetLinux {
+		return owner.Close(ctx)
+	}
+	owner.stopRenewal()
+	s.mu.Lock()
+	cleanup := ""
+	if !s.leases[lease] && owner.Err() == nil {
+		for key, entry := range s.entries {
+			if key.lease != lease {
+				continue
+			}
+			select {
+			case <-entry.done:
+				if entry.runtime != nil && entry.retain == nil && entry.err == nil && key.route == nativeRuntimeRouteKey(owner.target) {
+					cleanup += remotePOSIXControlCommand(nativeRuntimeRemovePathScript(entry.runtime.path, entry.runtime.nonce)) + " || exit $?\n"
+				} else {
+					ok = false
+				}
+			default:
+				ok = false
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !ok || cleanup == "" {
+		return owner.Close(ctx)
+	}
+	transport.cleanup = cleanup
+	owner.transport = transport
+	if err := owner.Close(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.leases[lease] = true
+	s.mu.Unlock()
+	return nil
 }
 
 // finalizeLease seals admission before cleanup. A terminal handoff makes no

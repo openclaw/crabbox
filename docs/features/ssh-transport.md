@@ -160,7 +160,7 @@ cleanup failures still report errors.
 Owner metadata and intentionally detached helpers retain their existing owners.
 
 Linux keeps one cached supervisor artifact per remote user in a private
-`/tmp/crabbox-runtime-cache-<uid>` directory. Later invocations pin the cached
+`$HOME/.crabbox-runtime-cache` directory on persistent storage. Later invocations pin the cached
 inode, check its ownership and SHA-256 against the local manifest, and complete
 the identity handshake before executing workloads. Cache hits skip compression,
 upload, and full readback. Missing, partial, or mismatched artifacts are reinstalled;
@@ -171,6 +171,15 @@ cache slot remains until replacement or host/lease teardown. Retained and shared
 hosts therefore keep at most one cached artifact, plus pins for active or
 unconfirmed invocations. Hosts without a SHA-256 utility retain verified upload
 and readback on each invocation.
+
+On reusable Linux runs, helper verification overlaps workspace-owner acquisition
+after readiness succeeds. Both operations must finish before workload admission;
+either failure cancels and joins the other operation. Cache discovery can verify
+and identify the expected architecture's artifact on the same SSH channel.
+Terminal telemetry shares the nonce-checked settlement channel, and acknowledged
+owner release shares its channel with removal of this invocation's helper pins.
+Unconfirmed command retirement or owner release still retains recovery state.
+Run admission and terminal history confirmation remain acknowledged before exit.
 
 Successful readiness checks are reused within one invocation for the same lease
 and transport identity. Readiness is checked

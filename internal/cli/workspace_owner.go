@@ -91,7 +91,15 @@ func callWorkspaceOwnerTransport(ctx context.Context, timeout time.Duration, tra
 }
 
 type sshWorkspaceOwnerTransport struct {
-	target SSHTarget
+	target  SSHTarget
+	actions *workspaceOwnerActionsProbe
+	cleanup string
+}
+
+type workspaceOwnerActionsProbe struct {
+	leaseID string
+	state   actionsHydrationState
+	err     error
 }
 
 func (t sshWorkspaceOwnerTransport) CallBudget() time.Duration {
@@ -128,8 +136,41 @@ func (t sshWorkspaceOwnerTransport) Do(ctx context.Context, req workspaceOwnerRe
 		remote = remoteWorkspaceOwnerPOSIXInputLauncher(req.Key, req.Token, len(script))
 	}
 	limit := workspaceOwnerCommandLimit(t.target, req.Action)
+	if req.Action == workspaceOwnerAcquire && t.actions != nil {
+		remote = remotePOSIXControlCommand("owner_response=$(" + remote + ") || exit $?\n" +
+			"printf '%s\\n' \"$owner_response\"\ncase \"$owner_response\" in ACQUIRED|RECOVERED)\n" +
+			"printf 'CBX-ACTIONS\\n'\n(" + remoteReadActionsWorkspaceState(t.target, t.actions.leaseID) + ") || printf '\\nCBX-ACTIONS-ERROR\\n'\n;; esac")
+	}
+	if req.Action == workspaceOwnerRelease && t.cleanup != "" {
+		remote = remotePOSIXControlCommand("owner_response=$(" + remote + ") || exit $?\n" +
+			"[ \"$owner_response\" = RELEASED ] || { printf '%s\\n' \"$owner_response\"; exit 75; }\n" +
+			t.cleanup + "\nprintf 'RELEASED\\n'\n")
+	}
 	for attempt := 0; ; attempt++ {
 		response, err := runWorkspaceOwnerSSHProtocol(ctx, t.target, remote, input, req.Token, limit)
+		if req.Action == workspaceOwnerAcquire && t.actions != nil && (err == nil || errors.Is(err, ErrSSHOutputLimit)) {
+			if protocol, marker, ok := strings.Cut(response, "\nCBX-ACTIONS\n"); ok {
+				if protocol != "ACQUIRED" && protocol != "RECOVERED" {
+					return response, errors.New("workspace owner Actions response has no acquisition")
+				}
+				// A completed acquisition owns cleanup even when its marker is bad.
+				// Transport failures still cannot acknowledge acquisition.
+				t.actions.err = err
+				if err == nil {
+					if strings.HasSuffix(marker, "\nCBX-ACTIONS-ERROR") {
+						t.actions.err = Exit(7, "cannot verify Actions workspace marker; refusing workspace adoption")
+					} else {
+						t.actions.state, t.actions.err = decodeActionsWorkspaceState(t.target, marker)
+					}
+				}
+				response, err = protocol, nil
+			} else if strings.HasSuffix(response, "\nCBX-ACTIONS") {
+				response = strings.TrimSuffix(response, "\nCBX-ACTIONS")
+				t.actions.state = actionsHydrationState{}
+			} else if response == "ACQUIRED" || response == "RECOVERED" {
+				err = errors.New("workspace owner Actions marker response is missing")
+			}
+		}
 		// BUSY certifies that the renewal did not enter the gate or mutate
 		// state. Never replay an ambiguous execution or a rejected token.
 		if !isWindowsWSL2Target(t.target) || req.Action != workspaceOwnerRenew || err != nil || response != "BUSY" || attempt == 2 {
@@ -146,9 +187,13 @@ func runWorkspaceOwnerSSHProtocol(ctx context.Context, target SSHTarget, remote 
 	if input != nil {
 		source = bytes.NewReader(input)
 	}
-	stdout, stderr := newSynchronizedBuffer(0), newSynchronizedBuffer(0)
+	stdout := boundedSSHOutput{limit: 64*1024 + 128}
+	stderr := newSynchronizedBuffer(0)
 	err = executePreparedSSH(ctx, &target, remote, source, int64(len(input)), limit,
 		workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption, &stdout, &stderr)
+	if err == nil && stdout.exceeded {
+		err = ErrSSHOutputLimit
+	}
 	output = strings.TrimSpace(stdout.String())
 	if err != nil {
 		detail := trimFailureDetail(RedactDiagnosticSecrets(redactSSHTransportDiagnostic(target, stderr.String()), requestToken))
@@ -160,17 +205,19 @@ func runWorkspaceOwnerSSHProtocol(ctx context.Context, target SSHTarget, remote 
 }
 
 type workspaceOwner struct {
-	target         SSHTarget
-	transport      workspaceOwnerTransport
-	key            string
-	token          string
-	ttl            time.Duration
-	ctx            context.Context
-	cancel         context.CancelFunc
-	stop           chan struct{}
-	done           chan struct{}
-	closeOnce      sync.Once
-	closeTransport func() error
+	target              SSHTarget
+	transport           workspaceOwnerTransport
+	key                 string
+	token               string
+	ttl                 time.Duration
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	stop                chan struct{}
+	done                chan struct{}
+	closeOnce           sync.Once
+	closeTransport      func() error
+	actionsWorkspace    *actionsHydrationState
+	actionsWorkspaceErr error
 
 	// confirmed is when the last acknowledged acquire or renewal was sent: the remote
 	// state cannot expire before confirmed + ttl. Only the renewal goroutine updates it.
@@ -210,6 +257,7 @@ const (
 type workspaceOwnerCleanupRunner func(context.Context, SSHTarget, string) error
 
 type workspaceCommandSetupKey struct{}
+type workspaceOwnerSettlementKey struct{}
 
 func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote string, inputSize *int64) (workspaceOwnerRemotePreparation, error) {
 	owner := workspaceOwnerFromContext(ctx)
@@ -335,11 +383,22 @@ func acquiredRunMayRetainLease(keep, keepOnFailure bool, stopAfter string) bool 
 }
 
 func acquireWorkspaceOwner(ctx context.Context, target SSHTarget, leaseID string, stderr io.Writer) (*workspaceOwner, error) {
+	return acquireWorkspaceOwnerPrepared(ctx, target, leaseID, stderr, false)
+}
+
+func acquireWorkspaceOwnerWithActions(ctx context.Context, target SSHTarget, leaseID string, stderr io.Writer) (*workspaceOwner, error) {
+	return acquireWorkspaceOwnerPrepared(ctx, target, leaseID, stderr, target.TargetOS == targetLinux)
+}
+
+func acquireWorkspaceOwnerPrepared(ctx context.Context, target SSHTarget, leaseID string, stderr io.Writer, readActions bool) (*workspaceOwner, error) {
 	controlTarget, closeTransport, err := startWorkspaceOwnerControl(ctx, target)
 	if err != nil {
 		return nil, err
 	}
 	transport := sshWorkspaceOwnerTransport{target: controlTarget}
+	if readActions {
+		transport.actions = &workspaceOwnerActionsProbe{leaseID: leaseID}
+	}
 	call := workspaceOwnerTransportCallBudget(transport)
 	ttl := workspaceOwnerRenewInterval + (1+workspaceOwnerRenewRetries)*call + workspaceOwnerRenewMargin
 	wait := ttl + workspaceOwnerPollInterval + call + workspaceOwnerRenewMargin
@@ -348,6 +407,10 @@ func acquireWorkspaceOwner(ctx context.Context, target SSHTarget, leaseID string
 		return nil, errors.Join(err, closeTransport())
 	}
 	owner.closeTransport = closeTransport
+	if readActions {
+		owner.actionsWorkspace = &transport.actions.state
+		owner.actionsWorkspaceErr = transport.actions.err
+	}
 	return owner, nil
 }
 

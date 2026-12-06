@@ -456,6 +456,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	timeline := newRunTimeline(time.Now())
 	timelineEnabled := false
 	runtimeScope := newNativeRuntimeScope()
+	if runtimeScope.selected() {
+		a.Stderr = &synchronizedFanoutWriter{writers: []io.Writer{a.Stderr}}
+	}
 	ctx = context.WithValue(ctx, nativeRuntimeScopeKey{}, runtimeScope)
 	ctx = contextWithoutNativeRuntimeAdmission(context.WithValue(ctx, nativeRuntimeLeaseKey{}, ""))
 	operationCtx := ctx
@@ -1118,6 +1121,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	var hydratedByActions bool
 	var lifecycleOwner *workspaceOwner
 	var acquired, releaseResolvedLease, keepFailedLease bool
+	var teardownAccepted bool
 	ownerParentCtx := ctx
 	// Hand the exact post-run claim snapshot back to shard. Must not reread disk
 	// at release time — that rediscovers authority and breaks ABA fencing.
@@ -1138,7 +1142,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if leaseID == "" || cleanup.Stopped || returnedPool {
 			return
 		}
-		reason := "automatic cleanup did not complete"
+		label, reason := "lease recovery", "automatic cleanup did not complete"
 		switch {
 		case cleanup.Err != nil:
 			reason += ": " + cleanup.Err.Error()
@@ -1152,6 +1156,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			if err != nil {
 				reason += ": " + err.Error()
 			}
+		case teardownAccepted:
+			label, reason = "lease release pending", asyncReleaseReason
 		case cleanup.Attempted:
 			reason = "provider did not confirm the lease stopped"
 		case strings.TrimSpace(*stopAfter) != "":
@@ -1179,7 +1185,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			finalTimingReport = &report
 		}
 		finalTimingReport.LeaseRetainedReason = reason
-		fmt.Fprintf(a.Stderr, "lease recovery provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
+		fmt.Fprintf(a.Stderr, "%s provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", label, cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
 	}()
 	defer func() {
 		if lifecycleOwner == nil && !runtimeScope.hasLease(leaseID) {
@@ -1204,7 +1210,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return
 		}
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ownerParentCtx), lifecycleOwner.quiesceTimeout())
-		closeErr = lifecycleOwner.Close(releaseCtx)
+		closeErr = runtimeScope.closeWorkspaceOwner(releaseCtx, leaseID, lifecycleOwner)
 		cancel()
 		if closeErr != nil {
 			recordCleanupFailure("workspace_close", closeErr)
@@ -1686,6 +1692,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		releaseErr = errors.Join(releaseErr, runtimeErr)
 		cleanup.Err = releaseErr
 		cleanup.Stopped = outcome.Terminal
+		teardownAccepted = outcome.TeardownAccepted
 		if cleanup.Err == nil || cleanup.Stopped {
 			policy, ok := sshBackend.(ReleaseLeaseWorkspacePolicy)
 			if !ok || !policy.PreservesSSHWorkspaceAfterRelease() {
@@ -1699,6 +1706,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			phase, message := string(RunPhaseCleanup), "leaseStopped=false; lease retained or cleanup unconfirmed"
 			if cleanup.Stopped {
 				phase, message = "released", "leaseStopped=true; lease recovery ended"
+			} else if teardownAccepted {
+				message = "leaseStopped=false; " + asyncReleaseReason
 			}
 			recorder.Event("lease.released", phase, message)
 		}
@@ -2038,7 +2047,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return prepareRunRuntime()
 	}
 	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
-	if runtimeScope.selected() && nativeSupervisorTarget(target) {
+	parallelOwnerPreparation := runtimeScope.selected() && target.TargetOS == targetLinux &&
+		shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend)
+	if runtimeScope.selected() && nativeSupervisorTarget(target) && !parallelOwnerPreparation {
 		target = bootstrapNetworkTarget(cfg, server, target)
 		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
@@ -2049,8 +2060,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return nil
 		}
 		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		connectStartedAt := time.Now()
 		timeline.advance("connect.ssh")
@@ -2070,23 +2083,41 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
 			}
 		}
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		ownerParentCtx = ctx
 		if timelineEnabled {
 			startInitialTelemetry(ctx, target)
 		}
 		timeline.advance("workspace.acquire")
-		if a.workspaceOwnerAcquirer != nil {
-			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
+		acquireOwner := func(ownerCtx context.Context, ownerTarget SSHTarget) (*workspaceOwner, error) {
+			if a.workspaceOwnerAcquirer != nil {
+				return a.workspaceOwnerAcquirer(ownerCtx, ownerTarget, leaseID, a.Stderr)
+			}
+			acquire := acquireWorkspaceOwner
+			if freshPR.Empty() && runtimeScope.selected() {
+				acquire = acquireWorkspaceOwnerWithActions
+			}
+			return acquire(ownerCtx, ownerTarget, leaseID, a.Stderr)
+		}
+		if parallelOwnerPreparation {
+			// Keep the joined preparation wait visible on either failure path.
+			timeline.advance("runtime.prepare")
+			var prepared time.Duration
+			ctx, target, lifecycleOwner, prepared, err = runtimeScope.prepareAlongsideOwner(ctx, target, a.Stderr, acquireOwner)
+			timings.preparation.runtimePrepare += prepared
 		} else {
-			lifecycleOwner, err = acquireWorkspaceOwner(ctx, target, leaseID, a.Stderr)
+			lifecycleOwner, err = acquireOwner(ctx, target)
 		}
 		if err != nil {
 			return recordFailure(err)
 		}
-		ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		if !parallelOwnerPreparation {
+			ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		}
 		ownerReadyRoute = nativeRuntimeRouteKey(target)
 		return nil
 	}
@@ -2106,7 +2137,14 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if !freshPR.Empty() {
 		workdir = remoteJoin(cfg, leaseID, freshPR.WorkdirName())
 	} else {
-		state, stateErr := readActionsWorkspaceState(ctx, target, leaseID)
+		var state actionsHydrationState
+		var stateErr error
+		if lifecycleOwner != nil && lifecycleOwner.actionsWorkspace != nil && ownerReadyRoute == nativeRuntimeRouteKey(target) {
+			state = *lifecycleOwner.actionsWorkspace
+			stateErr = lifecycleOwner.actionsWorkspaceErr
+		} else {
+			state, stateErr = readActionsWorkspaceState(ctx, target, leaseID)
+		}
 		if stateErr != nil && (directorySync || localGitSeed) {
 			source := "directory sync"
 			if localGitSeed {
@@ -3096,7 +3134,9 @@ afterSync:
 	if !portableBorrowStarted.IsZero() {
 		portableTimings.FirstCommandMs = min(time.Since(portableBorrowStarted).Milliseconds(), int64((30*time.Minute)/time.Millisecond))
 	}
-	a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	if !(*noSync && lifecycleOwner != nil && ownerReadyRoute == nativeRuntimeRouteKey(target)) {
+		a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	}
 	refreshRunLeaseClaimEndpoint(leaseID, &server, target)
 	if resolved, err := resolveNetworkTarget(ctx, cfg, server, target); err != nil {
 		return recordFailure(err)
@@ -3348,8 +3388,21 @@ afterSync:
 	commandStart = time.Now()
 	phaseTracker.currentStart = commandStart
 	commandCtx := ctx
+	var commandOwnerQuiescent bool
+	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
+	if recorder.runID != "" && recorder.telemetryRequested && target.TargetOS == targetLinux {
+		commandCtx = context.WithValue(commandCtx, nativeSettlementObserverKey{}, &nativeSettlementObserver{
+			script:  remoteLeaseTelemetryScript(),
+			prepare: recorder.stopTelemetrySampler,
+			capture: func(output string) {
+				recorder.telemetryEnd = parseLeaseTelemetry(output, time.Now().UTC(), "ssh-linux")
+				recorder.recordTelemetrySample(recorder.telemetryEnd)
+				recorder.telemetryEndFrozen = true
+			},
+		})
+	}
 	if commandSetup != "" {
-		commandCtx = context.WithValue(ctx, workspaceCommandSetupKey{}, commandSetup)
+		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
 	commandExecuting.Store(false)
@@ -3525,8 +3578,13 @@ afterSync:
 		commandFailurePhases = timings.commandPhases
 	}
 	timeline.advance("workspace.inspect")
-	if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
-		return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+	if ownerErr := lifecycleOwner.Err(); ownerErr != nil {
+		return recordFailure(ownerErr)
+	}
+	if !commandOwnerQuiescent {
+		if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
+			return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+		}
 	}
 	timeline.advance("artifacts")
 	artifactStartedAt := time.Now()
@@ -5015,6 +5073,8 @@ func leaseReleaseFailureReason(err error, terminal bool) string {
 		return "release"
 	}
 }
+
+const asyncReleaseReason = "release accepted; cleanup continues automatically"
 
 type leaseCleanupResult struct {
 	Attempted bool
