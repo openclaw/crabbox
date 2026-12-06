@@ -55,6 +55,8 @@ func TestEgressRunHostCredentialIsExcludedFromRunEnvironment(t *testing.T) {
 	t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
 	t.Setenv("HOST_MODEL_PROXY", "http://operator:synthetic-password@127.0.0.1:3128")
 	t.Setenv("HOST_MODEL_PUBLIC", "preserved")
+	const placeholder = "oc-sent-v2.synthetic_fixture.end"
+	t.Setenv("HOST_MODEL_KEY", placeholder)
 	runModuleRuntimeTestRequests = nil
 	t.Cleanup(func() { runModuleRuntimeTestRequests = nil })
 	app := App{
@@ -69,8 +71,8 @@ func TestEgressRunHostCredentialIsExcludedFromRunEnvironment(t *testing.T) {
 		t.Fatalf("workload requests = %d", len(runModuleRuntimeTestRequests))
 	}
 	env := runModuleRuntimeTestRequests[0].Env
-	if _, found := env["HOST_MODEL_PROXY"]; found || env["HOST_MODEL_PUBLIC"] != "preserved" {
-		t.Fatal("run environment did not isolate the host credential while preserving allowed public values")
+	if _, found := env["HOST_MODEL_PROXY"]; found || env["HOST_MODEL_PUBLIC"] != "preserved" || env["HOST_MODEL_KEY"] != placeholder {
+		t.Fatal("egress run must isolate the host proxy and forward the selected workload environment unchanged")
 	}
 }
 
