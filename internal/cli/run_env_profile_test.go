@@ -281,7 +281,7 @@ func TestResolvedTargetPasswordStaysOutOfRunAndCacheEnvironment(t *testing.T) {
 	}
 }
 
-func TestRunWarnsAboutSelectedCredentialPlaceholder(t *testing.T) {
+func TestPlainRunRejectsSelectedCredentialPlaceholder(t *testing.T) {
 	probe := setupProbeAdmission(t, nil)
 	isolateRunTestUserDirs(t, t.TempDir())
 	const placeholder = "oc-sent-v2.synthetic_fixture.end"
@@ -290,14 +290,20 @@ func TestRunWarnsAboutSelectedCredentialPlaceholder(t *testing.T) {
 	t.Setenv("UNSELECTED_KEY", placeholder)
 	var output bytes.Buffer
 	app := App{Stdout: &output, Stderr: &output}
-	if err := app.Run(t.Context(), []string{"run", "--provider", probe.Spec().Name, "--no-sync", "--no-hydrate", "--allow-env", "TEST_JOB_*", "--", "true"}); err != nil {
+	args := []string{"run", "--provider", probe.Spec().Name, "--no-sync", "--no-hydrate", "--allow-env", "TEST_JOB_*", "--", "true"}
+	err := app.Run(t.Context(), args)
+	assertExitCode(t, err, 2)
+	if !strings.Contains(err.Error(), "TEST_JOB_KEY") || !strings.Contains(err.Error(), "crabbox egress run") || strings.Contains(output.String()+err.Error(), placeholder) {
+		t.Fatal("expected a name-only error directing the caller to protected egress")
+	}
+	if len(probe.admissions) != 0 || probe.configured != 0 || probe.ran != 0 {
+		t.Fatal("plain run reached the provider with a protected placeholder")
+	}
+	t.Setenv("TEST_JOB_KEY", "ordinary")
+	if err := app.Run(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
-	log := output.String()
-	if !strings.Contains(log, "warning: TEST_JOB_KEY is a protected credential placeholder") || strings.Contains(log, "warning: TEST_JOB_LABEL") || strings.Contains(log, "UNSELECTED_KEY") || strings.Contains(log, placeholder) {
-		t.Fatal("expected a name-only warning for the selected placeholder")
-	}
-	if env := probe.execution.req.Env; env["TEST_JOB_KEY"] != placeholder || env["TEST_JOB_LABEL"] != "oc-sent-v2.ordinary.text.end" {
-		t.Fatal("the warning must not change the workload environment")
+	if env := probe.execution.req.Env; env["TEST_JOB_KEY"] != "ordinary" || env["TEST_JOB_LABEL"] != "oc-sent-v2.ordinary.text.end" {
+		t.Fatal("plain run did not forward ordinary selected values")
 	}
 }

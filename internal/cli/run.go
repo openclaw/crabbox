@@ -977,7 +977,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	applyRunExecutionMetadata(&envSelection, strings.TrimSpace(*leaseIDFlag), executionRunID, requestedSlug)
 	if a.plainRun {
-		warnCredentialPlaceholders(a.Stderr, envSelection.Effective)
+		for _, name := range sortedEnvNames(envSelection.Effective) {
+			if credentialPlaceholder.MatchString(envSelection.Effective[name]) {
+				return Exit(2, "%s is a protected credential placeholder; use crabbox egress run with the credential owner's proxy", name)
+			}
+		}
 	}
 	envHelperName := strings.TrimSpace(*envHelper)
 	if envHelperName != "" && len(envSelection.Profile) == 0 {

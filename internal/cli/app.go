@@ -80,7 +80,6 @@ func (a App) Run(ctx context.Context, args []string) (err error) {
 		return help
 	}
 
-	a.plainRun = args[0] == "run"
 	return a.runKong(ctx, args)
 }
 
