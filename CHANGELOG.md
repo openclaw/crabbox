@@ -50,6 +50,10 @@
 - Egress: keep protected runs alive after a transport reset or overload close, with fresh scoped tickets and no replay of interrupted requests; close incomplete proxy requests before recovery. [PR 3251](https://github.com/openclaw/crabbox/pull/3251).
 - Pond: render valid Linux cloud-init user data when `--pond` and `--tailscale` are used together, so leases can install and start the pond hosts timer. [PR 3278](https://github.com/openclaw/crabbox/pull/3278). Thanks @coygeek.
 
+### Changed
+
+- CI: reuse Go build and module caches for native macOS checks while keeping every native test execution fresh. [PR 3244](https://github.com/openclaw/crabbox/pull/3244). Thanks @vincentkoc.
+
 ## 0.85.0 - 2026-12-01
 
 ### Added
