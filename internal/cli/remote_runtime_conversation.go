@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -104,6 +105,11 @@ func startNativeConversation(ctx context.Context, r *remoteNativeRuntime, comman
 	}
 	if err != nil {
 		_ = s.Close()
+		// Wait has finished, so the bounded SSH stderr buffer is complete.
+		// Surface it the same way the workspace-owner control connection does.
+		if text := strings.TrimSpace(redactSSHTransportDiagnostic(r.target, diagnostic.String())); text != "" {
+			err = fmt.Errorf("%w: %s", err, text)
+		}
 		return nil, errors.Join(err, s.waitErr)
 	}
 	started = true
