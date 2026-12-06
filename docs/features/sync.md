@@ -375,6 +375,9 @@ Once ownership is established, sync runs these steps:
 10. Finalize: git-hydrate the worktree against the configured base ref, run the
     mass-deletion sanity check, and record the new fingerprint.
 
+New POSIX SSH sync workdirs and any parent directories created with them are
+owner-only. Existing directories and the remote command’s umask are unchanged.
+
 POSIX manifest pruning probes Python before selecting it, then falls back to
 Perl if Python cannot start. This includes macOS templates whose Python command
 is an Xcode Command Line Tools installation shim. Once selected, an interpreter
