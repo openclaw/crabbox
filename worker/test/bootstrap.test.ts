@@ -250,7 +250,9 @@ describe("cloud-init bootstrap", () => {
 
   it("does not assume an unclassified AWS image is stock", () => {
     const input = leaseConfig({ provider: "aws", sshPublicKey: "ssh-ed25519 fixture" });
-    expect(awsUserData(input)).toBe(cloudInit(input));
+    const output = awsUserData(input);
+    expect(output).not.toContain("\napt:\n");
+    expect(output).not.toContain("crabbox_install_packages bubblewrap");
   });
 
   it("installs a coordinator-generated SSH host identity", () => {

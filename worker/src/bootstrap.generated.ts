@@ -125,6 +125,11 @@ export function sharedLinuxOptionalPackages(): string {
 }
 
 // prettier-ignore
+export function sharedAwsLinuxWorkloadTemp(user: string, workRoot: string): string {
+  return "if [ \"${TMPDIR+x}\" != x ] && [ \"$(/usr/bin/id -un)\" = " + bootstrapShellQuote(user) + " ]; then\n  case \"$PWD/\" in\n    " + bootstrapShellQuote(workRoot) + "/*)\n      if [ ! -L .crabbox ] && [ ! -L .crabbox/runs ] && [ ! -L .crabbox/runs/tmp ] &&\n         /usr/bin/install -d -m 0700 -- .crabbox/runs/tmp; then\n        export TMPDIR=\"$PWD/.crabbox/runs/tmp\"\n      fi\n      ;;\n  esac\nfi\n";
+}
+
+// prettier-ignore
 export function sharedWindowsUtilities(): string {
   return "\n$ErrorActionPreference = \"Stop\"\n$ProgressPreference = \"SilentlyContinue\"\n[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\nfunction Retry($ScriptBlock) {\n  for ($i = 1; $i -le 8; $i++) {\n    try { & $ScriptBlock; return }\n    catch {\n      if ($i -eq 8) { throw }\n      Start-Sleep -Seconds ($i * 5)\n    }\n  }\n}\nfunction Assert-CrabboxFileSHA256([string]$Path, [string]$Expected) {\n  if (-not (Test-Path -LiteralPath $Path)) { throw \"downloaded artifact is missing: $Path\" }\n  $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()\n  if ($actual -ne $Expected.ToLowerInvariant()) {\n    Remove-Item -Force -LiteralPath $Path -ErrorAction SilentlyContinue\n    throw \"SHA-256 mismatch for downloaded artifact: $Path\"\n  }\n}\nfunction New-CrabboxPassword {\n  $bytes = New-Object byte[] 18\n  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()\n  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }\n  return \"Cb1!\" + [Convert]::ToBase64String($bytes).Substring(0, 18)\n}\nfunction Resolve-CrabboxOpenSSHCommand([string]$Name) {\n  foreach ($root in @($openSSHInstallRoot, $openSSHSystemRoot)) {\n    $candidate = Join-Path $root $Name\n    if (Test-Path -LiteralPath $candidate) { return $candidate }\n  }\n  $command = Get-Command $Name -ErrorAction SilentlyContinue\n  if ($command -and $command.Source) { return $command.Source }\n  throw \"OpenSSH command $Name was not found\"\n}\n";
 }

@@ -282,10 +282,6 @@ func (b *coordinatorLeaseBackend) acquireOnce(ctx context.Context, keep bool, re
 }
 
 func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, keep bool, requestedLeaseID, requestedSlug string) (LeaseTarget, error) {
-	cfg := b.cfg
-	if err := prepareCoordinatorAWSSSHCIDRs(ctx, &cfg); err != nil {
-		return LeaseTarget{}, err
-	}
 	leaseID := requestedLeaseID
 	if leaseID == "" {
 		leaseID = NewLeaseID()
@@ -317,11 +313,14 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 	if err != nil {
 		return LeaseTarget{}, err
 	}
+	cfg := b.cfg
 	cfg.SSHKey = keyPath
 	cfg.ProviderKey = ProviderKeyForLease(leaseID)
 	if cfg.Tailscale.Enabled && cfg.Tailscale.Hostname == "" {
 		cfg.Tailscale.Hostname = cfg.Tailscale.HostnameTemplate
 	}
+	cfg.AWSSSHCIDRsPinned = len(cfg.AWSSSHCIDRs) > 0
+	ensureCoordinatorAWSSSHCIDRs(ctx, &cfg)
 	fmt.Fprintf(b.rt.Stderr, "coordinator lease class=%s preferred_type=%s keep=%v slug=%s idle_timeout=%s ttl=%s\n", cfg.Class, cfg.ServerType, keep, slug, cfg.IdleTimeout, cfg.TTL)
 	lease, err := b.createCoordinatorLeaseWithProgressMode(ctx, cfg, publicKey, keep, leaseID, slug, requestedLeaseID != "")
 	if err != nil {

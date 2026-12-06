@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -10,6 +11,7 @@ import (
 )
 
 var detectOutboundIPv4CIDRFunc = detectOutboundIPv4CIDR
+var retryOutboundIPv4CIDRFunc = retryOutboundIPv4CIDR
 
 func ensureAWSSSHCIDRs(ctx context.Context, cfg *Config) {
 	if cfg.Provider != "aws" || len(cfg.AWSSSHCIDRs) > 0 {
@@ -26,32 +28,43 @@ func EnsureAWSSSHCIDRs(ctx context.Context, cfg *Config) {
 	ensureAWSSSHCIDRs(ctx, cfg)
 }
 
-func prepareCoordinatorAWSSSHCIDRs(ctx context.Context, cfg *Config) error {
-	cfg.AWSSSHCIDRsPinned = len(cfg.AWSSSHCIDRs) > 0
+func ensureCoordinatorAWSSSHCIDRs(ctx context.Context, cfg *Config) {
 	ensureAWSSSHCIDRs(ctx, cfg)
-	if cfg.Provider != "aws" || cfg.TargetOS != targetLinux || strings.TrimSpace(cfg.AWSSGID) != "" ||
-		(cfg.Network == NetworkTailscale && cfg.Tailscale.Enabled) {
-		return nil
+	if cfg.Provider != "aws" || cfg.TargetOS != targetLinux || len(cfg.AWSSSHCIDRs) != 0 ||
+		strings.TrimSpace(cfg.AWSSGID) != "" || (cfg.Network == NetworkTailscale && cfg.Tailscale.Enabled) || ctx.Err() != nil {
+		return
 	}
-	for _, cidr := range cfg.AWSSSHCIDRs {
-		if prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr)); err == nil && prefix.Addr().Is4() {
-			return nil
-		}
+	if cidr, err := retryOutboundIPv4CIDRFunc(ctx); err == nil && cidr != "" {
+		cfg.AWSSSHCIDRs = []string{cidr}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return Exit(2, "AWS public SSH IPv4 source discovery or configuration failed; retry from a network with IPv4 access or set CRABBOX_AWS_SSH_CIDRS to your SSH source IPv4 CIDR")
 }
 
 func detectOutboundIPv4CIDR(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	return lookupOutboundIPv4CIDR(ctx, http.DefaultClient)
+}
+
+func retryOutboundIPv4CIDR(ctx context.Context) (string, error) {
+	const timeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// With a proxy, the dial preference applies to the proxy, not its upstream connection.
+	transport := &http.Transport{
+		Proxy:             http.ProxyFromEnvironment,
+		DialContext:       coordinatorIPv4FirstDialer(&net.Dialer{Timeout: timeout}),
+		ForceAttemptHTTP2: true,
+	}
+	defer transport.CloseIdleConnections()
+	return lookupOutboundIPv4CIDR(ctx, &http.Client{Transport: transport})
+}
+
+func lookupOutboundIPv4CIDR(ctx context.Context, client *http.Client) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://checkip.amazonaws.com", nil)
 	if err != nil {
 		return "", err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

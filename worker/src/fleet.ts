@@ -5061,6 +5061,9 @@ export class FleetCoordinator {
     } catch (error) {
       await this.cancelLeaseReservation(record);
       await this.removeReleasedLeaseReservation(record);
+      if (error instanceof LeaseCreateAccessError) {
+        return json({ error: "invalid_request", message: error.message }, { status: 400 });
+      }
       throw error;
     }
     if (!preparation.committed) {
@@ -30049,6 +30052,8 @@ interface ProviderLeaseCreatePreparation {
   provisioning?: ProviderProvisioningContext;
 }
 
+class LeaseCreateAccessError extends Error {}
+
 interface ProviderLeaseCreateFinalization {
   config: ReturnType<typeof leaseConfig>;
   lease: LeaseRecord;
@@ -32262,6 +32267,21 @@ export class AWSProvider implements CloudProvider {
     lease: LeaseRecord,
     context: ProviderAccessContext,
   ): Promise<ProviderLeaseCreatePreparation> {
+    const sourceCIDRs = awsLeaseSSHSourceCIDRs(config, context);
+    const globalCIDRs = awsGlobalSSHSourceCIDRs(this.env);
+    const configuredSecurityGroupID = awsConfiguredSecurityGroupID(config, this.env);
+    const admittedCIDRs = [...sourceCIDRs, ...globalCIDRs];
+    if (
+      !config.awsPrivate &&
+      !config.tailscale &&
+      !configuredSecurityGroupID &&
+      admittedCIDRs.length > 0 &&
+      admittedCIDRs.every((cidr) => cidr.includes(":"))
+    ) {
+      throw new LeaseCreateAccessError(
+        "AWS public SSH uses IPv4, but only IPv6 SSH source ranges are available. Retry from an IPv4-capable network or set aws.sshCIDRs to the IPv4 range your SSH connection uses.",
+      );
+    }
     const recordedAccount = awsProviderScopeAccount(lease.providerScope);
     const authenticatedAccount = authenticatedAWSAccount(
       (await this.client.verifiedIdentity()).account,
@@ -32320,14 +32340,11 @@ export class AWSProvider implements CloudProvider {
         },
       };
     }
-    const sourceCIDRs = awsLeaseSSHSourceCIDRs(config, context);
-    const globalCIDRs = awsGlobalSSHSourceCIDRs(this.env);
     const nextLeaseWithSources = withLeaseSSHSourceCIDRs(
       lease,
       sourceCIDRs,
       sourceCIDRs.length > 0 || globalCIDRs.length > 0,
     );
-    const configuredSecurityGroupID = awsConfiguredSecurityGroupID(config, this.env);
     const managedSecurityGroupName = `${awsManagedSecurityGroupName(config)}-${(
       await sha256Hex(`${lease.org}\0${lease.owner}`)
     ).slice(0, 12)}`;
