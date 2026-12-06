@@ -1,8 +1,0 @@
---- FAIL: TestAdminLeasesUsesConfiguredAuthorization (0.00s)
-    --- FAIL: TestAdminLeasesUsesConfiguredAuthorization/configured_token_command (0.00s)
-        admin_test.go:105: repository-configured broker.url cannot be combined with inherited coordinator credentials; set CRABBOX_COORDINATOR or pass an explicit coordinator URL to approve the credential destination
-FAIL
-FAIL	github.com/openclaw/crabbox/internal/cli	0.022s
-FAIL
-END Go main reproduction: 1
-END Go vet: 0
