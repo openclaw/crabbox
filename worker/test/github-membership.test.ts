@@ -273,6 +273,88 @@ describe("GitHub user-token membership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    [new Response("{"), true],
+    [new Response(null, { status: 429, headers: { "retry-after": "0" } }), true],
+    [new Response(null, { status: 429 }), false],
+    [new Response(null, { status: 503, headers: { "retry-after": "60" } }), false],
+    [new Response("{", { headers: { "x-ratelimit-remaining": "0" } }), false],
+    [Response.json({ message: "secondary rate limit" }, { status: 403 }), false],
+    [new Response(null, { status: 401 }), false],
+    [userResponse(67890), false],
+  ] as const)(
+    "shares one eligible fresh verification with waiting callers (%#)",
+    async (response, eligible) => {
+      const first = Promise.withResolvers<Response>();
+      const upstream = membershipFetch().mockReturnValueOnce(first.promise);
+      vi.stubGlobal("fetch", upstream);
+      const check = () => requireCurrentGitHubMembership(teamIdentity(), testEnv());
+      const results = Promise.allSettled([check(), check(), check(), check()]);
+      first.resolve(response);
+      expect((await results).map(({ status }) => status)).toEqual([
+        "rejected",
+        ...Array(3).fill(eligible ? "fulfilled" : "rejected"),
+      ]);
+      expect(upstream).toHaveBeenCalledTimes(eligible ? 3 : 1);
+    },
+  );
+
+  it("does not give recovery a second deadline or chain a retry for a later joiner", async () => {
+    vi.useFakeTimers();
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    const upstream = membershipFetch()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal("fetch", upstream);
+    const env = testEnv({ CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS: "300" });
+    const check = () =>
+      requireCurrentGitHubMembership({ ...teamIdentity(), tokenID: "recovery-deadline" }, env);
+    const results = Promise.allSettled([check(), check()]);
+    await vi.advanceTimersByTimeAsync(14_000);
+    first.resolve(new Response(null, { status: 502 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const late = Promise.allSettled([check()]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([...(await results), ...(await late)].map(({ status }) => status)).toEqual(
+      Array(3).fill("rejected"),
+    );
+    second.resolve(userResponse());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    await check();
+    expect(upstream).toHaveBeenCalledTimes(4);
+  });
+
+  it("honors Retry-After from the shared recovery before dispatching later signed requests", async () => {
+    const env = testEnv();
+    const token = await testToken(env);
+    const first = Promise.withResolvers<Response>();
+    const joined = Promise.withResolvers<void>();
+    const github = membershipFetch()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    vi.stubGlobal("fetch", github);
+    const dispatch = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })));
+    let checks = 0;
+    const request = () =>
+      routeCoordinatorRequest(tokenRequest(token, "/v1/leases", "POST"), env, dispatch, {
+        githubMembership(identity, membershipEnv) {
+          const check = requireCurrentGitHubMembership(identity, membershipEnv);
+          if (++checks === 2) joined.resolve();
+          return check;
+        },
+      });
+    const pending = Promise.all([request(), request()]);
+    await joined.promise;
+    first.resolve(new Response(null, { status: 502 }));
+    for (const response of await pending) expect(response.status).toBe(424);
+    expect((await request()).status).toBe(424);
+    expect(github).toHaveBeenCalledTimes(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("rejects create and cancellation requests without reaching the coordinator on membership timeout", async () => {
     const env = testEnv();
     const token = await testToken(env);
