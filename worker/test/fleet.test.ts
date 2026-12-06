@@ -32841,6 +32841,55 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value("aws-ingress-reconcile:pending")).toBeUndefined();
   });
 
+  it.each([
+    { route: "IPv6-only managed", env: {}, status: 400 },
+    { route: "global IPv4", env: { CRABBOX_AWS_SSH_CIDRS: "198.51.100.0/24" }, status: 201 },
+    {
+      route: "operator security group",
+      env: { CRABBOX_AWS_SECURITY_GROUP_ID: "sg-shared" },
+      status: 201,
+    },
+  ])("admits AWS public SSH only with a compatible route ($route)", async ({ env, status }) => {
+    const { fleet, headers, requests, storage, creatingID } = awsIngressTestFleet(
+      async (action, params) => {
+        if (action === "DescribeVpcs") {
+          return ec2XMLResponse(
+            "<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-default</vpcId></item></vpcSet></DescribeVpcsResponse>",
+          );
+        }
+        if (action === "DescribeSecurityGroups" && params.has("GroupName.1")) {
+          return ec2XMLResponse(
+            `<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>sg-managed</groupId><groupName>${params.get("GroupName.1")}</groupName><vpcId>vpc-default</vpcId><ipPermissions /></item></securityGroupInfo></DescribeSecurityGroupsResponse>`,
+          );
+        }
+      },
+      { CRABBOX_AWS_AMI: "ami-test", ...env },
+    );
+    const response = await fleet.fetch(
+      request("POST", "/v1/leases", {
+        headers: { ...headers, "cf-connecting-ip": "2001:db8::7" },
+        body: {
+          leaseID: creatingID,
+          provider: "aws",
+          awsRegion: "eu-west-1",
+          serverType: "t3.small",
+          serverTypeExplicit: true,
+          sshPort: "22",
+          sshFallbackPorts: [],
+          capacity: { market: "on-demand", fallback: "none" },
+          sshPublicKey: "ssh-ed25519 test",
+        },
+      }),
+    );
+    const admitted = status === 201;
+    expect(requests.some(({ action }) => action === "RunInstances")).toBe(admitted);
+    expect(response.status).toBe(status);
+    const body = (await response.json()) as { lease?: LeaseRecord; message?: string };
+    expect(body.lease?.host).toBe(admitted ? "192.0.2.20" : undefined);
+    expect(body.message?.includes("aws.sshCIDRs") ?? false).toBe(!admitted);
+    expect(Boolean(storage.value(`lease:${creatingID}`))).toBe(admitted);
+  });
+
   it("recovers additive AWS ingress from rule limits without retrying instance creation", async () => {
     let blocked = false;
     const { create, requests, storage } = awsIngressTestFleet(async (action, params) => {
