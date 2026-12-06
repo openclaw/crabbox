@@ -1009,6 +1009,24 @@ func isCoordinatorStaleInstanceCleanedSignal(err error) bool {
 
 const coordinatorReleaseResolveTimeout = 10 * time.Second
 
+// Managed reuse shares direct providers' admission transaction: core reads the
+// current claim under its lock and publishes once after resolving fresh access.
+// Resolve only reads coordinator state and prepares SSH files; it never reenters
+// the claim fence or publishes a local claim.
+func (b *coordinatorLeaseBackend) ResolveRunLeaseUnderClaim(ctx context.Context, req ResolveRequest, original LeaseClaim) (LeaseTarget, error) {
+	if err := AuthorizeCheckpointRelease(original, ""); err != nil {
+		return LeaseTarget{}, err
+	}
+	lease, err := b.Resolve(ctx, req)
+	if err != nil {
+		return LeaseTarget{}, err
+	}
+	if !resolvedLeaseClaimIdentityCompatible(original, lease.Server) {
+		return LeaseTarget{}, Exit(2, "lease %s has an incompatible provider identity; refusing to rebind resolved access", original.LeaseID)
+	}
+	return lease, nil
+}
+
 func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error) {
 	cfg := b.cfg
 	prepare := req.Prepare && !req.ReleaseOnly && IsCanonicalLeaseID(req.ID)

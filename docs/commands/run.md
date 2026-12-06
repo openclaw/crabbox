@@ -5,6 +5,12 @@ streams the output back, and exits with the remote command's exit code. It is
 the core verb: lease (or reuse) a machine, ship your code, run something, get
 the result.
 
+Concurrent `run --id <lease> --keep=true` commands can share an existing managed
+lease by its canonical ID. Claim admission uses the current local claim, so another
+run's activity update does not invalidate admission. Repository ownership,
+provider identity, and checkpoint reservations still apply; workspace execution
+and sync retain their own ownership checks.
+
 On Unix, an early-closing stdout or stderr consumer (for example,
 `crabbox run -- <command> | head`) cancels the current operation and lets normal
 lease cleanup finish before Crabbox exits with status **141** (`128 + SIGPIPE`).
