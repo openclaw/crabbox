@@ -46,7 +46,7 @@ function snapshotClient() {
       return {};
     },
   );
-  const start = () =>
+  const start = (options: Parameters<EC2SpotClient["createServerWithFallback"]>[4] = {}) =>
     client.createServerWithFallback(
       leaseConfig({
         provider: "aws",
@@ -60,6 +60,7 @@ function snapshotClient() {
       "cbx_123456789abc",
       "test",
       "alice@example.com",
+      options,
     );
   return { internal, start };
 }
@@ -131,6 +132,22 @@ it.each(["ingress", "quota"])(
     });
   },
 );
+
+it("joins late image registration when the ingress owner throws synchronously", async () => {
+  const { internal, start } = snapshotClient();
+  const image = Promise.withResolvers<string>();
+  internal.registerSnapshotImage = () => image.promise;
+  const pending = start({
+    withIngress: () => {
+      throw new Error("ingress owner failed");
+    },
+  }).catch((error: unknown) => error);
+  await Promise.resolve();
+  expect(internal.ec2).not.toHaveBeenCalled();
+  image.resolve("ami-late");
+  expect(await pending).toMatchObject({ message: "ingress owner failed" });
+  expect(internal.ec2).toHaveBeenCalledExactlyOnceWith("DeregisterImage", { ImageId: "ami-late" });
+});
 
 it("observes an early available AMI without a five-second sleep", async () => {
   vi.useFakeTimers();

@@ -1498,15 +1498,18 @@ export class EC2SpotClient {
               ? ""
               : await this.resolveAMI(config),
         ),
-        options.withIngress
-          ? options.withIngress(
-              (cidrs) =>
-                diagnostics.measure("security_group", () =>
-                  this.ensureSecurityGroup({ ...config, awsSSHCIDRs: cidrs }, options),
-                ),
-              diagnostics.record,
-            )
-          : diagnostics.measure("security_group", () => this.ensureSecurityGroup(config, options)),
+        (async () =>
+          options.withIngress
+            ? options.withIngress(
+                (cidrs) =>
+                  diagnostics.measure("security_group", () =>
+                    this.ensureSecurityGroup({ ...config, awsSSHCIDRs: cidrs }, options),
+                  ),
+                diagnostics.record,
+              )
+            : diagnostics.measure("security_group", () =>
+                this.ensureSecurityGroup(config, options),
+              ))(),
         quotaForMarket(config.capacityMarket),
       ]);
       if (image.status === "rejected") throw image.reason;
