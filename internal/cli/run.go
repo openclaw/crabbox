@@ -466,6 +466,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	defaults := defaultConfig()
 	fs := newFlagSet("run", a.Stderr)
 	runFlags := registerRunFlags(fs, defaults, ordinaryLeaseCreateFlagRegistrationOptions())
+	gitSeedRange := fs.String("git-seed-range", "", "import only BASE..HEAD above an anonymously fetchable HTTPS base (full commit IDs)")
 	gitSeedSource := fs.String("git-seed-source", "", "Git metadata source: origin or explicit offline local objects")
 	var requiredArtifactChanges stringListFlag
 	fs.Var(&requiredArtifactChanges, "require-artifact-change", "require created or changed bytes at an exact relative file path after successful Linux SSH execution; identical rewrites fail; repeatable")
@@ -867,6 +868,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 	}
 	localGitSeed := !*noSync && effectiveGitSeedSource(cfg) == "local"
+	rangeRequested := flagWasSet(fs, "git-seed-range")
+	if rangeRequested && (*gitSeedRange == "" || *noSync || localGitSeed || !cfg.Sync.GitSeed || cfg.Sync.GitOverlay || effectiveSyncSource(cfg) != "git" || *leaseIDFlag != "" || *readyPool != "" || *freshPRValue != "" || *applyLocalPatch || !*noHydrate || cfg.TargetOS == targetWindows) {
+		return Exit(2, "--git-seed-range requires a fresh POSIX Git workspace with origin seeding and --no-hydrate; incompatible with other checkout modes")
+	}
 	if localGitSeed && (strings.TrimSpace(*freshPRValue) != "" || *applyLocalPatch || strings.TrimSpace(*readyPool) != "" || shouldAutoHydrateActions(cfg, *noHydrate, false, FreshPRSpec{}, *syncOnly)) {
 		return Exit(2, "local Git seeding owns metadata and cannot use fresh PR, ready-pool or Actions hydration; use a raw workspace with --no-hydrate")
 	}
@@ -1090,6 +1095,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	backend, err := loadBackend(cfg, backendRuntime)
 	if err != nil {
 		return err
+	}
+	if rangeRequested && backend.Spec().Kind != ProviderKindSSHLease {
+		return Exit(2, "--git-seed-range requires an SSH-backed provider")
 	}
 	if localGitSeed && backend.Spec().Kind != ProviderKindSSHLease {
 		return Exit(2, "local Git seeding requires an SSH-backed provider that supports ordinary workspace sync")
@@ -1492,6 +1500,14 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if err != nil {
 			return Exit(2, "attest key: %v", err)
 		}
+	}
+	var selectedRange gitSeedRangePlan
+	if rangeRequested {
+		selectedRange, err = prepareGitSeedRange(ctx, repo, cfg, *gitSeedRange, *forceSyncLarge, a.Stderr)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, selectedRange.pack.cleanup()) }()
 	}
 	var localSeed preparedLocalGitSeed
 	if localGitSeed {
@@ -2166,6 +2182,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return recordFailure(stateErr)
 		}
 		if state.Workspace != "" {
+			if rangeRequested {
+				return recordFailure(Exit(2, "--git-seed-range cannot adopt an Actions-owned checkout"))
+			}
 			if localGitSeed {
 				return recordFailure(Exit(2, "local Git seeding cannot modify an Actions-owned workspace; use a fresh raw workspace"))
 			}
@@ -2477,6 +2496,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	originDisposition := classifyGitOrigin(repo.RemoteURL)
 retrySync:
+	var exactOrigin gitCoherencePlan
 	plainManifestMode := directorySync || (!localGitSeed && originDisposition != gitOriginRemoteAttemptSafe)
 	if fullResyncRequested && hydratedByActions && !*syncOnly && !autoHydrateActions {
 		return recordFailure(Exit(2, "--full-resync would invalidate the adopted Actions workspace for %s, but this run cannot rehydrate it; configure actions.workflow and omit --no-hydrate, or use --sync-only", leaseID))
@@ -2547,6 +2567,18 @@ retrySync:
 		recorder.StartTelemetrySampler(ctx, target)
 		recorder.Event("sync.started", "sync", "")
 		timings.syncSteps.sshReady = time.Since(stepStart)
+		if rangeRequested {
+			if isWindowsNativeTarget(target) {
+				return recordFailure(Exit(2, "--git-seed-range requires a POSIX target"))
+			}
+			if err := importGitSeedRange(ctx, target, workdir, selectedRange); err != nil {
+				return recordFailure(err)
+			}
+			timings.sync, timings.syncMode, timings.syncSeedBytes = time.Since(syncStart), "git-range", selectedRange.pack.PackedBytes
+			fmt.Fprintf(a.Stderr, "verified Git range base=%s head=%s tree=%s objects=%d pack_bytes=%d\n", selectedRange.base, selectedRange.head, selectedRange.tree, selectedRange.pack.ObjectCount, selectedRange.pack.PackedBytes)
+			recorder.Event("sync.finished", "synced", fmt.Sprintf("mode=git-range base=%s head=%s tree=%s", selectedRange.base, selectedRange.head, selectedRange.tree))
+			goto afterSync
+		}
 		if !freshPR.Empty() {
 			stepStart = time.Now()
 			checkoutCommand := remoteFreshPRCheckoutCommandForTarget(workdir, freshPR, target)
@@ -2629,6 +2661,8 @@ retrySync:
 		overlayDecision := decideGitOverlay(cfg, repo, target, manifest, coherence, credentialBlocked, fullResyncRequested, hydratedByActions)
 		if plainManifestMode {
 			coherence = gitCoherencePlan{}
+		} else if coherence.seedEnabled() && coherence.Branch == "" && !isWindowsNativeTarget(target) {
+			exactOrigin = coherence
 		}
 		syncSourceRoot := repo.Root
 		if localGitSeed {
@@ -2829,7 +2863,6 @@ retrySync:
 			fmt.Fprintf(a.Stderr, "git origin fallback reason=%s; using plain manifest sync\n", reason)
 		}
 		seedSucceeded := false
-		freshActionsSeed := false
 		if !overlayDecision.Enabled && !plainManifestMode && coherence.seedEnabled() {
 			stepStart = time.Now()
 			stopSeedHeartbeat := startGitSeedHeartbeat(a.Stderr, stepStart, gitSeedHeartbeatInterval)
@@ -2837,12 +2870,8 @@ retrySync:
 			stopSeedHeartbeat()
 			if err != nil {
 				if reason, fallback := gitSeedRuntimeFallbackResult(coherence, out, err); fallback {
-					if reason == "exact_commit_unavailable" && autoHydrateActions && !hydratedByActions && supportsLocalActionsHydrateTarget(targetWithConfigDefaults(target, cfg)) {
-						fresh, err := a.seedLocalActionsAncestor(ctx, cfg, repo, target, workdir)
-						if err != nil {
-							return recordFailure(err)
-						}
-						freshActionsSeed = fresh
+					if reason == "exact_commit_unavailable" {
+						return recordFailure(Exit(6, "origin could not serve exact Git commit %s; command not started. Select a verified public BASE..HEAD with --git-seed-range or explicitly use file-only sync", coherence.Target))
 					}
 					usePlainManifestForOrigin(reason)
 				} else if coherence.Branch == "" || exitCode(err) == gitSeedUnsafeWorkspaceExitCode {
@@ -2970,9 +2999,7 @@ retrySync:
 				pruneCommand = remotePruneGitOverlaySyncManifest(workdir, finalizeToken, allowRemoteSyncMassDeletions(cfg, hydratedByActions))
 			} else if plainManifestMode || localGitSeed {
 				// Local metadata does not make prior raw paths safe to follow through symlink ancestors.
-				// A fresh ancestor seed contains only files imported by this sync;
-				// the selected manifest must prune excluded baseline files at any count.
-				pruneCommand = remotePruneSyncManifestForTargetMode(target, workdir, finalizeToken, true, freshActionsSeed || allowRemoteSyncMassDeletions(cfg, hydratedByActions))
+				pruneCommand = remotePruneSyncManifestForTargetMode(target, workdir, finalizeToken, true, allowRemoteSyncMassDeletions(cfg, hydratedByActions))
 			}
 			if _, err := runIdempotentSSHCombinedOutput(ctx, target, pruneCommand, idempotentSSHRetryDelay); err != nil {
 				return recordFailure(Exit(6, "remote sync prune failed: %v", err))
@@ -3020,7 +3047,7 @@ retrySync:
 		}
 		stepStart = time.Now()
 		out, finalizeErr, reason, fallback := runRemoteFinalizeSync(ctx, target, workdir, remoteSyncFinalizeOptions{
-			AllowMassDeletions: freshActionsSeed || allowRemoteSyncMassDeletions(cfg, hydratedByActions),
+			AllowMassDeletions: allowRemoteSyncMassDeletions(cfg, hydratedByActions),
 			HydrateGit:         hydrateGit && !overlayDecision.Enabled && !plainManifestMode,
 			GitOverlay:         overlayDecision.Enabled,
 			PlainManifest:      plainManifestMode,
@@ -3054,6 +3081,13 @@ retrySync:
 		recorder.Event("sync.finished", "synced", "skipped by --no-sync")
 	}
 afterSync:
+	if exactOrigin.Target != "" {
+		if err := runSSHQuiet(ctx, target, verifyRangeCheckout(workdir, exactOrigin.Target, exactOrigin.Tree)); err != nil {
+			return recordFailure(Exit(6, "could not confirm the box is using the requested commit, so your command did not run. "+
+				"Try again on a fresh box without --id. If you haven't pushed your commit, replace BASE with the full ID of the public commit you started from and add: "+
+				"--no-hydrate --git-seed-range BASE..%s", exactOrigin.Target))
+		}
+	}
 	if localGitSeed {
 		startedAt := time.Now()
 		cleanupErr := localSeed.cleanup()
