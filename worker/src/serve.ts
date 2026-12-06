@@ -3,12 +3,7 @@ import { clampLeaseDurations, resolveLeasePolicy } from "./config";
 import type { CoordinatorRuntime, CoordinatorStorageView } from "./coordinator-runtime";
 import { sha256Hex } from "./encoding";
 import { json, requestOwner } from "./http";
-import {
-  completeLeaseProviderCleanup,
-  leaseProviderCleanupConfirmed,
-  leaseReleaseAttribution,
-  markLeaseReleased,
-} from "./lease-cleanup";
+import { completeLeaseProviderCleanup, leaseProviderCleanupConfirmed } from "./lease-cleanup";
 import { putLeaseRecord } from "./lease-record-store";
 import { requestOrg } from "./org-identity";
 import { publicLeaseRecord } from "./org-records";
@@ -851,16 +846,12 @@ export class ServeCoordinator {
       throw e;
     }
   }
-  async release(
-    r: Request,
-    l: LeaseRecord,
-    reason: "release" | "admin-release" = "release",
-  ): Promise<Response> {
+  async release(r: Request, l: LeaseRecord): Promise<Response> {
     return this.commit(async (s) => {
       const current = await s.get<LeaseRecord>(`lease:${l.id}`);
       if (!current || current.owner !== requestOwner(r) || current.org !== requestOrg(r, this.env))
         return json({ error: "not_found" }, { status: 404 });
-      markLeaseReleased(current, leaseReleaseAttribution(reason, r));
+      current.state = "released";
       current.releaseDeletesServer = true;
       current.updatedAt = new Date().toISOString();
       current.endedAt ??= current.cleanupCompletedAt ?? current.updatedAt;

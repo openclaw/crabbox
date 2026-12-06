@@ -81,9 +81,6 @@ import {
   completeLeaseProviderCleanup,
   leaseHasConfirmedNoProviderResource,
   leaseProviderCleanupConfirmed,
-  leaseReleaseAttribution,
-  markLeaseReleased,
-  releaseRequestID,
 } from "./lease-cleanup";
 import {
   leaseListCursorSecret,
@@ -118,6 +115,13 @@ import {
   putLeaseRecord,
   type LeaseIndexDescriptor,
 } from "./lease-record-store";
+import {
+  recordLeaseRelease,
+  releaseAttribution,
+  releaseAudit,
+  releaseResponseID,
+  type LeaseReleaseAudit,
+} from "./lease-release-audit";
 import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
 import type { ProviderResumableProvisioning } from "./provider-provisioning";
 import { ProvisioningAttemptHistory } from "./provisioning-attempts";
@@ -514,7 +518,6 @@ import type {
   FixedLeaseCreateIntent,
   LeaseRecord,
   LeaseAccountingResolution,
-  LeaseReleaseAttribution,
   CapacityRequirements,
   ProviderCleanupEvidence,
   LeaseRegistrationRequest,
@@ -903,7 +906,6 @@ interface WorkspaceRecord {
   reconcileAfter?: string;
   recoveryMisses?: number;
   releaseRequestedAt?: string;
-  releaseAttribution?: LeaseReleaseAttribution;
   error?: string;
 }
 
@@ -1329,11 +1331,7 @@ export class FleetCoordinator {
           storage,
         ),
       release: async (lease) => {
-        await this.releaseResolvedLease(lease, {
-          deleteServer: true,
-          keep: false,
-          attribution: leaseReleaseAttribution("ready-pool-cleanup"),
-        });
+        await this.releaseResolvedLease(lease, { deleteServer: true, keep: false });
       },
     });
     this.leaseProvisioning = new LeaseProvisioningController(
@@ -1449,8 +1447,8 @@ export class FleetCoordinator {
   async fetch(request: Request): Promise<Response> {
     return withRunTiming(request, "handler", async () => {
       const response = await this.fetchRoute(request);
-      const requestID = releaseRequestID(request);
-      if (requestID) response.headers.set("x-crabbox-release-request-id", requestID);
+      const id = await releaseResponseID(this.state.storage, request);
+      if (id) response.headers.set("x-crabbox-release-request-id", id);
       return response;
     });
   }
@@ -3994,14 +3992,14 @@ export class FleetCoordinator {
         await this.putCreateAttempt(attempt);
         return createAttemptBindingConflictResponse();
       }
-      const attribution = leaseReleaseAttribution("cancel-create", request);
+      const audit = releaseAudit(request, lease, "cancel-create");
       if (lease.provider === "serve" || lease.provider === "ssh-host") {
-        markLeaseReleased(lease, attribution);
+        lease.state = "released";
         lease.releaseDeletesServer = true;
         lease.updatedAt = now;
         lease.endedAt = now;
         lease.cleanupStartedAt ??= now;
-        await this.putLease(lease);
+        await this.putReleasedLease(lease, audit);
         await this.putCreateAttempt(attempt);
         return { attempt, lease };
       }
@@ -4011,7 +4009,7 @@ export class FleetCoordinator {
           if (!latest || !createAttemptMatchesLease(attempt, latest)) return undefined;
           const canceled = await cancelProvisioningOperation(transaction, latest, Date.now(), {
             deleteServer: true,
-            attribution,
+            audit,
           });
           if (canceled) await transaction.put(createAttemptKey(requestedLeaseID), attempt);
           return canceled;
@@ -4036,7 +4034,7 @@ export class FleetCoordinator {
         !lease.cloudID &&
         lease.provisioningRequestStartedAt,
       );
-      const released = finalizedReleasedLease(lease, true, false, attribution);
+      const released = finalizedReleasedLease(lease, true, false);
       if (canceledBeforeProviderIdentity) {
         released.provisioningRequestStartedAt = lease.provisioningRequestStartedAt!;
         if (lease.provisioningCoordinatorVersion) {
@@ -4068,7 +4066,7 @@ export class FleetCoordinator {
       } else if (leaseHasConfirmedNoProviderResource(released)) {
         completeLeaseProviderCleanup(released, released.updatedAt);
       }
-      await this.putLease(released);
+      await this.putReleasedLease(released, audit);
       await this.putCreateAttempt(attempt);
       await this.markAWSIngressReconcilePending(released);
       await this.scheduleAlarm();
@@ -7012,7 +7010,6 @@ export class FleetCoordinator {
         const lease = await this.getLease(record.leaseID);
         if (!record.releaseRequestedAt) {
           record.releaseRequestedAt = new Date().toISOString();
-          record.releaseAttribution = leaseReleaseAttribution("workspace-release", request);
           record.updatedAt = record.releaseRequestedAt;
           delete record.reconcileAfter;
           await this.state.storage.put(key, record);
@@ -7913,14 +7910,7 @@ export class FleetCoordinator {
       }
       const failedAt = new Date().toISOString();
       const releaseRequested = Boolean(currentWorkspace?.releaseRequestedAt);
-      if (releaseRequested) {
-        markLeaseReleased(
-          current,
-          currentWorkspace?.releaseAttribution ?? leaseReleaseAttribution("workspace-cleanup"),
-        );
-      } else {
-        current.state = "failed";
-      }
+      current.state = releaseRequested ? "released" : "failed";
       current.updatedAt = failedAt;
       current.endedAt = failedAt;
       current.cloudID = "";
@@ -7983,11 +7973,7 @@ export class FleetCoordinator {
     if (!lease || !workspaceLeaseMatchesCleanup(workspace, lease)) {
       return lease;
     }
-    return await this.releaseResolvedLease(lease, {
-      deleteServer: true,
-      keep: false,
-      attribution: workspace.releaseAttribution ?? leaseReleaseAttribution("workspace-cleanup"),
-    });
+    return await this.releaseResolvedLease(lease, { deleteServer: true, keep: false });
   }
 
   private cleanupRecoveryLeaseEligible(lease: LeaseRecord): boolean {
@@ -8596,7 +8582,6 @@ export class FleetCoordinator {
     }
     delete record.endedAt;
     delete record.releasedAt;
-    delete record.releaseAttribution;
     delete record.releaseDeletesServer;
     clearLeaseCleanupMetadata(record);
     clearLeaseCleanupCompletion(record);
@@ -9013,9 +8998,8 @@ export class FleetCoordinator {
     if (providerError) {
       return providerError;
     }
-    const reason = admin ? "admin-release" : "release";
     if (lease.provider === "serve")
-      return await new ServeCoordinator(this.state, this.env).release(request, lease, reason);
+      return await new ServeCoordinator(this.state, this.env).release(request, lease);
     const expectedProvider =
       typeof body.expectedProvider === "string" ? body.expectedProvider : undefined;
     if (lease.workspaceID) {
@@ -9121,7 +9105,7 @@ export class FleetCoordinator {
     try {
       released = await this.releaseResolvedLease(lease, {
         deleteServer: shouldDelete,
-        attribution: leaseReleaseAttribution(reason, request),
+        audit: releaseAudit(request, lease, admin ? "admin-release" : "release"),
         expectedLease: lease,
         ...(expectedProvider ? { expectedProvider } : {}),
       });
@@ -9194,7 +9178,6 @@ export class FleetCoordinator {
       const result = await this.finalizeRuntimeAdapterDeleteCompletion(
         lease,
         completion,
-        leaseReleaseAttribution("runtime-adapter-completion", request),
         expectedProvider,
       );
       if (result.status === "in-flight") {
@@ -9256,7 +9239,6 @@ export class FleetCoordinator {
       const result = await this.finalizeLegacyRuntimeAdapterDelete(
         lease,
         completion,
-        leaseReleaseAttribution("runtime-adapter-completion", request),
         expectedProvider,
       );
       if (result.status === "in-flight") {
@@ -10272,7 +10254,7 @@ export class FleetCoordinator {
       await this.releaseResolvedLease(lease, {
         deleteServer: true,
         keep: false,
-        attribution: leaseReleaseAttribution("portal-release", request),
+        audit: releaseAudit(request, lease, "portal-release"),
         ...(lease.workspaceID ? {} : { expectedLease: lease }),
       });
     } catch (error) {
@@ -10344,7 +10326,6 @@ export class FleetCoordinator {
         deleteClaim = await this.markRuntimeAdapterDeletePending(
           current,
           runtimeAdapterDeleteInitialRetryMs,
-          leaseReleaseAttribution("runtime-adapter-delete", request),
           expectedProvider,
         );
       } catch (error) {
@@ -10475,7 +10456,6 @@ export class FleetCoordinator {
   private async markRuntimeAdapterDeletePending(
     lease: LeaseRecord,
     retryDelay: number,
-    attribution: LeaseReleaseAttribution,
     expectedProvider?: string,
   ): Promise<RuntimeAdapterDeleteClaim | undefined> {
     return await this.state.runExclusive(async () => {
@@ -10504,7 +10484,6 @@ export class FleetCoordinator {
       current.runtimeAdapterDeleteClaimID = claimID;
       current.runtimeAdapterDeleteRetryAt = new Date(now.getTime() + retryDelay).toISOString();
       if (created) {
-        current.runtimeAdapterDeleteAttribution = attribution;
         current.runtimeAdapterDeleteAttempts = 0;
         delete current.runtimeAdapterDeleteError;
       }
@@ -10590,7 +10569,6 @@ export class FleetCoordinator {
   private async finalizeRuntimeAdapterDeleteCompletion(
     lease: LeaseRecord,
     completion: RuntimeAdapterDeleteCompletion,
-    attribution: LeaseReleaseAttribution,
     expectedProvider?: string,
   ): Promise<RuntimeAdapterDeleteFinalization> {
     const result = await this.state.runExclusive(
@@ -10626,7 +10604,7 @@ export class FleetCoordinator {
         }
         const finalized = current.runtimeAdapterDeleteRequestedAt
           ? finalizedRuntimeAdapterDeleteLease(current)
-          : finalizedReleasedLease(current, false, undefined, attribution);
+          : finalizedReleasedLease(current, false);
         await this.putLease(finalized);
         await this.clearWorkspaceReleaseError(finalized);
         await this.markAWSIngressReconcilePending(finalized);
@@ -10643,7 +10621,6 @@ export class FleetCoordinator {
   private async finalizeLegacyRuntimeAdapterDelete(
     lease: LeaseRecord,
     completion: RuntimeAdapterLegacyDeleteCompletion,
-    attribution: LeaseReleaseAttribution,
     expectedProvider?: string,
   ): Promise<RuntimeAdapterDeleteFinalization> {
     const result = await this.state.runExclusive(
@@ -10679,7 +10656,7 @@ export class FleetCoordinator {
         }
         const finalized = current.runtimeAdapterDeleteRequestedAt
           ? finalizedRuntimeAdapterDeleteLease(current)
-          : finalizedReleasedLease(current, false, undefined, attribution);
+          : finalizedReleasedLease(current, false);
         await this.putLease(finalized);
         await this.clearWorkspaceReleaseError(finalized);
         await this.markAWSIngressReconcilePending(finalized);
@@ -14823,7 +14800,6 @@ export class FleetCoordinator {
           returnedLease = await this.releaseResolvedLease(lease, {
             deleteServer: true,
             keep: false,
-            attribution: leaseReleaseAttribution("ready-pool-return", request),
           });
         }
         const returned = {
@@ -15174,22 +15150,24 @@ export class FleetCoordinator {
   private async leaseListResponse(
     request: Request,
     admin: boolean,
-    includeReleaseAttribution = false,
+    includeReleaseAudit = false,
   ): Promise<Response> {
     const params = new URL(request.url).searchParams;
-    const project = (lease: LeaseRecord) => {
+    const project = async (lease: LeaseRecord) => {
       const record = params.get("projection") === "summary" ? leaseListSummary(lease) : lease;
       if (requestAuthType(request) === "device") return this.deviceLeaseRecord(record);
       const visible = this.leaseForListRequest(record, request, admin);
-      if (includeReleaseAttribution && record.state === "released" && record.releaseAttribution) {
-        visible.releaseAttribution = record.releaseAttribution;
-      }
-      return visible;
+      const attribution = includeReleaseAudit
+        ? await releaseAttribution(this.state.storage, lease)
+        : undefined;
+      return attribution ? { ...visible, releaseAttribution: attribution } : visible;
     };
     const secret = leaseListCursorSecret(this.env);
     if (params.get("pagination") !== leaseListPagination || !secret) {
       // Existing /v1 clients retain newest-first full records and their limit contract.
-      return json({ leases: (await this.recentLeases(request, admin)).map(project) });
+      return json({
+        leases: await Promise.all((await this.recentLeases(request, admin)).map(project)),
+      });
     }
     const cursor = params.get("cursor");
     const startAfter = cursor ? await openLeaseListCursor(cursor, secret) : undefined;
@@ -15231,7 +15209,7 @@ export class FleetCoordinator {
     const lastKey = [...page.keys()].at(-1);
     const nextCursor =
       page.size === limit && lastKey ? await sealLeaseListCursor(lastKey, secret) : undefined;
-    return json({ leases, pagination: leaseListPagination, nextCursor });
+    return json({ leases: await Promise.all(leases), pagination: leaseListPagination, nextCursor });
   }
 
   private leaseListIndex(request: Request): LeaseIndexDescriptor | undefined {
@@ -16055,7 +16033,7 @@ export class FleetCoordinator {
         await this.releaseResolvedLease(selected.lease, {
           deleteServer: true,
           keep: false,
-          attribution: leaseReleaseAttribution("admin-retire-create", request),
+          audit: releaseAudit(request, selected.lease, "admin-retire-create"),
           awaitProviderCleanup: true,
           expectedLease: selected.lease,
           expectedCreateAttempt: selected.attempt,
@@ -16210,7 +16188,7 @@ export class FleetCoordinator {
       released = await this.releaseResolvedLease(lease, {
         deleteServer: true,
         keep: false,
-        attribution: leaseReleaseAttribution("admin-delete", request),
+        audit: releaseAudit(request, lease, "admin-delete"),
         awaitProviderCleanup: true,
       });
     } catch (error) {
@@ -19202,7 +19180,7 @@ export class FleetCoordinator {
                   // Persist exact disk identity before stop. Old readers understand retained release.
                   current.lifetimePolicy!.retainedIdentity = identity;
                   current.lifetimePolicy!.stopStartedAt ??= new Date().toISOString();
-                  markLeaseReleased(current, leaseReleaseAttribution("maximum-lifetime"));
+                  current.state = "released";
                   current.releaseDeletesServer = false;
                   current.releasedAt ??= new Date().toISOString();
                   current.endedAt ??= current.releasedAt;
@@ -21796,6 +21774,19 @@ export class FleetCoordinator {
     await putLeaseRecord(this.state.storage, lease, options);
   }
 
+  private async putReleasedLease(lease: LeaseRecord, audit?: LeaseReleaseAudit): Promise<void> {
+    if (!audit) return this.putLease(lease);
+    this.applyCurrentLeasePolicy(lease);
+    await this.state.storage.transaction(async (transaction) => {
+      const current = await this.getLeaseFrom(transaction, lease.id);
+      if (!current || !sameLeaseReleaseIdentity(current, lease)) {
+        throw new LeaseReleaseResolutionConflictError();
+      }
+      await recordLeaseRelease(transaction, current, audit);
+      await putLeaseRecord(transaction, lease);
+    });
+  }
+
   private async cancelLeaseReservation(reservation: LeaseRecord): Promise<void> {
     await this.state.runExclusive(async () => {
       const current = await this.getLease(reservation.id);
@@ -22435,7 +22426,7 @@ export class FleetCoordinator {
         return released;
       }
     }
-    const attribution = await this.markWorkspaceReleaseRequested(current, options.attribution);
+    await this.markWorkspaceReleaseRequested(current);
     if (
       !options.expectedCreateAttempt &&
       !options.expectedLease &&
@@ -22448,33 +22439,27 @@ export class FleetCoordinator {
       await this.state.runExclusive(() => this.scheduleAlarm());
       return current;
     }
-    return this.releaseResolvedLeaseOperation(current, { ...options, attribution });
+    return this.releaseResolvedLeaseOperation(current, options);
   }
 
-  private async markWorkspaceReleaseRequested(
-    lease: LeaseRecord,
-    attribution: LeaseReleaseAttribution,
-  ): Promise<LeaseReleaseAttribution> {
+  private async markWorkspaceReleaseRequested(lease: LeaseRecord): Promise<void> {
     const workspaceID = lease.workspaceID;
     if (!workspaceID) {
-      return attribution;
+      return;
     }
     const key = workspaceKey(lease.owner, lease.org, workspaceID);
-    const first = await this.state.runExclusive(async () => {
+    await this.state.runExclusive(async () => {
       const workspace = await this.state.storage.get<WorkspaceRecord>(key);
       if (!workspace || !workspaceLeaseMatchesCleanup(workspace, lease)) {
         throw new Error("workspace lease reservation conflicts with another lifecycle");
       }
       if (!workspace.releaseRequestedAt) {
         workspace.releaseRequestedAt = new Date().toISOString();
-        workspace.releaseAttribution = attribution;
         workspace.updatedAt = workspace.releaseRequestedAt;
         await this.state.storage.put(key, workspace);
       }
-      return workspace.releaseAttribution ?? attribution;
     });
     this.closeWorkspaceTerminals(key, 1008, "workspace stopping");
-    return first;
   }
 
   private async releaseResolvedLeaseOperation(
@@ -22543,23 +22528,18 @@ export class FleetCoordinator {
           (current.cloudID && (leaseIsLive(current) || !leaseProviderCleanupConfirmed(current)))),
       );
       if (!shouldDelete) {
-        const released = finalizedReleasedLease(
-          current,
-          deleteServer,
-          options.keep,
-          options.attribution,
-        );
+        const released = finalizedReleasedLease(current, deleteServer, options.keep);
         if (deleteServer && leaseHasConfirmedNoProviderResource(released)) {
           completeLeaseProviderCleanup(released, released.updatedAt);
         }
-        await this.putLease(released);
+        await this.putReleasedLease(released, options.audit);
         await this.clearWorkspaceReleaseError(released);
         await this.markAWSIngressReconcilePending(released);
         await this.armAlarmNoLaterThan(Date.now());
         return { cleanup: false as const, blocked: false as const, lease: released };
       }
       if (!options.awaitProviderCleanup) {
-        const pending = finalizedReleasedLease(current, true, options.keep, options.attribution);
+        const pending = finalizedReleasedLease(current, true, options.keep);
         // A zero-duration cleanup claim keeps queued deletion visible to rollback readers
         // while allowing either coordinator version to reclaim it immediately.
         const queuedAt = new Date().toISOString();
@@ -22567,20 +22547,20 @@ export class FleetCoordinator {
         pending.cleanupStartedAt = queuedAt;
         pending.cleanupClaimExpiresAt = queuedAt;
         clearLeaseCleanupCompletion(pending);
-        await this.putLease(pending);
+        await this.putReleasedLease(pending, options.audit);
         await this.markAWSIngressReconcilePending(pending);
         await this.armAlarmNoLaterThan(Date.now());
         return { cleanup: false as const, blocked: false as const, lease: pending };
       }
       const now = new Date();
-      const claimed = finalizedReleasedLease(current, true, options.keep, options.attribution);
+      const claimed = finalizedReleasedLease(current, true, options.keep);
       claimed.cleanupStartedAt = now.toISOString();
       claimed.cleanupClaimExpiresAt = new Date(
         now.getTime() + leaseCleanupClaimStaleMs,
       ).toISOString();
       claimed.releaseDeletesServer = true;
       clearLeaseCleanupCompletion(claimed);
-      await this.putLease(claimed);
+      await this.putReleasedLease(claimed, options.audit);
       await this.markAWSIngressReconcilePending(claimed);
       await this.scheduleAlarm();
       return {
@@ -29164,7 +29144,6 @@ function terminalizeManualProviderCleanup(
 
 function clearRuntimeAdapterDeleteMetadata(lease: LeaseRecord): void {
   delete lease.runtimeAdapterDeleteRequestedAt;
-  delete lease.runtimeAdapterDeleteAttribution;
   delete lease.runtimeAdapterDeleteClaimID;
   delete lease.runtimeAdapterDeleteRetryAt;
   delete lease.runtimeAdapterDeleteDispatchUntil;
@@ -29190,7 +29169,7 @@ function runtimeAdapterDeleteVersionMatches(
 
 function finalizedRuntimeAdapterDeleteLease(current: LeaseRecord): LeaseRecord {
   if (current.state !== "expired") {
-    return finalizedReleasedLease(current, false, true, current.runtimeAdapterDeleteAttribution);
+    return finalizedReleasedLease(current, false, true);
   }
   const lease = structuredClone(current);
   lease.updatedAt = new Date().toISOString();
@@ -29205,14 +29184,13 @@ type LeaseReleaseOptions = {
   expectedCreateAttempt?: CreateAttemptRecord;
   expectedLease?: LeaseRecord;
   expectedProvider?: string;
-  attribution: LeaseReleaseAttribution;
+  audit?: LeaseReleaseAudit | undefined;
 };
 
 function finalizedReleasedLease(
   current: LeaseRecord,
   deleteServer: boolean,
   keep?: boolean,
-  attribution?: LeaseReleaseAttribution,
 ): LeaseRecord {
   const lease = structuredClone(current);
   const unresolvedCreation =
@@ -29222,7 +29200,7 @@ function finalizedReleasedLease(
     !lease.cloudID &&
     (lease.state === "provisioning" || lease.state === "released" || unresolvedCreation);
   const now = new Date().toISOString();
-  markLeaseReleased(lease, attribution);
+  lease.state = "released";
   lease.updatedAt = now;
   lease.releasedAt = now;
   // Releasing failed/expired history must not extend its observed runtime.

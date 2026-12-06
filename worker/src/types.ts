@@ -558,33 +558,7 @@ export interface LeaseAccountingResolution {
   timestamp: string;
 }
 
-export interface LeaseReleaseAttribution {
-  at: string;
-  requestID: string;
-  reason:
-    | "release"
-    | "admin-release"
-    | "admin-delete"
-    | "cancel-create"
-    | "admin-retire-create"
-    | "portal-release"
-    | "ready-pool-return"
-    | "ready-pool-cleanup"
-    | "workspace-release"
-    | "workspace-cleanup"
-    | "runtime-adapter-delete"
-    | "runtime-adapter-completion"
-    | "provisioning-canceled"
-    | "provisioning-deadline"
-    | "maximum-lifetime"
-    | "ssh-host-cleanup";
-  actor:
-    | { auth: "github" | "proxy" | "device"; owner: string }
-    | { auth: "admin-token" | "shared-token" | "coordinator" };
-}
-
 export interface LeaseRecord {
-  releaseAttribution?: LeaseReleaseAttribution;
   leasePolicy?: import("./config").LeasePolicy;
   policyNotice?: string;
   extensionHistory?: {
@@ -631,7 +605,6 @@ export interface LeaseRecord {
   runtimeAdapterWorkspaceID?: string;
   runtimeAdapterRegistrationID?: string;
   runtimeAdapterDeleteRequestedAt?: string;
-  runtimeAdapterDeleteAttribution?: LeaseReleaseAttribution;
   runtimeAdapterDeleteClaimID?: string;
   runtimeAdapterDeleteRetryAt?: string;
   runtimeAdapterDeleteDispatchUntil?: string;

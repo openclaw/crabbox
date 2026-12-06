@@ -34936,6 +34936,11 @@ describe("fleet lease identity and idle", () => {
       const readAudit = async () =>
         (await (await send(request("GET", adminPath, { headers: admin }))).json()).leases[0];
       const audit = (await readAudit()).releaseAttribution;
+      expect(storage.value<LeaseRecord>(`lease:${id}`)).not.toHaveProperty("releaseAttribution");
+      expect(storage.value(`lease-release-audit:${id}`)).toEqual({
+        generation,
+        attribution: audit,
+      });
       expect(audit).toMatchObject({
         reason: action,
         actor: { auth: "proxy", owner },
@@ -34950,6 +34955,7 @@ describe("fleet lease identity and idle", () => {
         }),
       );
       expect(repeated.status).toBe(200);
+      expect(repeated.headers.has("x-crabbox-release-request-id")).toBe(false);
       expect(await readAudit()).toMatchObject({
         cleanupStatus: "complete",
         releaseAttribution: audit,
@@ -34958,6 +34964,11 @@ describe("fleet lease identity and idle", () => {
       expect(ordinary.status).toBe(200);
       expect((await ordinary.json()).lease).not.toHaveProperty("releaseAttribution");
       expect((await send(request("GET", adminPath, { headers: user }))).status).toBe(403);
+      storage.seed(`lease:${id}`, {
+        ...storage.value<LeaseRecord>(`lease:${id}`)!,
+        createAttemptGeneration: crypto.randomUUID(),
+      });
+      expect(await readAudit()).not.toHaveProperty("releaseAttribution");
     },
   );
 
@@ -63925,6 +63936,7 @@ describe("current lease index and indexed listings", () => {
       expect(storage.value(`lease:${lease.id}`)).toBeUndefined();
       storage.beforePut = undefined;
       await putLeaseRecord(storage, lease);
+      storage.seed(`lease-release-audit:${lease.id}`, { generation: "retired" });
       const order: string[] = [];
       storage.beforeDelete = async (key) => {
         order.push(key);
@@ -63932,6 +63944,7 @@ describe("current lease index and indexed listings", () => {
       await deleteLeaseRecord(storage, lease.id);
       expect(order).toEqual([
         `lease:${lease.id}`,
+        `lease-release-audit:${lease.id}`,
         leaseMaintenanceKey(lease.id),
         leaseCurrentKey(lease.id),
       ]);
@@ -63977,6 +63990,7 @@ describe("current lease index and indexed listings", () => {
     const deletion = deleteLeaseRecord(coalescing, lease.id);
     expect(issued).toEqual([
       `lease:${lease.id}`,
+      `lease-release-audit:${lease.id}`,
       leaseMaintenanceKey(lease.id),
       leaseCurrentKey(lease.id),
     ]);

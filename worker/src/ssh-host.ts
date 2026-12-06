@@ -3,12 +3,7 @@ import { clampLeaseDurations, resolveLeasePolicy } from "./config";
 import type { CoordinatorRuntime, CoordinatorStorageView } from "./coordinator-runtime";
 import { sha256Hex } from "./encoding";
 import { json, readJson, requestOwner } from "./http";
-import {
-  completeLeaseProviderCleanup,
-  leaseProviderCleanupConfirmed,
-  leaseReleaseAttribution,
-  markLeaseReleased,
-} from "./lease-cleanup";
+import { completeLeaseProviderCleanup, leaseProviderCleanupConfirmed } from "./lease-cleanup";
 import { putLeaseRecord } from "./lease-record-store";
 import { requestOrg } from "./org-identity";
 import { publicLeaseRecord } from "./org-records";
@@ -757,7 +752,7 @@ export class SSHHostCoordinator {
     await this.commit(async (s) => {
       const l = await s.get<LeaseRecord>(`lease:${lease.id}`);
       if (!l || !l.sshHostAllocation || leaseProviderCleanupConfirmed(l)) return;
-      markLeaseReleased(l, leaseReleaseAttribution("ssh-host-cleanup"));
+      l.state = "released";
       l.releaseDeletesServer = true;
       l.endedAt ??= new Date().toISOString();
       l.updatedAt = new Date().toISOString();
