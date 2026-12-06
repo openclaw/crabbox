@@ -3054,6 +3054,10 @@ afterSync:
 				finalCode = ExitCodeForError(finalFailure, 7)
 				classification = ClassifyRunFailure(finalCode, finalFailure.Error(), nil)
 			}
+			classification.CleanupFailure = cleanupFailure
+			if finalCode != 0 && cleanupFailure != "" && classification.BlockedStage == "unknown" {
+				classification.BlockedStage = "cleanup"
+			}
 			if finishErr := recorder.Finish(ctx, target, finalCode, timings.sync, 0, "", false, nil, classification, nil); finishErr != nil {
 				err = errors.Join(err, finishErr)
 				runFailure = errors.Join(runFailure, finishErr)
@@ -3472,8 +3476,6 @@ afterSync:
 				classification.BlockedStage = "artifacts"
 			case cleanupFailure != "":
 				classification.BlockedStage = "cleanup"
-			default:
-				classification.BlockedStage = "finalization"
 			}
 		}
 		classification.CleanupFailure = cleanupFailure

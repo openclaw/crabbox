@@ -56,10 +56,7 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 				if err = os.WriteFile(key, []byte("synthetic SSH artifact"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				var finish struct {
-					CommandStatus  *int
-					CleanupFailure string
-				}
+				var finish CoordinatorRun
 				var posts atomic.Int32
 				var artifactFailure atomic.Bool
 				var releaseEventsMu sync.Mutex
@@ -211,6 +208,14 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 					}
 					if !wantClaim && !errors.Is(readErr, os.ErrNotExist) {
 						t.Errorf("deleted artifact still present: %v", readErr)
+					}
+				}
+				if tc.releaseError && !timing {
+					finish = CoordinatorRun{}
+					err = (App{Stdout: &stdout, Stderr: &stderr}).runCommand(t.Context(), append(args[:len(args)-2], "--sync-only"))
+					assertRunCleanupExitCode(t, err, 7, stdout.String(), stderr.String())
+					if finish.CleanupFailure != wantReason || finish.CommandStatus != nil || finish.BlockedStage != "cleanup" {
+						t.Errorf("sync-only cleanup claimed a workload or lost the cause: %+v", finish)
 					}
 				}
 			})
