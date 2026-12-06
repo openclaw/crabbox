@@ -444,13 +444,16 @@ while [ "$decode_depth" -lt 8 ]; do
     *'payload_b64="'*'"; decoded=; if command -v base64'*)
       payload_b64=${current#*'payload_b64="'}
       payload_b64=${payload_b64%%'"; decoded=; if command -v base64'*}
-      current=$(printf %s "$payload_b64" | /usr/bin/base64 --decode 2>/dev/null) ||
-        current=$(printf %s "$payload_b64" | /usr/bin/base64 -d 2>/dev/null) ||
-        current=$(printf %s "$payload_b64" | /usr/bin/base64 -D 2>/dev/null) || break
-      decode_depth=$((decode_depth + 1))
+      ;;
+    *'payload_b64=$(cat)'*)
+      payload_b64=$(/bin/cat) || exit 74
       ;;
     *) break ;;
   esac
+  current=$(printf %s "$payload_b64" | /usr/bin/base64 --decode 2>/dev/null) ||
+    current=$(printf %s "$payload_b64" | /usr/bin/base64 -d 2>/dev/null) ||
+    current=$(printf %s "$payload_b64" | /usr/bin/base64 -D 2>/dev/null) || break
+  decode_depth=$((decode_depth + 1))
 done
 case "$current" in
   *"protocol_action='acquire'"*) printf ACQUIRED; exit 0 ;;

@@ -70,7 +70,8 @@ type SSHTarget struct {
 	ReadinessStatus        string
 	AuthSecret             bool
 	NoControlMaster        bool
-	ownerControlPath       string // Private foreground master with an explicit local lifetime owner.
+	ownerControlPath       string // Control-only master, separate from workload channels.
+	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
 	SSHConfigProxy         bool
@@ -709,15 +710,8 @@ func ProbeSSHReady(ctx context.Context, target *SSHTarget, timeout time.Duration
 		probe := *target
 		probe.Port = port
 		probe.FallbackPorts = []string{}
-		dialer := net.Dialer{Timeout: minDuration(timeout, 2*time.Second)}
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(probe.Host, probe.Port))
-		if err != nil {
-			continue
-		}
-		_ = conn.Close()
-		if sshReadinessProbeContextError(ctx, "readiness") != nil {
-			return false
-		}
+		// The readiness command already proves transport and authentication.
+		// A separate TCP dial bypasses a warm master and adds a network RTT.
 		if runSSHQuietWithOptions(ctx, probe, sshReadyCommand(probe), profile.connectTimeout, profile.connectionAttempts) == nil {
 			target.recordPreparedEndpoint(probe.Port)
 			return true
@@ -1611,6 +1605,12 @@ func sshForwardingDenyArgs() []string {
 	}
 }
 
+func reusableLeaseSSHControl(target SSHTarget) bool {
+	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
+		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
+		!target.SSHConfigProxy && target.SSHConfigFile == "" && target.SSHConfigData == nil && target.ProxyCommand == ""
+}
+
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
 	connectTimeout = relaySSHConnectTimeout(connectTimeout, usesServeRelay(target))
 	args := append(sshForwardingDenyArgs(),
@@ -1627,7 +1627,11 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 	}
 	args = append(args, sshHostKeyVerificationArgs(target)...)
 	if target.ownerControlPath != "" {
-		args = append(args, "-o", "ControlMaster=no", "-o", "ControlPersist=no", "-o", "ControlPath="+target.ownerControlPath)
+		master, persist := "no", "no"
+		if target.ownerControlPersist {
+			master, persist = "auto", "10m"
+		}
+		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
 	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
 		args = append(args,
 			"-o", "ControlMaster=no",
