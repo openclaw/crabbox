@@ -1,0 +1,40 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - import "./vitest.config" without a file extension (vitest.retire-postgres.config.ts:3:18). Add the file extension
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/home/openclaw/.openclaw/worktrees/0463bfccd41f6fb0/lease-release-attribution/worker[39m
+
+(node:1488058) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39m{"event":"pricing_fallback","provider":"aws","serverType":"c7a.48xlarge","hourlyUSD":9,"reason":"quote_unavailable","message":"provider returned no valid price"}
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39m{"event":"pricing_fallback","provider":"aws","serverType":"c7a.48xlarge","hourlyUSD":9,"reason":"quote_unavailable","message":"provider returned no valid price"}
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mcoordinator wake hint failed; committed due work remains scheduled
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mcoordinator wake hint failed; committed due work remains scheduled
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mcoordinator wake hint failed; committed due work remains scheduled
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mcoordinator wake hint failed; committed due work remains scheduled
+
+[90mstderr[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mcoordinator wake hint failed; committed due work remains scheduled
+
+[90mstdout[2m | test/admin-create-retirement.postgres.test.ts[2m > [22m[2mretires lost-token creates through real auth, CLI, PostgreSQL and provider HTTP
+[22m[39mretirement proof: real auth + CLI + PostgreSQL reopen; v1 records retained; delayed creates fenced; synthetic AWS cleanup confirmed; reassigned generation preserved
+
+[33m[39m[32m·[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 18:40:41
+[2m   Duration [22m 1.41s[2m (transform 52%, tests 33%, import 14%)[22m
+
+END PostgreSQL retirement test: 0

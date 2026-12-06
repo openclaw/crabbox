@@ -1,0 +1,24 @@
+v24.22.3
+
+> @openclaw/crabbox-worker@0.85.0 format:check
+> oxfmt --check .
+
+Checking formatting...
+
+All matched files use the correct format.
+Finished in 237ms on 246 files using 128 threads.
+
+> @openclaw/crabbox-worker@0.85.0 lint
+> oxlint --config .oxlintrc.json .
+
+Found 0 warnings and 0 errors.
+Finished in 135ms on 237 files with 147 rules using 128 threads.
+
+> @openclaw/crabbox-worker@0.85.0 check
+> tsc --noEmit
+
+
+> @openclaw/crabbox-worker@0.85.0 check:node
+> tsc --noEmit -p tsconfig.node.json
+
+END Worker checks: 0
