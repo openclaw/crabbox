@@ -440,8 +440,11 @@ states alongside transport errors. Unrecognized response text is omitted.
 Release errors also retain recognized denial states, including `CHILD`.
 Owner-call errors identify canceled or expired call contexts without printing
 caller-provided cancellation causes; the original transport error is preserved.
-Workspace-owner protocol calls disable SSH connection multiplexing. Sync and
-command transport keep their existing connection policy.
+Workspace-owner protocol calls use a connection independent of sync and command
+transport. Ordinary managed POSIX leases reuse a lease-owned control connection;
+other direct routes retain an invocation-owned foreground connection. See the
+[owner transport policy](../features/ssh-transport.md#workspace-owner-setup-failures)
+for authentication and platform exclusions.
 A renewal transport failure with no protocol response or exactly `RENEWED` is
 retried at most twice, after 250 ms and 500 ms backoffs, while a complete retry
 call still fits before the last acknowledged ownership expires. The window is
