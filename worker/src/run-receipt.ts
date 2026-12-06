@@ -92,12 +92,38 @@ export async function verifyTerminalReceipt(
   return receipt;
 }
 
+const cleanupFailures: Record<string, string> = {
+  release: "The lease could not be released.",
+  release_permission: "Permission was denied while releasing the lease.",
+  release_owner_changed: "The lease owner changed before release.",
+  release_timeout: "Releasing the lease timed out.",
+  release_canceled: "Releasing the lease was canceled.",
+  local_cleanup: "The box stopped, but local cleanup failed.",
+  workspace_busy: "Cleanup could not confirm that the workspace was idle.",
+  workspace_close: "The workspace could not be closed.",
+  runtime: "The command runtime could not be cleaned up.",
+  command_files: "Temporary command files could not be removed.",
+  pool_scrub: "The workspace could not be cleaned before returning the box to the pool.",
+  pool_return: "The box could not be returned to the pool.",
+};
+
+export function cleanupFailureMessage(reason: unknown): string | undefined {
+  if (typeof reason !== "string") return undefined;
+  if (Object.hasOwn(cleanupFailures, reason)) return cleanupFailures[reason];
+  if (/^release_http_[45]\d{2}$/.test(reason) && reason.length === 16) {
+    return `The coordinator refused the release request (HTTP ${reason.slice(-3)}).`;
+  }
+  return undefined;
+}
+
 export async function terminalFinishSHA256(input: {
   exitCode: number;
   syncMs: number;
   commandMs: number;
   log: string;
   logTruncated: boolean;
+  cleanupFailure?: string | undefined;
+  commandStatus?: number | undefined;
   blockedStage: string | undefined;
   retryLikely: string | undefined;
   results: unknown;
@@ -117,6 +143,9 @@ export async function terminalFinishSHA256(input: {
         stableJSONValue(input.results),
         stableJSONValue(input.telemetry),
         stableJSONValue(input.receipt),
+        ...(input.cleanupFailure || input.commandStatus !== undefined
+          ? [input.cleanupFailure ?? null, input.commandStatus ?? null]
+          : []),
       ]),
     ),
   );

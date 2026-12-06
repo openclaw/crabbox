@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -545,6 +546,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	var cleanup leaseCleanupResult
+	var cleanupFailure string
+	recordCleanupFailure := func(reason string, failure error) {
+		if failure != nil && cleanupFailure == "" {
+			cleanupFailure = reason
+		}
+	}
 	var finalizeFailureDigest func()
 	var runFailure error
 	returnedRunError := &err
@@ -1188,6 +1195,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		defer func() {
 			runtimeErr := runtimeScope.finalizeLease(context.WithoutCancel(ownerParentCtx), leaseID, false, closeErr)
 			if runtimeErr != nil {
+				recordCleanupFailure("runtime", runtimeErr)
 				runFailure = recordRunFailure(&runFailure, runtimeErr)
 				err = errors.Join(err, runtimeErr)
 			}
@@ -1199,6 +1207,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		closeErr = lifecycleOwner.Close(releaseCtx)
 		cancel()
 		if closeErr != nil {
+			recordCleanupFailure("workspace_close", closeErr)
 			runFailure = recordRunFailure(&runFailure, closeErr)
 			err = errors.Join(err, closeErr)
 			fmt.Fprintf(a.Stderr, "warning: workspace owner release failed: %v\n", closeErr)
@@ -1230,6 +1239,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			ownerErr := lifecycleOwner.ConfirmNoChild(inspectCtx)
 			cancel()
 			if ownerErr != nil {
+				recordCleanupFailure("workspace_busy", ownerErr)
 				ownerQuiescent = false
 				failure = ownerErr
 				runFailure = recordRunFailure(&runFailure, ownerErr)
@@ -1255,6 +1265,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			portableTimings.ScrubFailed = scrubErr != nil
 			cancel()
 			if scrubErr != nil {
+				recordCleanupFailure("pool_scrub", scrubErr)
 				fmt.Fprintf(a.Stderr, "warning: ready-pool scrub failed for %s: %v\n", borrowedPool.Entry.LeaseID, scrubErr)
 				if failure == nil {
 					err = readyPoolScrubLifecycleError(borrowedPool.Entry.LeaseID, scrubErr)
@@ -1300,6 +1311,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return err
 		})
 		if returnErr != nil {
+			recordCleanupFailure("pool_return", returnErr)
 			fmt.Fprintf(a.Stderr, "warning: ready-pool owner release/return failed for %s: %v\n", borrowedPool.Entry.LeaseID, returnErr)
 			if failure == nil && scrubErr == nil {
 				err = returnErr
@@ -1583,7 +1595,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 
 	useCoordinator := coord != nil
 	failureClassificationPrinted := false
+	var failedOperation string
 	recordFailure := func(failure error) error {
+		if failure != nil {
+			failedOperation = timeline.name
+		}
 		if failure != nil && !failureClassificationPrinted {
 			classification := ClassifyRunFailure(1, failure.Error(), nil)
 			if classification.BlockedStage != "" && classification.BlockedStage != "unknown" {
@@ -1627,6 +1643,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			ownerErr := lifecycleOwner.QuiesceForLeaseRelease(inspectCtx)
 			cancel()
 			if ownerErr != nil {
+				recordCleanupFailure("workspace_busy", ownerErr)
 				cleanup.Err = ownerErr
 				runFailure = recordRunFailure(&runFailure, ownerErr)
 				err = errors.Join(err, ownerErr)
@@ -1647,6 +1664,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			}
 			closeErr = errors.Join(closeErr, runtimeScope.finalizeLease(closeCtx, leaseID, false, closeErr))
 			if closeErr != nil {
+				recordCleanupFailure("workspace_close", closeErr)
 				cleanup.Err = closeErr
 				runFailure = recordRunFailure(&runFailure, closeErr)
 				err = errors.Join(err, closeErr)
@@ -1660,7 +1678,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		cleanup.Attempted = true
 		releaseCtx := contextWithoutWorkspaceOwner(context.WithoutCancel(ctx))
 		outcome, releaseErr := releaseApp.releaseBackendLeaseWithOutcomeBestEffort(releaseCtx, sshBackend, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: coord})
-		releaseErr = errors.Join(releaseErr, runtimeScope.afterRelease(releaseCtx, leaseID, sshBackend, outcome, releaseErr))
+		if releaseErr != nil {
+			recordCleanupFailure(leaseReleaseFailureReason(releaseErr, outcome.Terminal), releaseErr)
+		}
+		runtimeErr := runtimeScope.afterRelease(releaseCtx, leaseID, sshBackend, outcome, releaseErr)
+		recordCleanupFailure("runtime", runtimeErr)
+		releaseErr = errors.Join(releaseErr, runtimeErr)
 		cleanup.Err = releaseErr
 		cleanup.Stopped = outcome.Terminal
 		if cleanup.Err == nil || cleanup.Stopped {
@@ -3223,7 +3246,7 @@ afterSync:
 	if err != nil {
 		return recordFailure(err)
 	}
-	defer commandEnv.closeAfter(&err)
+	defer func() { recordCleanupFailure("command_files", commandEnv.closeAfter(&err)) }()
 	runEnv = runExecutionMetadata(leaseID, executionRunID, ServerSlug(server))
 	envFiles := remoteRunEnvFiles(actionsEnvFile, profileEnvFile, commandEnv.File)
 	useShell := shouldUseShellWithLiteralArgs(command, expansion.LiteralArgs)
@@ -3341,6 +3364,9 @@ afterSync:
 	if code != 0 {
 		commandFailureLog = logBuffer.String()
 	}
+	commandStatus := code
+	var processExit *exec.ExitError
+	commandExited := streamErr == nil || failureDownloadEligible || (errors.As(streamErr, &processExit) && code < 255 && processExit.ExitCode() == code)
 	var results *TestResultSummary
 	classification := FailureClassification{}
 	attestPath := strings.TrimSpace(*attestOut)
@@ -3437,6 +3463,22 @@ afterSync:
 			} else {
 				fmt.Fprintf(a.Stderr, "artifact kind=receipt path=%s bytes=%d\n", artifact.Path, artifact.Bytes)
 			}
+		}
+		if commandExited && commandStatus == 0 && preparedTerminalReceipt.ExitCode != 0 && classification.BlockedStage == "unknown" {
+			switch {
+			case failedOperation == "workspace.inspect":
+				classification.BlockedStage = "workspace"
+			case failedOperation == "artifacts":
+				classification.BlockedStage = "artifacts"
+			case cleanupFailure != "":
+				classification.BlockedStage = "cleanup"
+			default:
+				classification.BlockedStage = "finalization"
+			}
+		}
+		classification.CleanupFailure = cleanupFailure
+		if commandExited && (preparedTerminalReceipt.ExitCode != 0 || cleanupFailure != "") {
+			classification.CommandStatus = &commandStatus
 		}
 		if finishErr := recorder.Finish(ctx, target, preparedTerminalReceipt.ExitCode, timings.sync, timings.command, terminalLog.Log, terminalLog.Truncated, results, classification, &preparedTerminalReceipt); finishErr != nil {
 			err = errors.Join(err, finishErr)
@@ -4950,6 +4992,26 @@ func cleanupReleasedCoordinatorLeaseArtifacts(ctx context.Context, stderr io.Wri
 		return err
 	}
 	return nil
+}
+
+func leaseReleaseFailureReason(err error, terminal bool) string {
+	var response CoordinatorHTTPError
+	switch {
+	case terminal:
+		return "local_cleanup"
+	case errors.Is(err, os.ErrPermission):
+		return "release_permission"
+	case errors.Is(err, ErrReleaseLeaseOwnershipChanged):
+		return "release_owner_changed"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "release_timeout"
+	case errors.Is(err, context.Canceled):
+		return "release_canceled"
+	case errors.As(err, &response) && response.StatusCode >= 400 && response.StatusCode <= 599:
+		return fmt.Sprintf("release_http_%d", response.StatusCode)
+	default:
+		return "release"
+	}
 }
 
 type leaseCleanupResult struct {

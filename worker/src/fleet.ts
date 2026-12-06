@@ -452,7 +452,12 @@ import {
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
 import { runEventAppendFailureResponse } from "./run-event-errors";
-import { sameTerminalRunBinding, terminalFinishSHA256, verifyTerminalReceipt } from "./run-receipt";
+import {
+  cleanupFailureMessage,
+  sameTerminalRunBinding,
+  terminalFinishSHA256,
+  verifyTerminalReceipt,
+} from "./run-receipt";
 import {
   readRuntimeAdapterRelayBody,
   runtimeAdapterProxyPath,
@@ -16505,6 +16510,15 @@ export class FleetCoordinator {
     const commandMs = finiteNumber(input.commandMs);
     const normalizedSyncMs = syncMs ?? 0;
     const normalizedCommandMs = commandMs ?? 0;
+    const cleanupMessage = !admission ? cleanupFailureMessage(input.cleanupFailure) : undefined;
+    const cleanupFailure = cleanupMessage ? input.cleanupFailure : undefined;
+    const commandStatus =
+      !admission &&
+      Number.isInteger(input.commandStatus) &&
+      input.commandStatus! >= 0 &&
+      input.commandStatus! <= 255
+        ? input.commandStatus
+        : undefined;
     const blockedStage = sanitizeRunClassification(input.blockedStage);
     const retryLikely = sanitizeRunClassification(input.retryLikely);
     const logInput = normalizeRunLogInput(input);
@@ -16515,6 +16529,8 @@ export class FleetCoordinator {
       commandMs: normalizedCommandMs,
       log: logInput.source,
       logTruncated: logInput.truncated,
+      cleanupFailure,
+      commandStatus,
       blockedStage,
       retryLikely,
       results: input.results,
@@ -16620,6 +16636,8 @@ export class FleetCoordinator {
         }
         next.logBytes = logInput.bytes;
         next.logTruncated = logInput.truncated;
+        if (cleanupFailure) next.cleanupFailure = cleanupFailure;
+        if (commandStatus !== undefined) next.commandStatus = commandStatus;
         if (blockedStage) next.blockedStage = blockedStage;
         if (retryLikely) next.retryLikely = retryLikely;
         if (input.results) next.results = boundedTestResults(input.results);
@@ -16631,6 +16649,7 @@ export class FleetCoordinator {
         const seq = (next.eventCount ?? 0) + 1;
         const event = boundedRunEvent(next.id, seq, endedAt, {
           type: admissionFingerprint ? "run.failed" : "command.finished",
+          ...(cleanupMessage ? { message: cleanupMessage } : {}),
           phase: next.state,
           exitCode: next.exitCode,
         });
