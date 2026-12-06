@@ -360,7 +360,7 @@ func TestRunRecorderMissingBindingEndpointFailsAdmission(t *testing.T) {
 }
 
 func TestRunEventAppendRecovery(t *testing.T) {
-	for _, scenario := range []string{"slow", "503", "lost acknowledgement", "timeout", "permanent", "legacy", "exhausted", "budget", "unsupported", "429"} {
+	for _, scenario := range []string{"slow", "503", "lost acknowledgement", "timeout", "permanent", "legacy", "exhausted", "budget", "unsupported", "429", "github_verification_unavailable", "other_dependency"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var requests []map[string]any
@@ -394,6 +394,9 @@ func TestRunEventAppendRecovery(t *testing.T) {
 							return nil, req.Context().Err()
 						case "lost acknowledgement":
 							return nil, io.ErrUnexpectedEOF
+						case "github_verification_unavailable", "other_dependency":
+							body := fmt.Sprintf(`{"error":%q}`, scenario)
+							return &http.Response{StatusCode: 424, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Retry-After": {"2"}}, Request: req}, nil
 						}
 					}
 					code := 201
@@ -420,7 +423,7 @@ func TestRunEventAppendRecovery(t *testing.T) {
 				rec.publisher.Enqueue(client, rec.runID, "stdout", "hello")
 				rec.waitForEvents(40 * time.Second)
 				want := 2
-				if scenario == "slow" || scenario == "permanent" || scenario == "legacy" || scenario == "unsupported" {
+				if scenario == "slow" || scenario == "permanent" || scenario == "legacy" || scenario == "unsupported" || scenario == "other_dependency" {
 					want = 1
 				}
 				if scenario == "exhausted" || scenario == "budget" {
@@ -442,7 +445,10 @@ func TestRunEventAppendRecovery(t *testing.T) {
 				if scenario == "budget" && time.Since(startedAt) != 30*time.Second {
 					t.Fatalf("retry budget=%v", time.Since(startedAt))
 				}
-				failed := scenario == "permanent" || scenario == "legacy" || scenario == "exhausted" || scenario == "budget"
+				if scenario == "github_verification_unavailable" && time.Since(startedAt) < 2*time.Second {
+					t.Fatal("retried before Retry-After")
+				}
+				failed := scenario == "permanent" || scenario == "legacy" || scenario == "exhausted" || scenario == "budget" || scenario == "other_dependency"
 				if strings.Contains(diagnostics.String(), "append failed") != failed {
 					t.Fatalf("unexpected diagnostics: %s", diagnostics.String())
 				}

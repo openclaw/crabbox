@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -180,7 +181,11 @@ func retryRunWrite(ctx context.Context, attempts int, write func(context.Context
 	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
 	defer cancel()
 	return retryCoordinatorRequest(ctx, attempts, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
-		return runEventAppendRetry << (attempt - 1), runRecorderFinishRetryable(err)
+		delay := runEventAppendRetry << (attempt - 1)
+		if coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable" {
+			return max(delay, coordinatorRetryAfter(err)), true
+		}
+		return delay, runRecorderFinishRetryable(err)
 	})
 }
 
