@@ -2209,12 +2209,12 @@ export class FleetCoordinator {
     await this.handleBridgeMessage(socket, attachment, message);
   }
 
-  webSocketClose(socket: WebSocket, code: number, reason: string, _wasClean: boolean): void {
-    this.handleBridgeClose(socket, code, reason);
+  webSocketClose(socket: WebSocket, code: number, reason: string, wasClean?: boolean): void {
+    this.handleBridgeClose(socket, code, reason, { source: "close", wasClean });
   }
 
-  webSocketError(socket: WebSocket, _error: unknown): void {
-    this.handleBridgeClose(socket, 1011, "bridge socket error");
+  webSocketError(socket: WebSocket, error: unknown): void {
+    this.handleBridgeClose(socket, 1011, "bridge socket error", { source: "error", error });
   }
 
   private restoreBridgeWebSockets(): void {
@@ -2746,12 +2746,8 @@ export class FleetCoordinator {
   private acceptBridgeWebSocket(socket: WebSocket, attachment: BridgeAttachment): void {
     this.state.acceptWebSocket(socket, attachment, bridgeTags(attachment), {
       message: (data) => this.handleBridgeMessage(socket, attachment, data),
-      close: (code, reason) => {
-        this.handleBridgeClose(socket, code, reason);
-      },
-      error: () => {
-        this.handleBridgeClose(socket, 1011, "bridge socket error");
-      },
+      close: (code, reason, wasClean) => this.webSocketClose(socket, code, reason, wasClean),
+      error: (error) => this.webSocketError(socket, error),
     });
   }
 
@@ -3507,12 +3503,39 @@ export class FleetCoordinator {
     closeSocket(socket, 1008, reason);
   }
 
-  private handleBridgeClose(socket: WebSocket, code: number, reason: string): void {
+  private handleBridgeClose(
+    socket: WebSocket,
+    code: number,
+    reason: string,
+    notice?:
+      | { source: "close"; wasClean: boolean | undefined }
+      | { source: "error"; error: unknown },
+  ): void {
     this.restoredBridgeSockets.delete(socket);
     this.viewerSessionValidationTimes.delete(socket);
     const attachment = this.bridgeAttachment(socket);
     if (!attachment || !this.bridgeSocketIsCurrent(socket, attachment)) {
       return;
+    }
+    const normalEgressStop =
+      notice?.source === "close" && code === 1000 && reason === "egress stopped";
+    if (
+      notice &&
+      !normalEgressStop &&
+      (attachment.kind === "egress-host" || attachment.kind === "egress-client")
+    ) {
+      console.info(
+        JSON.stringify({
+          event: "coordinator.egress_socket_end",
+          leaseID: attachment.leaseID,
+          sessionID: attachment.sessionID,
+          role: attachment.kind === "egress-host" ? "host" : "client",
+          source: notice.source,
+          ...(notice.source === "close"
+            ? { code, wasClean: notice.wasClean }
+            : { errorKind: egressSocketErrorKind(notice.error) }),
+        }),
+      );
     }
     switch (attachment.kind) {
       case "webvnc-agent":
@@ -25925,6 +25948,28 @@ function newEgressSessionID(): string {
   const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
   return `egress_${bytesToHex(bytes)}`;
+}
+
+function egressSocketErrorKind(error: unknown): string {
+  if (error instanceof Error) {
+    // Never log the error message, stack, or the peer-supplied close reason.
+    const code = "code" in error ? error.code : undefined;
+    switch (code) {
+      case "ECONNRESET":
+      case "ECONNABORTED":
+      case "ETIMEDOUT":
+      case "EPIPE":
+      case "ERR_STREAM_PREMATURE_CLOSE":
+        return code;
+    }
+    switch (error.name) {
+      case "NetworkError":
+      case "TimeoutError":
+      case "AbortError":
+        return error.name;
+    }
+  }
+  return "other";
 }
 
 function egressSocketKey(leaseID: string, sessionID: string): string {

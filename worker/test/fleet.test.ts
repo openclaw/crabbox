@@ -42986,6 +42986,67 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value(`replaced-egress-sessions:${leaseID}`)).toBeUndefined();
   });
 
+  it.each(["close", "error", "normal shutdown"] as const)(
+    "reports unexpected egress socket endings without private details (%s)",
+    async (event) => {
+      const leaseID = "cbx_000000000001";
+      const sessionID = "egress_test_socket";
+      const storage = new MemoryStorage();
+      const owner = "alice@example.com";
+      const org = "example-org";
+      storage.seed(
+        `lease:${leaseID}`,
+        testLease({
+          id: leaseID,
+          owner,
+          org,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      );
+      const pair = (["egress-host", "egress-client"] as const).map(
+        (kind) =>
+          new FakeWebSocket({ kind, leaseID, sessionID, owner, org, admin: false, auth: "proxy" }),
+      );
+      const fleet = new FleetDurableObject(
+        { storage, getWebSockets: () => pair } as unknown as DurableObjectState,
+        { CRABBOX_DEFAULT_ORG: "default-org" } as Env,
+      );
+      expect((await fleet.fetch(request("GET", "/v1/health"))).status).toBe(200);
+      const [host, client] = pair;
+      const socket = client as unknown as WebSocket;
+      const log = vi.spyOn(console, "info").mockImplementation(() => {});
+      try {
+        if (event === "error") {
+          fleet.webSocketError(
+            socket,
+            Object.assign(new Error("private detail"), { code: "ECONNRESET" }),
+          );
+        } else if (event === "normal shutdown") {
+          fleet.webSocketClose(socket, 1000, "egress stopped", true);
+        } else {
+          fleet.webSocketClose(socket, 4001, "private detail", true);
+        }
+        fleet.webSocketClose(socket, 1006, "stale callback", false);
+        expect(host.closeCode).toBe(1011);
+        expect(host.closeReason).toBe("egress client disconnected");
+        const expectedLog = {
+          event: "coordinator.egress_socket_end",
+          leaseID,
+          sessionID,
+          role: "client",
+          ...(event === "error"
+            ? { source: "error", errorKind: "ECONNRESET" }
+            : { source: "close", code: 4001, wasClean: true }),
+        };
+        expect(log.mock.calls).toEqual(
+          event === "normal shutdown" ? [] : [[JSON.stringify(expectedLog)]],
+        );
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
   it("rejects a tombstoned hibernated egress socket during restart reconciliation", async () => {
     const storage = new MemoryStorage();
     const leaseID = "cbx_000000000001";
