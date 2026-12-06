@@ -14,7 +14,7 @@ func awsUserData(cfg Config, publicKey string) string {
 	case targetMacOS:
 		return macOSUserData(cfg, publicKey)
 	default:
-		aptConfig := ""
+		aptConfig, sandboxBootstrap := "", ""
 		if cfg.TargetOS == targetLinux && cfg.OSImage == "ubuntu:26.04" &&
 			cfg.AWSAMI == "" && cfg.AWSSnapshot == "" && effectiveArchitectureForConfig(cfg) == ArchitectureAMD64 {
 			// Only stock Canonical images use this policy; custom images own their sources.
@@ -27,8 +27,13 @@ func awsUserData(cfg Config, publicKey string) string {
     - arches: [amd64]
       uri: http://security.ubuntu.com/ubuntu/
 `
+			if !cfg.Desktop && !cfg.Browser {
+				sandboxBootstrap = indentCloudInitRuncmd(sharedLinuxOptionalPackages())
+			}
+			sandboxBootstrap += `    crabbox_install_packages bubblewrap
+    runuser -u ` + shellQuote(cfg.SSHUser) + ` -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
 		}
-		return cloudInitWithExtras(cfg, publicKey, aptConfig, "")
+		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap)
 	}
 }
 
