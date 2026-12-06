@@ -93,6 +93,7 @@ func callWorkspaceOwnerTransport(ctx context.Context, timeout time.Duration, tra
 type sshWorkspaceOwnerTransport struct {
 	target  SSHTarget
 	actions *workspaceOwnerActionsProbe
+	cleanup string
 }
 
 type workspaceOwnerActionsProbe struct {
@@ -139,6 +140,11 @@ func (t sshWorkspaceOwnerTransport) Do(ctx context.Context, req workspaceOwnerRe
 		remote = remotePOSIXControlCommand("owner_response=$(" + remote + ") || exit $?\n" +
 			"printf '%s\\n' \"$owner_response\"\ncase \"$owner_response\" in ACQUIRED|RECOVERED)\n" +
 			"printf 'CBX-ACTIONS\\n'\n(" + remoteReadActionsWorkspaceState(t.target, t.actions.leaseID) + ") || printf '\\nCBX-ACTIONS-ERROR\\n'\n;; esac")
+	}
+	if req.Action == workspaceOwnerRelease && t.cleanup != "" {
+		remote = remotePOSIXControlCommand("owner_response=$(" + remote + ") || exit $?\n" +
+			"[ \"$owner_response\" = RELEASED ] || { printf '%s\\n' \"$owner_response\"; exit 75; }\n" +
+			t.cleanup + "\nprintf 'RELEASED\\n'\n")
 	}
 	for attempt := 0; ; attempt++ {
 		response, err := runWorkspaceOwnerSSHProtocol(ctx, t.target, remote, input, req.Token, limit)

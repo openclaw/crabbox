@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNativeLinuxConnectionLifetimes(t *testing.T) {
@@ -80,6 +81,52 @@ esac
 			}
 			if !strings.Contains(calls[1], action) {
 				t.Errorf("wrong completion action: %s", calls[1])
+			}
+		})
+	}
+}
+
+func TestNativeSettlementTelemetryRequiresConfirmedReceipt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX SSH fixture")
+	}
+	for _, mode := range []string{"success", "bad receipt", "missing boundary", "failed settlement"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("SETTLEMENT_MODE", mode)
+			writeExecutable(t, filepath.Join(dir, "ssh"), `#!/bin/sh
+for arg; do remote=$arg; done
+case "$remote" in
+ *"'run'"*) exit 0;;
+ *)
+  nonce="$SETTLEMENT_NONCE"
+  [ "$SETTLEMENT_MODE" != 'bad receipt' ] || nonce=wrong
+  printf 'CBX-PREFLIGHT-1\n%s\nready\nworker-quiesced\nscratch-removed\ncomplete\n' "$nonce"
+  if [ "$SETTLEMENT_MODE" != 'missing boundary' ]; then printf 'CBX-TELEMETRY-%s\ncpuCount=2\n' "$SETTLEMENT_NONCE"; fi
+  [ "$SETTLEMENT_MODE" != 'failed settlement' ];;
+esac
+`)
+			target := SSHTarget{Host: "fixture.invalid", Port: "22", TargetOS: targetLinux}
+			native := &remoteNativeRuntime{target: target, path: "/fixture/runtime"}
+			transport, err := native.prepareCommand("true", nil, 0, sshCommandLimit{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer transport.close()
+			t.Setenv("SETTLEMENT_NONCE", transport.nativeNonce)
+			prepared, captured := 0, 0
+			ctx := context.WithValue(t.Context(), nativeSettlementObserverKey{}, &nativeSettlementObserver{script: remoteLeaseTelemetryScript(), prepare: func() { prepared++ }, capture: func(output string) {
+				captured++
+				sample := parseLeaseTelemetry(output, time.Now(), "ssh-linux")
+				if sample == nil || sample.CPUCount == nil || *sample.CPUCount != 2 {
+					t.Errorf("lost telemetry: %q", output)
+				}
+			}})
+			err = transport.runNative(ctx, target, "2", "1", io.Discard, io.Discard)
+			success := mode == "success"
+			if (err == nil) != success || prepared != 1 || (captured == 1) != success || transport.retirementUnconfirmed == success {
+				t.Fatalf("err=%v prepared=%d captured=%d retirement=%t", err, prepared, captured, transport.retirementUnconfirmed)
 			}
 		})
 	}

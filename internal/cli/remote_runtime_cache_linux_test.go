@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openclaw/crabbox/internal/runtimeartifact"
@@ -61,6 +62,28 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 	pin.identity = first.identity
 	if out, err := run(nativeRuntimeCacheProbeScript(pin)); err != nil || out != "first" {
 		t.Fatalf("hit: %v: %q", err, out)
+	}
+	for _, architecture := range []string{"x86_64", "aarch64"} {
+		t.Run("discovery "+architecture, func(t *testing.T) {
+			candidate := newRuntime("")
+			candidate.identity = first.identity
+			script := strings.Replace(nativeRuntimeCacheDiscoveryScript(candidate), "architecture=$(uname -m)", "architecture="+shellQuote(architecture), 1)
+			out, err := run(script)
+			if err != nil {
+				t.Fatalf("discovery: %v: %s", err, out)
+			}
+			report := strings.SplitN(out, "\n", 4)
+			if len(report) != 4 || report[0] != architecture || report[2] != cache {
+				t.Fatalf("bad discovery report: %q", out)
+			}
+			if architecture == "x86_64" {
+				if report[3] != "first" {
+					t.Fatalf("cache hit not verified: %q", out)
+				}
+			} else if report[3] != "CBX-CACHE-MISS\n" {
+				t.Fatalf("wrong architecture executed: %q", out)
+			}
+		})
 	}
 	second := newRuntime("#!/bin/sh\nprintf second\n")
 	if out, err := run(nativeRuntimeCachePublishScript(second)); err != nil {

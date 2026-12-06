@@ -8,9 +8,17 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/openclaw/crabbox/internal/remoteruntime"
 )
+
+type nativeSettlementObserverKey struct{}
+type nativeSettlementObserver struct {
+	script  string
+	prepare func()
+	capture func(string)
+}
 
 func (r *remoteNativeRuntime) prepareCommand(command string, input io.ReadSeeker, size int64, limit sshCommandLimit) (sshTransportPreparation, error) {
 	if len(command) > wslStageMaxCommand || size > wslStageMaxSize-int64(len(command)) {
@@ -92,7 +100,13 @@ func (p *sshTransportPreparation) runNative(ctx context.Context, target SSHTarge
 	if runErr != nil || ctx.Err() != nil {
 		action = "cancel"
 	}
-	record := newSynchronizedBuffer(remoteruntime.CompletionLimit + 1)
+	observer, _ := ctx.Value(nativeSettlementObserverKey{}).(*nativeSettlementObserver)
+	limit := remoteruntime.CompletionLimit + 1
+	if observer != nil {
+		observer.prepare()
+		limit += 4096 + 128
+	}
+	record := newSynchronizedBuffer(limit)
 	// Each control validates the nonce-bound completion itself. A single SSH
 	// exit acknowledges both operations; lost output or exit remains ambiguous.
 	settle := p.native.command("control", remoteruntime.Protocol, p.nativeNonce, action) + " && " +
@@ -105,9 +119,31 @@ func (p *sshTransportPreparation) runNative(ctx context.Context, target SSHTarge
 		}))
 		settle += " && " + remotePOSIXControlCommand("owner_response=$("+inspect+") && [ \"$owner_response\" = OWNED ]")
 	}
+	marker := "CBX-TELEMETRY-" + p.nativeNonce + "\n"
+	if observer != nil {
+		// Telemetry is observational. Its bounded failure cannot change a
+		// confirmed completion, and its bytes never enter the receipt parser.
+		settle += " && { printf '%s\\n' " + shellQuote(strings.TrimSuffix(marker, "\n")) +
+			"; " + remotePOSIXControlCommand("timeout "+fmt.Sprint(int(leaseTelemetryTimeout/time.Second))+"s /bin/sh -c "+shellQuote(observer.script)+" 2>/dev/null | head -c 4096") + "; printf '\\n'\n"
+		settle += "}"
+	}
 	cleanupErr := p.native.runPOSIX(cleanupCtx, settle, &record)
 	if cleanupErr == nil {
-		_, cleanupErr = remoteruntime.ParseCompletion(record.Bytes(), p.nativeNonce)
+		completion := record.String()
+		var telemetry string
+		if observer != nil {
+			var found bool
+			completion, telemetry, found = strings.Cut(completion, marker)
+			if !found {
+				cleanupErr = errors.New("settlement telemetry boundary is missing")
+			}
+		}
+		if cleanupErr == nil {
+			_, cleanupErr = remoteruntime.ParseCompletion([]byte(completion), p.nativeNonce)
+		}
+		if cleanupErr == nil && observer != nil {
+			observer.capture(telemetry)
+		}
 	}
 	if cleanupErr != nil {
 		// Absence is not settlement: an accepted SSH wrapper may not have
