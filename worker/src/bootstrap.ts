@@ -1,5 +1,6 @@
 import {
   psQuote,
+  sharedAwsLinuxWorkloadTemp,
   sharedLinuxSSHRestart,
   sharedLinuxOwnershipRepair,
   sharedLinuxBootstrapStart,
@@ -70,7 +71,20 @@ export function awsUserData(config: LeaseConfig): string {
     ? `${config.desktop || config.browser ? "" : indentRuncmdScript(sharedLinuxOptionalPackages())}    crabbox_install_packages bubblewrap
     runuser -u ${shellQuote(config.sshUser)} -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
     : "";
-  return cloudInit(config, sandboxBootstrap, aptConfig);
+  const workloadProfile = sharedAwsLinuxWorkloadTemp(
+    config.sshUser,
+    config.workRoot.replace(/\/+$/, ""),
+  );
+  const profileFile = `  - path: /etc/profile.d/crabbox-workload-tmp.sh
+    permissions: '0644'
+    content: |
+${workloadProfile
+  .trimEnd()
+  .split("\n")
+  .map((line) => `      ${line}`)
+  .join("\n")}
+`;
+  return cloudInit(config, sandboxBootstrap, aptConfig, profileFile);
 }
 
 export async function awsRunInstancesUserData(config: LeaseConfig): Promise<string> {
@@ -89,6 +103,7 @@ export function cloudInit(
   config: LeaseConfig,
   additionalBootstrap = "",
   additionalCloudConfig = "",
+  additionalWriteFiles = "",
 ): string {
   if (config.awsPrivate) {
     return privateAWSCloudInit(config);
@@ -98,7 +113,7 @@ export function cloudInit(
     .join("\n");
   const readyChecks = optionalReadyChecks(config);
   const sshHostKeys = optionalSSHHostKeys(config);
-  const writeFiles = optionalWriteFiles(config);
+  const writeFiles = additionalWriteFiles + optionalWriteFiles(config);
   const bootstrap = [optionalBootstrap(config), additionalBootstrap].filter(Boolean).join("\n");
   const finish =
     "    retry /usr/local/lib/crabbox-ready-checks\n    touch /var/lib/crabbox/bootstrapped\n";

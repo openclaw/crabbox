@@ -1199,7 +1199,7 @@ func (c *AzureClient) azureOSProfile(cfg Config, publicKey, name, leaseID string
 }
 
 func azureLinuxCloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", azureLinuxTruffleHogBootstrap())
+	return cloudInitWithExtras(cfg, publicKey, "", azureLinuxTruffleHogBootstrap(), "")
 }
 
 func azureLinuxTruffleHogBootstrap() string {

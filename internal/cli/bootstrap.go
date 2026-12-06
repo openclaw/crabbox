@@ -33,21 +33,29 @@ func awsUserData(cfg Config, publicKey string) string {
 			sandboxBootstrap += `    crabbox_install_packages bubblewrap
     runuser -u ` + shellQuote(cfg.SSHUser) + ` -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
 		}
-		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap)
+		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap, awsLinuxWorkloadTempFile(cfg))
 	}
 }
 
-func cloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", "")
+func awsLinuxWorkloadTempFile(cfg Config) string {
+	profile := sharedAwsLinuxWorkloadTemp(cfg.SSHUser, strings.TrimRight(cfg.WorkRoot, "/"))
+	return `  - path: /etc/profile.d/crabbox-workload-tmp.sh
+    permissions: '0644'
+    content: |
+` + indentCloudInitScriptFile(indentCloudInitRuncmd(profile))
 }
 
-func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap string) string {
+func cloudInit(cfg Config, publicKey string) string {
+	return cloudInitWithExtras(cfg, publicKey, "", "", "")
+}
+
+func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap, additionalWriteFiles string) string {
 	portLines := ""
 	for _, port := range sshPortCandidates(cfg.SSHPort, cfg.SSHFallbackPorts) {
 		portLines += fmt.Sprintf("      Port %s\n", port)
 	}
 	readyChecks := cloudInitOptionalReadyChecks(cfg)
-	writeFiles := cloudInitOptionalWriteFiles(cfg)
+	writeFiles := additionalWriteFiles + cloudInitOptionalWriteFiles(cfg)
 	bootstrap := cloudInitOptionalBootstrap(cfg)
 	if additionalBootstrap != "" {
 		if bootstrap != "" {
