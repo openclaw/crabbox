@@ -99,7 +99,9 @@ matches the token in this precedence (`worker/src/auth.ts`):
    the immutable `github:<numeric-id>` owner and an encrypted GitHub OAuth
    credential. The credential's account ID and current allowed-org/team
    membership are revalidated on requests, with positive checks cached for five
-   minutes and GitHub errors failing closed after cache expiry. Legacy
+   minutes and GitHub errors failing closed after cache expiry. When GitHub rate-limits
+   a check with a positive `Retry-After`, that coordinator instance defers fresh checks
+   for the same signed credential for up to one hour. Other credentials can still verify. Legacy
    email-owned sessions are rejected and require a fresh login.
    User tokens are non-admin unless their immutable owner matches
    `CRABBOX_GITHUB_ADMIN_OWNERS`.

@@ -54,6 +54,7 @@ export type GitHubMembershipEnv = Pick<
 >;
 
 const membershipCache = new Map<string, number>();
+const membershipRetryAt = new Map<string, number>();
 const membershipLoads = new Map<string, Promise<void>>();
 
 export async function requireGitHubLoginMembership(
@@ -188,10 +189,31 @@ export async function requireFreshGitHubMembership(
   normalizedPolicy?: GitHubMembershipPolicy,
 ): Promise<void> {
   const policy = normalizedPolicy ?? githubMembershipPolicy(identity, env);
-  await withGitHubRequestDeadline(async (deadline) => {
-    await requireExactGitHubAccount(identity.accessToken, identity.owner, identity.login, deadline);
-    await requireExactGitHubMembership(identity.accessToken, identity.login, policy, deadline);
-  });
+  if ((membershipRetryAt.get(identity.tokenID) ?? 0) > Date.now()) {
+    throw new GitHubTransientError(
+      "GitHub requested a delay before verifying this credential again.",
+    );
+  }
+  try {
+    await withGitHubRequestDeadline(async (deadline) => {
+      await requireExactGitHubAccount(
+        identity.accessToken,
+        identity.owner,
+        identity.login,
+        deadline,
+      );
+      await requireExactGitHubMembership(identity.accessToken, identity.login, policy, deadline);
+    });
+  } catch (error) {
+    if (error instanceof GitHubRateLimitError && error.retryAt > Date.now()) {
+      membershipRetryAt.set(
+        identity.tokenID,
+        Math.max(membershipRetryAt.get(identity.tokenID) ?? 0, error.retryAt),
+      );
+      trimMembershipCache(membershipRetryAt);
+    }
+    throw error;
+  }
 }
 
 export function githubMembershipPolicy(
@@ -423,15 +445,15 @@ function membershipCacheSeconds(
   return Math.min(maxMembershipCacheSeconds, Math.trunc(value));
 }
 
-function trimMembershipCache(): void {
+function trimMembershipCache(cache = membershipCache): void {
   const now = Date.now();
-  for (const [key, expiresAt] of membershipCache) {
-    if (expiresAt <= now) membershipCache.delete(key);
+  for (const [key, expiresAt] of cache) {
+    if (expiresAt <= now) cache.delete(key);
   }
-  while (membershipCache.size > membershipCacheMaxEntries) {
-    const oldest = membershipCache.keys().next().value;
+  while (cache.size > membershipCacheMaxEntries) {
+    const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
-    membershipCache.delete(oldest);
+    cache.delete(oldest);
   }
 }
 
@@ -446,12 +468,29 @@ function teamKey(org: string, slug: string): string {
   return `${org.toLowerCase()}/${slug.toLowerCase()}`;
 }
 
+class GitHubRateLimitError extends GitHubTransientError {
+  readonly retryAt: number;
+
+  constructor(message: string, response: Response) {
+    super(message);
+    const value = response.headers.get("retry-after") ?? "";
+    const now = Date.now();
+    const until = /^[0-9]+$/.test(value)
+      ? now + Number(value) * 1000
+      : /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[, ]/.test(value)
+        ? Date.parse(value)
+        : 0;
+    this.retryAt = Math.min(until, now + maxMembershipCacheSeconds * 1000);
+  }
+}
+
 async function githubResponseError(
   response: Response,
   message: string,
   deadline: GitHubRequestDeadline,
 ): Promise<Error> {
-  if (response.status === 429 || response.status >= 500) {
+  if (response.status === 429) return new GitHubRateLimitError(message, response);
+  if (response.status >= 500) {
     return new GitHubTransientError(message);
   }
   if (response.status === 401) return new GitHubCredentialError(message);
@@ -467,7 +506,7 @@ async function githubResponseError(
     response.headers.has("retry-after") ||
     details.message.includes("secondary rate limit")
   ) {
-    return new GitHubTransientError(message);
+    return new GitHubRateLimitError(message, response);
   }
   return new GitHubAuthorizationError(message);
 }

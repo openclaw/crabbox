@@ -373,6 +373,31 @@ describe("GitHub user-token membership", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it.each(["60", "Fri, 01 Jan 2027 00:01:00 GMT", "999999999"])(
+    "waits out a bounded GitHub Retry-After (%s) without blocking another credential",
+    async (retryAfter) => {
+      vi.useFakeTimers();
+      const now = Date.UTC(2027, 0, 1);
+      vi.setSystemTime(now);
+      const env = testEnv();
+      const limited = await testToken(env);
+      const other = await testToken(env);
+      const github = membershipFetch().mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "retry-after": retryAfter } }),
+      );
+      vi.stubGlobal("fetch", github);
+      const verify = (token: string) => authenticateRequest(tokenRequest(token), env);
+      await expect(verify(limited)).rejects.toBeInstanceOf(GitHubTransientError);
+      vi.setSystemTime(now + (retryAfter === "999999999" ? 3600 : 60) * 1000 - 1);
+      await expect(verify(limited)).rejects.toBeInstanceOf(GitHubTransientError);
+      expect(github).toHaveBeenCalledTimes(1);
+      await expect(verify(other)).resolves.toMatchObject({ authorized: true });
+      vi.setSystemTime(Date.now() + 1);
+      await expect(verify(limited)).resolves.toMatchObject({ authorized: true });
+      expect(github).toHaveBeenCalledTimes(5);
+    },
+  );
+
   it("rejects a credential whose GitHub account id no longer matches the session", async () => {
     const env = testEnv();
     const token = await testToken(env);
