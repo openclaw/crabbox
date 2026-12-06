@@ -825,6 +825,15 @@ In brokered mode you can promote and warm AMIs:
 - `crabbox image promote` promotes a brokered AMI for a target/region.
 - `crabbox image fsr-status --provider aws` reports Fast Snapshot Restore state.
 
+Snapshot forks prepare the temporary AMI alongside ingress and quota discovery
+after SSH key validation. All preparation finishes before launch or temporary
+AMI cleanup. AMI availability is checked immediately, then after 250 ms, 500 ms,
+1 s, 2 s, 4 s, and at most 5 s between reads, within the existing ten-minute
+deadline. These steps reduce control-plane waiting; they do not initialize EBS
+data blocks. Both snapshot and AMI checkpoints can still incur cold first reads
+after the guest passes workspace readiness. An explicit `--strategy image`
+checkpoint avoids temporary AMI registration on each fork.
+
 ## Capabilities
 
 - SSH: yes; direct by default, or opt-in Session Manager for direct AWS leases.

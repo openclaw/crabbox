@@ -1475,16 +1475,6 @@ export class EC2SpotClient {
       const automaticImageSelection =
         config.selectedImage?.source === "promoted" ||
         Object.keys(config.awsPromotedAMIs).length > 0;
-      const defaultImageID = await diagnostics.measure("image", async () =>
-        config.awsSnapshot
-          ? await (async () => {
-              transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
-              return this.waitForImageAvailable(transientImageID);
-            })()
-          : config.target === "macos" || capabilityImageRequired || automaticImageSelection
-            ? ""
-            : await this.resolveAMI(config),
-      );
       const quotaCache = new Map<string, Promise<number | undefined>>();
       const quotaForMarket = (market: LeaseConfig["capacityMarket"]) => {
         const code = awsQuotaCodeForMarket(market);
@@ -1495,9 +1485,19 @@ export class EC2SpotClient {
         }
         return quota;
       };
-      // Quota reads do not own ingress. Join both preparations before launch or
-      // transient-image cleanup so a failed branch cannot leave work running.
-      const [securityGroup, initialQuota] = await Promise.allSettled([
+      // Image preparation does not own ingress. Join every branch even on
+      // failure so late image registration settles before transient cleanup.
+      const [image, securityGroup, initialQuota] = await Promise.allSettled([
+        diagnostics.measure("image", async () =>
+          config.awsSnapshot
+            ? await (async () => {
+                transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
+                return this.waitForImageAvailable(transientImageID);
+              })()
+            : config.target === "macos" || capabilityImageRequired || automaticImageSelection
+              ? ""
+              : await this.resolveAMI(config),
+        ),
         options.withIngress
           ? options.withIngress(
               (cidrs) =>
@@ -1509,8 +1509,10 @@ export class EC2SpotClient {
           : diagnostics.measure("security_group", () => this.ensureSecurityGroup(config, options)),
         quotaForMarket(config.capacityMarket),
       ]);
+      if (image.status === "rejected") throw image.reason;
       if (securityGroup.status === "rejected") throw securityGroup.reason;
       if (initialQuota.status === "rejected") throw initialQuota.reason;
+      const defaultImageID = image.value;
       const securityGroupID = securityGroup.value;
       const pinnedMacHostID = config.target === "macos" ? config.hostID || config.awsMacHostID : "";
       // An explicit Mac host is tied to one hardware family. Resolve that family once so a
@@ -3029,18 +3031,24 @@ export class EC2SpotClient {
 
   private async waitForImageAvailable(imageID: string): Promise<string> {
     const deadline = Date.now() + 600_000;
+    let interval = 250;
     for (;;) {
+      if (Date.now() >= deadline) {
+        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
+      }
       // oxlint-disable-next-line eslint/no-await-in-loop -- EC2 AMI availability is eventually consistent.
       const image = await this.getImage(imageID);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
+      }
       if (image.state === "available") return imageID;
       if (image.state === "failed" || image.state === "invalid") {
         throw new Error(`aws transient image ${imageID} is ${image.state}`);
       }
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
-      }
       // oxlint-disable-next-line eslint/no-await-in-loop -- polling interval.
-      await sleep(5_000);
+      await sleep(Math.min(interval, remaining));
+      interval = Math.min(interval * 2, 5_000);
     }
   }
 
