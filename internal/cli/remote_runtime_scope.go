@@ -204,8 +204,12 @@ func (s *nativeRuntimeScope) admit(ctx context.Context, target SSHTarget) (conte
 	if ctx.Value(nativeRuntimeScopeKey{}) != s {
 		return ctx, errors.New("native runtime admission requires its owning operation scope")
 	}
-	if _, err := s.ensure(ctx, target); err != nil {
+	runtime, err := s.ensure(ctx, target)
+	if err != nil {
 		return ctx, err
+	}
+	if runtime.conversation != nil {
+		ctx = context.WithValue(ctx, nativeConversationKey{}, runtime.conversation)
 	}
 	return context.WithValue(ctx, nativeRuntimeAdmissionKey{}, &nativeRuntimeAdmission{lease: nativeRuntimeLease(ctx)}), nil
 }
@@ -221,6 +225,9 @@ func contextWithoutNativeRuntimeAdmission(ctx context.Context) context.Context {
 func (s *nativeRuntimeScope) prepareCommandRuntime(ctx context.Context, target *SSHTarget, stderr io.Writer) (context.Context, error) {
 	if !s.selected() || !nativeSupervisorTarget(*target) {
 		return ctx, nil
+	}
+	if target.TargetOS == targetLinux {
+		ctx = context.WithValue(ctx, nativeConversationRequestedKey{}, true)
 	}
 	if err := s.validateLocal(ctx, *target); err != nil {
 		return ctx, err

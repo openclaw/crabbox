@@ -126,17 +126,10 @@ func (s *nativeConversation) breakStream() {
 
 func (s *nativeRuntimeScope) prepareLifecycleOwner(ctx context.Context, target SSHTarget, stderr io.Writer, acquire func(context.Context, SSHTarget) (*workspaceOwner, error)) (context.Context, SSHTarget, *workspaceOwner, time.Duration, error) {
 	start := time.Now()
-	prepared, err := s.prepareCommandRuntime(context.WithValue(ctx, nativeConversationRequestedKey{}, true), &target, stderr)
+	prepared, err := s.prepareCommandRuntime(ctx, &target, stderr)
 	elapsed := time.Since(start)
 	if err != nil {
 		return ctx, target, nil, elapsed, err
-	}
-	r, err := s.prepared(prepared, target)
-	if err != nil {
-		return ctx, target, nil, elapsed, err
-	}
-	if r.conversation != nil {
-		prepared = context.WithValue(prepared, nativeConversationKey{}, r.conversation)
 	}
 	owner, err := acquire(prepared, target)
 	if err != nil {
