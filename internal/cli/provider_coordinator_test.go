@@ -978,6 +978,9 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 		detectionError error
 		wantDetections int
 		pinned         bool
+		configure      func(*Config)
+		fixed          bool
+		wantBlocked    bool
 	}{
 		{
 			name:           "unpinned request preserves detected outbound IPv4",
@@ -985,15 +988,40 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 			wantDetections: 1,
 		},
 		{
-			name:           "unpinned request tolerates unavailable outbound IPv4",
+			name:           "public request stops when outbound IPv4 is unavailable",
 			detectionError: errors.New("outbound IPv4 unavailable"),
 			wantDetections: 1,
+			wantBlocked:    true,
 		},
 		{
 			name:      "explicit CIDRs stay pinned",
-			cidrs:     []string{"198.51.100.7/32", "203.0.113.0/24"},
-			wantCIDRs: []string{"198.51.100.7/32", "203.0.113.0/24"},
+			cidrs:     []string{"198.51.100.7/32", "2001:db8::/64"},
+			wantCIDRs: []string{"198.51.100.7/32", "2001:db8::/64"},
 			pinned:    true,
+		},
+		{
+			name:        "IPv6-only fixed request stops despite optional Tailscale",
+			cidrs:       []string{"2001:db8::/64"},
+			configure:   func(cfg *Config) { cfg.Tailscale.Enabled = true },
+			fixed:       true,
+			wantBlocked: true,
+		},
+		{
+			name:        "malformed and mapped prefixes are not IPv4 sources",
+			cidrs:       []string{"198.51.100.7/33", "::ffff:198.51.100.7/128"},
+			wantBlocked: true,
+		},
+		{
+			name:           "explicit security group owns its own policy",
+			detectionError: errors.New("outbound IPv4 unavailable"),
+			wantDetections: 1,
+			configure:      func(cfg *Config) { cfg.AWSSGID = "sg-0123456789abcdef0" },
+		},
+		{
+			name:           "required Tailscale route does not require public SSH",
+			detectionError: errors.New("outbound IPv4 unavailable"),
+			wantDetections: 1,
+			configure:      func(cfg *Config) { cfg.Network, cfg.Tailscale.Enabled = NetworkTailscale, true },
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1005,17 +1033,24 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 				return "192.0.2.44/32", test.detectionError
 			}
 
-			var body struct {
+			type request struct {
 				CIDRs  []string `json:"awsSSHCIDRs"`
 				Pinned bool     `json:"awsSSHCIDRsPinned"`
 			}
+			requests := make(chan request, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/leases" {
+				if r.Method != http.MethodPost && r.Method != http.MethodPut {
 					http.NotFound(w, r)
 					return
 				}
+				var body request
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
+				}
+				select {
+				case requests <- body:
+				default:
+					t.Error("unexpected extra create request")
 				}
 				http.Error(w, `{"error":"stop after request capture"}`, http.StatusBadRequest)
 			}))
@@ -1027,14 +1062,29 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 			cfg.Coordinator = server.URL
 			cfg.CoordToken = "user-token"
 			cfg.AWSSSHCIDRs = test.cidrs
+			if test.configure != nil {
+				test.configure(&cfg)
+			}
 			coord := mustNewCoordinatorClient(t, cfg)
 			backend := &coordinatorLeaseBackend{cfg: cfg, coord: coord, rt: Runtime{Stderr: io.Discard}}
-			if _, err := backend.acquireOnce(context.Background(), false, "cidr-source"); err == nil || !strings.Contains(err.Error(), "stop after request capture") {
-				t.Fatalf("err=%v, want captured request error", err)
+			leaseID := ""
+			if test.fixed {
+				leaseID = "cbx_123456fedcba"
 			}
+			_, err := backend.acquireOnceWithLeaseID(context.Background(), false, leaseID, "cidr-source")
 			if detections != test.wantDetections {
 				t.Fatalf("coordinator outbound-IP detections=%d, want %d", detections, test.wantDetections)
 			}
+			if test.wantBlocked {
+				if err == nil || !strings.Contains(err.Error(), "CRABBOX_AWS_SSH_CIDRS") || len(requests) != 0 {
+					t.Fatalf("err=%v, create requests=%d; want IPv4 source guidance without a create", err, len(requests))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "stop after request capture") || len(requests) != 1 {
+				t.Fatalf("err=%v, create requests=%d; want one captured request", err, len(requests))
+			}
+			body := <-requests
 			if !slices.Equal(body.CIDRs, test.wantCIDRs) || body.Pinned != test.pinned {
 				t.Fatalf("awsSSHCIDRs=%v awsSSHCIDRsPinned=%t, want %v and %t", body.CIDRs, body.Pinned, test.wantCIDRs, test.pinned)
 			}

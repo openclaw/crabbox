@@ -26,6 +26,24 @@ func EnsureAWSSSHCIDRs(ctx context.Context, cfg *Config) {
 	ensureAWSSSHCIDRs(ctx, cfg)
 }
 
+func prepareCoordinatorAWSSSHCIDRs(ctx context.Context, cfg *Config) error {
+	cfg.AWSSSHCIDRsPinned = len(cfg.AWSSSHCIDRs) > 0
+	ensureAWSSSHCIDRs(ctx, cfg)
+	if cfg.Provider != "aws" || cfg.TargetOS != targetLinux || strings.TrimSpace(cfg.AWSSGID) != "" ||
+		(cfg.Network == NetworkTailscale && cfg.Tailscale.Enabled) {
+		return nil
+	}
+	for _, cidr := range cfg.AWSSSHCIDRs {
+		if prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr)); err == nil && prefix.Addr().Is4() {
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return Exit(2, "AWS public SSH IPv4 source discovery or configuration failed; retry from a network with IPv4 access or set CRABBOX_AWS_SSH_CIDRS to your SSH source IPv4 CIDR")
+}
+
 func detectOutboundIPv4CIDR(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
