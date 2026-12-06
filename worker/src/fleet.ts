@@ -16513,12 +16513,7 @@ export class FleetCoordinator {
     const cleanupMessage = !admission ? cleanupFailureMessage(input.cleanupFailure) : undefined;
     const cleanupFailure = cleanupMessage ? input.cleanupFailure : undefined;
     const commandStatus =
-      !admission &&
-      Number.isInteger(input.commandStatus) &&
-      input.commandStatus! >= 0 &&
-      input.commandStatus! <= 255
-        ? input.commandStatus
-        : undefined;
+      !admission && integerInRange(input.commandStatus, 0, 255) ? input.commandStatus : undefined;
     const blockedStage = sanitizeRunClassification(input.blockedStage);
     const retryLikely = sanitizeRunClassification(input.retryLikely);
     const logInput = normalizeRunLogInput(input);

@@ -93,25 +93,35 @@ export async function verifyTerminalReceipt(
 }
 
 const cleanupFailures: Record<string, string> = {
-  release: "The lease could not be released.",
-  release_permission: "Permission was denied while releasing the lease.",
-  release_owner_changed: "The lease owner changed before release.",
-  release_timeout: "Releasing the lease timed out.",
-  release_canceled: "Releasing the lease was canceled.",
-  local_cleanup: "The box stopped, but local cleanup failed.",
-  workspace_busy: "Cleanup could not confirm that the workspace was idle.",
-  workspace_close: "The workspace could not be closed.",
-  runtime: "The command runtime could not be cleaned up.",
-  command_files: "Temporary command files could not be removed.",
-  pool_scrub: "The workspace could not be cleaned before returning the box to the pool.",
-  pool_return: "The box could not be returned to the pool.",
+  release: "The lease could not be released. Check its status before trying again.",
+  release_permission:
+    "Permission was denied while releasing the lease. Check your access and the lease status before trying again.",
+  release_owner_changed:
+    "The lease owner changed before release. Check with the current owner before taking action.",
+  release_timeout: "Releasing the lease timed out. Check whether it stopped before trying again.",
+  release_canceled:
+    "Releasing the lease was canceled. Check whether it stopped before trying again.",
+  local_cleanup:
+    "The box stopped, but local cleanup failed. Retry crabbox stop for this lease on the original computer.",
+  workspace_busy:
+    "Cleanup could not confirm that the workspace was idle. Check for active commands before stopping or reusing the box.",
+  workspace_close:
+    "The workspace could not be closed. Check who is using it before stopping or reusing the box.",
+  runtime:
+    "The command runtime could not be cleaned up. Check for leftover command processes and files before reusing the box.",
+  command_files:
+    "Temporary command files may remain. Remove the forwarded environment file before reusing the host.",
+  pool_scrub:
+    "The workspace could not be cleaned. Keep the box out of the pool until the workspace is clean.",
+  pool_return:
+    "The box could not be returned to the pool. Check the pool and lease status before trying again.",
 };
 
 export function cleanupFailureMessage(reason: unknown): string | undefined {
   if (typeof reason !== "string") return undefined;
   if (Object.hasOwn(cleanupFailures, reason)) return cleanupFailures[reason];
   if (/^release_http_[45]\d{2}$/.test(reason) && reason.length === 16) {
-    return `The coordinator refused the release request (HTTP ${reason.slice(-3)}).`;
+    return `The coordinator returned HTTP ${reason.slice(-3)} during release. Check the lease status before trying again.`;
   }
   return undefined;
 }
