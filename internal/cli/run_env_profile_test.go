@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -277,5 +278,32 @@ func TestResolvedTargetPasswordStaysOutOfRunAndCacheEnvironment(t *testing.T) {
 	values := allowedRemoteEnvForTarget(cfg, target)
 	if _, ok := values["ROUTED_SCREEN_PASSWORD"]; ok || values["SAFE_REMOTE_VALUE"] != "preserved" {
 		t.Fatalf("resolved cache environment=%#v", values)
+	}
+}
+
+func TestPlainRunRejectsSelectedCredentialPlaceholder(t *testing.T) {
+	probe := setupProbeAdmission(t, nil)
+	isolateRunTestUserDirs(t, t.TempDir())
+	const placeholder = "oc-sent-v2.synthetic_fixture.end"
+	t.Setenv("TEST_JOB_KEY", placeholder)
+	t.Setenv("TEST_JOB_LABEL", "oc-sent-v2.ordinary.text.end")
+	t.Setenv("UNSELECTED_KEY", placeholder)
+	var output bytes.Buffer
+	app := App{Stdout: &output, Stderr: &output}
+	args := []string{"run", "--provider", probe.Spec().Name, "--no-sync", "--no-hydrate", "--allow-env", "TEST_JOB_*", "--", "true"}
+	err := app.Run(t.Context(), args)
+	assertExitCode(t, err, 2)
+	if !strings.Contains(err.Error(), "TEST_JOB_KEY") || !strings.Contains(err.Error(), "crabbox egress run") || strings.Contains(output.String()+err.Error(), placeholder) {
+		t.Fatal("expected a name-only error directing the caller to protected egress")
+	}
+	if len(probe.admissions) != 0 || probe.configured != 0 || probe.ran != 0 {
+		t.Fatal("plain run reached the provider with a protected placeholder")
+	}
+	t.Setenv("TEST_JOB_KEY", "ordinary")
+	if err := app.Run(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	if env := probe.execution.req.Env; env["TEST_JOB_KEY"] != "ordinary" || env["TEST_JOB_LABEL"] != "oc-sent-v2.ordinary.text.end" {
+		t.Fatal("plain run did not forward ordinary selected values")
 	}
 }

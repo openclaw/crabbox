@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -133,6 +134,8 @@ func allowedRemoteEnvForTarget(cfg Config, target SSHTarget) map[string]string {
 	removeEnvironmentKeys(values, target.ChildEnvDenylist...)
 	return values
 }
+
+var credentialPlaceholder = regexp.MustCompile(`^oc-sent-v2\.[A-Za-z0-9_-]+\.end$`)
 
 func selectRunEnv(allow []string, profilePaths []string, explicitAllow bool) (runEnvSelection, error) {
 	profileEnv, err := loadEnvProfiles(profilePaths)
