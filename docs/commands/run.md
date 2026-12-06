@@ -311,6 +311,10 @@ newly acquired one-shot lease is released after the command and an existing
 command. If a resolved SSH lease remains after an early failure, ownership
 refusal, interrupted cleanup, or retention policy, a final `lease recovery`
 line prints the same provider-scoped `stop_command` and a one-line reason.
+When the coordinator accepts deletion and cleanup is still in progress, `run`
+prints `lease release pending` instead. No second stop is needed to start
+cleanup. To wait for confirmation and clear preserved local claim and SSH
+files, use the printed `stop_command`.
 With `--timing-json`, the final JSON record includes `stopCommand` and
 `leaseRetainedReason` too. Ambiguous ownership still refuses automatic cleanup;
 the recovery command does not bypass the ownership checks in `stop`.

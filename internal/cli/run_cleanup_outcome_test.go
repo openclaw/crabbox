@@ -126,11 +126,18 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 				err = (App{Stdout: &stdout, Stderr: &stderr}).runCommand(context.Background(), args)
 				assertRunCleanupExitCode(t, err, 23, stdout.String(), stderr.String())
 				out := stderr.String()
+				pending := tc.name == "pending"
+				if strings.Contains(out, "lease release pending ") != pending || (pending && strings.Contains(out, "lease recovery ")) {
+					t.Errorf("wrong release guidance:\n%s", out)
+				}
 				if timing {
 					lines := strings.Split(strings.TrimSpace(out), "\n")
 					var report TimingReport
 					if err := json.Unmarshal([]byte(lines[len(lines)-1]), &report); err != nil {
 						t.Fatalf("final timing: %v\n%s", err, out)
+					}
+					if strings.Contains(report.LeaseRetainedReason, "cleanup continues automatically") != pending {
+						t.Errorf("unexpected recovery reason: %q", report.LeaseRetainedReason)
 					}
 					if report.LeaseStopped == nil || *report.LeaseStopped != tc.terminal || report.ExitCode != 23 || report.RunStatus != "failed" || (report.LeaseStopErr != "") != (tc.releaseError || tc.artifactError) {
 						t.Errorf("wrong timing: %+v\n%s", report, out)
@@ -169,6 +176,9 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 				}
 				if wantEvents == 1 {
 					phase, message := "cleanup", "leaseStopped=false; lease retained or cleanup unconfirmed"
+					if pending {
+						message = "leaseStopped=false; release accepted; cleanup continues automatically"
+					}
 					if tc.terminal {
 						phase, message = "released", "leaseStopped=true; lease recovery ended"
 					}
