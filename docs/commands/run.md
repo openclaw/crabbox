@@ -1334,6 +1334,7 @@ Run-specific flags:
 --reclaim
 --keep
 --keep-on-failure
+--git-seed-range <full-public-base>..<full-unpublished-head>
 --stop-after success|always|failure|never
 --lease-output <file>        Write a retained run-session handle when supported.
 --no-sync                    Skip local file transfer; unsupported by Blacksmith Testbox.

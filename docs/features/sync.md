@@ -503,12 +503,11 @@ commit fetch from the same origin. This supports detached CI merge commits and
 other commits the remote serves by SHA without creating local tracking refs.
 The runner verifies the commit and tree in a private directory before publishing
 the seed, then ordinary manifest pruning and rsync apply local edits, additions,
-deletions, and excludes. Missing runner Git and a refused or unavailable exact
-commit fetch fall back to plain file sync; commit or tree verification failures
-abort before transfer. With `sync.delete: false`, this optimization stays off so
+deletions, and excludes. On `run`, missing runner Git, an unavailable exact commit, or a commit/tree
+mismatch stops the command. To run an unpublished revision, select the range
+explicitly as described below. With `sync.delete: false`, this optimization stays off so
 the seed cannot introduce excluded files that sync would then retain.
-When local Actions hydration is required and the detached commit is unavailable,
-Crabbox can seed a verified published ancestor shared with the configured or
+The separate `actions hydrate` preparation command can seed a verified published ancestor shared with the configured or
 inferred `sync.baseRef`. The full manifest still applies the exact selected working
 files and exclusions. Remote Git HEAD honestly remains that published ancestor;
 Crabbox does not transfer private Git history or certify it as the selected commit.
@@ -519,7 +518,8 @@ required. Seeding requires an empty cold workspace and does not adopt a populate
 raw directory or bypass repository and lease checks. When this operation publishes
 a fresh ancestor seed, pruning may remove all excluded files it just imported;
 the deletion policy for pre-existing workspace contents remains unchanged.
-`--no-hydrate` and ordinary file-only sync retain their existing behavior.
+Preparing a published ancestor does not authorize `run` to execute a different
+requested exact revision. Explicit file-only sync does not require Git metadata.
 
 These seeds do not enable branch-based coherence, reusable fingerprints, or Git
 overlay. Native Windows retains branch-only seeding because it transfers the
@@ -554,6 +554,31 @@ and credential-helper messages are never replayed in warnings. Capture is
 limited to 16 KiB in memory; oversized or unrecognized output produces an
 `unknown` diagnosis instead of guessing. Existing Git metadata may still be
 present; a failed seed has not established that it is current or usable.
+
+### Run an unpublished commit above a public base
+
+On a fresh POSIX SSH lease, supply both **full commit IDs**. The tip must be the
+current local HEAD. Nothing is pushed and this transfer never happens implicitly.
+
+```sh
+base=$(git rev-parse origin/main)
+head=$(git rev-parse HEAD)
+crabbox run --no-hydrate --git-seed-range "$base..$head" --stop-after always -- pnpm test
+```
+
+The runner fetches the exact base anonymously over HTTPS before the controller
+sends objects from the selected linear range. It imports no other refs or tags.
+The base is a shallow boundary: older parents are not available. The runner
+materializes eligible tracked files from the commit, not dirty or untracked local
+files. It verifies the detached HEAD and tree before the command. A refused base,
+broken pack, unsupported tree or identity mismatch stops the run. Range seeding
+does not adopt a warm checkout or combine with Actions hydration, Git overlay,
+ready pools, directory sync, or fresh-PR mode. Use a separate full-history local
+seed when offline parent and tag queries below the public base are required.
+
+Working-file exclusions do **not** redact the selected commits: deleted or
+excluded blobs in that range can be present in Git objects. Select only a range
+you intend to send to that runner. Local object and transfer size limits still apply.
 
 ### Opt-in local Git metadata
 
