@@ -1081,7 +1081,7 @@ func localActionsHydrateScript(cfg Config, repo Repo, workflow localHydrateWorkf
 	var b strings.Builder
 	b.WriteString("set -euo pipefail\n")
 	b.WriteString("rm -rf " + shellQuote(runnerRoot) + "\n")
-	b.WriteString("mkdir -p " + shellPathQuote(runnerRoot) + " " + shellPathQuote(workdir) + "\n")
+	b.WriteString(remoteMkdir(workdir) + "\nmkdir -p " + shellPathQuote(runnerRoot) + "\n")
 	b.WriteString("chmod 700 " + shellQuote(runnerRoot) + "\n")
 	b.WriteString("[ \"$(stat -c %u " + shellQuote(runnerRoot) + ")\" = \"$(id -u)\" ] || { echo 'crabbox local Actions runner root is not owned by the current user' >&2; exit 2; }\n")
 	b.WriteString("mkdir -p " + shellQuote(runnerTemp) + " " + shellQuote(runnerToolCache) + "\n")
@@ -2192,8 +2192,14 @@ __crabbox_setup_python() {
   if [ -n "$requested" ] && [ -f "$GITHUB_WORKSPACE/$requested" ]; then
     requested="$(head -n 1 "$GITHUB_WORKSPACE/$requested" | tr -d '[:space:]')"
   fi
-  local py
-  py="$(command -v python3 || command -v python || true)"
+  local py candidate
+  py=""
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c pass </dev/null >/dev/null 2>&1; then
+      py="$candidate"
+      break
+    fi
+  done
   if [ -n "$py" ]; then
     if [ -z "$requested" ]; then
       return 0
@@ -2970,7 +2976,7 @@ exit 0
 }
 
 func githubActionsRunnerToolCacheSeedScript() string {
-	return `if [ "$runner_arch" = x64 ] && command -v python3 >/dev/null 2>&1; then
+	return `if [ "$runner_arch" = x64 ] && command -v python3 >/dev/null 2>&1 && python3 -c pass </dev/null >/dev/null 2>&1; then
 python3 - "$runner_dir" <<'CRABBOX_TOOLCACHE'
 import fcntl
 import hashlib

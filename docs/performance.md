@@ -18,10 +18,19 @@ that is actually available, and reuse project-defined hydration when it pays off
 There is no special slow-network mode. On SSH leases the CLI enables
 `ControlMaster` with a `ControlPersist`
 window (10 minutes) so repeated readiness probes, sync helpers, and commands
-reuse one connection instead of paying a fresh handshake each time. Connection
-multiplexing is disabled only when a target requires an auth secret. Streaming
+reuse one connection instead of paying a fresh handshake each time. Targets
+requiring isolated authentication retain their separate connections. Streaming
 commands retry coordinator-provided SSH fallback ports, just like readiness and
 helper probes.
+
+Ordinary managed SSH leases also reuse that connection for `cp`. Workspace
+ownership uses a separate control-only connection across CLI invocations, so
+renewal and cancellation stay independent of workload channels. Both connections
+expire after ten idle minutes and close during local lease cleanup. Explicit
+provider SSH configuration, secret-based authentication, authoritative known-host
+files, native Windows, and exported forwards keep their existing transport policy.
+`inspect` still reads current coordinator/provider state and runs the guest
+readiness command; it does not cache a previous ready result.
 
 When you use a broker (coordinator), `crabbox attach` and lease heartbeats use a
 single authenticated coordinator WebSocket (`/v1/control`) instead of repeated
@@ -102,6 +111,39 @@ Good habits:
 
 - avoid broad local deletes unless they are intentional;
 - use `crabbox inspect` when diagnosing stale remote state.
+
+### Reusing the local Git bundle
+
+With `sync.gitSeedSource: local` the fingerprint above includes your dirty files,
+so any edit forces a new sync pass. Before this reuse step the pass also
+streamed the whole full-history bundle again, even though the bundle digest
+(the content address of `HEAD` and the selected refs) had not changed.
+
+The receiver is probed first. After each import the host keeps a pristine copy
+of verified metadata (objects, refs, `HEAD`, ownership markers; no index or sync
+state) in `/var/tmp/crabbox-<uid>/git-seeds/<key>.git`. The key hashes the remote
+UID, canonical remote workspace path, source repository identity, and complete
+bundle digest. The source identity includes the canonical local root, origin,
+controller hostname, and local UID; only its hash is sent. A different repository,
+user, or workspace misses even when the bundle bytes are identical. Symlink aliases
+of the same workspace resolve to the same path.
+
+The cache is automatic only with `sync.gitSeedSource: local`. It is private to
+the remote user and keeps the three most recently used entries across that user's
+workspaces. Only object storage is hardlinked when supported; mutable metadata
+is copied. A hit replaces the workspace `.git` with a freshly verified copy
+(object closure, refs, `HEAD`, index tree, `fsck`) and skips the bundle transfer.
+The workspace `.git` itself is never trusted or cached: hooks, config values,
+index flags, or ref locks left by an earlier workload are discarded, as with a
+full import. Working files and their sync manifest remain managed separately.
+
+A probe miss, verification failure, SSH error, or unknown output retains the
+full bundle transfer. Every selected ref name and object is covered by the
+bundle digest, so changing `HEAD`, selected base or tags invalidates reuse.
+Dirty-file edits change the separate sync fingerprint and still transfer the
+working files. New workspaces always receive the bundle once. Native Windows
+keeps its existing full transfer. To discard the cache, delete the directory
+on the host; the next sync repopulates it.
 
 ## Git hydration
 
@@ -214,3 +256,12 @@ bin/crabbox run --id swift-crab --timing-json -- pnpm test:changed:max
 
 For warm leases, sync fingerprints and package caches should make repeated runs
 much faster than cold runs.
+
+To compare two CLI builds against the same existing Linux SSH lease, run
+`python3 scripts/perf/lease-command-overhead.py --binary bin/crabbox --lease cbx_…`.
+It records a first invocation separately, then ten warm samples each of JSON
+inspection, a no-sync `true`, and a 1 KiB upload. The first invocation can already
+have a warm SSH connection; measuring fresh-lease readiness requires starting
+the measurement immediately after lease acquisition. The script removes its
+uploaded file but leaves the lease running for the next build. Compare complete
+process times from the same client and region, including run-history completion.

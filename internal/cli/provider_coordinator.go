@@ -320,7 +320,7 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 		cfg.Tailscale.Hostname = cfg.Tailscale.HostnameTemplate
 	}
 	cfg.AWSSSHCIDRsPinned = len(cfg.AWSSSHCIDRs) > 0
-	ensureAWSSSHCIDRs(ctx, &cfg)
+	ensureCoordinatorAWSSSHCIDRs(ctx, &cfg)
 	fmt.Fprintf(b.rt.Stderr, "coordinator lease class=%s preferred_type=%s keep=%v slug=%s idle_timeout=%s ttl=%s\n", cfg.Class, cfg.ServerType, keep, slug, cfg.IdleTimeout, cfg.TTL)
 	lease, err := b.createCoordinatorLeaseWithProgressMode(ctx, cfg, publicKey, keep, leaseID, slug, requestedLeaseID != "")
 	if err != nil {
@@ -1009,6 +1009,24 @@ func isCoordinatorStaleInstanceCleanedSignal(err error) bool {
 
 const coordinatorReleaseResolveTimeout = 10 * time.Second
 
+// Managed reuse shares direct providers' admission transaction: core reads the
+// current claim under its lock and publishes once after resolving fresh access.
+// Resolve only reads coordinator state and prepares SSH files; it never reenters
+// the claim fence or publishes a local claim.
+func (b *coordinatorLeaseBackend) ResolveRunLeaseUnderClaim(ctx context.Context, req ResolveRequest, original LeaseClaim) (LeaseTarget, error) {
+	if err := AuthorizeCheckpointRelease(original, ""); err != nil {
+		return LeaseTarget{}, err
+	}
+	lease, err := b.Resolve(ctx, req)
+	if err != nil {
+		return LeaseTarget{}, err
+	}
+	if !resolvedLeaseClaimIdentityCompatible(original, lease.Server) {
+		return LeaseTarget{}, Exit(2, "lease %s has an incompatible provider identity; refusing to rebind resolved access", original.LeaseID)
+	}
+	return lease, nil
+}
+
 func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error) {
 	cfg := b.cfg
 	prepare := req.Prepare && !req.ReleaseOnly && IsCanonicalLeaseID(req.ID)
@@ -1134,6 +1152,9 @@ func (b *coordinatorLeaseBackend) Status(ctx context.Context, req StatusRequest)
 		CleanupCompletedAt:           lease.CleanupCompletedAt,
 		CleanupError:                 lease.CleanupError,
 		CleanupRetryAt:               lease.CleanupRetryAt,
+		CleanupRefusedSince:          lease.CleanupRefusedSince,
+		CleanupBlockedAt:             lease.CleanupBlockedAt,
+		DeferredCleanupBlocked:       lease.DeferredCleanupBlocked,
 		ReleaseDeletesServer:         lease.ReleaseDeletesServer,
 		FailureError:                 lease.FailureError,
 		ProvisioningPhase:            lease.ProvisioningPhase,
@@ -1404,7 +1425,11 @@ func (b *coordinatorLeaseBackend) releaseLeaseUnderClaimFence(ctx context.Contex
 		if coordinatorReleaseCleanupFailed(released) || coordinatorReleaseCleanupPending(released) || coordinatorExpiryCleanupCompleted(released) {
 			// Failed or retrying cleanup may leave the resource and its guest files.
 			outcome.TeardownAccepted = !coordinatorReleaseCleanupFailed(released)
-			fmt.Fprintf(b.rt.Stderr, "warning: coordinator accepted release for %s; remote cleanup remains pending and local claim/SSH artifacts were preserved\n", req.Lease.LeaseID)
+			if outcome.TeardownAccepted {
+				fmt.Fprintf(b.rt.Stderr, "coordinator accepted release for %s; local claim/SSH artifacts were preserved while cleanup continues\n", req.Lease.LeaseID)
+			} else {
+				fmt.Fprintf(b.rt.Stderr, "warning: coordinator cleanup is unconfirmed for %s; local claim/SSH artifacts were preserved\n", req.Lease.LeaseID)
+			}
 			return false, nil
 		}
 		return false, coordinatorReleaseObservationError(req.Lease.LeaseID, b.cfg.Provider, "returned an unexpected non-final state")

@@ -1,5 +1,6 @@
 import {
   psQuote,
+  sharedAwsLinuxWorkloadTemp,
   sharedLinuxSSHRestart,
   sharedLinuxOwnershipRepair,
   sharedLinuxBootstrapStart,
@@ -14,6 +15,7 @@ import {
   sharedXfceDesktopSession,
   sharedXfceSessionEnvironment,
   sharedWslTruffleHogInstall,
+  sharedWindowsWslPackage,
   sharedWindowsHeader,
   sharedWindowsRuntime,
   sharedWindowsRuntimeGate,
@@ -47,14 +49,15 @@ export function awsUserData(config: LeaseConfig): string {
     return macOSUserData(config);
   }
   // Custom images retain their sources. Keep security separate; cloud-init otherwise uses primary.
-  const aptConfig =
+  const stockUbuntu =
     config.provider === "aws" &&
     config.target === "linux" &&
     !config.awsPrivate &&
     config.os === "ubuntu:26.04" &&
     config.architecture === "amd64" &&
-    config.selectedImage?.source === "stock"
-      ? `apt:
+    config.selectedImage?.source === "stock";
+  const aptConfig = stockUbuntu
+    ? `apt:
   primary:
     - arches: [amd64]
       uri: https://archive.ubuntu.com/ubuntu/
@@ -62,8 +65,26 @@ export function awsUserData(config: LeaseConfig): string {
     - arches: [amd64]
       uri: http://security.ubuntu.com/ubuntu/
 `
-      : "";
-  return cloudInit(config, "", aptConfig);
+    : "";
+  // Use Ubuntu's packaged Bubblewrap without changing the host's sandbox policy.
+  const sandboxBootstrap = stockUbuntu
+    ? `${config.desktop || config.browser ? "" : indentRuncmdScript(sharedLinuxOptionalPackages())}    crabbox_install_packages bubblewrap
+    runuser -u ${shellQuote(config.sshUser)} -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
+    : "";
+  const workloadProfile = sharedAwsLinuxWorkloadTemp(
+    config.sshUser,
+    config.workRoot.replace(/\/+$/, ""),
+  );
+  const profileFile = `  - path: /etc/profile.d/crabbox-workload-tmp.sh
+    permissions: '0644'
+    content: |
+${workloadProfile
+  .trimEnd()
+  .split("\n")
+  .map((line) => `      ${line}`)
+  .join("\n")}
+`;
+  return cloudInit(config, sandboxBootstrap, aptConfig, profileFile);
 }
 
 export async function awsRunInstancesUserData(config: LeaseConfig): Promise<string> {
@@ -82,6 +103,7 @@ export function cloudInit(
   config: LeaseConfig,
   additionalBootstrap = "",
   additionalCloudConfig = "",
+  additionalWriteFiles = "",
 ): string {
   if (config.awsPrivate) {
     return privateAWSCloudInit(config);
@@ -91,7 +113,7 @@ export function cloudInit(
     .join("\n");
   const readyChecks = optionalReadyChecks(config);
   const sshHostKeys = optionalSSHHostKeys(config);
-  const writeFiles = optionalWriteFiles(config);
+  const writeFiles = additionalWriteFiles + optionalWriteFiles(config);
   const bootstrap = [optionalBootstrap(config), additionalBootstrap].filter(Boolean).join("\n");
   const finish =
     "    retry /usr/local/lib/crabbox-ready-checks\n    touch /var/lib/crabbox/bootstrapped\n";
@@ -341,11 +363,7 @@ function windowsWSL2BootstrapPowerShell(config: LeaseConfig): string {
 	if ($needsFeatureReboot -and -not (Test-Path -LiteralPath $wslFeaturesMarker)) {
 	  Restart-CrabboxBootstrap $wslFeaturesMarker
 	}
-	if (-not (Test-Path -LiteralPath $wslKernelMarker)) {
-	  wsl.exe --update --web-download | Out-Host
-	  if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
-	  Restart-CrabboxBootstrap $wslKernelMarker
-	}
+${sharedWindowsWslPackage()}
 	wsl.exe --set-default-version 2 | Out-Host
 	if ($LASTEXITCODE -ne 0) { throw "wsl --set-default-version 2 failed with exit $LASTEXITCODE" }
 	$distros = (wsl.exe --list --quiet 2>$null) -join [Environment]::NewLine

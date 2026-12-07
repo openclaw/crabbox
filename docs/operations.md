@@ -483,7 +483,7 @@ npm run check:node --prefix worker
 npm test --prefix worker
 npm run build:node --prefix worker
 
-DATABASE_URL='postgresql://crabbox:password@db.example.com/crabbox?sslmode=verify-full&sslrootcert=/run/secrets/postgres-ca.pem' \
+DATABASE_URL='<your PostgreSQL connection URL>' \
 CRABBOX_PUBLIC_URL=https://broker.example.com \
 npm run start:node --prefix worker
 ```
@@ -580,11 +580,13 @@ provider. Shared-token automation needs `CRABBOX_SHARED_TOKEN` and
 `CRABBOX_SHARED_OWNER`; browser login needs the GitHub OAuth settings below.
 Provider choices are `HETZNER_TOKEN`, AWS credentials from the default chain or
 an existing static credential contract, an Azure service principal, a GCP
-service account, or `DAYTONA_CRABBOX_KEY`. Node additionally requires
+service account, `DAYTONA_CRABBOX_KEY`, or OVHcloud application credentials
+with `CRABBOX_OVH_PROJECT_ID` and `CRABBOX_OVH_REGION`. Node additionally requires
 `DATABASE_URL`.
 
 GitHub OAuth start routes remain unauthenticated so a new user can bootstrap login.
 GitHub membership verification shares a 15-second deadline across account, organization, and team-page requests, including response bodies. A stalled check fails closed and releases its shared in-flight entry so later requests can retry; it never extends an expired success-cache entry.
+Requests already waiting on an incomplete check can share one fresh verification within the first waiter's original deadline. The failed request is not replayed; a denial, timeout, or outstanding rate limit does not trigger recovery.
 OAuth uses the same deadline owner: code exchange gets its own 15-second budget,
 and each post-exchange attempt shares 15 seconds across identity, verified-email,
 and membership lookups. Code exchange is never automatically retried; a timeout
@@ -622,6 +624,9 @@ CRABBOX_RUNTIME_ADAPTER_OWNER     stable service owner for route-scoped access
 CRABBOX_RUNTIME_ADAPTER_ORG       stable organization for route-scoped access
 DAYTONA_CRABBOX_KEY               required for brokered Daytona leases
 CRABBOX_DAYTONA_*                 optional Daytona API, snapshot, target, user, work-root, and SSH-token settings
+OVH_APPLICATION_KEY               required for coordinator-provisioned OVHcloud leases, with OVH_APPLICATION_SECRET and OVH_CONSUMER_KEY
+CRABBOX_OVH_PROJECT_ID            required OVHcloud project for coordinator-provisioned leases
+CRABBOX_OVH_REGION                required default OVHcloud region
 CRABBOX_RUN_RETENTION_DAYS        maximum terminal log retention; default 30 days, minimum 1
 CRABBOX_RUN_LOG_BUDGET_BYTES      aggregate stored log budget; default 536870912 (512 MiB), positive integer bytes
 CRABBOX_GITHUB_CLIENT_ID          required for browser login

@@ -5,6 +5,12 @@ streams the output back, and exits with the remote command's exit code. It is
 the core verb: lease (or reuse) a machine, ship your code, run something, get
 the result.
 
+Concurrent `run --id <lease> --keep=true` commands can share an existing managed
+lease by its canonical ID. Claim admission uses the current local claim, so another
+run's activity update does not invalidate admission. Repository ownership,
+provider identity, and checkpoint reservations still apply; workspace execution
+and sync retain their own ownership checks.
+
 On Unix, an early-closing stdout or stderr consumer (for example,
 `crabbox run -- <command> | head`) cancels the current operation and lets normal
 lease cleanup finish before Crabbox exits with status **141** (`128 + SIGPIPE`).
@@ -97,6 +103,12 @@ is absent. Internal supervision uses the native runtime; argv execution uses
 `/bin/sh` when Bash is unavailable. When Bash is present, including on macOS,
 Crabbox retains the Bash login environment and literal argv behavior. Explicit
 `--shell` and Bash scripts still require Bash.
+
+Native runtime setup uses the target's SSH readiness connection allowance
+(five seconds on Linux, including fresh connections to reused leases). Existing
+setup and transfer deadlines still bound the operation. Failed setup reports
+bounded, redacted SSH diagnostics; commands are not replayed after an ambiguous
+transport failure.
 
 Newly generated Linux `crabbox-ready` scripts use `/bin/sh`, so Bash absence
 alone does not prevent managed readiness with the complete runtime pack.
@@ -305,6 +317,10 @@ newly acquired one-shot lease is released after the command and an existing
 command. If a resolved SSH lease remains after an early failure, ownership
 refusal, interrupted cleanup, or retention policy, a final `lease recovery`
 line prints the same provider-scoped `stop_command` and a one-line reason.
+When the coordinator accepts deletion and cleanup is still in progress, `run`
+prints `lease release pending` instead. No second stop is needed to start
+cleanup. To wait for confirmation and clear preserved local claim and SSH
+files, use the printed `stop_command`.
 With `--timing-json`, the final JSON record includes `stopCommand` and
 `leaseRetainedReason` too. Ambiguous ownership still refuses automatic cleanup;
 the recovery command does not bypass the ownership checks in `stop`.
@@ -434,8 +450,11 @@ states alongside transport errors. Unrecognized response text is omitted.
 Release errors also retain recognized denial states, including `CHILD`.
 Owner-call errors identify canceled or expired call contexts without printing
 caller-provided cancellation causes; the original transport error is preserved.
-Workspace-owner protocol calls disable SSH connection multiplexing. Sync and
-command transport keep their existing connection policy.
+Workspace-owner protocol calls use a connection independent of sync and command
+transport. Ordinary managed POSIX leases reuse a lease-owned control connection;
+other direct routes retain an invocation-owned foreground connection. See the
+[owner transport policy](../features/ssh-transport.md#workspace-owner-setup-failures)
+for authentication and platform exclusions.
 A renewal transport failure with no protocol response or exactly `RENEWED` is
 retried at most twice, after 250 ms and 500 ms backoffs, while a complete retry
 call still fits before the last acknowledged ownership expires. The window is
@@ -1133,6 +1152,8 @@ include `blockedStage`, `resourceExhaustion`, and `retryLikely` when classifiabl
 For `run --id <lease> --no-sync`, the final `runnerTotalMs` also includes local
 preparation and terminal history confirmation. Its named phases partition wall
 time, including waits for concurrent telemetry, without double counting.
+For framed Linux runs, `runtime.prepare` measures helper preparation and owner
+acquisition, including failures before workload admission.
 `commandMs` measures command execution rather than its preceding preparation.
 Coordinator-backed runs first emit a checked snapshot with
 `terminalPending: true`, then emit the final timing snapshot after terminal
@@ -1167,6 +1188,12 @@ cleanup error: it can accompany `leaseStopped=true` when the remote resource is
 gone but local finalization failed. An existing workload failure keeps its exit
 code. Accepted pending or retained cleanup does not itself turn a successful
 workload into a command failure.
+For brokered SSH runs, history and the portal distinguish an observed command
+exit from a later cleanup failure. The terminal run record identifies the failed
+cleanup operation and, when known, a safe cause such as permission denied or a
+coordinator HTTP status. It does not upload the client's error text. These
+fields are not part of the signed receipt or the retained command output;
+older records do not acquire a reason retroactively.
 The `lease.released` event carries the same outcome in its message: phase `cleanup`
 means the lease is retained or cleanup is unconfirmed; phase `released` means
 lease recovery has ended. The event type alone does not prove deletion.
@@ -1258,6 +1285,7 @@ lease-acting commands):
 --market spot|on-demand
 --min-vcpus <count>                minimum vCPUs for new AWS Linux leases; 0 disables
 --min-memory-mib <MiB>             minimum memory for new AWS Linux leases; 0 disables
+--aws-nested-virtualization        AWS Linux: expose /dev/kvm on a supported Intel family
 --slug <slug>                Only when creating a fresh lease.
 --pond <name>
 --expose <port>              Repeatable; SSH-mesh TCP port; creation-only for managed leases.
@@ -1312,6 +1340,7 @@ Run-specific flags:
 --reclaim
 --keep
 --keep-on-failure
+--git-seed-range <full-public-base>..<full-unpublished-head>
 --stop-after success|always|failure|never
 --lease-output <file>        Write a retained run-session handle when supported.
 --no-sync                    Skip local file transfer; unsupported by Blacksmith Testbox.

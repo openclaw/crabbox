@@ -166,6 +166,13 @@ func readActionsWorkspaceState(ctx context.Context, target SSHTarget, leaseID st
 	if err != nil {
 		return actionsHydrationState{}, errors.Join(Exit(7, "cannot verify Actions workspace marker; refusing workspace adoption"), err)
 	}
+	return decodeActionsWorkspaceState(target, marker)
+}
+
+func decodeActionsWorkspaceState(target SSHTarget, marker string) (actionsHydrationState, error) {
+	if len(marker) > 64*1024 {
+		return actionsHydrationState{}, Exit(7, "Actions workspace marker exceeds metadata limit")
+	}
 	if marker == "" {
 		return actionsHydrationState{}, nil
 	}

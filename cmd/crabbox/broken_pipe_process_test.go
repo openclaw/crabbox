@@ -26,8 +26,8 @@ func TestBrokenPipeUnrelatedPipeDuringRun(t *testing.T) {
 			if os.Getenv("PIPE_MODE") != "nonstdio" {
 				marker = "consumer-closed"
 			}
-			deadline := time.Now().Add(5 * time.Second)
-			for time.Now().Before(deadline) {
+			// The parent command timeout bounds this wait, including slow preflight.
+			for {
 				if _, err := os.Stat(filepath.Join(root, marker)); err == nil {
 					result := injectBrokenPipeDuringRun()
 					_ = os.WriteFile(filepath.Join(root, "pipe-result"), []byte(result), 0o600)
@@ -36,6 +36,9 @@ func TestBrokenPipeUnrelatedPipeDuringRun(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 		}()
+		if os.Getenv("PIPE_MODE") == "inherited-delayed" {
+			time.Sleep(6 * time.Second)
+		}
 		os.Args = []string{os.Args[0], "run", "--provider", "docker-sandbox", "--docker-sandbox-cli", filepath.Join(root, "sbx"), "--", "echo", "fixture"}
 		code := run()
 		<-done
@@ -90,7 +93,7 @@ func injectBrokenPipeDuringRun() string {
 }
 
 func TestBrokenPipeBypassedWriterDuringRun(t *testing.T) {
-	for _, mode := range []string{"direct", "inherited"} {
+	for _, mode := range []string{"direct", "inherited", "inherited-delayed"} {
 		for _, stream := range []string{"stdout", "stderr"} {
 			t.Run(mode+"/"+stream, func(t *testing.T) {
 				cmd, root := brokenPipeRunFixture(t, mode, stream)
@@ -127,7 +130,7 @@ func TestBrokenPipeBypassedWriterDuringRun(t *testing.T) {
 					t.Fatalf("run ready=%t exit=%v; %s", ready, err, &other)
 				}
 				want := "EPIPE on direct stdio"
-				if mode == "inherited" {
+				if strings.HasPrefix(mode, "inherited") {
 					want = "inherited child failed"
 				}
 				result, readErr := os.ReadFile(filepath.Join(root, "pipe-result"))
@@ -169,7 +172,7 @@ esac
 	if err := os.WriteFile(filepath.Join(root, "sbx"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBrokenPipeUnrelatedPipeDuringRun$")
 	cmd.WaitDelay = time.Second

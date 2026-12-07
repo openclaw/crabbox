@@ -528,8 +528,17 @@ comparing CLI output to Worker logs. See [How it works](how-it-works.md) and the
 The Cloudflare coordinator enables Workers Logs in `worker/wrangler.jsonc` with
 full head sampling, so every Worker request, Durable Object request, alarm, and
 `console` line is retained for seven days and searchable in the Cloudflare
-dashboard or the Workers Logs query API. Query strings are redacted from logged
-request URLs because OAuth callbacks carry authorization codes there. Durable
+dashboard or the Workers Logs query API. For a protected egress disconnect,
+filter for `coordinator.egress_socket_end` by lease ID and egress session ID.
+The event identifies the first socket to end unexpectedly and records the original
+close code and clean-close flag (when available), or an allowlisted transport
+error kind. Normal CLI shutdown (code 1000 with the standard stop reason) is silent.
+Raw error messages, close reasons and traffic are not logged. On a Node
+coordinator the same event goes to the process log. If the runtime reports no
+specific cause, capture the guest helper's local log as well.
+
+Query strings are redacted from logged request URLs because OAuth callbacks
+carry authorization codes there. Durable
 Object dispatch failures log one JSON line with
 `event: "coordinator.durable_object_failure"`, the failure kind, method, and
 pathname. `wrangler tail` streams only Worker invocations, so use

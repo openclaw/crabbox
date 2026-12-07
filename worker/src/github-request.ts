@@ -7,6 +7,27 @@ export class GitHubRequestDeadline {
   private readonly controller = new AbortController();
   private readonly timer: ReturnType<typeof setTimeout>;
   private readonly expired: Promise<never>;
+  private backoff = false;
+
+  canRecover(error: unknown): boolean {
+    return (
+      !this.backoff &&
+      !this.controller.signal.aborted &&
+      (error instanceof GitHubTransientError ||
+        error instanceof TypeError ||
+        error instanceof SyntaxError)
+    );
+  }
+
+  observeBackoff(response: Response, rateLimited: boolean): void {
+    const retryAfter = response.headers.get("retry-after");
+    if (
+      response.headers.get("x-ratelimit-remaining") === "0" ||
+      (retryAfter !== "0" && (rateLimited || retryAfter !== null))
+    ) {
+      this.backoff = true;
+    }
+  }
 
   constructor() {
     let expire!: (error: GitHubTransientError) => void;
@@ -29,8 +50,8 @@ export class GitHubRequestDeadline {
     return this.wait(() => fetch(input, { ...init, signal: this.controller.signal }));
   }
 
-  api(path: string, accessToken: string): Promise<Response> {
-    return this.fetch(`${githubAPIURL}${path}`, {
+  async api(path: string, accessToken: string): Promise<Response> {
+    const response = await this.fetch(`${githubAPIURL}${path}`, {
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${accessToken}`,
@@ -38,6 +59,8 @@ export class GitHubRequestDeadline {
         "x-github-api-version": "2022-11-28",
       },
     });
+    this.observeBackoff(response, response.status === 429);
+    return response;
   }
 
   json<T>(response: Response): Promise<T> {

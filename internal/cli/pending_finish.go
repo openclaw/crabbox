@@ -34,17 +34,19 @@ type pendingRunFinish struct {
 const maxPendingRunFinishBytes = 16*maxRunLogBytes + 1<<20
 
 type pendingFinishBody struct {
-	ExitCode     int             `json:"exitCode"`
-	SyncMs       int64           `json:"syncMs"`
-	CommandMs    int64           `json:"commandMs"`
-	Log          string          `json:"log"`
-	LogChunks    []string        `json:"logChunks"`
-	LogTruncated bool            `json:"logTruncated"`
-	Results      json.RawMessage `json:"results"`
-	Telemetry    json.RawMessage `json:"telemetry,omitempty"`
-	BlockedStage string          `json:"blockedStage,omitempty"`
-	RetryLikely  string          `json:"retryLikely,omitempty"`
-	Receipt      json.RawMessage `json:"receipt"`
+	ExitCode       int             `json:"exitCode"`
+	SyncMs         int64           `json:"syncMs"`
+	CommandMs      int64           `json:"commandMs"`
+	Log            string          `json:"log"`
+	LogChunks      []string        `json:"logChunks"`
+	LogTruncated   bool            `json:"logTruncated"`
+	Results        json.RawMessage `json:"results"`
+	Telemetry      json.RawMessage `json:"telemetry,omitempty"`
+	CommandStatus  *int            `json:"commandStatus,omitempty"`
+	CleanupFailure string          `json:"cleanupFailure,omitempty"`
+	BlockedStage   string          `json:"blockedStage,omitempty"`
+	RetryLikely    string          `json:"retryLikely,omitempty"`
+	Receipt        json.RawMessage `json:"receipt"`
 }
 
 func decodePendingFinishJSON(data []byte, out any) error {

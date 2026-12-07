@@ -968,26 +968,36 @@ func TestCoordinatorAcquireSendsTailscaleHostnameTemplate(t *testing.T) {
 }
 
 func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
-	previousDetector := detectOutboundIPv4CIDRFunc
-	defer func() { detectOutboundIPv4CIDRFunc = previousDetector }()
+	previousDetector, previousRetry := detectOutboundIPv4CIDRFunc, retryOutboundIPv4CIDRFunc
+	t.Cleanup(func() { detectOutboundIPv4CIDRFunc, retryOutboundIPv4CIDRFunc = previousDetector, previousRetry })
 
 	for _, test := range []struct {
 		name           string
 		cidrs          []string
 		wantCIDRs      []string
-		detectionError error
+		firstCIDR      string
+		retryCIDR      string
 		wantDetections int
+		wantRetries    int
 		pinned         bool
 	}{
 		{
 			name:           "unpinned request preserves detected outbound IPv4",
+			firstCIDR:      "192.0.2.44/32",
 			wantCIDRs:      []string{"192.0.2.44/32"},
 			wantDetections: 1,
 		},
 		{
-			name:           "unpinned request tolerates unavailable outbound IPv4",
-			detectionError: errors.New("outbound IPv4 unavailable"),
+			name:           "retry preserves a newly discovered source without pinning it",
+			retryCIDR:      "192.0.2.44/32",
+			wantCIDRs:      []string{"192.0.2.44/32"},
 			wantDetections: 1,
+			wantRetries:    1,
+		},
+		{
+			name:           "unresolved discovery leaves admission to the coordinator",
+			wantDetections: 1,
+			wantRetries:    1,
 		},
 		{
 			name:      "explicit CIDRs stay pinned",
@@ -995,14 +1005,24 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 			wantCIDRs: []string{"198.51.100.7/32", "203.0.113.0/24"},
 			pinned:    true,
 		},
+		{
+			name:      "coordinator receives pinned IPv6 without probing or rewriting it",
+			cidrs:     []string{"2001:db8::/64"},
+			wantCIDRs: []string{"2001:db8::/64"},
+			pinned:    true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-			detections := 0
+			detections, retries := 0, 0
 			detectOutboundIPv4CIDRFunc = func(context.Context) (string, error) {
 				detections++
-				return "192.0.2.44/32", test.detectionError
+				return test.firstCIDR, nil
+			}
+			retryOutboundIPv4CIDRFunc = func(context.Context) (string, error) {
+				retries++
+				return test.retryCIDR, nil
 			}
 
 			var body struct {
@@ -1032,8 +1052,8 @@ func TestCoordinatorAcquirePreservesAWSSSHCIDROwnership(t *testing.T) {
 			if _, err := backend.acquireOnce(context.Background(), false, "cidr-source"); err == nil || !strings.Contains(err.Error(), "stop after request capture") {
 				t.Fatalf("err=%v, want captured request error", err)
 			}
-			if detections != test.wantDetections {
-				t.Fatalf("coordinator outbound-IP detections=%d, want %d", detections, test.wantDetections)
+			if detections != test.wantDetections || retries != test.wantRetries {
+				t.Fatalf("coordinator outbound-IP detections=%d retries=%d, want %d/%d", detections, retries, test.wantDetections, test.wantRetries)
 			}
 			if !slices.Equal(body.CIDRs, test.wantCIDRs) || body.Pinned != test.pinned {
 				t.Fatalf("awsSSHCIDRs=%v awsSSHCIDRsPinned=%t, want %v and %t", body.CIDRs, body.Pinned, test.wantCIDRs, test.pinned)

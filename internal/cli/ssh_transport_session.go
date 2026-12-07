@@ -35,6 +35,11 @@ func newSSHTransportSession(ctx context.Context, target SSHTarget, localForward 
 			return nil, err
 		}
 	}
+	if !localForward && reusableLeaseSSHControl(target) {
+		if err := ensureSSHControlDirectory(target); err != nil {
+			return nil, err
+		}
+	}
 	dir, err := os.MkdirTemp("", "crabbox-ssh-transport-*")
 	if err != nil {
 		return nil, fmt.Errorf("create private SSH transport directory: %w", err)
@@ -832,6 +837,11 @@ func proxyJumpDirectCommand(sshExecutable, configPath, hop string) string {
 	return strings.Join(sshProxyCommandWords(args), " ")
 }
 
+// SSHProxyCommand quotes command words for the local OpenSSH implementation.
+func SSHProxyCommand(words ...string) string {
+	return strings.Join(sshProxyCommandWords(words), " ")
+}
+
 func proxyJumpHopArgs(hop string) []string {
 	if len(hop) >= len("ssh://") && strings.EqualFold(hop[:len("ssh://")], "ssh://") {
 		return []string{hop}
@@ -1004,15 +1014,24 @@ func renderSSHTransportConfigWithRoute(target SSHTarget, localForward bool, rout
 			b.WriteString("  CheckHostIP no\n")
 		}
 	}
-	// Only an explicitly owned foreground master may outlive a copy. Exported
-	// forwards keep their own transport and cannot borrow invocation state.
-	b.WriteString("  ControlMaster no\n")
+	// Canonical lease cleanup owns reusable sockets. Exported forwards and
+	// provider-configured authentication keep their independent transport.
+	master, persist, controlPath := "no", "no", "none"
 	if target.ownerControlPath != "" && !localForward {
-		writeSSHTransportLiteralConfigValue(&b, "ControlPath", target.ownerControlPath)
-	} else {
-		b.WriteString("  ControlPath none\n")
+		controlPath = strings.ReplaceAll(target.ownerControlPath, "%", "%%")
+		if target.ownerControlPersist {
+			master, persist = "auto", "10m"
+		}
+	} else if !localForward && reusableLeaseSSHControl(target) {
+		master, persist, controlPath = "auto", "10m", sshControlPath(target)
 	}
-	b.WriteString("  ControlPersist no\n")
+	b.WriteString("  ControlMaster " + master + "\n")
+	if controlPath == "none" {
+		b.WriteString("  ControlPath none\n")
+	} else {
+		writeSSHTransportConfigValue(&b, "ControlPath", controlPath)
+	}
+	b.WriteString("  ControlPersist " + persist + "\n")
 	for _, identityFile := range identityFiles {
 		writeSSHTransportLiteralConfigValue(&b, "IdentityFile", identityFile)
 	}

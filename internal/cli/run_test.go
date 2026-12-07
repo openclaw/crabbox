@@ -444,13 +444,16 @@ while [ "$decode_depth" -lt 8 ]; do
     *'payload_b64="'*'"; decoded=; if command -v base64'*)
       payload_b64=${current#*'payload_b64="'}
       payload_b64=${payload_b64%%'"; decoded=; if command -v base64'*}
-      current=$(printf %s "$payload_b64" | /usr/bin/base64 --decode 2>/dev/null) ||
-        current=$(printf %s "$payload_b64" | /usr/bin/base64 -d 2>/dev/null) ||
-        current=$(printf %s "$payload_b64" | /usr/bin/base64 -D 2>/dev/null) || break
-      decode_depth=$((decode_depth + 1))
+      ;;
+    *'payload_b64=$(cat)'*)
+      payload_b64=$(/bin/cat) || exit 74
       ;;
     *) break ;;
   esac
+  current=$(printf %s "$payload_b64" | /usr/bin/base64 --decode 2>/dev/null) ||
+    current=$(printf %s "$payload_b64" | /usr/bin/base64 -d 2>/dev/null) ||
+    current=$(printf %s "$payload_b64" | /usr/bin/base64 -D 2>/dev/null) || break
+  decode_depth=$((decode_depth + 1))
 done
 case "$current" in
   *"protocol_action='acquire'"*) printf ACQUIRED; exit 0 ;;
@@ -632,7 +635,7 @@ func TestRunCommandRetriesIdempotentRemoteWorkdirCreation(t *testing.T) {
 remote=""
 for arg do remote="$arg"; done
 case "$remote" in
-  "mkdir -p "*)
+  "mkdir -p "*|\(umask\ *mkdir\ -p*)
     if [ ! -e "$CRABBOX_FAKE_SSH_MKDIR_COMMAND" ]; then
       printf '%s\n' "$remote" > "$CRABBOX_FAKE_SSH_MKDIR_COMMAND"
     fi
@@ -1981,6 +1984,7 @@ type runModuleRuntimeTestBackend struct {
 }
 
 var runModuleRuntimeTestRequests []RunRequest
+var runModuleRuntimeTestWork func(context.Context) error
 
 type countingReader struct {
 	data  string
@@ -2001,8 +2005,13 @@ func (b runModuleRuntimeTestBackend) Spec() ProviderSpec { return b.spec }
 func (b runModuleRuntimeTestBackend) Warmup(context.Context, WarmupRequest) error {
 	return nil
 }
-func (b runModuleRuntimeTestBackend) Run(_ context.Context, req RunRequest) (RunResult, error) {
+func (b runModuleRuntimeTestBackend) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	runModuleRuntimeTestRequests = append(runModuleRuntimeTestRequests, req)
+	if runModuleRuntimeTestWork != nil {
+		if err := runModuleRuntimeTestWork(ctx); err != nil {
+			return RunResult{}, err
+		}
+	}
 	if req.Observation != nil {
 		fmt.Fprintln(b.rt.Stderr, "fixture provider planning")
 		req.Observation.Phase(RunPhaseCommand)
@@ -5358,7 +5367,7 @@ for arg do cmd="$arg"; done
 input="$(cat)"
 printf '%s\n%s\n---\n' "$cmd" "$input" >> "$CRABBOX_FAKE_SSH_LOG"
 case "$cmd" in
-  mkdir\ -p*|cd\ *|\(cd\ *|bash\ -lc*|/bin/bash\ -lc*|/usr/bin/env\ *) printf '%s' "$input" | sh -c "$cmd"; exit $? ;;
+  mkdir\ -p*|\(umask\ *mkdir\ -p*|cd\ *|\(cd\ *|bash\ -lc*|/bin/bash\ -lc*|/usr/bin/env\ *) printf '%s' "$input" | sh -c "$cmd"; exit $? ;;
 esac
 exit 0
 `

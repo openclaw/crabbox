@@ -204,8 +204,12 @@ func (s *nativeRuntimeScope) admit(ctx context.Context, target SSHTarget) (conte
 	if ctx.Value(nativeRuntimeScopeKey{}) != s {
 		return ctx, errors.New("native runtime admission requires its owning operation scope")
 	}
-	if _, err := s.ensure(ctx, target); err != nil {
+	runtime, err := s.ensure(ctx, target)
+	if err != nil {
 		return ctx, err
+	}
+	if runtime.conversation != nil {
+		ctx = context.WithValue(ctx, nativeConversationKey{}, runtime.conversation)
 	}
 	return context.WithValue(ctx, nativeRuntimeAdmissionKey{}, &nativeRuntimeAdmission{lease: nativeRuntimeLease(ctx)}), nil
 }
@@ -221,6 +225,9 @@ func contextWithoutNativeRuntimeAdmission(ctx context.Context) context.Context {
 func (s *nativeRuntimeScope) prepareCommandRuntime(ctx context.Context, target *SSHTarget, stderr io.Writer) (context.Context, error) {
 	if !s.selected() || !nativeSupervisorTarget(*target) {
 		return ctx, nil
+	}
+	if target.TargetOS == targetLinux {
+		ctx = context.WithValue(ctx, nativeConversationRequestedKey{}, true)
 	}
 	if err := s.validateLocal(ctx, *target); err != nil {
 		return ctx, err
@@ -299,9 +306,63 @@ func (s *nativeRuntimeScope) retain(runtime *remoteNativeRuntime, reason error) 
 	}
 }
 
+// Release first fences out further work, then removes only this invocation's
+// pins on the same channel. Ambiguous release/cleanup keeps the normal retry
+// and retention path; the persistent artifact is never removed here.
+func (s *nativeRuntimeScope) closeWorkspaceOwner(ctx context.Context, lease string, owner *workspaceOwner) error {
+	transport, ok := owner.transport.(sshWorkspaceOwnerTransport)
+	if !ok || owner.target.TargetOS != targetLinux {
+		return owner.Close(ctx)
+	}
+	owner.stopRenewal()
+	s.mu.Lock()
+	cleanup := ""
+	if !s.leases[lease] && owner.Err() == nil {
+		for key, entry := range s.entries {
+			if key.lease != lease {
+				continue
+			}
+			select {
+			case <-entry.done:
+				if entry.runtime != nil && entry.retain == nil && entry.err == nil && key.route == nativeRuntimeRouteKey(owner.target) {
+					if entry.runtime.conversation != nil {
+						ctx = context.WithValue(ctx, nativeConversationKey{}, entry.runtime.conversation)
+					}
+					cleanup += remotePOSIXControlCommand(nativeRuntimeRemovePathScript(entry.runtime.path, entry.runtime.nonce)) + " || exit $?\n"
+				} else {
+					ok = false
+				}
+			default:
+				ok = false
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !ok || cleanup == "" {
+		return owner.Close(ctx)
+	}
+	transport.cleanup = cleanup
+	owner.transport = transport
+	if err := owner.Close(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.leases[lease] = true
+	s.mu.Unlock()
+	return nil
+}
+
 // finalizeLease seals admission before cleanup. A terminal handoff makes no
 // claim that files were removed; an unconfirmed release prohibits guest writes.
 func (s *nativeRuntimeScope) finalizeLease(ctx context.Context, lease string, handoff bool, retain error) error {
+	return s.finalizeLeaseWithHandoffReport(ctx, lease, handoff, retain, true)
+}
+
+func (s *nativeRuntimeScope) finalizeReleasedLease(ctx context.Context, lease string) error {
+	return s.finalizeLeaseWithHandoffReport(ctx, lease, true, nil, false)
+}
+
+func (s *nativeRuntimeScope) finalizeLeaseWithHandoffReport(ctx context.Context, lease string, handoff bool, retain error, reportHandoff bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.leases[lease] {
@@ -322,7 +383,7 @@ func (s *nativeRuntimeScope) finalizeLease(ctx context.Context, lease string, ha
 			continue
 		}
 		if handoff {
-			if entry.retain != nil {
+			if reportHandoff && entry.retain != nil {
 				result = errors.Join(result, fmt.Errorf("native runtime at %s handed to lease teardown; file removal not verified: %w", entry.runtime.path, entry.retain))
 			}
 			continue
@@ -343,6 +404,15 @@ func (s *nativeRuntimeScope) finish(ctx context.Context) error {
 	for key := range s.entries {
 		leases[key.lease] = true
 	}
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, entry := range s.entries {
+			if entry.runtime != nil && entry.runtime.conversation != nil {
+				_ = entry.runtime.conversation.Close()
+			}
+		}
+	}()
 	s.mu.Unlock()
 	var result error
 	for lease := range leases {
@@ -361,6 +431,9 @@ func (s *nativeRuntimeScope) afterRelease(ctx context.Context, lease string, bac
 	}
 	if (outcome.Terminal || outcome.TeardownAccepted && releaseErr == nil) && !preserves {
 		// Accepted asynchronous teardown deletes the guest with the resource.
+		if outcome.Terminal {
+			return s.finalizeReleasedLease(ctx, lease)
+		}
 		return s.finalizeLease(ctx, lease, true, nil)
 	}
 	return s.finalizeLease(ctx, lease, false, errors.Join(errors.New("lease release was not confirmed; no further runtime cleanup attempted"), releaseErr))

@@ -96,6 +96,25 @@ Use `crabbox status --provider azure --id <lease> --json` to inspect
 finish local claim and SSH-artifact cleanup. A released state alone is not
 confirmation that cleanup finished.
 
+### Same-name replacements and outstanding cleanup
+
+Adopting a same-name resource with a new immutable identity is an explicit
+non-goal of cleanup, even when it has the lease's exact ownership tags. Tags are
+writable by any principal with access to the resource group and are not
+provenance: cleanup cannot distinguish a retried create from another replacement.
+It refuses the changed identity and leaves the resource visible.
+
+Direct coordinator creates refuse to dispatch lease-resource writes when a
+delete claim or deferred cleanup record remains for the same name, matching the
+durable provisioning path. A create that passed this check immediately before a
+claim was written can still recreate a resource; cleanup continues to refuse that
+replacement.
+
+Inspect the lease with `crabbox status --provider azure --id <lease> --json`.
+Confirm the identity and ownership of the named resource, delete it in Azure,
+then repeat `crabbox stop --provider azure --id <lease>` so cleanup can confirm
+absence and finish.
+
 ## Commands
 
 ```sh
@@ -159,6 +178,16 @@ brokered cleanup completes without issuing deletes, even when the claim records
 previously observed resources. Any remaining resource still requires the full
 identity and ownership checks. Failed, ambiguous, or empty responses retain the
 claim for retry.
+
+Persistent verified deletion refusals (including a re-created same-name resource)
+become `cleanupStatus=blocked` after the coordinator's two-hour refusal window.
+Ownership, immutable identity, scope, attachment and data-disk checks remain
+mandatory. Inspect the resource, delete or restore it, then run `crabbox stop`
+again; a continued refusal blocks immediately without restarting the window.
+Deferred candidate cleanup exposes `deferredCleanupBlocked` without failing a
+healthy active lease. Canceled durable provisioning parks with its cleanup
+ownership intact. HTTP failures, timeouts and unavailable authentication or
+inventory keep retrying. See [refused provider cleanup](../features/lifecycle-cleanup.md#refused-provider-cleanup).
 
 ## Backend selection
 

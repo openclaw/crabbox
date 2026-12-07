@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-pnpm_version="${CRABBOX_LINUX_PNPM_VERSION:-11.28.13}"
+pnpm_version="${CRABBOX_LINUX_PNPM_VERSION:-11.29.0}"
 node_major="${CRABBOX_LINUX_NODE_MAJOR:-24}"
-trufflehog_version="3.100.0"
+trufflehog_version="3.100.1"
 docker_images="${CRABBOX_LINUX_DOCKER_IMAGES:-hello-world ubuntu:24.04 node:24.22.3-bookworm}"
 install_desktop="${CRABBOX_LINUX_DESKTOP_TOOLS:-1}"
 install_browser="${CRABBOX_LINUX_BROWSER:-1}"
@@ -33,6 +33,8 @@ released_go_version="1.27.3"
 released_bun_version="1.4.4"
 released_rust_version="1.98.1"
 released_uv_version="0.13.5"
+previous_release_rust_version="1.100.0"
+previous_release_uv_version="0.13.9"
 go_toolcache_root="/opt/hostedtoolcache"
 go_link_dir="/usr/local/bin"
 pinned_go_version="1.27.4"
@@ -44,8 +46,8 @@ previous_pinned_bun_version="1.4.0"
 rust_toolchain_root="/opt/crabbox/toolchains/rust"
 uv_toolchain_root="/opt/crabbox/toolchains/uv"
 developer_bin_dir="/usr/local/bin"
-pinned_rust_version="1.100.0"
-pinned_uv_version="0.13.9"
+pinned_rust_version="1.100.1"
+pinned_uv_version="0.13.13"
 previous_pinned_uv_version="0.12.19"
 
 log() {
@@ -260,20 +262,20 @@ EOF
 toolchain_archive_spec() {
   # Digests bind upstream bytes, not a mutable installation or Corepack metadata.
   case "$1" in
-    rust-1.100.0-x86_64-unknown-linux-gnu.tar.xz)
-      printf '%s\n' "sha256 98ee6bec240e1cfe944f17e7092412dc5ef6e008484bb668c6936d35a7d15acd https://static.rust-lang.org/dist/$1" ;;
-    uv-0.13.9-x86_64-unknown-linux-gnu.tar.gz)
-      printf '%s\n' "sha256 a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5 https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-unknown-linux-gnu.tar.gz" ;;
+    rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz)
+      printf '%s\n' "sha256 cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea https://static.rust-lang.org/dist/$1" ;;
+    uv-0.13.13-x86_64-unknown-linux-gnu.tar.gz)
+      printf '%s\n' "sha256 f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9 https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz" ;;
     go1.27.4.linux-amd64.tar.gz)
       printf '%s\n' "sha256 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 https://go.dev/dl/$1" ;;
     node-v24.22.3-linux-x64.tar.xz)
       printf '%s\n' "sha256 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb https://nodejs.org/dist/v24.22.3/$1" ;;
-    pnpm-11.28.13.tgz)
-      printf '%s\n' "sha512 d5caa9cdcd6067ac2902f9f44daa00b1288a73babf1e98f4f375b3a7583b1894b4d49f7527da8f5e1530198bb10e03adba321a1f015429dc2946ce8a7a9a8c65 https://registry.npmjs.org/pnpm/-/$1" ;;
-    pnpm-12.21.0.tgz)
-      printf '%s\n' "sha512 66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 https://registry.npmjs.org/pnpm/-/$1" ;;
-    exe.linux-x64-12.21.0.tgz)
-      printf '%s\n' "sha512 f1eb9f0a31d7b2929b352fe487cab843482a2683aebc2e10e69828b3a5d2f01cbf9c032d3fe8dff05d42c3d7abf38d247c05fe3c9fedb3e03daa72c4f75aef5d https://registry.npmjs.org/@pnpm/exe.linux-x64/-/$1" ;;
+    pnpm-11.29.0.tgz)
+      printf '%s\n' "sha512 d913f9b37cd5fe6780052e809774edabb7bdcf69a6e6d9b8fd3b38bc052fa8a7d891b6c201a38fb504a07ffce2e5e8c262ef54fb8f57db62f22d353a30bc8a96 https://registry.npmjs.org/pnpm/-/$1" ;;
+    pnpm-12.27.0.tgz)
+      printf '%s\n' "sha512 49a274cf0cd4b3674b4f03c089f686cd7437083d35f4393146f9262c1b3bb7cede18743b849b4d28c48b693952597e8f59da02115c53142b691e38e852088d05 https://registry.npmjs.org/pnpm/-/$1" ;;
+    exe.linux-x64-12.27.0.tgz)
+      printf '%s\n' "sha512 b27c0d1a77f6bf23be75ccb4d701e3ede3dc18e5dabe6ed0086021a7371f5b514b9261cdedad8cdcb0f69d0b504ab99b5e66e807df899140e3a87935c5110077 https://registry.npmjs.org/@pnpm/exe.linux-x64/-/$1" ;;
     bun-v1.4.5-linux-x64.zip)
       printf '%s\n' "sha256 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip" ;;
     bun-v1.4.5-linux-x64-baseline.zip)
@@ -349,7 +351,7 @@ cache_public_toolchain_archives() (
   # shellcheck disable=SC2064
   trap "$(printf 'rm -rf -- %q' "$staging")" EXIT
   if [[ "$#" -eq 0 ]]; then
-    set -- node-v24.22.3-linux-x64.tar.xz pnpm-11.28.13.tgz pnpm-12.21.0.tgz exe.linux-x64-12.21.0.tgz
+    set -- node-v24.22.3-linux-x64.tar.xz pnpm-11.29.0.tgz pnpm-12.27.0.tgz exe.linux-x64-12.27.0.tgz
   fi
   for name in "$@"; do
     stage_toolchain_archive "$name" "$staging" 1 || return $?
@@ -469,10 +471,10 @@ seed_offline_pnpm() {
   stage_toolchain_archive "pnpm-$version.tgz" "$staging" || return 1
   mkdir -p "$destination" || return 1
   tar --no-same-owner -xzf "$staging/pnpm-$version.tgz" -C "$destination" --strip-components=1 || return 1
-  if [[ "$version" == "12.21.0" ]]; then
-    stage_toolchain_archive exe.linux-x64-12.21.0.tgz "$staging" || return 1
+  if [[ "$version" == "12.27.0" ]]; then
+    stage_toolchain_archive exe.linux-x64-12.27.0.tgz "$staging" || return 1
     mkdir "$staging/native" || return 1
-    tar --no-same-owner -xzf "$staging/exe.linux-x64-12.21.0.tgz" -C "$staging/native" || return 1
+    tar --no-same-owner -xzf "$staging/exe.linux-x64-12.27.0.tgz" -C "$staging/native" || return 1
     install -m 0755 "$staging/native/package/pnpm" "$destination/pnpm-native" || return 1
   fi
   # Corepack 0.35.0 does not authenticate cache hits or `install -g <pack.tgz>`.
@@ -695,7 +697,7 @@ offline_node_pnpm_probe() (
   mkdir "$staging/node" "$staging/home"
   tar --no-same-owner -xJf "$staging/node-v24.22.3-linux-x64.tar.xz" -C "$staging/node" --strip-components=1
   [[ "$("$staging/node/bin/node" --version)" == "v24.22.3" ]]
-  for version in 11.28.13 12.21.0; do
+  for version in 11.29.0 12.27.0; do
     corepack_home="$staging/corepack-$version"
     seed_offline_pnpm "$version" "$staging" "$corepack_home"
     read -r algorithm digest url <<<"$(toolchain_archive_spec "pnpm-$version.tgz")"
@@ -1030,9 +1032,9 @@ install_rust_uv_toolchain() (
   esac
   link_arguments=("$developer_bin_dir" "$destination/bin")
   if [[ "$tool" == uv ]]; then
-    link_arguments+=(--previous-bin-dir "$uv_toolchain_root/$previous_pinned_uv_version/bin" --previous-bin-dir "$uv_toolchain_root/$released_uv_version/bin")
+    link_arguments+=(--previous-bin-dir "$uv_toolchain_root/$previous_pinned_uv_version/bin" --previous-bin-dir "$uv_toolchain_root/$released_uv_version/bin" --previous-bin-dir "$uv_toolchain_root/$previous_release_uv_version/bin")
   else
-    link_arguments+=(--previous-bin-dir "$rust_toolchain_root/$released_rust_version/bin")
+    link_arguments+=(--previous-bin-dir "$rust_toolchain_root/$released_rust_version/bin" --previous-bin-dir "$rust_toolchain_root/$previous_release_rust_version/bin")
   fi
   public_tool_links check "${link_arguments[@]}" "${commands[@]}" || return $?
   check_developer_toolchain_destination "$destination" || return $?
@@ -1107,8 +1109,8 @@ uv_smoke_script() {
 
 trufflehog_sha256_for_arch() {
   case "$1" in
-    amd64) printf '%s\n' "b2d85eba59865e98f45c9fc9f77d2c6d62df529fdd5755af121304ea5a7cecbb" ;;
-    arm64) printf '%s\n' "aa61657049229ae523e8455fcbba87dff57b0a2ba6bdb391a38cf75e6d4016dd" ;;
+    amd64) printf '%s\n' "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69" ;;
+    arm64) printf '%s\n' "017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452" ;;
     *)
       log "unsupported TruffleHog architecture: $1"
       return 1

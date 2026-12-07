@@ -55,6 +55,17 @@ function run(command, args, options = {}) {
   assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
   return result.stdout;
 }
+function isolatedLinuxBootstrapStart(directory, logout = join(directory, "absent-logout")) {
+  let script = shared.sharedLinuxBootstrapStart();
+  for (const [path, fixture] of [
+    ["/etc/skel/.bash_logout /root/.bash_logout /home/*/.bash_logout", logout],
+    ["/home/*/.crabbox-runtime-cache", join(directory, "absent-cache")],
+  ]) {
+    assert.ok(script.includes(path), path);
+    script = script.replace(path, shellQuote(fixture));
+  }
+  return script;
+}
 
 test("generation is reproducible and every checked-in output is current", async () => {
   const first = generateSources(sources);
@@ -63,7 +74,7 @@ test("generation is reproducible and every checked-in output is current", async 
 });
 
 test("early bootstrap quiesces scheduled APT on every boot without stopping package services", async (t) => {
-  const script = shared.sharedLinuxBootstrapStart();
+  const script = isolatedLinuxBootstrapStart(await temporary(t));
   const disable = "systemctl disable --now --no-block apt-daily.timer apt-daily-upgrade.timer";
   const mask = "systemctl mask apt-daily.service apt-daily-upgrade.service";
   assert.ok(script.includes(disable));
@@ -85,6 +96,44 @@ test("early bootstrap quiesces scheduled APT on every boot without stopping pack
     // An image without systemctl must also reach the instance bootstrap.
     run(`/bin/${shell}`, ["-euc", script], { env: { PATH: directory } });
   }
+});
+
+test("managed login logout preserves non-interactive command status and custom hooks", { skip: process.platform !== "linux" }, async (t) => {
+  const directory = await temporary(t);
+  const home = join(directory, "home");
+  await mkdir(home);
+  const logout = join(home, ".bash_logout");
+  const hook = `if [ "$SHLVL" = 1 ]; then
+    [ -x /usr/bin/clear_console ] && /usr/bin/clear_console -q
+fi
+`;
+  await writeFile(logout, hook);
+  await writeFile(join(directory, "cloud-init-per"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const script = isolatedLinuxBootstrapStart(directory, logout);
+  const env = { ...process.env, HOME: home, SHLVL: "0", PATH: directory + ":" + process.env.PATH };
+  run("bash", ["-euc", "systemctl() { :; };\n" + script], { env });
+  const patched = await readFile(logout, "utf8");
+  const patchedInode = (await stat(logout)).ino;
+  run("bash", ["-euc", "systemctl() { :; };\n" + script], { env });
+  assert.equal(await readFile(logout, "utf8"), patched);
+  assert.equal((await stat(logout)).ino, patchedInode);
+  const clearConsole = join(directory, "clear-console");
+  await writeFile(clearConsole, "#!/bin/sh\nprintf 'CLEAR_CONSOLE_INVOKED\\n' >&2\nexit 1\n", { mode: 0o755 });
+  const executable = patched.replaceAll("/usr/bin/clear_console", shellQuote(clearConsole));
+  await writeFile(logout, executable);
+  for (const status of [0, 23]) {
+    const result = spawnSync("bash", ["--noprofile", "--login", "-exc", `exit ${status}`], { env, encoding: "utf8" });
+    assert.equal(result.status, status, result.stderr);
+    assert.doesNotMatch(result.stderr, /CLEAR_CONSOLE_INVOKED/);
+  }
+  const customHook = "exit 37\n";
+  await writeFile(logout, customHook);
+  const customInode = (await stat(logout)).ino;
+  run("bash", ["-euc", "systemctl() { :; };\n" + script], { env });
+  assert.equal(await readFile(logout, "utf8"), customHook);
+  assert.equal((await stat(logout)).ino, customInode);
+  const custom = spawnSync("bash", ["--noprofile", "--login", "-ec", "exit 0"], { env, encoding: "utf8" });
+  assert.equal(custom.status, 37, custom.stderr);
 });
 
 test("explicit package installs wait for an active scheduled transaction outside bootcmd", async (t) => {

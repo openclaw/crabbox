@@ -55,7 +55,10 @@ cold misses can still revalidate independently. Node retains process-local
 caching. Both cache levels preserve the same absolute deadline, so GitHub-side
 membership removal or credential revocation may take up to the configured TTL
 to appear (300 seconds by default, never more than 3600). Failed checks are not
-cached, and shared hits do not extend that window. Configured owner revocation,
+cached, and shared hits do not extend that window. If GitHub is unavailable or
+rate-limits a membership check, the broker returns HTTP 503 on reads. Writes
+get HTTP 424 before dispatch so clients do not replay a rejected lease create.
+Neither response means the session is invalid. Configured owner revocation,
 token expiry, and allowed org/team policy checks still apply on every request.
 
 ```sh

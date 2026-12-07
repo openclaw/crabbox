@@ -14,7 +14,7 @@ func awsUserData(cfg Config, publicKey string) string {
 	case targetMacOS:
 		return macOSUserData(cfg, publicKey)
 	default:
-		aptConfig := ""
+		aptConfig, sandboxBootstrap := "", ""
 		if cfg.TargetOS == targetLinux && cfg.OSImage == "ubuntu:26.04" &&
 			cfg.AWSAMI == "" && cfg.AWSSnapshot == "" && effectiveArchitectureForConfig(cfg) == ArchitectureAMD64 {
 			// Only stock Canonical images use this policy; custom images own their sources.
@@ -27,22 +27,35 @@ func awsUserData(cfg Config, publicKey string) string {
     - arches: [amd64]
       uri: http://security.ubuntu.com/ubuntu/
 `
+			if !cfg.Desktop && !cfg.Browser {
+				sandboxBootstrap = indentCloudInitRuncmd(sharedLinuxOptionalPackages())
+			}
+			sandboxBootstrap += `    crabbox_install_packages bubblewrap
+    runuser -u ` + shellQuote(cfg.SSHUser) + ` -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
 		}
-		return cloudInitWithExtras(cfg, publicKey, aptConfig, "")
+		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap, awsLinuxWorkloadTempFile(cfg))
 	}
 }
 
-func cloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", "")
+func awsLinuxWorkloadTempFile(cfg Config) string {
+	profile := sharedAwsLinuxWorkloadTemp(cfg.SSHUser, strings.TrimRight(cfg.WorkRoot, "/"))
+	return `  - path: /etc/profile.d/crabbox-workload-tmp.sh
+    permissions: '0644'
+    content: |
+` + indentCloudInitScriptFile(indentCloudInitRuncmd(profile))
 }
 
-func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap string) string {
+func cloudInit(cfg Config, publicKey string) string {
+	return cloudInitWithExtras(cfg, publicKey, "", "", "")
+}
+
+func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap, additionalWriteFiles string) string {
 	portLines := ""
 	for _, port := range sshPortCandidates(cfg.SSHPort, cfg.SSHFallbackPorts) {
 		portLines += fmt.Sprintf("      Port %s\n", port)
 	}
 	readyChecks := cloudInitOptionalReadyChecks(cfg)
-	writeFiles := cloudInitOptionalWriteFiles(cfg)
+	writeFiles := additionalWriteFiles + cloudInitOptionalWriteFiles(cfg)
 	bootstrap := cloudInitOptionalBootstrap(cfg)
 	if additionalBootstrap != "" {
 		if bootstrap != "" {
@@ -256,11 +269,7 @@ func windowsWSL2BootstrapPowerShell(cfg Config) string {
 	if ($needsFeatureReboot -and -not (Test-Path -LiteralPath $wslFeaturesMarker)) {
 	  Restart-CrabboxBootstrap $wslFeaturesMarker
 	}
-	if (-not (Test-Path -LiteralPath $wslKernelMarker)) {
-	  wsl.exe --update --web-download | Out-Host
-	  if ($LASTEXITCODE -ne 0) { throw "wsl --update --web-download failed with exit $LASTEXITCODE" }
-	  Restart-CrabboxBootstrap $wslKernelMarker
-	}
+` + sharedWindowsWslPackage() + `
 	if ($wslConfigChanged) {
 	  wsl.exe --shutdown | Out-Host
 	  if ($LASTEXITCODE -ne 0) { throw "apply managed WSL configuration failed with exit $LASTEXITCODE" }
@@ -971,7 +980,7 @@ func cloudInitTailscaleBootstrap(cfg Config) string {
     chown ` + sshUserChown + ` /var/lib/crabbox/tailscale-* || true
     chmod 0640 /var/lib/crabbox/tailscale-* || true`
 	if pond := NormalizePondName(cfg.Pond); pond != "" {
-		tailscaleUpScript += "\n" + cloudInitPondHostsBootstrap(cfg.Pond)
+		tailscaleUpScript += "\n" + indentCloudInitRuncmd(cloudInitPondHostsBootstrap(pond))
 	}
 	return tailscaleUpScript
 }
@@ -1002,8 +1011,8 @@ func cloudInitPondHostsBootstrap(pond string) string {
 	hostsFile := shellQuote(pondHostsFile)
 	tagLiteral := shellQuote(tag)
 	systemHostsFile := shellQuote("/etc/hosts")
-	return `    install -m 0644 /dev/null ` + hostsFile + ` || true
-    cat >/usr/local/bin/crabbox-pond-hosts <<'PONDHOSTS'
+	return `install -m 0644 /dev/null ` + hostsFile + ` || true
+cat >/usr/local/bin/crabbox-pond-hosts <<'PONDHOSTS'
 #!/bin/sh
 set -eu
 TAG="$1"
@@ -1047,8 +1056,8 @@ fi
 mv "$SYSTEM_HOSTS".new "$SYSTEM_HOSTS"
 chmod 0644 "$SYSTEM_HOSTS"
 PONDHOSTS
-    chmod 0755 /usr/local/bin/crabbox-pond-hosts
-    cat >/etc/systemd/system/crabbox-pond-hosts.service <<'PONDUNIT'
+chmod 0755 /usr/local/bin/crabbox-pond-hosts
+cat >/etc/systemd/system/crabbox-pond-hosts.service <<'PONDUNIT'
 [Unit]
 Description=Refresh Crabbox pond peer hostnames
 After=tailscaled.service network-online.target
@@ -1058,7 +1067,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/crabbox-pond-hosts ` + tag + ` ` + pondHostsFile + ` /etc/hosts
 PONDUNIT
-    cat >/etc/systemd/system/crabbox-pond-hosts.timer <<'PONDTIMER'
+cat >/etc/systemd/system/crabbox-pond-hosts.timer <<'PONDTIMER'
 [Unit]
 Description=Refresh Crabbox pond hostnames every ` + pondHostsRefreshPeriod + `
 
@@ -1071,10 +1080,10 @@ Unit=crabbox-pond-hosts.service
 [Install]
 WantedBy=timers.target
 PONDTIMER
-    systemctl daemon-reload
-    systemctl enable --now crabbox-pond-hosts.timer
-    /usr/local/bin/crabbox-pond-hosts ` + tagLiteral + ` ` + hostsFile + ` ` + systemHostsFile + ` || true
-    test -f ` + hostsFile + `
+systemctl daemon-reload
+systemctl enable --now crabbox-pond-hosts.timer
+/usr/local/bin/crabbox-pond-hosts ` + tagLiteral + ` ` + hostsFile + ` ` + systemHostsFile + ` || true
+test -f ` + hostsFile + `
 `
 }
 

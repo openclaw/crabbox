@@ -26,6 +26,12 @@ single `SANDBOX:PATH` operand to the remote side and transfers over the resolved
 transport. Both upload and download preserve the existing cp syntax. `-L`
 follows host-side symlinks during upload.
 
+Ordinary managed POSIX leases let the private copy session reuse the lease's
+workload SSH master. Its socket is scoped to the lease, endpoint, credentials,
+and host trust, and local lease cleanup closes it. Provider-configured routes,
+secret-based authentication, native Windows/WSL2, authoritative known-host files,
+and exported forwards retain their existing connection policy.
+
 Crabbox prefers local rsync 3.4.3 or newer and rejects older clients for data
 transfer because known sender and receiver vulnerabilities cross the lease
 trust boundary. From POSIX operator hosts to native Linux or macOS leases, when local
@@ -148,10 +154,13 @@ explicit retirement before reporting cleanup confirmed. Local SSH exit or an
 absent remote stage is not sufficient: a delayed accepted wrapper can still be
 pending. Unconfirmed retirement is reported with its retained stage locator; the
 runtime is preserved and the dispatched command is not automatically replayed.
+Once a provider confirms destructive lease release, retained stages on that guest
+no longer fail a successful run. Pending teardown and independent release or local
+cleanup failures still report errors.
 Owner metadata and intentionally detached helpers retain their existing owners.
 
 Linux keeps one cached supervisor artifact per remote user in a private
-`/tmp/crabbox-runtime-cache-<uid>` directory. Later invocations pin the cached
+`$HOME/.crabbox-runtime-cache` directory on persistent storage. Later invocations pin the cached
 inode, check its ownership and SHA-256 against the local manifest, and complete
 the identity handshake before executing workloads. Cache hits skip compression,
 upload, and full readback. Missing, partial, or mismatched artifacts are reinstalled;
@@ -163,13 +172,38 @@ hosts therefore keep at most one cached artifact, plus pins for active or
 unconfirmed invocations. Hosts without a SHA-256 utility retain verified upload
 and readback on each invocation.
 
+Managed Linux boot scripts start bounded read-ahead of an existing cached helper
+in a transient service under its owning UID and GID. It reads at most 64 MiB for
+20 seconds, runs alongside boot, and never executes the artifact. Missing, unsafe,
+or root-owned cache entries are skipped. Admission still checks the digest and
+identity; read-ahead grants no execution authority. Existing images need the new
+boot script before they gain this optimization.
+
+Reusable Linux runs keep one framed helper conversation open after readiness.
+A matching cached helper is pinned and digest-verified before that channel starts
+its identity handshake. Owner acquisition and the Actions marker, watched commands,
+nonce-bound settlement and terminal telemetry, and acknowledged owner release with
+pin removal use the same conversation. The helper frames stdout and stderr separately
+from control results, so workload bytes cannot forge acknowledgements. A cache miss
+uses verified installation before opening the conversation.
+
+Owner renewals retain an independent transport. Controller cancellation or exit
+closes the conversation writer and reaches the watched supervisor through a surviving
+SSH master. Failed requests are never replayed; nonce-bound recovery and fenced owner
+cleanup can use independent SSH after stream loss. Unconfirmed retirement or release
+retains the executable and stage locator. Coordinator admission and signed terminal
+history confirmation remain acknowledged before exit. Existing WSL2 and CLI-only
+installations retain their transport behavior.
+
 Successful readiness checks are reused within one invocation for the same lease
 and transport identity. Readiness is checked
 again when the workspace owner changes; a new route or lease requires its own
-preparation. Metadata and workloads can use normal SSH multiplexing, while each
-supervised workload keeps its own watched input channel. Only the controller
+preparation. Metadata and workloads can use normal SSH multiplexing. Only the controller
 holds that channel's pipe writer, so its exit still delivers EOF through a
-surviving SSH master. Completion observation
+surviving SSH master. On cancellation, the controller closes the writer before
+waiting for SSH to exit, so the remote supervisor can observe EOF without
+waiting for the master to notice the mux client is gone. An unresponsive SSH
+client is still killed after the existing wait bound. Completion observation
 and retirement share one metadata round trip; both must succeed before cleanup
 is reported as confirmed. WSL2 retains its existing transport behavior.
 
@@ -208,12 +242,17 @@ redirected-file stream behavior. No SSH service setting or client timeout change
 
 ## Workspace-owner setup failures
 
-On direct POSIX routes, workspace-owner acquire, inspect, renew, and release
-requests share a private foreground SSH connection for that owner. This
-connection is independent of workload and file-transfer connections. It uses
-`ControlPersist=no`; acquisition failure and owner release terminate and join
-the owned process tree before removing its temporary configuration and socket.
-Cancellation still allows ownership cleanup before the connection closes.
+On ordinary managed POSIX leases, workspace-owner acquire, inspect, renew, and
+release requests share a lease-owned control-only SSH connection across CLI
+invocations. This connection stays independent of workload and file-transfer
+connections, expires after ten idle minutes, and closes during local lease
+cleanup. Endpoint, credential, or host-trust changes select a different socket.
+
+Direct routes without canonical per-lease credentials retain a private
+foreground connection for that owner. It uses `ControlPersist=no`; acquisition
+failure and owner release terminate and join the owned process tree before
+removing its temporary configuration and socket. Cancellation still allows
+ownership cleanup before that connection closes.
 If an SSH wrapper exits before keeping the master alive, startup joins and cleans
 it before falling back to direct owner-control connections with multiplexing
 disabled. Cancellation and cleanup failures still stop acquisition.

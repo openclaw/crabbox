@@ -4,7 +4,9 @@ package cli
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -107,5 +109,46 @@ func TestCloudInitBatchesServiceEnablement(t *testing.T) {
 		if string(out) != want {
 			t.Fatalf("enabled=%v: got %s; want %s", enabled, out, want)
 		}
+	}
+}
+
+func TestBootPrefetchReadsOnlyUserOwnedArtifactsWithoutWaiting(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"eligible", "root", "mismatch"} {
+		cache := filepath.Join(home, name, ".crabbox-runtime-cache")
+		if err := os.MkdirAll(cache, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cache, "artifact"), []byte("unverified bytes"), 0500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(home, "symlink", ".crabbox-runtime-cache")
+	if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "eligible", ".crabbox-runtime-cache"), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, script, ok := strings.Cut(sharedLinuxBootstrapStart(), "# Read cached helper pages")
+	if !ok {
+		t.Fatal("missing prefetch")
+	}
+	script, _, _ = strings.Cut(script, "# bootcmd precedes")
+	script = strings.ReplaceAll(script[strings.Index(script, "\n"):], "/home/*/", shellQuote(home)+"/*/")
+	log := filepath.Join(t.TempDir(), "calls")
+	prelude := `stat() { case "${@: -1}" in */root/*) echo 0;; */mismatch/*/artifact) echo 1002;; *) echo 1001;; esac; }
+systemd-run() { printf '%s\n' "$@" >> ` + shellQuote(log) + `; }
+`
+	if out, err := exec.Command("bash", "-c", prelude+script).CombinedOutput(); err != nil {
+		t.Fatalf("prefetch: %v %s", err, out)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--quiet\n--collect\n--no-block\n--unit=crabbox-runtime-prefetch-1001\n--property=User=1001\n--property=Group=1001\n/usr/bin/timeout\n20s\n/usr/bin/dd\nif=" + filepath.Join(home, "eligible", ".crabbox-runtime-cache", "artifact") + "\nof=/dev/null\nbs=1M\ncount=64\nstatus=none\n"
+	if string(data) != want {
+		t.Fatalf("unexpected prefetch authority or bounds: %s", data)
 	}
 }

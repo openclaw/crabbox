@@ -24,30 +24,30 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@aws-sdk/credential-providers": "^3.1174.0",
+    "@aws-sdk/credential-providers": "^3.1185.0",
     "@novnc/novnc": "^1.7.0",
     "aws4fetch": "^1.0.20",
-    "fast-xml-parser": "^5.12.0",
+    "fast-xml-parser": "^5.12.1",
     "pg": "^8.23.1",
-    "pg-boss": "^12.38.2",
+    "pg-boss": "^12.41.0",
     "ssh2": "^1.17.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261120.1",
-    "@types/node": "^22.20.5",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^22.20.7",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
-    "oxfmt": "^0.79.0",
-    "oxlint": "^1.94.0",
-    "oxlint-tsgolint": "^7.0.2007",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1",
-    "wrangler": "^4.166.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
   },
   "overrides": {
-    "workerd": "1.20261120.1"
+    "workerd": "1.20261203.1"
   },
   "engines": {
     "node": ">=22.12.0"

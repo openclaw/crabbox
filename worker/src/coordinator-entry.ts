@@ -1,5 +1,4 @@
 import {
-  authenticatePortalToken,
   authenticatePortalTokenForRevocation,
   authenticateUserTokenForRevocation,
   authenticateRequest,
@@ -11,6 +10,7 @@ import {
 } from "./auth";
 import { codeProxyRequestBodyBytes, isIsolatedCodeRequest } from "./code-origin";
 import { cookieValue, portalSessionCookieName } from "./cookies";
+import { GitHubTransientError } from "./github-request";
 import { bearerToken, json, pathParts } from "./http";
 import { InvalidOrgLabelError, orgKeyForLabel } from "./org-identity";
 import {
@@ -22,6 +22,7 @@ import {
   isPairingGrantRequest,
   pairingRequestBodyBytes,
 } from "./pairing";
+import { withRunTiming } from "./run-timing";
 import { runtimeAdapterProxyPath, runtimeAdapterRelayMethodAllowed } from "./runtime-adapter-relay";
 import { serveDisabledResponse, serveBodyLimit } from "./serve";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
@@ -39,11 +40,13 @@ export async function routeCoordinatorRequest(
   fleetFetch: CoordinatorFetch,
   authContext: AuthRequestContext = {},
 ): Promise<Response> {
-  const prepared = await prepareCoordinatorRequest(request, env, authContext);
-  if ("response" in prepared) {
-    return prepared.response;
-  }
-  return fleetFetch(prepared.request);
+  return withRunTiming(request, "coordinator", async () => {
+    const prepared = await prepareCoordinatorRequest(request, env, authContext);
+    if ("response" in prepared) {
+      return prepared.response;
+    }
+    return fleetFetch(prepared.request);
+  });
 }
 
 export async function prepareCoordinatorRequest(
@@ -206,16 +209,27 @@ export async function prepareCoordinatorRequest(
       ? portalCookieToken
       : undefined;
   let auth: AuthContext | undefined;
-  if (portalLogoutToken) {
-    auth =
-      (await authenticatePortalTokenForRevocation(portalLogoutToken, env)) ??
-      (await authenticateUserTokenForRevocation(portalLogoutToken, env));
-  } else if (portalCookieToken) {
-    auth =
-      (await authenticatePortalToken(portalCookieToken, env, authContext)) ??
-      (await authenticateRequest(authRequest, env, authContext));
-  } else {
-    auth = await authenticateRequest(authRequest, env, authContext);
+  try {
+    if (portalLogoutToken) {
+      auth =
+        (await authenticatePortalTokenForRevocation(portalLogoutToken, env)) ??
+        (await authenticateUserTokenForRevocation(portalLogoutToken, env));
+    } else {
+      auth = await authenticateRequest(authRequest, env, authContext, portalCookieToken);
+    }
+  } catch (error) {
+    if (!(error instanceof GitHubTransientError)) throw error;
+    return {
+      response: json(
+        {
+          error: "github_verification_unavailable",
+          message: "Couldn't verify your GitHub membership. Please try again shortly.",
+        },
+        // A 5xx on a mutation can tell existing clients the operation may have committed.
+        { status: request.method === "GET" || request.method === "HEAD" ? 503 : 424 },
+      ),
+      authenticated: false,
+    };
   }
   if (!auth?.authorized) {
     if (portal && request.method === "GET" && request.headers.get("upgrade") !== "websocket") {

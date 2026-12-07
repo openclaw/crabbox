@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { authenticateRequest, issueUserToken } from "../src/auth";
+import { authenticateRequest, issuePortalToken, issueUserToken } from "../src/auth";
 import { prepareCoordinatorRequest, routeCoordinatorRequest } from "../src/coordinator-entry";
 import {
   githubMembershipPolicy,
@@ -37,8 +37,8 @@ function testEnv(overrides: Partial<Env> = {}): Env {
   } as Env;
 }
 
-async function testToken(env: Env): Promise<string> {
-  return issueUserToken(env, {
+async function testToken(env: Env, issue = issueUserToken): Promise<string> {
+  return issue(env, {
     owner: `github:${accountID}`,
     ownerSource: "github-verified-email",
     org: "example-org",
@@ -273,7 +273,91 @@ describe("GitHub user-token membership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("rejects create and cancellation requests without reaching the coordinator after auth expiry", async () => {
+  it.each([
+    [new Response("{"), true],
+    [new Response(null, { status: 429, headers: { "retry-after": "0" } }), true],
+    [new Response(null, { status: 429 }), false],
+    [new Response(null, { status: 503, headers: { "retry-after": "60" } }), false],
+    [new Response("{", { headers: { "x-ratelimit-remaining": "0" } }), false],
+    [Response.json({ message: "secondary rate limit" }, { status: 403 }), false],
+    [new Response(null, { status: 401 }), false],
+    [userResponse(67890), false],
+  ] as const)(
+    "shares one eligible fresh verification with waiting callers (%#)",
+    async (response, eligible) => {
+      const first = Promise.withResolvers<Response>();
+      const upstream = membershipFetch().mockReturnValueOnce(first.promise);
+      vi.stubGlobal("fetch", upstream);
+      const check = () => requireCurrentGitHubMembership(teamIdentity(), testEnv());
+      const results = Promise.allSettled([check(), check(), check(), check()]);
+      first.resolve(response);
+      expect((await results).map(({ status }) => status)).toEqual([
+        "rejected",
+        ...Array(3).fill(eligible ? "fulfilled" : "rejected"),
+      ]);
+      expect(upstream).toHaveBeenCalledTimes(eligible ? 3 : 1);
+    },
+  );
+
+  it("does not give recovery a second deadline or chain a retry for a later joiner", async () => {
+    vi.useFakeTimers();
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    const upstream = membershipFetch()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal("fetch", upstream);
+    const env = testEnv({ CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS: "300" });
+    const check = () =>
+      requireCurrentGitHubMembership({ ...teamIdentity(), tokenID: "recovery-deadline" }, env);
+    const results = Promise.allSettled([check(), check()]);
+    await vi.advanceTimersByTimeAsync(14_000);
+    first.resolve(new Response(null, { status: 502 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const late = Promise.allSettled([check()]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([...(await results), ...(await late)].map(({ status }) => status)).toEqual(
+      Array(3).fill("rejected"),
+    );
+    second.resolve(userResponse());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    await check();
+    expect(upstream).toHaveBeenCalledTimes(4);
+  });
+
+  it("honors Retry-After from the shared recovery before dispatching later signed requests", async () => {
+    const env = testEnv();
+    const token = await testToken(env);
+    const first = Promise.withResolvers<Response>();
+    const joined = Promise.withResolvers<void>();
+    const github = membershipFetch()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    vi.stubGlobal("fetch", github);
+    const dispatch = vi.fn<() => Promise<Response>>(
+      async () => new Response(null, { status: 200 }),
+    );
+    let checks = 0;
+    const request = () =>
+      routeCoordinatorRequest(tokenRequest(token, "/v1/leases", "POST"), env, dispatch, {
+        githubMembership(identity, membershipEnv) {
+          const check = requireCurrentGitHubMembership(identity, membershipEnv);
+          if (++checks === 2) joined.resolve();
+          return check;
+        },
+      });
+    const pending = Promise.all([request(), request()]);
+    await joined.promise;
+    first.resolve(new Response(null, { status: 502 }));
+    for (const response of await pending) expect(response.status).toBe(424);
+    expect((await request()).status).toBe(424);
+    expect(github).toHaveBeenCalledTimes(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("rejects create and cancellation requests without reaching the coordinator on membership timeout", async () => {
     const env = testEnv();
     const token = await testToken(env);
     vi.useFakeTimers();
@@ -307,7 +391,7 @@ describe("GitHub user-token membership", () => {
     try {
       await started;
       await vi.advanceTimersByTimeAsync(15_000);
-      for (const response of await requests) expect(response.status).toBe(401);
+      for (const response of await requests) expect(response.status).toBe(424);
       expect(downstream).not.toHaveBeenCalled();
     } finally {
       finishRequest(userResponse());
@@ -373,6 +457,31 @@ describe("GitHub user-token membership", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it.each(["60", "Fri, 01 Jan 2027 00:01:00 GMT", "999999999"])(
+    "waits out a bounded GitHub Retry-After (%s) without blocking another credential",
+    async (retryAfter) => {
+      vi.useFakeTimers();
+      const now = Date.UTC(2027, 0, 1);
+      vi.setSystemTime(now);
+      const env = testEnv();
+      const limited = await testToken(env);
+      const other = await testToken(env);
+      const github = membershipFetch().mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "retry-after": retryAfter } }),
+      );
+      vi.stubGlobal("fetch", github);
+      const verify = (token: string) => authenticateRequest(tokenRequest(token), env);
+      await expect(verify(limited)).rejects.toBeInstanceOf(GitHubTransientError);
+      vi.setSystemTime(now + (retryAfter === "999999999" ? 3600 : 60) * 1000 - 1);
+      await expect(verify(limited)).rejects.toBeInstanceOf(GitHubTransientError);
+      expect(github).toHaveBeenCalledTimes(1);
+      await expect(verify(other)).resolves.toMatchObject({ authorized: true });
+      vi.setSystemTime(Date.now() + 1);
+      await expect(verify(limited)).resolves.toMatchObject({ authorized: true });
+      expect(github).toHaveBeenCalledTimes(5);
+    },
+  );
+
   it("rejects a credential whose GitHub account id no longer matches the session", async () => {
     const env = testEnv();
     const token = await testToken(env);
@@ -400,27 +509,66 @@ describe("GitHub user-token membership", () => {
   });
 
   it.each([
-    ["membership removal", async (): Promise<Response> => userResponse()],
+    [new Response(null, { status: 404 }), 401],
+    [new Response(null, { status: 401 }), 401],
+    [new Response(null, { status: 403 }), 401],
     [
-      "GitHub outage",
-      async (): Promise<Response> => {
-        throw new Error("GitHub unavailable");
-      },
+      new Response(
+        new ReadableStream({ start: (body) => body.error(new TypeError("terminated")) }),
+        {
+          status: 403,
+        },
+      ),
+      503,
     ],
-  ])("fails closed after %s", async (label, firstResult) => {
+    [new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } }), 503],
+    [Response.json({ message: "You have exceeded a secondary rate limit." }, { status: 403 }), 503],
+    [new Response(null, { status: 429 }), 503],
+    [new Response(null, { status: 502 }), 503],
+    [new TypeError("fetch failed"), 503],
+  ] as const)("denies lease status with the right retry signal (%#)", async (upstream, status) => {
     const env = testEnv();
     const token = await testToken(env);
-    const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async (input) => {
-      const url = String(input);
-      if (label === "membership removal" && url === "https://api.github.com/user") {
-        return firstResult();
-      }
-      if (label === "membership removal") return new Response(null, { status: 404 });
-      return firstResult();
-    });
+    const fetchMock = membershipFetch().mockResolvedValueOnce(userResponse());
+    if (upstream instanceof Error) fetchMock.mockRejectedValueOnce(upstream);
+    else fetchMock.mockResolvedValueOnce(upstream);
     vi.stubGlobal("fetch", fetchMock);
+    const downstream = vi.fn<() => Promise<Response>>(async () =>
+      Response.json({ state: "active" }),
+    );
+    const request = () =>
+      routeCoordinatorRequest(tokenRequest(token, "/v1/leases/cbx_000000000001"), env, downstream);
+    const response = await request();
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(
+      status === 503
+        ? {
+            error: "github_verification_unavailable",
+            message: "Couldn't verify your GitHub membership. Please try again shortly.",
+          }
+        : { error: "unauthorized" },
+    );
+    expect(downstream).not.toHaveBeenCalled();
+    expect((await request()).status).toBe(200);
+  });
 
-    await expect(authenticateRequest(tokenRequest(token), env)).resolves.toBeUndefined();
+  it("uses only the trusted proxy identity when a portal cookie cannot be verified", async () => {
+    const env = testEnv({ CRABBOX_TRUSTED_USER_HEADER: "x-authenticated-user" });
+    const cookie = await testToken(env, issuePortalToken);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
+    const request = new Request("https://broker.example.test/portal", {
+      headers: {
+        cookie: `__Host-crabbox_session=${cookie}`,
+        "x-authenticated-user": "proxy-owner",
+      },
+    });
+    const downstream = (req: Request) =>
+      Promise.resolve(new Response(req.headers.get("x-crabbox-owner")));
+    expect((await routeCoordinatorRequest(request, env, downstream)).status).toBe(503);
+    const response = await routeCoordinatorRequest(request, env, downstream, {
+      trustedProxy: true,
+    });
+    expect(await response.text()).toBe("proxy-owner");
   });
 
   it("fails closed when a required team membership is removed", async () => {

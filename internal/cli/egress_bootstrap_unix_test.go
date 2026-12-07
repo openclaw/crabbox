@@ -30,7 +30,7 @@ func TestEgressBootstrapWaitsForTicketEOF(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	remote := remoteEgressClientCommand("http://127.0.0.1:1", "cbx_0123456789ab", "egress_bootstrap_test", "127.0.0.1:0")
+	remote := remoteEgressClientCommand("http://127.0.0.1:1", "cbx_0123456789ab", "egress_bootstrap_test", "127.0.0.1:0", false)
 	remote = strings.ReplaceAll(remote, egressRemoteLog, filepath.Join(dir, "helper.log"))
 	remote = strings.ReplaceAll(remote, egressRemoteBinary, filepath.Join(dir, "helper"))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

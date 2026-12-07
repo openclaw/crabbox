@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +15,8 @@ import (
 	"time"
 )
 
-// Owner control must stay independent of workload sessions. Its own foreground
-// master amortizes authentication without leaving a ControlPersist daemon behind.
+// Owner control stays independent of workload sessions. Canonical leases own a
+// reusable control-only connection; other routes retain an invocation-owned one.
 func startWorkspaceOwnerControl(ctx context.Context, target SSHTarget) (SSHTarget, func() error, error) {
 	noop := func() error { return nil }
 	relay := usesServeRelay(target) && serveRelayControlsFromContext(ctx) != nil
@@ -31,6 +33,20 @@ func startWorkspaceOwnerControl(ctx context.Context, target SSHTarget) (SSHTarge
 		}
 		// Renewals and release must remain independent of workload sessions.
 		target.ownerControlPath = ""
+	}
+	if !relay && sshControlLeaseDirectory(target) != "" {
+		if err := resolveSSHPortNoInput(ctx, &target, workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption, io.Discard); err != nil {
+			return target, noop, err
+		}
+		if err := ensureSSHControlDirectory(target); err != nil {
+			return target, noop, err
+		}
+		// Include the endpoint as well as credentials and host trust. This socket
+		// must never be shared with workload channels or a replacement endpoint.
+		identity := sha256.Sum256([]byte(sshControlPath(target) + "\x00" + target.Host + "\x00" + target.Port))
+		target.ownerControlPath = filepath.Join(sshControlDirectory(sshControlLeaseDirectory(target)), "owner-"+base64.RawURLEncoding.EncodeToString(identity[:16]))
+		target.ownerControlPersist = true
+		return target, noop, nil
 	}
 	return startSSHControlMaster(ctx, target, workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption)
 }

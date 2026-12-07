@@ -440,7 +440,7 @@ describe("coordinator auth", () => {
       env,
       membershipUnavailable,
     );
-    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 401 } });
+    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 424 } });
   });
 
   it("fails closed when a live GitHub grant can no longer be decrypted", async () => {
@@ -1926,7 +1926,7 @@ describe("http responses", () => {
       "Authorization: 1custom digit-scheme-secret",
       "X-API-Key=header-secret",
       "client_secret=plain-secret",
-      '{"token":"json-secret\\\"escaped-tail-leak","clientSecret":"client-secret","x-api-key":"json-api-secret","accessToken":"access-json-value","refresh_token":"refresh-snake-value\\\"refresh-escaped-tail","refreshToken":"refresh-camel-value","refresh-token":"refresh-kebab-value","id_token":"id-snake-value","idToken":"id-camel-value","id-token":"id-kebab-value","secretAccessKey":"aws-camel-value","secret_access_key":"aws-snake-value","secret-access-key":"aws-kebab-value","apiSecret":"api-camel-value","api_secret":"api-snake-value","api-secret":"api-kebab-value","nextToken":"page-2","token_type":"Bearer"}',
+      '{"token":"json-secret\\"escaped-tail-leak","clientSecret":"client-secret","x-api-key":"json-api-secret","accessToken":"access-json-value","refresh_token":"refresh-snake-value\\"refresh-escaped-tail","refreshToken":"refresh-camel-value","refresh-token":"refresh-kebab-value","id_token":"id-snake-value","idToken":"id-camel-value","id-token":"id-kebab-value","secretAccessKey":"aws-camel-value","secret_access_key":"aws-snake-value","secret-access-key":"aws-kebab-value","apiSecret":"api-camel-value","api_secret":"api-snake-value","api-secret":"api-kebab-value","nextToken":"page-2","token_type":"Bearer"}',
       "https://alice:password@example.test/path?api_key=query-secret&refresh_token=query-refresh-token&id_token=query-id-token&secret_access_key=query-aws-secret&api_secret=query-api-secret&x-api-key=query-api-key&authorization=query-authorization&proxy-authorization=query-proxy-authorization&session_token=query-session-token&X-Amz-Signature=signed-secret&X-Goog-Credential=gcp-credential&X-Goog-Signature=gcp-signature&X-Goog-Security-Token=gcp-security-token&region=eu",
       "https://single-userinfo-token@other.example.test/path",
       "https://first-userinfo-value@second-userinfo-value@multi.example.test/path",

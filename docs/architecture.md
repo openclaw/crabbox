@@ -191,8 +191,12 @@ One logical `FleetCoordinator` (`worker/src/fleet.ts`) owns:
   code-server proxy, and egress (host ↔ client), plus a `/v1/control` socket for
   run-event subscriptions and lease heartbeats. Cloudflare can hibernate
   sockets; Node keeps them in process and clients reconnect after restarts.
+  WebVNC retains unpaired opening frames in the agent socket attachment and
+  delivers them once when a viewer connects after reconstruction. Existing socket
+  attachments remain valid without this optional state; an idle bridge whose
+  greeting was lost before the upgrade needs a bridge reconnect or reset.
 - **Provider operations** — per-provider adapters (`aws.ts`, `azure.ts`,
-  `daytona.ts`, `gcp.ts`, `hetzner.ts`) handle provision/release and their
+  `daytona.ts`, `gcp.ts`, `hetzner.ts`, `ovh.ts`) handle provision/release and their
   supported image, identity, and capacity hooks. The core stays provider-neutral
   through hooks such as `prepareLeaseCreate`,
   `createServerWithFallback`, `finalizeLeaseCreate`, and `hourlyPriceUSD`.
@@ -292,6 +296,7 @@ POST /v1/runs
 PUT  /v1/runs/{run-id}
 GET  /v1/runs/{run-id}
 GET  /v1/runs/{run-id}/logs
+PUT  /v1/runs/{run-id}/lease
 POST /v1/runs/{run-id}/events
 PUT  /v1/runs/{run-id}/events
 POST /v1/runs/{run-id}/telemetry
@@ -399,6 +404,15 @@ commands can read it back:
 - `PUT /v1/runs/{id}` atomically admits a caller-known run and its first event,
   or returns the retained record for the same caller and original request.
   Legacy `POST /v1/runs` creates a coordinator-issued `RunRecord` in state `running`.
+- New clients request `leaseBinding: true` at admission. When the run echoes it,
+  `PUT /v1/runs/{id}/lease?previousLeaseID=...&leaseID=...` binds a newly acquired
+  or replacement lease before execution. The first bind uses an empty previous ID.
+  Fleet reads the lease and retains its owner for audit, without changing the run
+  owner, writing an event, or relying on event delivery. An already-bound lease
+  needs no second bind; replay cannot move a run back after replacement.
+  `lease.created` remains best-effort history, not permission to execute.
+  Upgrade the coordinator first: older clients and coordinators retain the event-based
+  binding protocol. Once negotiated, a bind refusal never falls back to an event.
 - `PUT /v1/runs/{id}/events` (legacy clients use `POST`) streams phase-tagged events: `run.started`,
   `leasing.started`, `bootstrap.waiting`, `sync.started`/`finished`,
   `actions.hydrate.*`, `command.started`, stdout/stderr chunks,
@@ -414,6 +428,16 @@ body only through its serialized state transition. Waiting uploads remain stream
 a stalled lifecycle operation cannot accumulate whole run logs from every caller.
 Bodyless reads and direct lease create, heartbeat, and release routes bypass this
 upload queue, and reading an upload never holds the lifecycle mutex.
+
+History GETs also bypass the lifecycle mutex: retained-history scans must not stall
+run admission or terminal recording. Legacy attribution repair still commits in a
+storage transaction. Run API responses include `Server-Timing`: `coordinator` is
+outer request wall time (including authentication and dispatch), `fleet` includes
+the Cloudflare upload/lifecycle queues, and `handler` is the route handler. These
+nested durations overlap; subtract them to attribute queue/dispatch versus handler
+waits, and compare `coordinator` with client wall time to estimate external transit.
+Node responses include `coordinator` and `handler`; transport response streaming
+after headers is outside these durations. Existing response bodies are unchanged.
 
 Event polling and control subscriptions seek directly to the requested sequence
 and read at most the requested page without filling the storage cache. Legacy

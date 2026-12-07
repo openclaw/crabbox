@@ -787,8 +787,8 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 				if _, ok := document["apt"]; ok {
 					t.Fatal("custom image or unqualified target must retain its APT policy")
 				}
-				if got != cloudInit(cfg, "ssh-ed25519 test") {
-					t.Fatal("excluded image must retain the ordinary cloud-init bytes")
+				if got != cloudInitWithExtras(cfg, "ssh-ed25519 test", "", "", awsLinuxWorkloadTempFile(cfg)) {
+					t.Fatal("excluded image must retain the ordinary cloud-init bytes apart from the AWS workload profile")
 				}
 				return
 			}
@@ -798,6 +798,11 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 			}
 			if !reflect.DeepEqual(document["apt"], want) {
 				t.Fatalf("APT policy = %#v, want primary HTTPS with the separate security archive", document["apt"])
+			}
+			install := strings.Index(got, "crabbox_install_packages bubblewrap")
+			sandbox := strings.Index(got, "--unshare-user --unshare-net --ro-bind / / -- /bin/true")
+			if install < 0 || sandbox <= install || strings.Index(got, "touch /var/lib/crabbox/bootstrapped") <= sandbox {
+				t.Fatal("stock AWS Linux must install and exercise Bubblewrap before marking the workspace ready")
 			}
 		})
 	}
@@ -815,6 +820,9 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 			}
 			if _, ok := document["apt"]; ok {
 				t.Fatal("AWS archive policy must not change another provider")
+			}
+			if strings.Contains(got, "/etc/profile.d/crabbox-workload-tmp.sh") {
+				t.Fatal("AWS workload profile must not change another provider")
 			}
 		})
 	}
@@ -862,7 +870,7 @@ func TestAWSUserDataWindowsProfile(t *testing.T) {
 		"sshd_config",
 		"Port $port",
 		"crabbox-sshd-$port",
-		"Git-2.56.1-64-bit.exe",
+		"Git-2.56.1.2-64-bit.exe",
 		gitForWindowsSetupSHA256,
 		"tightvnc-2.8.85-gpl-setup-64bit.msi",
 		tightVNCMSISHA256,
@@ -935,7 +943,7 @@ func TestAWSUserDataWindowsCoreProfileSkipsDesktop(t *testing.T) {
 		"function Assert-CrabboxFileSHA256",
 		"OpenSSH-Win64.zip",
 		openSSHWin64ZipSHA256,
-		"Git-2.56.1-64-bit.exe",
+		"Git-2.56.1.2-64-bit.exe",
 		gitForWindowsSetupSHA256,
 		"$passwordPath = $windowsPasswordPath",
 		"$credentialPaths = @($passwordPath)",
@@ -987,6 +995,8 @@ func TestAWSUserDataWindowsWSL2Profile(t *testing.T) {
 		"VirtualMachinePlatform",
 		"HypervisorPlatform",
 		"bcdedit.exe /set hypervisorlaunchtype auto",
+		wslX64MSIURL,
+		wslX64MSISHA256,
 		"wsl.exe --update --web-download",
 		"wsl.exe --set-default-version 2",
 		ubuntuWSLRootFSURL,
@@ -1007,7 +1017,7 @@ func TestAWSUserDataWindowsWSL2Profile(t *testing.T) {
 		"WriteAllText($wslSetup",
 		"wsl.exe -d $wslDistro --user root --exec bash /mnt/c/ProgramData/crabbox/wsl/linux-setup.sh",
 		"apt-get install -y --no-install-recommends ca-certificates curl git jq python3 rsync sudo",
-		"trufflehog_version='3.100.0'",
+		"trufflehog_version='3.100.1'",
 		"trufflehog_${trufflehog_version}_linux_amd64.tar.gz",
 		wslTruffleHogAMD64SHA256,
 		"sha256sum -c -",

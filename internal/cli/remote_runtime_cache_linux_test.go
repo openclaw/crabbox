@@ -13,13 +13,20 @@ import (
 )
 
 func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
-	root := t.TempDir()
-	cache := filepath.Join(root, "cache")
+	root := filepath.Join(t.TempDir(), "home with 'quotes \\ and spaces")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, ".crabbox-runtime-cache")
 	run := func(script string) (string, error) {
 		t.Helper()
-		script = strings.ReplaceAll(script, `cache="/tmp/crabbox-runtime-cache-$(id -u)"`, "cache="+shellQuote(cache))
-		out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput()
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(), "HOME="+root)
+		out, err := cmd.CombinedOutput()
 		return string(out), err
+	}
+	if out, err := run(nativeRuntimeCacheRootScript); err != nil {
+		t.Fatalf("cache root: %v: %s", err, out)
 	}
 	newRuntime := func(body string) *remoteNativeRuntime {
 		t.Helper()
@@ -27,7 +34,7 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &remoteNativeRuntime{nonce: nonce, path: "/tmp/crabbox-runtime-" + nonce + "/crabbox"}
+		r := &remoteNativeRuntime{nonce: nonce, path: filepath.Join(cache, "crabbox-runtime-"+nonce, "crabbox")}
 		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(r.path)) })
 		if body != "" {
 			if err := os.Mkdir(filepath.Dir(r.path), 0700); err != nil {
@@ -47,10 +54,36 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 	if out, err := run(nativeRuntimeCachePublishScript(first)); err != nil {
 		t.Fatalf("publish: %v: %s", err, out)
 	}
+	// Invocation cleanup (and loss of /tmp at boot) must leave the disk cache.
+	if out, err := run(nativeRuntimeRemovePathScript(first.path, first.nonce)); err != nil {
+		t.Fatalf("cleanup: %v: %s", err, out)
+	}
 	pin := newRuntime("")
 	pin.identity = first.identity
 	if out, err := run(nativeRuntimeCacheProbeScript(pin)); err != nil || out != "first" {
 		t.Fatalf("hit: %v: %q", err, out)
+	}
+	for _, architecture := range []string{"x86_64", "aarch64"} {
+		t.Run("discovery "+architecture, func(t *testing.T) {
+			candidate := newRuntime("")
+			candidate.identity = first.identity
+			script := strings.Replace(nativeRuntimeCacheDiscoveryScript(candidate), "architecture=$(uname -m)", "architecture="+shellQuote(architecture), 1)
+			out, err := run(script)
+			if err != nil {
+				t.Fatalf("discovery: %v: %s", err, out)
+			}
+			report := strings.SplitN(out, "\n", 4)
+			if len(report) != 4 || report[0] != architecture || report[2] != cache {
+				t.Fatalf("bad discovery report: %q", out)
+			}
+			if architecture == "x86_64" {
+				if report[3] != "first" {
+					t.Fatalf("cache hit not verified: %q", out)
+				}
+			} else if report[3] != "CBX-CACHE-MISS\n" {
+				t.Fatalf("wrong architecture executed: %q", out)
+			}
+		})
 	}
 	second := newRuntime("#!/bin/sh\nprintf second\n")
 	if out, err := run(nativeRuntimeCachePublishScript(second)); err != nil {
@@ -71,7 +104,7 @@ func TestNativeRuntimeCachePinsVerifiedInodes(t *testing.T) {
 				if invalid == "partial" {
 					err = os.WriteFile(filepath.Join(cache, "artifact"), nil, 0500)
 				} else {
-					err = os.Symlink(first.path, filepath.Join(cache, "artifact"))
+					err = os.Symlink(second.path, filepath.Join(cache, "artifact"))
 				}
 				if err != nil {
 					t.Fatal(err)

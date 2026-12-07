@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -455,6 +456,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	timeline := newRunTimeline(time.Now())
 	timelineEnabled := false
 	runtimeScope := newNativeRuntimeScope()
+	if runtimeScope.selected() {
+		a.Stderr = &synchronizedFanoutWriter{writers: []io.Writer{a.Stderr}}
+	}
 	ctx = context.WithValue(ctx, nativeRuntimeScopeKey{}, runtimeScope)
 	ctx = contextWithoutNativeRuntimeAdmission(context.WithValue(ctx, nativeRuntimeLeaseKey{}, ""))
 	operationCtx := ctx
@@ -462,6 +466,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	defaults := defaultConfig()
 	fs := newFlagSet("run", a.Stderr)
 	runFlags := registerRunFlags(fs, defaults, ordinaryLeaseCreateFlagRegistrationOptions())
+	gitSeedRange := fs.String("git-seed-range", "", "import only BASE..HEAD above an anonymously fetchable HTTPS base (full commit IDs)")
 	gitSeedSource := fs.String("git-seed-source", "", "Git metadata source: origin or explicit offline local objects")
 	var requiredArtifactChanges stringListFlag
 	fs.Var(&requiredArtifactChanges, "require-artifact-change", "require created or changed bytes at an exact relative file path after successful Linux SSH execution; identical rewrites fail; repeatable")
@@ -545,6 +550,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	var cleanup leaseCleanupResult
+	var cleanupFailure string
+	recordCleanupFailure := func(reason string, failure error) {
+		if failure != nil && cleanupFailure == "" {
+			cleanupFailure = reason
+		}
+	}
 	var finalizeFailureDigest func()
 	var runFailure error
 	returnedRunError := &err
@@ -721,6 +732,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if err != nil {
 		return err
 	}
+	cfg.runEnvDenylist = a.runEnvDenylist
 	if err := validateReadyPoolImageRequirements(cfg.imageRequirements, *readyPool); err != nil {
 		return err
 	}
@@ -729,6 +741,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return err
 	}
 	command = expansion.Command
+	if a.runLiteralArgv {
+		expansion.LiteralArgs = make(map[int]bool, len(command))
+		for i := range command {
+			expansion.LiteralArgs[i] = true
+		}
+	}
 	*shellMode = expansion.Shell
 	*preflight = expansion.Preflight
 	if expansion.ProofTemplate != "" {
@@ -850,6 +868,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 	}
 	localGitSeed := !*noSync && effectiveGitSeedSource(cfg) == "local"
+	rangeRequested := flagWasSet(fs, "git-seed-range")
+	if rangeRequested && (*gitSeedRange == "" || *noSync || localGitSeed || !cfg.Sync.GitSeed || cfg.Sync.GitOverlay || effectiveSyncSource(cfg) != "git" || *leaseIDFlag != "" || *readyPool != "" || *freshPRValue != "" || *applyLocalPatch || !*noHydrate || cfg.TargetOS == targetWindows) {
+		return Exit(2, "--git-seed-range requires a fresh POSIX Git workspace with origin seeding and --no-hydrate; incompatible with other checkout modes")
+	}
 	if localGitSeed && (strings.TrimSpace(*freshPRValue) != "" || *applyLocalPatch || strings.TrimSpace(*readyPool) != "" || shouldAutoHydrateActions(cfg, *noHydrate, false, FreshPRSpec{}, *syncOnly)) {
 		return Exit(2, "local Git seeding owns metadata and cannot use fresh PR, ready-pool or Actions hydration; use a raw workspace with --no-hydrate")
 	}
@@ -953,13 +975,19 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	envSelection.Inline = mergeEnv(envSelection.Inline, expansion.Env)
 	envSelection.Effective = mergeEnv(envSelection.Effective, expansion.Env)
-	deniedEnv := append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), a.runEnvDenylist...)
-	envSelection.remove(deniedEnv...)
+	envSelection.remove(cfg.targetChildEnvDenylist()...)
 	executionRunID, err := newRunID()
 	if err != nil {
 		return Exit(7, "create run identity: %v", err)
 	}
 	applyRunExecutionMetadata(&envSelection, strings.TrimSpace(*leaseIDFlag), executionRunID, requestedSlug)
+	if a.plainRun {
+		for _, name := range sortedEnvNames(envSelection.Effective) {
+			if credentialPlaceholder.MatchString(envSelection.Effective[name]) {
+				return Exit(2, "%s is a protected credential placeholder; use crabbox egress run with the credential owner's proxy", name)
+			}
+		}
+	}
 	envHelperName := strings.TrimSpace(*envHelper)
 	if envHelperName != "" && len(envSelection.Profile) == 0 {
 		return Exit(2, "--env-helper requires --env-from-profile values selected by --allow-env")
@@ -1068,6 +1096,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if err != nil {
 		return err
 	}
+	if rangeRequested && backend.Spec().Kind != ProviderKindSSHLease {
+		return Exit(2, "--git-seed-range requires an SSH-backed provider")
+	}
 	if localGitSeed && backend.Spec().Kind != ProviderKindSSHLease {
 		return Exit(2, "local Git seeding requires an SSH-backed provider that supports ordinary workspace sync")
 	}
@@ -1094,6 +1125,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	var server Server
 	var target SSHTarget
 	var leaseID string
+	var coord *CoordinatorClient
+	defer func() {
+		a.recordRunLeaseTarget(LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: coord})
+	}()
 	var borrowedPool *CoordinatorReadyPoolResponse
 	var returnedPool bool
 	var stopReadyPoolHeartbeat func()
@@ -1101,6 +1136,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	var hydratedByActions bool
 	var lifecycleOwner *workspaceOwner
 	var acquired, releaseResolvedLease, keepFailedLease bool
+	var teardownAccepted bool
 	ownerParentCtx := ctx
 	// Hand the exact post-run claim snapshot back to shard. Must not reread disk
 	// at release time — that rediscovers authority and breaks ABA fencing.
@@ -1121,7 +1157,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if leaseID == "" || cleanup.Stopped || returnedPool {
 			return
 		}
-		reason := "automatic cleanup did not complete"
+		label, reason := "lease recovery", "automatic cleanup did not complete"
 		switch {
 		case cleanup.Err != nil:
 			reason += ": " + cleanup.Err.Error()
@@ -1135,6 +1171,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			if err != nil {
 				reason += ": " + err.Error()
 			}
+		case teardownAccepted:
+			label, reason = "lease release pending", asyncReleaseReason
 		case cleanup.Attempted:
 			reason = "provider did not confirm the lease stopped"
 		case strings.TrimSpace(*stopAfter) != "":
@@ -1162,7 +1200,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			finalTimingReport = &report
 		}
 		finalTimingReport.LeaseRetainedReason = reason
-		fmt.Fprintf(a.Stderr, "lease recovery provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
+		fmt.Fprintf(a.Stderr, "%s provider=%s lease=%s slug=%s reason=%q stop_command=%q\n", label, cfg.Provider, leaseID, blank(ServerSlug(server), "-"), reason, finalTimingReport.StopCommand)
 	}()
 	defer func() {
 		if lifecycleOwner == nil && !runtimeScope.hasLease(leaseID) {
@@ -1178,6 +1216,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		defer func() {
 			runtimeErr := runtimeScope.finalizeLease(context.WithoutCancel(ownerParentCtx), leaseID, false, closeErr)
 			if runtimeErr != nil {
+				recordCleanupFailure("runtime", runtimeErr)
 				runFailure = recordRunFailure(&runFailure, runtimeErr)
 				err = errors.Join(err, runtimeErr)
 			}
@@ -1186,9 +1225,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return
 		}
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ownerParentCtx), lifecycleOwner.quiesceTimeout())
-		closeErr = lifecycleOwner.Close(releaseCtx)
+		closeErr = runtimeScope.closeWorkspaceOwner(releaseCtx, leaseID, lifecycleOwner)
 		cancel()
 		if closeErr != nil {
+			recordCleanupFailure("workspace_close", closeErr)
 			runFailure = recordRunFailure(&runFailure, closeErr)
 			err = errors.Join(err, closeErr)
 			fmt.Fprintf(a.Stderr, "warning: workspace owner release failed: %v\n", closeErr)
@@ -1220,6 +1260,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			ownerErr := lifecycleOwner.ConfirmNoChild(inspectCtx)
 			cancel()
 			if ownerErr != nil {
+				recordCleanupFailure("workspace_busy", ownerErr)
 				ownerQuiescent = false
 				failure = ownerErr
 				runFailure = recordRunFailure(&runFailure, ownerErr)
@@ -1245,6 +1286,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			portableTimings.ScrubFailed = scrubErr != nil
 			cancel()
 			if scrubErr != nil {
+				recordCleanupFailure("pool_scrub", scrubErr)
 				fmt.Fprintf(a.Stderr, "warning: ready-pool scrub failed for %s: %v\n", borrowedPool.Entry.LeaseID, scrubErr)
 				if failure == nil {
 					err = readyPoolScrubLifecycleError(borrowedPool.Entry.LeaseID, scrubErr)
@@ -1290,6 +1332,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return err
 		})
 		if returnErr != nil {
+			recordCleanupFailure("pool_return", returnErr)
 			fmt.Fprintf(a.Stderr, "warning: ready-pool owner release/return failed for %s: %v\n", borrowedPool.Entry.LeaseID, returnErr)
 			if failure == nil && scrubErr == nil {
 				err = returnErr
@@ -1450,13 +1493,21 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return Exit(2, "provider=%s does not support run", backend.Spec().Name)
 	}
 	timelineEnabled = *noSync && !*syncOnly && *leaseIDFlag != "" && *readyPool == ""
-	coord := backendCoordinator(backend)
+	coord = backendCoordinator(backend)
 	var terminalReceiptKey ed25519.PrivateKey
 	if strings.TrimSpace(*attestOut) != "" || (coord != nil && !*syncOnly) {
 		terminalReceiptKey, err = resolveAttestKey(strings.TrimSpace(*attestKeyOverride))
 		if err != nil {
 			return Exit(2, "attest key: %v", err)
 		}
+	}
+	var selectedRange gitSeedRangePlan
+	if rangeRequested {
+		selectedRange, err = prepareGitSeedRange(ctx, repo, cfg, *gitSeedRange, *forceSyncLarge, a.Stderr)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, selectedRange.pack.cleanup()) }()
 	}
 	var localSeed preparedLocalGitSeed
 	if localGitSeed {
@@ -1573,7 +1624,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 
 	useCoordinator := coord != nil
 	failureClassificationPrinted := false
+	var failedOperation string
 	recordFailure := func(failure error) error {
+		if failure != nil {
+			failedOperation = timeline.name
+		}
 		if failure != nil && !failureClassificationPrinted {
 			classification := ClassifyRunFailure(1, failure.Error(), nil)
 			if classification.BlockedStage != "" && classification.BlockedStage != "unknown" {
@@ -1617,6 +1672,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			ownerErr := lifecycleOwner.QuiesceForLeaseRelease(inspectCtx)
 			cancel()
 			if ownerErr != nil {
+				recordCleanupFailure("workspace_busy", ownerErr)
 				cleanup.Err = ownerErr
 				runFailure = recordRunFailure(&runFailure, ownerErr)
 				err = errors.Join(err, ownerErr)
@@ -1637,6 +1693,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			}
 			closeErr = errors.Join(closeErr, runtimeScope.finalizeLease(closeCtx, leaseID, false, closeErr))
 			if closeErr != nil {
+				recordCleanupFailure("workspace_close", closeErr)
 				cleanup.Err = closeErr
 				runFailure = recordRunFailure(&runFailure, closeErr)
 				err = errors.Join(err, closeErr)
@@ -1650,9 +1707,15 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		cleanup.Attempted = true
 		releaseCtx := contextWithoutWorkspaceOwner(context.WithoutCancel(ctx))
 		outcome, releaseErr := releaseApp.releaseBackendLeaseWithOutcomeBestEffort(releaseCtx, sshBackend, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: coord})
-		releaseErr = errors.Join(releaseErr, runtimeScope.afterRelease(releaseCtx, leaseID, sshBackend, outcome, releaseErr))
+		if releaseErr != nil {
+			recordCleanupFailure(leaseReleaseFailureReason(releaseErr, outcome.Terminal), releaseErr)
+		}
+		runtimeErr := runtimeScope.afterRelease(releaseCtx, leaseID, sshBackend, outcome, releaseErr)
+		recordCleanupFailure("runtime", runtimeErr)
+		releaseErr = errors.Join(releaseErr, runtimeErr)
 		cleanup.Err = releaseErr
 		cleanup.Stopped = outcome.Terminal
+		teardownAccepted = outcome.TeardownAccepted
 		if cleanup.Err == nil || cleanup.Stopped {
 			policy, ok := sshBackend.(ReleaseLeaseWorkspacePolicy)
 			if !ok || !policy.PreservesSSHWorkspaceAfterRelease() {
@@ -1666,6 +1729,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			phase, message := string(RunPhaseCleanup), "leaseStopped=false; lease retained or cleanup unconfirmed"
 			if cleanup.Stopped {
 				phase, message = "released", "leaseStopped=true; lease recovery ended"
+			} else if teardownAccepted {
+				message = "leaseStopped=false; " + asyncReleaseReason
 			}
 			recorder.Event("lease.released", phase, message)
 		}
@@ -1806,6 +1871,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		if err == nil && !claimAdmitted {
 			err = prepareResolvedLease(&lease)
+		}
+		if err == nil && claimAdmitted {
+			// This result carries the claim committed by the admission transaction.
+			a.recordRunLeasePublication(lease)
 		}
 		if err == nil {
 			server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
@@ -2001,7 +2070,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return prepareRunRuntime()
 	}
 	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
-	if runtimeScope.selected() && nativeSupervisorTarget(target) {
+	parallelOwnerPreparation := runtimeScope.selected() && target.TargetOS == targetLinux &&
+		shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend)
+	if runtimeScope.selected() && nativeSupervisorTarget(target) && !parallelOwnerPreparation {
 		target = bootstrapNetworkTarget(cfg, server, target)
 		if err := prepareTimedRunRuntime(); err != nil {
 			return recordFailure(err)
@@ -2012,8 +2083,10 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return nil
 		}
 		target = bootstrapNetworkTarget(cfg, server, target)
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		connectStartedAt := time.Now()
 		timeline.advance("connect.ssh")
@@ -2033,23 +2106,41 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 				fmt.Fprintf(a.Stderr, "network fallback %s\n", resolved.FallbackReason)
 			}
 		}
-		if err := prepareTimedRunRuntime(); err != nil {
-			return recordFailure(err)
+		if !parallelOwnerPreparation {
+			if err := prepareTimedRunRuntime(); err != nil {
+				return recordFailure(err)
+			}
 		}
 		ownerParentCtx = ctx
 		if timelineEnabled {
 			startInitialTelemetry(ctx, target)
 		}
 		timeline.advance("workspace.acquire")
-		if a.workspaceOwnerAcquirer != nil {
-			lifecycleOwner, err = a.workspaceOwnerAcquirer(ctx, target, leaseID, a.Stderr)
+		acquireOwner := func(ownerCtx context.Context, ownerTarget SSHTarget) (*workspaceOwner, error) {
+			if a.workspaceOwnerAcquirer != nil {
+				return a.workspaceOwnerAcquirer(ownerCtx, ownerTarget, leaseID, a.Stderr)
+			}
+			acquire := acquireWorkspaceOwner
+			if freshPR.Empty() && runtimeScope.selected() {
+				acquire = acquireWorkspaceOwnerWithActions
+			}
+			return acquire(ownerCtx, ownerTarget, leaseID, a.Stderr)
+		}
+		if parallelOwnerPreparation {
+			// Keep the joined preparation wait visible on either failure path.
+			timeline.advance("runtime.prepare")
+			var prepared time.Duration
+			ctx, target, lifecycleOwner, prepared, err = runtimeScope.prepareLifecycleOwner(ctx, target, a.Stderr, acquireOwner)
+			timings.preparation.runtimePrepare += prepared
 		} else {
-			lifecycleOwner, err = acquireWorkspaceOwner(ctx, target, leaseID, a.Stderr)
+			lifecycleOwner, err = acquireOwner(ctx, target)
 		}
 		if err != nil {
 			return recordFailure(err)
 		}
-		ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		if !parallelOwnerPreparation {
+			ctx = contextWithWorkspaceOwner(lifecycleOwner.Context(), lifecycleOwner)
+		}
 		ownerReadyRoute = nativeRuntimeRouteKey(target)
 		return nil
 	}
@@ -2069,7 +2160,14 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if !freshPR.Empty() {
 		workdir = remoteJoin(cfg, leaseID, freshPR.WorkdirName())
 	} else {
-		state, stateErr := readActionsWorkspaceState(ctx, target, leaseID)
+		var state actionsHydrationState
+		var stateErr error
+		if lifecycleOwner != nil && lifecycleOwner.actionsWorkspace != nil && ownerReadyRoute == nativeRuntimeRouteKey(target) {
+			state = *lifecycleOwner.actionsWorkspace
+			stateErr = lifecycleOwner.actionsWorkspaceErr
+		} else {
+			state, stateErr = readActionsWorkspaceState(ctx, target, leaseID)
+		}
 		if stateErr != nil && (directorySync || localGitSeed) {
 			source := "directory sync"
 			if localGitSeed {
@@ -2084,6 +2182,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return recordFailure(stateErr)
 		}
 		if state.Workspace != "" {
+			if rangeRequested {
+				return recordFailure(Exit(2, "--git-seed-range cannot adopt an Actions-owned checkout"))
+			}
 			if localGitSeed {
 				return recordFailure(Exit(2, "local Git seeding cannot modify an Actions-owned workspace; use a fresh raw workspace"))
 			}
@@ -2395,6 +2496,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	originDisposition := classifyGitOrigin(repo.RemoteURL)
 retrySync:
+	var exactOrigin gitCoherencePlan
 	plainManifestMode := directorySync || (!localGitSeed && originDisposition != gitOriginRemoteAttemptSafe)
 	if fullResyncRequested && hydratedByActions && !*syncOnly && !autoHydrateActions {
 		return recordFailure(Exit(2, "--full-resync would invalidate the adopted Actions workspace for %s, but this run cannot rehydrate it; configure actions.workflow and omit --no-hydrate, or use --sync-only", leaseID))
@@ -2465,6 +2567,18 @@ retrySync:
 		recorder.StartTelemetrySampler(ctx, target)
 		recorder.Event("sync.started", "sync", "")
 		timings.syncSteps.sshReady = time.Since(stepStart)
+		if rangeRequested {
+			if isWindowsNativeTarget(target) {
+				return recordFailure(Exit(2, "--git-seed-range requires a POSIX target"))
+			}
+			if err := importGitSeedRange(ctx, target, workdir, selectedRange); err != nil {
+				return recordFailure(err)
+			}
+			timings.sync, timings.syncMode, timings.syncSeedBytes = time.Since(syncStart), "git-range", selectedRange.pack.PackedBytes
+			fmt.Fprintf(a.Stderr, "verified Git range base=%s head=%s tree=%s objects=%d pack_bytes=%d\n", selectedRange.base, selectedRange.head, selectedRange.tree, selectedRange.pack.ObjectCount, selectedRange.pack.PackedBytes)
+			recorder.Event("sync.finished", "synced", fmt.Sprintf("mode=git-range base=%s head=%s tree=%s", selectedRange.base, selectedRange.head, selectedRange.tree))
+			goto afterSync
+		}
 		if !freshPR.Empty() {
 			stepStart = time.Now()
 			checkoutCommand := remoteFreshPRCheckoutCommandForTarget(workdir, freshPR, target)
@@ -2547,6 +2661,8 @@ retrySync:
 		overlayDecision := decideGitOverlay(cfg, repo, target, manifest, coherence, credentialBlocked, fullResyncRequested, hydratedByActions)
 		if plainManifestMode {
 			coherence = gitCoherencePlan{}
+		} else if coherence.seedEnabled() && coherence.Branch == "" && !isWindowsNativeTarget(target) {
+			exactOrigin = coherence
 		}
 		syncSourceRoot := repo.Root
 		if localGitSeed {
@@ -2663,8 +2779,10 @@ retrySync:
 		}
 		if localGitSeed {
 			stepStart = time.Now()
-			if err := transferLocalGitSeed(ctx, target, workdir, localSeed, cfg.Sync.Timeout, a.Stderr); err != nil {
-				return recordFailure(err)
+			if !reuseLocalGitSeed(ctx, target, workdir, localSeed, a.Stderr) {
+				if err := transferLocalGitSeed(ctx, target, workdir, localSeed, cfg.Sync.Timeout, a.Stderr); err != nil {
+					return recordFailure(err)
+				}
 			}
 			timings.syncSteps.gitSeed += time.Since(stepStart)
 		}
@@ -2745,7 +2863,6 @@ retrySync:
 			fmt.Fprintf(a.Stderr, "git origin fallback reason=%s; using plain manifest sync\n", reason)
 		}
 		seedSucceeded := false
-		freshActionsSeed := false
 		if !overlayDecision.Enabled && !plainManifestMode && coherence.seedEnabled() {
 			stepStart = time.Now()
 			stopSeedHeartbeat := startGitSeedHeartbeat(a.Stderr, stepStart, gitSeedHeartbeatInterval)
@@ -2753,12 +2870,8 @@ retrySync:
 			stopSeedHeartbeat()
 			if err != nil {
 				if reason, fallback := gitSeedRuntimeFallbackResult(coherence, out, err); fallback {
-					if reason == "exact_commit_unavailable" && autoHydrateActions && !hydratedByActions && supportsLocalActionsHydrateTarget(targetWithConfigDefaults(target, cfg)) {
-						fresh, err := a.seedLocalActionsAncestor(ctx, cfg, repo, target, workdir)
-						if err != nil {
-							return recordFailure(err)
-						}
-						freshActionsSeed = fresh
+					if reason == "exact_commit_unavailable" {
+						return recordFailure(Exit(6, "origin could not serve exact Git commit %s; command not started. Select a verified public BASE..HEAD with --git-seed-range or explicitly use file-only sync", coherence.Target))
 					}
 					usePlainManifestForOrigin(reason)
 				} else if coherence.Branch == "" || exitCode(err) == gitSeedUnsafeWorkspaceExitCode {
@@ -2886,9 +2999,7 @@ retrySync:
 				pruneCommand = remotePruneGitOverlaySyncManifest(workdir, finalizeToken, allowRemoteSyncMassDeletions(cfg, hydratedByActions))
 			} else if plainManifestMode || localGitSeed {
 				// Local metadata does not make prior raw paths safe to follow through symlink ancestors.
-				// A fresh ancestor seed contains only files imported by this sync;
-				// the selected manifest must prune excluded baseline files at any count.
-				pruneCommand = remotePruneSyncManifestForTargetMode(target, workdir, finalizeToken, true, freshActionsSeed || allowRemoteSyncMassDeletions(cfg, hydratedByActions))
+				pruneCommand = remotePruneSyncManifestForTargetMode(target, workdir, finalizeToken, true, allowRemoteSyncMassDeletions(cfg, hydratedByActions))
 			}
 			if _, err := runIdempotentSSHCombinedOutput(ctx, target, pruneCommand, idempotentSSHRetryDelay); err != nil {
 				return recordFailure(Exit(6, "remote sync prune failed: %v", err))
@@ -2936,7 +3047,7 @@ retrySync:
 		}
 		stepStart = time.Now()
 		out, finalizeErr, reason, fallback := runRemoteFinalizeSync(ctx, target, workdir, remoteSyncFinalizeOptions{
-			AllowMassDeletions: freshActionsSeed || allowRemoteSyncMassDeletions(cfg, hydratedByActions),
+			AllowMassDeletions: allowRemoteSyncMassDeletions(cfg, hydratedByActions),
 			HydrateGit:         hydrateGit && !overlayDecision.Enabled && !plainManifestMode,
 			GitOverlay:         overlayDecision.Enabled,
 			PlainManifest:      plainManifestMode,
@@ -2970,6 +3081,13 @@ retrySync:
 		recorder.Event("sync.finished", "synced", "skipped by --no-sync")
 	}
 afterSync:
+	if exactOrigin.Target != "" {
+		if err := runSSHQuiet(ctx, target, verifyRangeCheckout(workdir, exactOrigin.Target, exactOrigin.Tree)); err != nil {
+			return recordFailure(Exit(6, "could not confirm the box is using the requested commit, so your command did not run. "+
+				"Try again on a fresh box without --id. If you haven't pushed your commit, replace BASE with the full ID of the public commit you started from and add: "+
+				"--no-hydrate --git-seed-range BASE..%s", exactOrigin.Target))
+		}
+	}
 	if localGitSeed {
 		startedAt := time.Now()
 		cleanupErr := localSeed.cleanup()
@@ -3015,6 +3133,10 @@ afterSync:
 				finalCode = ExitCodeForError(finalFailure, 7)
 				classification = ClassifyRunFailure(finalCode, finalFailure.Error(), nil)
 			}
+			classification.CleanupFailure = cleanupFailure
+			if finalCode != 0 && cleanupFailure != "" && classification.BlockedStage == "unknown" {
+				classification.BlockedStage = "cleanup"
+			}
 			if finishErr := recorder.Finish(ctx, target, finalCode, timings.sync, 0, "", false, nil, classification, nil); finishErr != nil {
 				err = errors.Join(err, finishErr)
 				runFailure = errors.Join(runFailure, finishErr)
@@ -3053,7 +3175,9 @@ afterSync:
 	if !portableBorrowStarted.IsZero() {
 		portableTimings.FirstCommandMs = min(time.Since(portableBorrowStarted).Milliseconds(), int64((30*time.Minute)/time.Millisecond))
 	}
-	a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	if !(*noSync && lifecycleOwner != nil && ownerReadyRoute == nativeRuntimeRouteKey(target)) {
+		a.refreshTailscaleMetadata(ctx, cfg, sshBackend, coord, useCoordinator, &server, target, leaseID)
+	}
 	refreshRunLeaseClaimEndpoint(leaseID, &server, target)
 	if resolved, err := resolveNetworkTarget(ctx, cfg, server, target); err != nil {
 		return recordFailure(err)
@@ -3207,7 +3331,7 @@ afterSync:
 	if err != nil {
 		return recordFailure(err)
 	}
-	defer commandEnv.closeAfter(&err)
+	defer func() { recordCleanupFailure("command_files", commandEnv.closeAfter(&err)) }()
 	runEnv = runExecutionMetadata(leaseID, executionRunID, ServerSlug(server))
 	envFiles := remoteRunEnvFiles(actionsEnvFile, profileEnvFile, commandEnv.File)
 	useShell := shouldUseShellWithLiteralArgs(command, expansion.LiteralArgs)
@@ -3305,8 +3429,21 @@ afterSync:
 	commandStart = time.Now()
 	phaseTracker.currentStart = commandStart
 	commandCtx := ctx
+	var commandOwnerQuiescent bool
+	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
+	if recorder.runID != "" && recorder.telemetryRequested && target.TargetOS == targetLinux {
+		commandCtx = context.WithValue(commandCtx, nativeSettlementObserverKey{}, &nativeSettlementObserver{
+			script:  remoteLeaseTelemetryScript(),
+			prepare: recorder.stopTelemetrySampler,
+			capture: func(output string) {
+				recorder.telemetryEnd = parseLeaseTelemetry(output, time.Now().UTC(), "ssh-linux")
+				recorder.recordTelemetrySample(recorder.telemetryEnd)
+				recorder.telemetryEndFrozen = true
+			},
+		})
+	}
 	if commandSetup != "" {
-		commandCtx = context.WithValue(ctx, workspaceCommandSetupKey{}, commandSetup)
+		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
 	commandExecuting.Store(false)
@@ -3325,6 +3462,9 @@ afterSync:
 	if code != 0 {
 		commandFailureLog = logBuffer.String()
 	}
+	commandStatus := code
+	var processExit *exec.ExitError
+	commandExited := streamErr == nil || failureDownloadEligible || (errors.As(streamErr, &processExit) && code < 255 && processExit.ExitCode() == code)
 	var results *TestResultSummary
 	classification := FailureClassification{}
 	attestPath := strings.TrimSpace(*attestOut)
@@ -3422,6 +3562,20 @@ afterSync:
 				fmt.Fprintf(a.Stderr, "artifact kind=receipt path=%s bytes=%d\n", artifact.Path, artifact.Bytes)
 			}
 		}
+		if commandExited && commandStatus == 0 && preparedTerminalReceipt.ExitCode != 0 && classification.BlockedStage == "unknown" {
+			switch {
+			case failedOperation == "workspace.inspect":
+				classification.BlockedStage = "workspace"
+			case failedOperation == "artifacts":
+				classification.BlockedStage = "artifacts"
+			case cleanupFailure != "":
+				classification.BlockedStage = "cleanup"
+			}
+		}
+		classification.CleanupFailure = cleanupFailure
+		if commandExited && (preparedTerminalReceipt.ExitCode != 0 || cleanupFailure != "") {
+			classification.CommandStatus = &commandStatus
+		}
 		if finishErr := recorder.Finish(ctx, target, preparedTerminalReceipt.ExitCode, timings.sync, timings.command, terminalLog.Log, terminalLog.Truncated, results, classification, &preparedTerminalReceipt); finishErr != nil {
 			err = errors.Join(err, finishErr)
 			recordRunFailure(&runFailure, finishErr)
@@ -3465,8 +3619,13 @@ afterSync:
 		commandFailurePhases = timings.commandPhases
 	}
 	timeline.advance("workspace.inspect")
-	if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
-		return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+	if ownerErr := lifecycleOwner.Err(); ownerErr != nil {
+		return recordFailure(ownerErr)
+	}
+	if !commandOwnerQuiescent {
+		if err := waitWorkspaceOwnerNoChild(ctx, lifecycleOwner, lifecycleOwner.callTimeout()); err != nil {
+			return recordFailure(Exit(7, "remote command child ownership remains active; refusing collection and cleanup: %v", err))
+		}
 	}
 	timeline.advance("artifacts")
 	artifactStartedAt := time.Now()
@@ -4815,6 +4974,16 @@ func observeCoordinatorReleaseCompletion(
 			return released, nil
 		}
 		if coordinatorReleaseCleanupFailed(lease) {
+			if lease.CleanupStatus == "blocked" {
+				if lease.CleanupError != "" && lease.DeferredCleanupBlocked == nil {
+					return lease, Exit(5, "coordinator accepted release for %s, but automatic retries stopped; local claim and SSH artifacts were preserved; coordinator reported: %s", leaseID, lease.CleanupError)
+				}
+				resource := blank(lease.CloudID, leaseID)
+				if lease.DeferredCleanupBlocked != nil {
+					resource = lease.DeferredCleanupBlocked.Name
+				}
+				return lease, Exit(5, "coordinator accepted release for %s, but automatic retries stopped; local claim and SSH artifacts were preserved; inspect resource %s, delete or restore it, then run crabbox stop --provider %s --id %s again; coordinator reported: %s", leaseID, resource, expectedProvider, leaseID, blank(lease.CleanupError, "-"))
+			}
 			state := "reported a cleanup failure or scheduled retry"
 			if lease.CleanupRetryAt != "" {
 				state += "; the coordinator will retry cleanup automatically"
@@ -4905,6 +5074,9 @@ func coordinatorProviderCleanupConfirmed(lease CoordinatorLease) bool {
 		lease.CleanupAttempts == 0 &&
 		lease.CleanupError == "" &&
 		lease.CleanupRetryAt == "" &&
+		lease.CleanupRefusedSince == "" &&
+		lease.CleanupBlockedAt == "" &&
+		lease.DeferredCleanupBlocked == nil &&
 		!lease.ProviderKeyCleanupPending &&
 		lease.ProviderKeyCleanupID == "" &&
 		lease.ProvisioningRequestStartedAt == "" &&
@@ -4922,6 +5094,28 @@ func cleanupReleasedCoordinatorLeaseArtifacts(ctx context.Context, stderr io.Wri
 	}
 	return nil
 }
+
+func leaseReleaseFailureReason(err error, terminal bool) string {
+	var response CoordinatorHTTPError
+	switch {
+	case terminal:
+		return "local_cleanup"
+	case errors.Is(err, os.ErrPermission):
+		return "release_permission"
+	case errors.Is(err, ErrReleaseLeaseOwnershipChanged):
+		return "release_owner_changed"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "release_timeout"
+	case errors.Is(err, context.Canceled):
+		return "release_canceled"
+	case errors.As(err, &response) && response.StatusCode >= 400 && response.StatusCode <= 599:
+		return fmt.Sprintf("release_http_%d", response.StatusCode)
+	default:
+		return "release"
+	}
+}
+
+const asyncReleaseReason = "release accepted; cleanup continues automatically"
 
 type leaseCleanupResult struct {
 	Attempted bool

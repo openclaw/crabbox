@@ -13,6 +13,9 @@ func (a App) ssh(ctx context.Context, args []string) error {
 		return err
 	}
 	target := resolved.Lease.SSH
+	if err := prepareSSHConnection(ctx, target); err != nil {
+		return err
+	}
 	if target.AuthSecret && !resolved.ShowSecret {
 		fmt.Fprintf(a.Stderr, "warning: ssh auth user is secret; rerun with --show-secret to print a pasteable command\n")
 	}

@@ -106,8 +106,9 @@ crabbox egress run --id swift-crab --allow api.ipify.org --no-sync --no-hydrate 
 ```
 
 The command explicitly points `curl` at the lease proxy. Other applications
-need their own proxy setting; `egress run` does not inject proxy variables,
-credentials, or CA trust. The example skips source sync and configured Actions
+need their own proxy setting; `egress run` does not inject proxy variables or
+CA trust. To claim a workload credential without a guest HTTP client, see
+[`--claim-env`](../commands/egress.md#claim-a-workload-credential). The example skips source sync and configured Actions
 hydration because it uses an existing tool. Omit those flags to keep normal
 [`crabbox run`](../commands/run.md) defaults for a repository workload.
 
@@ -243,9 +244,27 @@ starting the workload through the existing `run` command. Transport setup goes
 to stderr; workload output and exit status retain their usual behavior. A
 connected bridge does not prove upstream authentication or application readiness.
 
+If either endpoint loses its transport or gets a WebSocket 1013 (Try Again Later)
+close, the original guest closes its proxy and waits for the host on its session
+socket until scoped cleanup or lease teardown.
+The 30-second host recovery window starts when the host observes the disconnect,
+not when the guest first sees it. Once ticket delivery begins, the guest also
+bounds that exchange to 30 seconds. Both use the original session. Within the
+host window, only the status read is retried after a transient failure, honoring
+`Retry-After`. The host must verify the original lease and session with both
+peers disconnected before it requests new tickets. Ticket requests are not retried.
+A broker peer-disconnect notice alone is not proof of transport loss: scoped
+Stop blocks delivery, and the host serves no tunnels without guest acknowledgment.
+In-flight tunnels close; Crabbox does not replay requests or relaunch the workload
+or helper.
+The guest ticket travels through SSH stdin to a session-specific Unix socket
+in the lease user's private state directory. The socket trusts that user, not
+a particular process: code running as the same user can bind the path, receive
+the ticket, and acknowledge delivery. The upstream credential stays on the host.
+
 Completion cancels and joins the host bridge, then stops the matching remote
-helper. Cancellation or bridge failure also cancels the workload operation and
-closes pending and active tunnels. Existing [`run` cancellation
+helper. Cancellation or unrecovered bridge failure cancels the workload
+operation and closes pending and active tunnels. Existing [`run` cancellation
 semantics](../commands/run.md) still apply to the remote workload. Helper cleanup
 gets a fresh 60-second deadline even when the job context has been cancelled.
 A cleanup failure makes the command fail; an existing workload failure keeps
@@ -282,9 +301,9 @@ pidfd support.
 
 Automatic bootstrap and scoped cleanup share a per-lease lock on the worker.
 Before scanning processes, cleanup records a credential-free terminal marker
-in the worker's Crabbox state. Bootstrap refuses that session even if its
-startup arrives after cleanup. The marker lasts for the lease environment's
-lifetime; rerun `egress run` or `start` to get a fresh session ID instead of
+in the worker's Crabbox state. Both bootstrap and recovery ticket delivery
+refuse that session if they arrive after cleanup. The marker lasts for the lease
+environment's lifetime; rerun `egress run` or `start` to get a fresh session ID instead of
 reusing a stopped one. This fence covers automatic startup; manually launched
 low-level clients remain the operator's responsibility.
 

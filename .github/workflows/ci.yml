@@ -530,6 +530,48 @@ jobs:
           if ($code -ne 0) { exit $code }
           & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests $required -Label 'native root contract'
 
+      - name: Require native claims inventory on NTFS and ReFS
+        if: ${{ !cancelled() && steps.windows_go.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ntfsDrive = [System.IO.Path]::GetPathRoot($env:USERPROFILE)[0]
+          $ntfs = Get-Volume -DriveLetter $ntfsDrive
+          if ($ntfs.FileSystem -ne 'NTFS') {
+            throw "claims inventory control requires NTFS on ${ntfsDrive}: (got $($ntfs.FileSystem))"
+          }
+          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "claims-refs-$([guid]::NewGuid())")
+          $imagePath = Join-Path $scratch.FullName 'claims.vhdx'
+          $diskpartScript = Join-Path $scratch.FullName 'create.txt'
+          $mounted = $null
+          try {
+            Set-Content -LiteralPath $diskpartScript -Value "create vdisk file=`"$imagePath`" maximum=65536 type=expandable" -Encoding ascii
+            diskpart.exe /s $diskpartScript
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $imagePath -PathType Leaf)) {
+              throw 'could not create the disposable ReFS test disk image'
+            }
+            $mounted = Mount-DiskImage -ImagePath $imagePath -Access ReadWrite -PassThru
+            $disks = @($mounted | Get-Disk)
+            if ($disks.Count -ne 1 -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].PartitionStyle -ne 'RAW') {
+              throw 'expected exactly one blank, non-system disk for the disposable claims image'
+            }
+            $partition = $disks[0] | Initialize-Disk -PartitionStyle GPT -PassThru | New-Partition -UseMaximumSize -AssignDriveLetter
+            $refs = Format-Volume -Partition $partition -FileSystem ReFS -NewFileSystemLabel 'CrabboxClaimsTest' -Confirm:$false
+            if ($refs.FileSystem -ne 'ReFS' -or !$refs.DriveLetter) {
+              throw 'could not verify the disposable ReFS test volume'
+            }
+            $env:CRABBOX_TEST_CLAIMS_NTFS_ROOT = $env:USERPROFILE
+            $env:CRABBOX_TEST_CLAIMS_REFS_ROOT = "$($refs.DriveLetter):\"
+            Write-Host "Claims fixture volumes: ${ntfsDrive}: $($ntfs.FileSystem), $($refs.DriveLetter): $($refs.FileSystem)"
+            $events = @(go test ./internal/cli -run '^TestClaimsList(WindowsFileSystems|ConcurrentDeleteAndChangeProduceDeterministicProblems)$' -count=1 -timeout=5m -json)
+            $code = $LASTEXITCODE
+            $events | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { exit $code }
+            & ./scripts/verify-go-test-events.ps1 -Events $events -RequiredTests @('TestClaimsListWindowsFileSystems/ntfs', 'TestClaimsListWindowsFileSystems/refs', 'TestClaimsListConcurrentDeleteAndChangeProduceDeterministicProblems') -Label 'native claims inventory'
+          } finally {
+            if ($mounted) { Dismount-DiskImage -ImagePath $imagePath }
+            Remove-Item -LiteralPath $scratch.FullName -Recurse
+          }
+
       - name: Test concurrent claim discovery and ownership
         run: go test ./internal/cli/ -run '^Test(ClaimMetadata|ClaimTransaction|RemoveControllerFile|ConfirmedAbsentStateCleanup|PrivateRunOutput)' -count=1 -v
 
@@ -662,9 +704,18 @@ jobs:
         run: test "$(uname -m)" = arm64
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
+
+      - name: Set up Python for workload contracts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          check-latest: true
+
+      - name: Test macOS virtualization workload and native Swift contracts
+        run: python3 -m unittest discover -s examples/macos-virtualization -p 'test_*.py' -v
 
       - name: Test macOS script compatibility
         run: PATH="/usr/bin:/bin:$PATH" node --test scripts/mint-aws-devtools-image.test.js
@@ -694,6 +745,31 @@ jobs:
 
       - name: Vet native helper
         run: go vet ./internal/applevmhelper ./cmd/crabbox-apple-vm-helper
+
+      - name: Require UTM release ownership before guest cleanup
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly -trimpath -p=2
+          GOMAXPROCS: 2
+        run: |
+          set -o pipefail
+          go test -race ./internal/cli -run '^TestUTMCoreRelease' -count=1 -timeout=5m -json | tee "$RUNNER_TEMP/utm-release-tests.jsonl"
+          node - "$RUNNER_TEMP/utm-release-tests.jsonl" <<'NODE'
+          const fs = require('node:fs');
+          const records = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+          const required = [
+            'TestUTMCoreReleaseRejectsStaleBeforeGuestCleanup',
+            'TestUTMCoreReleaseCurrentCleanupHoldsFence',
+          ];
+          for (const name of required) {
+            for (const action of ['run', 'pass']) {
+              if (!records.some(record => record.Test === name && record.Action === action)) {
+                throw new Error(`required UTM release contract ${name} did not ${action}`);
+              }
+            }
+          }
+          if (records.some(record => record.Action === 'skip')) throw new Error('required UTM release contract was skipped');
+          NODE
 
       - name: Require native macOS lease SSH root and managed-state contracts
         shell: bash
@@ -759,7 +835,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
           cache: npm
@@ -830,7 +906,7 @@ jobs:
           POSTGRES_PASSWORD: crabbox-test-only
           POSTGRES_DB: crabbox_recovery_test
         ports:
-          - 55432:5432
+          - 5432/tcp
         options: >-
           --health-cmd "pg_isready -U crabbox_test -d crabbox_recovery_test"
           --health-interval 5s
@@ -842,7 +918,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
           cache: npm
@@ -861,7 +937,11 @@ jobs:
         if: matrix.cli
         run: go build -trimpath -o bin/crabbox ./cmd/crabbox
       - name: Prove isolated PostgreSQL recovery
-        run: npm exec -- vitest run --config ${{ matrix.config }}
+        env:
+          CRABBOX_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          echo "PostgreSQL service host port: $CRABBOX_TEST_POSTGRES_PORT"
+          npm exec -- vitest run --config ${{ matrix.config }}
         working-directory: worker
 
   scripts:
@@ -877,7 +957,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
 
@@ -887,6 +967,15 @@ jobs:
           go-version: "1.27.4"
           go-version-file: go.mod
           cache: false
+
+      - name: Set up Python for workload contracts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          check-latest: true
+
+      - name: Test virtualization workload script contracts
+        run: python3 -m unittest discover -s examples/macos-virtualization -p 'test_*.py' -v
 
       - name: Install script dependencies
         run: sudo apt-get update && sudo apt-get install -y ripgrep
@@ -930,7 +1019,7 @@ jobs:
         run: node scripts/check-docs-i18n.mjs
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
 

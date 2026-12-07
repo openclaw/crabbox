@@ -277,19 +277,27 @@ func TestCoordinatorReadRetryExhaustionAndProgress(t *testing.T) {
 }
 
 func TestCoordinatorReadRetryAfterParsingAndConnectionReset(t *testing.T) {
+	const maxWholeSeconds = (time.Duration(1<<63-1) / time.Second) * time.Second
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, tc := range []struct {
 		value string
 		want  time.Duration
 	}{
-		{"2", 2 * time.Second}, {"9223372036854775807", 8 * time.Second}, {"-1", 0}, {"invalid", 0}, {"", 0},
+		{"2", 2 * time.Second}, {"9223372036854775807", maxWholeSeconds},
+		{"18446744073709551616", maxWholeSeconds}, {"+2", 0}, {"-1", 0}, {"invalid", 0}, {"", 0},
 		{now.Add(3 * time.Second).Format(http.TimeFormat), 3 * time.Second},
-		{now.Add(time.Hour).Format(http.TimeFormat), 8 * time.Second},
+		{now.Add(time.Hour).Format(http.TimeFormat), time.Hour},
 		{now.Add(-time.Hour).Format(http.TimeFormat), 0},
 	} {
 		if got := coordinatorReadRetryAfter(tc.value, now); got != tc.want {
 			t.Errorf("Retry-After %q=%s want=%s", tc.value, got, tc.want)
 		}
+	}
+	if got := coordinatorReadBackoff(1, CoordinatorHTTPError{retryAfter: time.Hour}); got != coordinatorReadBackoffCap {
+		t.Fatalf("ordinary read backoff = %s, want %s", got, coordinatorReadBackoffCap)
+	}
+	if got := coordinatorReadDelay(1, CoordinatorHTTPError{retryAfter: time.Hour}); got != time.Hour {
+		t.Fatalf("egress recovery delay = %s, want %s", got, time.Hour)
 	}
 	if got := coordinatorReadRetryReason(&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}); got != "connection_reset" {
 		t.Fatalf("reset reason=%q", got)

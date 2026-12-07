@@ -152,7 +152,7 @@ endpoint and authentication/host-key identity. Reused IPs do not share connectio
 between leases. Windows OpenSSH and secret-authenticated targets disable multiplexing
 (`ControlMaster=no`).
 
-Route sharing retains the installed OpenSSH client's `%C` semantics: clients
+Workload route sharing retains the installed OpenSSH client's `%C` semantics: clients
 before 9.6 do not distinguish changes to the configured ProxyJump hostname.
 Even newer clients do not fingerprint the entire jump chain or SSH configuration.
 
