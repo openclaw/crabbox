@@ -55,7 +55,7 @@ export type GitHubMembershipEnv = Pick<
 
 const membershipCache = new Map<string, number>();
 const membershipRetryAt = new Map<string, number>();
-const membershipLoads = new Map<string, Promise<void>>();
+const membershipLoads = new Map<string, () => Promise<void>>();
 
 export async function requireGitHubLoginMembership(
   accessToken: string,
@@ -91,19 +91,30 @@ export async function requireCurrentGitHubMembership(
     return;
   }
   membershipCache.delete(key);
-  const loading = membershipLoads.get(key);
-  if (loading) {
-    return loading;
-  }
-  const load = (async () => {
+  const join = membershipLoads.get(key);
+  if (join) return join();
+  let recoverable = false;
+  const load = async (recovery?: GitHubRequestDeadline) => {
     const shared = ttlSeconds > 0 ? await sharedMembershipCache(key, env) : undefined;
-    const sharedExpiry = shared ? await sharedMembershipExpiry(shared, ttlSeconds) : undefined;
+    const sharedExpiry =
+      shared && !recovery ? await sharedMembershipExpiry(shared, ttlSeconds) : undefined;
     if (sharedExpiry !== undefined) {
       membershipCache.set(key, sharedExpiry);
       trimMembershipCache();
       return;
     }
-    await requireFreshGitHubMembership(identity, env, policy);
+    if (recovery) await verifyMembership(identity, policy, recovery);
+    else
+      await withGitHubRequestDeadline(async (deadline) => {
+        try {
+          await verifyMembership(identity, policy, deadline);
+        } catch (error) {
+          recoverable =
+            deadline.canRecover(error) &&
+            (membershipRetryAt.get(identity.tokenID) ?? 0) <= Date.now();
+          throw error;
+        }
+      });
     if (ttlSeconds > 0) {
       const expiresAt = Date.now() + ttlSeconds * 1000;
       membershipCache.set(key, expiresAt);
@@ -121,9 +132,21 @@ export async function requireCurrentGitHubMembership(
         }
       }
     }
-  })().finally(() => membershipLoads.delete(key));
-  membershipLoads.set(key, load);
-  return load;
+  };
+  let joined: Promise<void> | undefined;
+  const first = load().finally(() => {
+    if (!joined) membershipLoads.delete(key);
+  });
+  // One waiter owns recovery and starts its clock when joining, not when the leader fails.
+  const recover = (deadline: GitHubRequestDeadline) =>
+    first
+      .catch((error: unknown) => {
+        if (!recoverable) throw error;
+        return deadline.wait(() => load(deadline));
+      })
+      .finally(() => membershipLoads.delete(key));
+  membershipLoads.set(key, () => (joined ??= withGitHubRequestDeadline(recover)));
+  return first;
 }
 
 interface SharedMembershipCache {
@@ -189,21 +212,22 @@ export async function requireFreshGitHubMembership(
   normalizedPolicy?: GitHubMembershipPolicy,
 ): Promise<void> {
   const policy = normalizedPolicy ?? githubMembershipPolicy(identity, env);
+  await withGitHubRequestDeadline((deadline) => verifyMembership(identity, policy, deadline));
+}
+
+async function verifyMembership(
+  identity: GitHubMembershipIdentity,
+  policy: GitHubMembershipPolicy,
+  deadline: GitHubRequestDeadline,
+): Promise<void> {
   if ((membershipRetryAt.get(identity.tokenID) ?? 0) > Date.now()) {
     throw new GitHubTransientError(
       "GitHub requested a delay before verifying this credential again.",
     );
   }
   try {
-    await withGitHubRequestDeadline(async (deadline) => {
-      await requireExactGitHubAccount(
-        identity.accessToken,
-        identity.owner,
-        identity.login,
-        deadline,
-      );
-      await requireExactGitHubMembership(identity.accessToken, identity.login, policy, deadline);
-    });
+    await requireExactGitHubAccount(identity.accessToken, identity.owner, identity.login, deadline);
+    await requireExactGitHubMembership(identity.accessToken, identity.login, policy, deadline);
   } catch (error) {
     if (error instanceof GitHubRateLimitError && error.retryAt > Date.now()) {
       membershipRetryAt.set(
@@ -506,6 +530,7 @@ async function githubResponseError(
     response.headers.has("retry-after") ||
     details.message.includes("secondary rate limit")
   ) {
+    deadline.observeBackoff(response, true);
     return new GitHubRateLimitError(message, response);
   }
   return new GitHubAuthorizationError(message);
