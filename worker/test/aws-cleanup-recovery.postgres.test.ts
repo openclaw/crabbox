@@ -9,11 +9,9 @@ import { orgKeyForLabel } from "../src/org-identity";
 import { providerKeyForLease } from "../src/provider-key";
 import { coordinatorStorageEntries } from "../src/storage-scan";
 import type { Env, LeaseRecord } from "../src/types";
+import { postgresTestDatabase } from "./fixtures/postgres-test-database";
 
-// Deliberately ignore DATABASE_URL: this proof may only connect to its fixed CI fixture.
-const database = new URL("postgresql://127.0.0.1:55432/crabbox_recovery_test");
-database.username = "crabbox_test";
-database.password = "crabbox-test-only";
+const database = postgresTestDatabase();
 const scope = "aws:account:123456789012";
 const region = "eu-west-1";
 const headers = {
