@@ -899,7 +899,7 @@ jobs:
           POSTGRES_PASSWORD: crabbox-test-only
           POSTGRES_DB: crabbox_recovery_test
         ports:
-          - 55432:5432
+          - 5432/tcp
         options: >-
           --health-cmd "pg_isready -U crabbox_test -d crabbox_recovery_test"
           --health-interval 5s
@@ -930,7 +930,11 @@ jobs:
         if: matrix.cli
         run: go build -trimpath -o bin/crabbox ./cmd/crabbox
       - name: Prove isolated PostgreSQL recovery
-        run: npm exec -- vitest run --config ${{ matrix.config }}
+        env:
+          CRABBOX_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          echo "PostgreSQL service host port: $CRABBOX_TEST_POSTGRES_PORT"
+          npm exec -- vitest run --config ${{ matrix.config }}
         working-directory: worker
 
   scripts:
