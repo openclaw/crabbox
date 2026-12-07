@@ -38,11 +38,11 @@ func TestAWSLinuxWorkloadTemp(t *testing.T) {
 		t.Fatal("AWS user data does not install the workload profile")
 	}
 	startup := filepath.Join(t.TempDir(), "profile.sh")
-	if err := os.WriteFile(startup, []byte(profile), 0o600); err != nil {
+	if err := os.WriteFile(startup, []byte("umask 0002\n"+profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	script := &RunScriptSpec{RemotePath: "probe.sh", Shebang: true}
-	if err := os.WriteFile(filepath.Join(cfg.WorkRoot, script.RemotePath), []byte("#!/bin/sh\nexec mktemp -d\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.WorkRoot, script.RemotePath), []byte("#!/bin/sh\ntest \"$(umask)\" = 0002 || exit 1\nexec mktemp -d\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -67,7 +67,9 @@ func TestAWSLinuxWorkloadTemp(t *testing.T) {
 			}
 		})
 	}
-	if dir, err := os.Stat(filepath.Join(cfg.WorkRoot, ".crabbox/runs/tmp")); err != nil || dir.Mode().Perm() != 0o700 {
-		t.Fatalf("scratch is not private: %v, %v", dir, err)
+	for _, path := range []string{".crabbox", ".crabbox/runs", ".crabbox/runs/tmp"} {
+		if dir, err := os.Stat(filepath.Join(cfg.WorkRoot, path)); err != nil || dir.Mode().Perm() != 0o700 {
+			t.Errorf("%s is not private: %v, %v", path, dir, err)
+		}
 	}
 }

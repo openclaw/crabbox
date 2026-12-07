@@ -90,7 +90,7 @@ func sharedLinuxOptionalPackages() string {
 }
 
 func sharedAwsLinuxWorkloadTemp(user string, workRoot string) string {
-	return "if [ \"${TMPDIR+x}\" != x ] && [ \"$(/usr/bin/id -un)\" = " + bootstrapShellQuote(user) + " ]; then\n  case \"$PWD/\" in\n    " + bootstrapShellQuote(workRoot) + "/*)\n      if [ ! -L .crabbox ] && [ ! -L .crabbox/runs ] && [ ! -L .crabbox/runs/tmp ] &&\n         /usr/bin/install -d -m 0700 -- .crabbox/runs/tmp; then\n        export TMPDIR=\"$PWD/.crabbox/runs/tmp\"\n      fi\n      ;;\n  esac\nfi\n"
+	return "if [ \"${TMPDIR+x}\" != x ] && [ \"$(/usr/bin/id -un)\" = " + bootstrapShellQuote(user) + " ]; then\n  case \"$PWD/\" in\n    " + bootstrapShellQuote(workRoot) + "/*)\n      if [ ! -L .crabbox ] && [ ! -L .crabbox/runs ] && [ ! -L .crabbox/runs/tmp ] &&\n         (umask 077 && /usr/bin/mkdir -p -- .crabbox/runs &&\n          /usr/bin/install -d -m 0700 -- .crabbox/runs/tmp); then\n        export TMPDIR=\"$PWD/.crabbox/runs/tmp\"\n      fi\n      ;;\n  esac\nfi\n"
 }
 
 func sharedWindowsUtilities() string {
