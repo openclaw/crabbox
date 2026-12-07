@@ -14,6 +14,7 @@
 
 ### Changed
 
+- CI: reuse Go build and module caches for native macOS checks while keeping every native test execution fresh. [PR 3244](https://github.com/openclaw/crabbox/pull/3244). Thanks @vincentkoc.
 - Sync: reuse verified local Git metadata for an unchanged bundle within the same repository, user, and workspace to avoid repeated history transfers. [PR 3100](https://github.com/openclaw/crabbox/pull/3100). Thanks @excelsier.
 - Dependencies: refresh managed developer tools and runtimes, including uv credential-handling fixes, alongside compatible Go, coordinator, and CI dependencies. [PR 3255](https://github.com/openclaw/crabbox/pull/3255).
 - Dependencies: update the optional Linux tool cache and Cloudflare runner to pnpm 12.27.0 for security fixes in bundled node-gyp. [PR 3280](https://github.com/openclaw/crabbox/pull/3280).

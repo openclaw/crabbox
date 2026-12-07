@@ -426,6 +426,24 @@ func checkCIGoContract(document *yaml.Node) error {
 			checkCommand(cliSteps[count-1], ciGoCommand{name: lane.step, run: lane.command})
 		}
 	}
+	appleSteps := ciGoSteps(ciGoJob(document, "apple-vm"))
+	appleGoCache := false
+	for _, step := range appleSteps {
+		if strings.HasPrefix(ciGoScalar(step, "uses"), "actions/setup-go@") {
+			// setup-go also enables caching when the input is omitted.
+			appleGoCache = ciGoScalar(ciGoField(step, "with"), "cache") != "false"
+		}
+	}
+	if appleGoCache {
+		for _, step := range appleSteps {
+			for _, line := range strings.Split(ciGoScalar(step, "run"), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "go test ") {
+					require(strings.Contains(" "+line+" ", " -count=1 "), "cached Apple VM tests must execute freshly: %s", ciGoScalar(step, "name"))
+				}
+			}
+		}
+	}
 	return errors.Join(findings...)
 }
 
@@ -577,6 +595,16 @@ func TestCIGoContractRejectsMutations(t *testing.T) {
 		change func(*yaml.Node)
 	}
 	mutations := []mutation{
+		{"cached native macOS test result", func(d *yaml.Node) {
+			for _, step := range ciGoSteps(ciGoJob(d, "apple-vm")) {
+				switch ciGoScalar(step, "name") {
+				case "Set up Go":
+					ciGoDelete(t, ciGoField(step, "with"), "cache")
+				case "Test native helper and provider":
+					ciGoSet(t, step, "run", strings.ReplaceAll(ciGoScalar(step, "run"), " -count=1", ""))
+				}
+			}
+		}},
 		{"missing normal CLI shard", func(d *yaml.Node) {
 			ciGoSet(t, ciGoField(ciGoJob(d, "go-modules-cli"), "strategy"), "matrix", "{shard: [0, 1, 2]}")
 		}},
