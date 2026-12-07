@@ -483,7 +483,7 @@ npm run check:node --prefix worker
 npm test --prefix worker
 npm run build:node --prefix worker
 
-DATABASE_URL='postgresql://crabbox:password@db.example.com/crabbox?sslmode=verify-full&sslrootcert=/run/secrets/postgres-ca.pem' \
+DATABASE_URL='<your PostgreSQL connection URL>' \
 CRABBOX_PUBLIC_URL=https://broker.example.com \
 npm run start:node --prefix worker
 ```
