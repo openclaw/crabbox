@@ -30,7 +30,11 @@ type sshTransportSession struct {
 func newSSHTransportSession(ctx context.Context, target SSHTarget, localForward bool) (*sshTransportSession, error) {
 	if !localForward {
 		var err error
-		target, err = prepareServeRelayControl(ctx, target)
+		target, err = prepareSSHControl(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		target, err = prepareOneShotRunControl(ctx, target, "10", "1")
 		if err != nil {
 			return nil, err
 		}
@@ -1022,7 +1026,7 @@ func renderSSHTransportConfigWithRoute(target SSHTarget, localForward bool, rout
 		if target.ownerControlPersist {
 			master, persist = "auto", "10m"
 		}
-	} else if !localForward && reusableLeaseSSHControl(target) {
+	} else if !localForward && !target.oneShotRunSSH && reusableLeaseSSHControl(target) {
 		master, persist, controlPath = "auto", "10m", sshControlPath(target)
 	}
 	b.WriteString("  ControlMaster " + master + "\n")

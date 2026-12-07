@@ -801,6 +801,7 @@ var runEnvProfileTestCloseBeforeRelease bool
 var runEnvProfileTestRetainsLease bool
 var runEnvProfileTestTerminalReleaseError bool
 var runEnvProfileTestAcquireHook func(AcquireRequest)
+var runEnvProfileTestAcquireSSH func(context.Context, SSHTarget) error
 var runEnvProfileTestConfigureHook func(Config)
 var runEnvProfileTestAcquireLease func(AcquireRequest) (LeaseTarget, error)
 var runEnvProfileTestTouchHook func(TouchRequest) error
@@ -814,14 +815,14 @@ func (b runEnvProfileTestBackend) BeginRunFailureEvidence(ctx context.Context, r
 }
 
 func (b runEnvProfileTestBackend) Spec() ProviderSpec { return b.spec }
-func (b runEnvProfileTestBackend) Acquire(_ context.Context, req AcquireRequest) (LeaseTarget, error) {
+func (b runEnvProfileTestBackend) Acquire(ctx context.Context, req AcquireRequest) (LeaseTarget, error) {
 	if runEnvProfileTestAcquireHook != nil {
 		runEnvProfileTestAcquireHook(req)
 	}
 	if runEnvProfileTestAcquireLease != nil {
 		return runEnvProfileTestAcquireLease(req)
 	}
-	return LeaseTarget{
+	lease := LeaseTarget{
 		Server: Server{Provider: b.spec.Name},
 		SSH: SSHTarget{
 			User:           "crabbox",
@@ -831,7 +832,13 @@ func (b runEnvProfileTestBackend) Acquire(_ context.Context, req AcquireRequest)
 			SSHConfigProxy: os.Getenv("CRABBOX_FAKE_SSH_PROXY") == "1",
 		},
 		LeaseID: "cbx_env_profile_test",
-	}, nil
+	}
+	if runEnvProfileTestAcquireSSH != nil {
+		if err := runEnvProfileTestAcquireSSH(ctx, lease.SSH); err != nil {
+			return LeaseTarget{}, err
+		}
+	}
+	return lease, nil
 }
 func (b runEnvProfileTestBackend) Resolve(context.Context, ResolveRequest) (LeaseTarget, error) {
 	return b.Acquire(context.Background(), AcquireRequest{})
@@ -951,6 +958,59 @@ func TestRunCommandOneShotCleanupUsesUpdatedClaimSnapshot(t *testing.T) {
 	}
 	if _, exists, err := ReadLeaseClaimWithPresence(lease.LeaseID); err != nil || exists {
 		t.Fatalf("claim exists=%v err=%v after successful cleanup", exists, err)
+	}
+}
+
+func TestRunSSHPersistenceIsLimitedByLeaseLifetime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows OpenSSH does not use Unix control sockets")
+	}
+	for _, tc := range []struct {
+		name string
+		flag string
+		want string
+	}{
+		{"exclusive one-shot", "--stop-after=always", "ControlPersist=no"},
+		{"keep on failure", "--keep-on-failure", "ControlPersist=10m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			dir := t.TempDir()
+			isolateRunTestUserDirs(t, dir)
+			t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, "missing.yaml"))
+			t.Setenv("CRABBOX_FAKE_SSH_PORT", "22")
+			t.Setenv("CRABBOX_FAKE_SSH_PROXY", "1")
+			modeLog := filepath.Join(dir, "control-modes")
+			t.Setenv("CRABBOX_TEST_CONTROL_MODES", modeLog)
+			installRecordingSSH(t, dir, `case "$match" in
+  *acquisition-persistence-check*) phase=acquire ;;
+  *workload-persistence-check*) phase=workload ;;
+  *) phase= ;;
+esac
+if [ -n "$phase" ]; then
+  for arg do
+    case "$arg" in ControlPersist=*) printf '%s %s\n' "$phase" "$arg" >> "$CRABBOX_TEST_CONTROL_MODES" ;; esac
+  done
+fi
+`)
+			runEnvProfileTestAcquireSSH = func(ctx context.Context, target SSHTarget) error {
+				return runSSHQuiet(ctx, target, "echo acquisition-persistence-check")
+			}
+			t.Cleanup(func() { runEnvProfileTestAcquireSSH = nil })
+			var stderr bytes.Buffer
+			err := (App{Stdout: io.Discard, Stderr: &stderr}).runCommand(context.Background(), []string{
+				"--provider", runEnvProfileTestProvider{}.Spec().Name, "--no-sync", tc.flag,
+				"--", "echo", "workload-persistence-check",
+			})
+			if err != nil {
+				t.Fatalf("run: %v\nstderr=%s", err, &stderr)
+			}
+			got, err := os.ReadFile(modeLog)
+			want := "acquire " + tc.want + "\nworkload " + tc.want + "\n"
+			if err != nil || string(got) != want {
+				t.Fatalf("SSH control modes = %q, %v; want %q", got, err, want)
+			}
+		})
 	}
 }
 

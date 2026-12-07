@@ -36,13 +36,17 @@ type nativeConversation struct {
 }
 
 func startNativeConversation(ctx context.Context, r *remoteNativeRuntime, command string) (*nativeConversation, error) {
+	profile := sshReadinessProfileForTarget(r.target)
+	target, err := prepareOneShotRunControl(ctx, r.target, profile.connectTimeout, profile.connectionAttempts)
+	if err != nil {
+		return nil, err
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	profile := sshReadinessProfileForTarget(r.target)
-	args := sshArgsWithOptions(r.target, command, profile.connectTimeout, profile.connectionAttempts)
+	args := sshArgsWithOptions(target, command, profile.connectTimeout, profile.connectionAttempts)
 	var transport *sshTransportSession
 	if r.target.AuthSecret || r.target.SSHConfigFile != "" {
 		transport, err = newSSHTransportSession(ctx, r.target, false)
@@ -60,7 +64,7 @@ func startNativeConversation(ctx context.Context, r *remoteNativeRuntime, comman
 			_ = transport.Close()
 		}
 	}()
-	cmd := sshCommandContext(lifetime, r.target, args...)
+	cmd := sshCommandContext(lifetime, target, args...)
 	cmd.Stdin = reader
 	diagnostic := newSynchronizedBuffer(4096)
 	cmd.Stderr = &diagnostic

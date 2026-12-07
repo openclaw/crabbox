@@ -94,7 +94,9 @@ func startSSHControlMaster(ctx context.Context, target SSHTarget, connectTimeout
 		once.Do(func() {
 			cancel()
 			<-done
-			if !master.WasTerminatedByOurCancel() {
+			// A one-shot guest may disconnect once release has been accepted. The
+			// joined process is settled; only local cleanup can fail at this point.
+			if !master.WasTerminatedByOurCancel() && (!target.oneShotRunSSH || usesServeRelay(target)) {
 				closeErr = waitErr
 			}
 			cleanupErr = errors.Join(session.Close(), os.RemoveAll(dir))
