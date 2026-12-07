@@ -9,6 +9,7 @@ export async function* coordinatorStorageEntries<T>(
   options: { prefix: string; limit: number } & NonNullable<
     Parameters<CoordinatorStorageView["list"]>[0]
   >,
+  betweenPages?: () => Promise<void>,
 ): AsyncGenerator<[string, T]> {
   let cursor = options.reverse ? options.end : options.startAfter;
   for (;;) {
@@ -26,5 +27,7 @@ export async function* coordinatorStorageEntries<T>(
     }
     cursor = next;
     if (page.size < options.limit) return;
+    // oxlint-disable-next-line eslint/no-await-in-loop -- let the opt-in caller yield before the next page.
+    if (betweenPages) await betweenPages();
   }
 }
