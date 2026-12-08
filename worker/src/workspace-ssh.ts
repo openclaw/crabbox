@@ -105,14 +105,9 @@ function retryableWorkspaceSSHConnectionError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   return (
     typeof code === "string" &&
-    [
-      "ECONNREFUSED",
-      "ETIMEDOUT",
-      "EHOSTUNREACH",
-      "ENETUNREACH",
-      "ENOTFOUND",
-      "EAI_AGAIN",
-    ].includes(code)
+    ["ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"].includes(
+      code,
+    )
   );
 }
 
@@ -128,4 +123,3 @@ function uniqueNonEmpty(values: Array<string | undefined>): string[] {
   }
   return out;
 }
-

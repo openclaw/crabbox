@@ -16,17 +16,13 @@ export function parseSSHKEXPolicy(value?: string): SSHKEXPolicy {
     case "classical-only":
       return "classical-only";
     default:
-      throw new SSHKEXPolicyError(
-        "expected provider-default, hybrid-required, or classical-only",
-      );
+      throw new SSHKEXPolicyError("expected provider-default, hybrid-required, or classical-only");
   }
 }
 
 // This descriptor belongs to the locked ssh2 provider. It cannot select a
 // subprocess or move the workspace private key to another implementation.
-export function workspaceSSHKEXAlgorithms(
-  policy: SSHKEXPolicy,
-): { kex?: ["curve25519-sha256"] } {
+export function workspaceSSHKEXAlgorithms(policy: SSHKEXPolicy): { kex?: ["curve25519-sha256"] } {
   switch (policy) {
     case "provider-default":
       return {};

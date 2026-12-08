@@ -48,7 +48,7 @@ type SSHReadinessErrorPattern struct {
 
 type SSHTarget struct {
 	KEXPolicy               SSHKEXPolicy `json:",omitempty"`
-	kexExecutable           string // Absolute, capability-checked executable for explicit policy.
+	kexExecutable           string       // Absolute, capability-checked executable for explicit policy.
 	kexAdmittedPolicy       SSHKEXPolicy
 	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config

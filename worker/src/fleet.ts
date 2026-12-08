@@ -1,7 +1,5 @@
 import type { Client as SSHClient, ClientChannel } from "ssh2";
 
-import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
-import { connectWorkspaceSSH } from "./workspace-ssh";
 import { AsyncMutex, KeyedAsyncMutex } from "./async-mutex";
 import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
@@ -63,72 +61,13 @@ import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
+import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
 import { generateSSHHostKeyPair } from "./ssh-host-key";
 import { sshHostCloudProvider } from "./ssh-host-provider";
+import { connectWorkspaceSSH } from "./workspace-ssh";
 type ReadyPoolMode = boolean | "portable";
-import { AzureResumableProvisioning } from "./azure-provisioning";
-import {
-  clearHostReservations,
-  logClearedHostReservations,
-  publicHostReservation,
-  readHostReservations,
-  type HostScope,
-} from "./host-reservations";
-import {
-  leaseCleanupBlockedMessage,
-  leaseCleanupRefusalTerminalMs,
-  clearLeaseCleanupCompletion,
-  completeLeaseProviderCleanup,
-  leaseHasConfirmedNoProviderResource,
-  leaseProviderCleanupConfirmed,
-} from "./lease-cleanup";
-import {
-  leaseListCursorSecret,
-  leaseListPageSize,
-  leaseListPagination,
-  leaseListSummary,
-  openLeaseListCursor,
-  sealLeaseListCursor,
-} from "./lease-list";
-import {
-  leaseMaintenanceIndexReady,
-  maintainLeaseIndex,
-  maintainLeaseIndexes,
-  type LeaseMaintenanceState,
-} from "./lease-maintenance-index";
-import {
-  LeaseProvisioningController,
-  cancelProvisioningOperation,
-  provisioningOperationKey,
-  provisioningPlanKey,
-  provisioningOwnsLease,
-  putProvisioningOperation,
-  validateProvisioningRecord,
-  type LeaseProvisioningOperation,
-} from "./lease-provisioning";
-import {
-  deleteLeaseRecord,
-  leaseCurrentIndex,
-  leaseIndexes,
-  leaseIsListedCurrent,
-  leaseMaintenanceIndex,
-  putLeaseRecord,
-  type LeaseIndexDescriptor,
-} from "./lease-record-store";
-import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
-import type { ProviderResumableProvisioning } from "./provider-provisioning";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
-import {
-  provisioningMaterialConfigured,
-  provisioningMaterialKey,
-  sealProvisioningMaterial,
-} from "./provisioning-material";
-import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
-import { WayVNCRetirement } from "./wayvnc-retirement";
-
-
 import { artifactUploadResponse, type ArtifactUploadRequest } from "./artifacts";
 import {
   adminGrantVersion as configuredAdminGrantVersion,
@@ -183,6 +122,7 @@ import {
   azureSnapshotNotFound,
   type AzureDeferredCleanupRequest,
 } from "./azure";
+import { AzureResumableProvisioning } from "./azure-provisioning";
 import {
   BridgeTickets,
   validBridgeTicket as validLeaseBridgeTicket,
@@ -325,6 +265,13 @@ import {
   hetznerKeyOnlyCleanupID,
 } from "./hetzner-cleanup";
 import {
+  clearHostReservations,
+  logClearedHostReservations,
+  publicHostReservation,
+  readHostReservations,
+  type HostScope,
+} from "./host-reservations";
+import {
   bearerToken,
   errorMessage,
   json,
@@ -342,6 +289,48 @@ import {
   normalizeImageCapabilities,
   normalizeImageVariantSelectors,
 } from "./image-capabilities";
+import {
+  leaseCleanupBlockedMessage,
+  leaseCleanupRefusalTerminalMs,
+  clearLeaseCleanupCompletion,
+  completeLeaseProviderCleanup,
+  leaseHasConfirmedNoProviderResource,
+  leaseProviderCleanupConfirmed,
+} from "./lease-cleanup";
+import {
+  leaseListCursorSecret,
+  leaseListPageSize,
+  leaseListPagination,
+  leaseListSummary,
+  openLeaseListCursor,
+  sealLeaseListCursor,
+} from "./lease-list";
+import {
+  leaseMaintenanceIndexReady,
+  maintainLeaseIndex,
+  maintainLeaseIndexes,
+  type LeaseMaintenanceState,
+} from "./lease-maintenance-index";
+import {
+  LeaseProvisioningController,
+  cancelProvisioningOperation,
+  provisioningOperationKey,
+  provisioningPlanKey,
+  provisioningOwnsLease,
+  putProvisioningOperation,
+  validateProvisioningRecord,
+  type LeaseProvisioningOperation,
+} from "./lease-provisioning";
+import {
+  deleteLeaseRecord,
+  leaseCurrentIndex,
+  leaseIndexes,
+  leaseIsListedCurrent,
+  leaseMaintenanceIndex,
+  putLeaseRecord,
+  type LeaseIndexDescriptor,
+} from "./lease-record-store";
+import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
 import {
   MarketplaceInputError,
   marketplaceQuote,
@@ -433,6 +422,7 @@ import {
   providerMachineOwnedByLease,
   workspacePrewarmProviderOwner,
 } from "./provider-labels";
+import type { ProviderResumableProvisioning } from "./provider-provisioning";
 import {
   ProviderProvisioningCleanupError,
   ProviderResourceUnresolvedError,
@@ -453,6 +443,12 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
+import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import {
+  provisioningMaterialConfigured,
+  provisioningMaterialKey,
+  sealProvisioningMaterial,
+} from "./provisioning-material";
 import { runEventAppendFailureResponse } from "./run-event-errors";
 import {
   cleanupFailureMessage,
@@ -483,6 +479,7 @@ import {
   requestedLeaseSlug,
   slugWithCollisionSuffix,
 } from "./slug";
+import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
 import {
   createTailscaleAuthKey,
   renderTailscaleHostname,
@@ -578,6 +575,7 @@ import {
   type CostLimitUsage,
   type OwnerCapacity,
 } from "./usage";
+import { WayVNCRetirement } from "./wayvnc-retirement";
 import { WebVNCCredentialHandoffs, type WebVNCCredentialHandoffResult } from "./webvnc-handoff";
 
 const fleetID = "default";
