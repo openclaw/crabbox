@@ -34,6 +34,9 @@ func policyTestTarget(t *testing.T, policy SSHKEXPolicy) SSHTarget {
 		t.Fatal(err)
 	}
 	target := SSHTarget{TargetOS: targetLinux, WindowsMode: "normal", User: "alice", Host: "127.0.0.1", Port: "22", KnownHostsFile: knownHosts}
+	// The fixture owns only its explicitly assigned ports, never the host's
+	// default SSH service. A nil slice would implicitly add port 22.
+	target.FallbackPorts = []string{}
 	if policy != SSHKEXProviderDefault {
 		target.KEXPolicy, target.kexAdmittedPolicy = policy, policy
 		target.kexExecutable = filepath.Join(dir, "ssh")
@@ -287,6 +290,9 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 			server := Server{Labels: map[string]string{"lease": "cbx_abcdef123456", "tailscale_ipv4": test.tailnetHost}}
 			next := target
 			next.Host = test.publicHost
+			if test.wantFallback != "" {
+				policyTestRequireTCPUnavailable(t, test.tailnetHost, next.Port)
+			}
 			beforeConnections, beforeAuthenticated := connections.Load(), authenticated.Load()
 			got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, server, next)
 			if test.wantMissing {
@@ -319,6 +325,59 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target.KnownHostsFile); err != nil || string(data) != trust {
 		t.Fatalf("network selection changed existing host trust: %v", err)
+	}
+}
+
+func policyTestClosedTCPPort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
+func policyTestRequireTCPUnavailable(t *testing.T, host, port string) {
+	t.Helper()
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(t.Context(), "tcp4", net.JoinHostPort(host, port))
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("fixture endpoint %s unexpectedly accepts TCP", net.JoinHostPort(host, port))
+	}
+	var dialErr *net.OpError
+	if !errors.As(err, &dialErr) || dialErr.Op != "dial" || context.Cause(t.Context()) != nil {
+		t.Fatalf("fixture endpoint %s did not establish TCP unavailability: %v", net.JoinHostPort(host, port), err)
+	}
+}
+
+func TestSSHKEXPolicyAdvertisedPortFallback(t *testing.T) {
+	target, _, _, authenticated, _ := policyTestRealLogin(t, SSHKEXClassicalOnly)
+	livePort := target.Port
+	closedPort := policyTestClosedTCPPort(t)
+	policyTestRequireTCPUnavailable(t, target.Host, closedPort)
+
+	withoutFallback := target
+	withoutFallback.Port = closedPort
+	if got := sshPortCandidates(withoutFallback.Port, withoutFallback.FallbackPorts); !reflect.DeepEqual(got, []string{closedPort}) {
+		t.Fatalf("fixture advertised an unowned endpoint: %v", got)
+	}
+	var policyErr *SSHKEXPolicyError
+	if err := probeExplicitSSHLoginPolicy(t.Context(), &withoutFallback, 5*time.Second); err == nil || errors.As(err, &policyErr) || !strings.Contains(err.Error(), "no advertised endpoint was reachable") || authenticated.Load() != 0 {
+		t.Fatalf("closed TCP endpoint reached SSH: authenticated=%d err=%v", authenticated.Load(), err)
+	}
+
+	withFallback := target
+	withFallback.Port, withFallback.FallbackPorts = closedPort, []string{livePort}
+	if err := probeExplicitSSHLoginPolicy(t.Context(), &withFallback, 5*time.Second); err != nil || authenticated.Load() != 1 || withFallback.Port != livePort || withFallback.preparedEndpoint != net.JoinHostPort(target.Host, livePort) {
+		t.Fatalf("advertised TCP fallback: target=%#v authenticated=%d err=%v", withFallback, authenticated.Load(), err)
+	}
+	if withFallback.KEXPolicy != target.KEXPolicy || withFallback.kexExecutable != target.kexExecutable || withFallback.KnownHostsFile != target.KnownHostsFile {
+		t.Fatal("advertised fallback changed the admitted policy or host trust")
 	}
 }
 
@@ -526,7 +585,8 @@ func TestSSHKEXPolicyStaticTailscaleFailures(t *testing.T) {
 			cfg := baseConfig()
 			cfg.Provider, cfg.Network = "ssh", NetworkTailscale
 			unreachable := target
-			unreachable.Host = "127.0.0.2"
+			unreachable.Port = policyTestClosedTCPPort(t)
+			policyTestRequireTCPUnavailable(t, unreachable.Host, unreachable.Port)
 			got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, Server{}, unreachable)
 			var policyErr *SSHKEXPolicyError
 			if err == nil || errors.As(err, &policyErr) || !strings.Contains(err.Error(), "no advertised endpoint was reachable") || got.Target.Host != "" || got.Network != "" || authenticated.Load() != 0 || otherAuthenticated.Load() != 0 {
