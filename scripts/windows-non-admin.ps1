@@ -75,7 +75,7 @@ function Get-CrabboxTestUserProcess([string]$SID) {
     try {
       if ((Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop).Sid -eq $SID) { $process }
     } catch {
-      if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException] -or $_.Exception.StatusCode -ne 'NotFound') { throw }
+      if ($_.Exception -isnot [Microsoft.Management.Infrastructure.CimException] -or $_.Exception.NativeErrorCode -ne [Microsoft.Management.Infrastructure.NativeErrorCode]::NotFound) { throw }
     }
   }
 }

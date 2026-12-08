@@ -18,6 +18,15 @@ function New-LocalUser {
 }
 try {
   New-Item -ItemType Directory -Path $scratch | Out-Null
+  $vanishing = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep 30' -PassThru
+  try {
+    $stale = Get-CimInstance Win32_Process -Filter "ProcessId=$($vanishing.Id)"
+    $vanishing.Kill(); $vanishing.WaitForExit()
+    function Get-CimInstance { param($ClassName) return $stale }
+    try { Assert-True (@(Get-CrabboxTestUserProcess 'S-1-0-0').Count -eq 0) 'An exited process blocked cleanup enumeration' }
+    finally { Remove-Item Function:\Get-CimInstance }
+  } finally { if (-not $vanishing.HasExited) { $vanishing.Kill(); $vanishing.WaitForExit() }; $vanishing.Dispose() }
+  Write-Host 'PASS real vanished CIM process does not abort cleanup'
   $test = Join-Path $scratch 'test.ps1'
   Set-Content -LiteralPath $test -Encoding UTF8 -Value @'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
