@@ -572,7 +572,9 @@ stock Ubuntu with `--stock-source --root-gb N` (workflow input `linux_root_gb`);
 
 Set `aws.rootGB: 400` or `CRABBOX_AWS_ROOT_GB=400` to retain the previous size.
 Positive explicit requests win and EC2 rejects requests below the source minimum;
-Crabbox does not silently increase them. The coordinator's
+Crabbox does not silently increase them. Even with an explicit size, launches
+require `ec2:DescribeImages` to identify the AMI's root EBS device. If its root
+mapping cannot be read, Crabbox does not launch with a guessed device. The coordinator's
 `CRABBOX_AWS_ROOT_GB` remains an operator override when the client leaves the
 size unset. Older clients that send `awsRootGB=400` continue receiving 400 GB.
 Upgrade both client and coordinator to use automatic class sizing. Config output

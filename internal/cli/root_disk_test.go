@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -25,17 +26,21 @@ func TestAWSRootDiskClassAndMinimum(t *testing.T) {
 	}{
 		{"tiny", 10, 0, 40}, {"small", 10, 0, 80}, {"standard", 10, 0, 150},
 		{"fast", 10, 0, 150}, {"large", 10, 0, 250}, {"beast", 10, 0, 400},
-		{"tiny", 100, 0, 100}, {"beast", 500, 0, 500}, {"tiny", 100, 8, 8}, {"tiny", 10, 400, 400},
+		{"tiny", 8, 40, 40}, {"tiny", 100, 0, 100}, {"beast", 500, 0, 500}, {"tiny", 100, 8, 8}, {"tiny", 10, 400, 400},
 	} {
 		t.Run(fmt.Sprintf("%s/min%d/explicit%d", tc.class, tc.minimum, tc.explicit), func(t *testing.T) {
-			var got string
+			var got, device string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_ = r.ParseForm()
 				switch r.Form.Get("Action") {
 				case "DescribeImages":
 					writeEC2XML(w, fmt.Sprintf(`<DescribeImagesResponse><imagesSet><item><imageId>ami-test</imageId><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeSize>%d</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>`, tc.minimum))
 				case "RunInstances":
+					if r.Form.Has("BlockDeviceMapping.2.DeviceName") {
+						t.Error("unexpected second block device mapping")
+					}
 					got = r.Form.Get("BlockDeviceMapping.1.Ebs.VolumeSize")
+					device = r.Form.Get("BlockDeviceMapping.1.DeviceName")
 					writeEC2XML(w, `<RunInstancesResponse><instancesSet><item><instanceId>i-test</instanceId><instanceState><name>running</name></instanceState></item></instancesSet></RunInstancesResponse>`)
 				default:
 					t.Errorf("unexpected action %s", r.Form.Get("Action"))
@@ -47,6 +52,9 @@ func TestAWSRootDiskClassAndMinimum(t *testing.T) {
 			_, err := testAWSClient(server.URL).createServer(context.Background(), cfg, "ssh-ed25519 test", "cbx_abcdef123456", "test", false, "ami-test", "sg-test", false, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if device != "/dev/xvda" {
+				t.Errorf("root device=%q want AMI root /dev/xvda", device)
 			}
 			if got != strconv.Itoa(tc.want) {
 				t.Fatalf("root=%s want=%d", got, tc.want)
@@ -131,6 +139,38 @@ func TestGCPRootDiskProjectRelativeImage(t *testing.T) {
 			}
 			if image != "projects/selected/global/images/resolved" || size != 100 {
 				t.Fatalf("image=%s root=%d", image, size)
+			}
+		})
+	}
+}
+
+func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
+	for _, tc := range []struct{ name, response, wantError string }{
+		{"denied", "", "UnauthorizedOperation"},
+		{"missing AMI", "<imagesSet/>", "expected one AMI"},
+		{"missing device", "<imagesSet><item><imageId>ami-test</imageId></item></imagesSet>", "no root EBS"},
+		{"wrong mapping", "<imagesSet><item><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sdf</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet>", "no root EBS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				if r.Form.Get("Action") != "DescribeImages" || r.Form.Get("ImageId.1") != "ami-test" {
+					t.Errorf("unexpected AWS request: %s for %s", r.Form.Get("Action"), r.Form.Get("ImageId.1"))
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				if tc.response == "" {
+					writeEC2Error(w, "UnauthorizedOperation", "denied", http.StatusForbidden)
+					return
+				}
+				writeEC2XML(w, "<DescribeImagesResponse>"+tc.response+"</DescribeImagesResponse>")
+			}))
+			defer server.Close()
+			cfg := BaseConfig()
+			cfg.AWSRootGB = 40
+			_, err := testAWSClient(server.URL).createServer(context.Background(), cfg, "ssh-ed25519 test", "cbx_abcdef123456", "test", false, "ami-test", "sg-test", false, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("got error %v, want %q", err, tc.wantError)
 			}
 		})
 	}

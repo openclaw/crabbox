@@ -76,12 +76,13 @@ it.each(classes)(
 );
 
 it.each([
-  [8, "500", 8],
-  [0, "90", 90],
-  [400, undefined, 400],
+  [40, "500", 8, 40],
+  [8, "500", 100, 8],
+  [0, "90", 100, 90],
+  [400, undefined, 8, 400],
 ] as const)(
   "preserves AWS explicit request %s and operator %s",
-  async (requested, operator, expected) => {
+  async (requested, operator, minimum, expected) => {
     const client = new EC2SpotClient(
       {
         AWS_ACCESS_KEY_ID: "test",
@@ -90,9 +91,22 @@ it.each([
       } as Env,
       "eu-west-1",
     );
-    const ec2 = vi.fn<() => Promise<Record<string, unknown>>>(async () => ({
-      instancesSet: { item: { instanceId: "i-test" } },
-    }));
+    const ec2 = vi.fn<
+      (action: string, params: Record<string, string>) => Promise<Record<string, unknown>>
+    >(async (action) =>
+      action === "DescribeImages"
+        ? {
+            imagesSet: {
+              item: {
+                rootDeviceName: "/dev/xvda",
+                blockDeviceMapping: {
+                  item: { deviceName: "/dev/xvda", ebs: { volumeSize: minimum } },
+                },
+              },
+            },
+          }
+        : { instancesSet: { item: { instanceId: "i-test" } } },
+    );
     Reflect.set(client, "ec2", ec2);
     const config = leaseConfig({
       sshPublicKey: "ssh-ed25519 test",
@@ -109,12 +123,13 @@ it.each([
       "ami-test",
       "sg-test",
     );
-    expect(ec2).toHaveBeenCalledOnce();
-    expect(ec2).toHaveBeenCalledWith(
-      "RunInstances",
-      expect.objectContaining({ "BlockDeviceMapping.1.Ebs.VolumeSize": String(expected) }),
-      expect.anything(),
-    );
+    const launch = ec2.mock.calls.find(([action]) => action === "RunInstances")?.[1];
+    expect(launch).toMatchObject({
+      "BlockDeviceMapping.1.DeviceName": "/dev/xvda",
+      "BlockDeviceMapping.1.Ebs.VolumeSize": String(expected),
+    });
+    expect(launch).not.toHaveProperty(["BlockDeviceMapping.2.DeviceName"]);
+    expect(ec2).toHaveBeenCalledWith("DescribeImages", { "ImageId.1": "ami-test" });
   },
 );
 
@@ -258,26 +273,44 @@ it("preserves GCP machine-image disks without unsupported size or type overrides
   );
 });
 
-it("refuses an automatic AWS launch when the root minimum is unavailable", async () => {
+it.each([
+  [0, "incomplete"],
+  [40, "incomplete"],
+  [40, "denied"],
+  [40, "missing"],
+] as const)("refuses an AWS launch at %s GiB when metadata is %s", async (size, failure) => {
   const client = new EC2SpotClient(
     { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" } as Env,
     "eu-west-1",
   );
-  const ec2 = vi.fn<() => Promise<Record<string, unknown>>>(async () => ({
-    imagesSet: { item: { imageId: "ami-test", rootDeviceName: "/dev/sda1" } },
-  }));
+  const ec2 = vi.fn(async () => {
+    if (failure === "denied") throw new Error("UnauthorizedOperation");
+    if (failure === "missing") return { imagesSet: {} };
+    return { imagesSet: { item: { imageId: "ami-test", rootDeviceName: "/dev/sda1" } } };
+  });
   Reflect.set(client, "ec2", ec2);
   await expect(
     Reflect.get(client, "createServer").call(
       client,
-      leaseConfig({ provider: "aws", class: "tiny", sshPublicKey: "ssh-ed25519 test" }),
+      leaseConfig({
+        provider: "aws",
+        class: "tiny",
+        sshPublicKey: "ssh-ed25519 test",
+        awsRootGB: size,
+      }),
       "cbx_abcdef123456",
       "test",
       "alice@example.com",
       "ami-test",
       "sg-test",
     ),
-  ).rejects.toThrow("no root EBS volume size");
+  ).rejects.toThrow(
+    {
+      denied: "UnauthorizedOperation",
+      missing: "not found",
+      incomplete: "no root EBS volume size",
+    }[failure],
+  );
   expect(ec2).toHaveBeenCalledOnce();
   expect(ec2).toHaveBeenCalledWith("DescribeImages", { "ImageId.1": "ami-test" });
 });

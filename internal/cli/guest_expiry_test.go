@@ -306,6 +306,10 @@ func TestAWSDirectGuestExpiryLaunchRequest(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if r.Form.Get("Action") == "DescribeImages" {
+			writeAWSRootImageFixture(w)
+			return
+		}
 		calls++
 		for key, want := range map[string]string{"Action": "RunInstances", "InstanceInitiatedShutdownBehavior": "terminate", "MetadataOptions.InstanceMetadataTags": "enabled", "MetadataOptions.HttpTokens": "required"} {
 			if got := r.Form.Get(key); got != want {

@@ -168,7 +168,9 @@ describe("private AWS workspaces", () => {
             result = JSON.stringify({ Quota: { Value: 999 } });
           else if (action === "GetCallerIdentity")
             result = `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:sts::123456789012:assumed-role/crabbox-controller/test</Arn><UserId>test</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>`;
-          else if (action === "DescribeImages")
+          else if (action === "DescribeImages" && params.get("ImageId.1") === "ami-abcdef12")
+            result = `<DescribeImagesResponse><imagesSet><item><imageId>ami-abcdef12</imageId><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>`;
+          else if (action === "DescribeImages" && params.get("Filter.1.Name") === "architecture")
             result = `<DescribeImagesResponse><imagesSet><item><imageId>ami-abcdef12</imageId></item></imagesSet></DescribeImagesResponse>`;
           else if (action === "DescribeInstances")
             result = "<DescribeInstancesResponse><reservationSet/></DescribeInstancesResponse>";

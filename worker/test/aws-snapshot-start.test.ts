@@ -26,7 +26,18 @@ function snapshotClient() {
   internal.ensureSecurityGroup = vi.fn<() => Promise<string>>(async () => "sg-test");
   internal.appliedServiceQuota = vi.fn<() => Promise<number>>(async () => 999);
   internal.ec2 = vi.fn<(action: string, params: Record<string, string>) => Promise<unknown>>(
-    async (action) => {
+    async (action, params) => {
+      if (action === "DescribeImages" && params["ImageId.1"] === "ami-test") {
+        return {
+          imagesSet: {
+            item: {
+              imageId: "ami-test",
+              rootDeviceName: "/dev/xvda",
+              blockDeviceMapping: { item: { deviceName: "/dev/xvda", ebs: { volumeSize: 8 } } },
+            },
+          },
+        };
+      }
       if (action === "DescribeInstanceTypes") {
         return {
           instanceTypeSet: { item: { instanceType: "t3.small", vCpuInfo: { defaultVCpus: 2 } } },
