@@ -3833,7 +3833,10 @@ describe("aws provider", () => {
         const body = await request.clone().text();
         const params = Object.fromEntries(new URLSearchParams(body));
         const action = params.Action ?? "";
-        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, new URLSearchParams(body));
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(
+          action,
+          new URLSearchParams(body),
+        );
         if (prerequisiteResponse) {
           return prerequisiteResponse;
         }
