@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/crabbox/internal/prefixbuffer"
 	xssh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -321,6 +323,58 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 	}
 }
 
+func policyTestBindRealLogin(t *testing.T, target *SSHTarget, policy SSHKEXPolicy) {
+	t.Helper()
+	executable, err := exec.LookPath(directSSHExecutable())
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := *target
+	err = bindSSHLoginPolicy(t.Context(), target, policy)
+	if err == nil {
+		if target.kexExecutable != executable {
+			t.Fatalf("policy admitted a different executable: %q", target.kexExecutable)
+		}
+		return
+	}
+	var policyErr *SSHKEXPolicyError
+	if policy != SSHKEXHybridRequired || !errors.As(err, &policyErr) || policyErr.Policy != policy ||
+		policyErr.Implementation != "external OpenSSH" || policyErr.Reason != "the selected executable does not advertise the required algorithm" {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*target, before) || shouldRetrySSHPort(err) {
+		t.Fatalf("unsupported hybrid policy changed admission or allowed retry: %v", err)
+	}
+
+	// The production reason also covers truncated capability output. Confirm
+	// genuine absence with a complete bounded query before skipping this case.
+	queryCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(queryCtx, executable, "-F", os.DevNull, "-Q", "kex")
+	cmd.WaitDelay = sshCommandWaitDelay
+	applyTargetChildEnvironment(cmd, before)
+	applyNativeSSHChildEnvironment(cmd)
+	output := prefixbuffer.NewLimited(64 * 1024)
+	cmd.Stdout, cmd.Stderr = &output, io.Discard
+	if queryErr := cmd.Run(); queryErr != nil || output.Exceeded() {
+		t.Fatalf("could not confirm unavailable hybrid capability: query=%v truncated=%t admission=%v", queryErr, output.Exceeded(), err)
+	}
+	algorithm, _ := policy.algorithm()
+	for _, name := range strings.Fields(output.String()) {
+		if name == algorithm {
+			t.Fatalf("advertised hybrid capability was rejected: %v", err)
+		}
+	}
+	if cause := context.Cause(t.Context()); cause != nil {
+		t.Fatal(cause)
+	}
+	t.Skipf("installed OpenSSH does not advertise %s; explicit policy rejection verified", algorithm)
+}
+
 func policyTestRealLogin(t *testing.T, policy SSHKEXPolicy) (SSHTarget, xssh.Signer, xssh.Signer, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	if _, err := exec.LookPath(directSSHExecutable()); err != nil {
@@ -355,9 +409,7 @@ func policyTestRealLogin(t *testing.T, policy SSHKEXPolicy) (SSHTarget, xssh.Sig
 	if err := os.WriteFile(target.KnownHostsFile, []byte(trust), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := bindSSHLoginPolicy(t.Context(), &target, policy); err != nil {
-		t.Fatal(err)
-	}
+	policyTestBindRealLogin(t, &target, policy)
 	return target, hostSigner, userSigner, authenticated, connections
 }
 
