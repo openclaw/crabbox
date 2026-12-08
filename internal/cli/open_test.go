@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -57,6 +58,72 @@ func TestOpenEditorZedSSHCommandLineKeepsExecutableUnquoted(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("command=%q missing %q", got, want)
 		}
+	}
+}
+
+func TestOpenEditorSSHKEXPolicyPreservesQualifiedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable-path and shell-quoting fixture")
+	}
+	executable, err := exec.LookPath(directSSHExecutable())
+	if err != nil {
+		t.Skip("OpenSSH client is unavailable")
+	}
+	executable, err = filepath.Abs(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "client's tools")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qualified := filepath.Join(dir, "ssh")
+	if err := os.Symlink(executable, qualified); err != nil {
+		t.Fatal(err)
+	}
+	originalPath := os.Getenv("PATH")
+	for _, policy := range []SSHKEXPolicy{SSHKEXProviderDefault, SSHKEXClassicalOnly, SSHKEXHybridRequired} {
+		name := string(policy)
+		if policy == SSHKEXProviderDefault {
+			name = "provider-default"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+originalPath)
+			target := policyTestTarget(t, SSHKEXProviderDefault)
+			if policy == SSHKEXProviderDefault {
+				if err := bindSSHLoginPolicy(t.Context(), &target, policy); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				policyTestBindRealLogin(t, &target, policy)
+				if target.kexExecutable != qualified {
+					t.Fatalf("admitted executable=%q want %q", target.kexExecutable, qualified)
+				}
+			}
+			// Rendering must use the admitted executable even after PATH changes.
+			t.Setenv("PATH", t.TempDir())
+			if err := validateEditorTarget("zed", editorHandoffSpecs["zed"], Config{}, target); err != nil {
+				t.Fatal(err)
+			}
+			handoff := newEditorHandoffOutput("zed", editorHandoffSpecs["zed"], Config{}, LeaseTarget{SSH: target}, "/work", false)
+			args := append(sshBaseArgs(target), target.User+"@"+target.Host)
+			want := "ssh " + strings.Join(shellWords(args), " ")
+			if policy != SSHKEXProviderDefault {
+				want = shellQuote(qualified) + " " + strings.Join(shellWords(args), " ")
+				if shared := sshCommandLine(target, false); handoff.SSHCommand != shared {
+					t.Fatalf("editor command=%q shared command=%q", handoff.SSHCommand, shared)
+				}
+				algorithm, _ := policy.algorithm()
+				for _, option := range []string{"KexAlgorithms=" + algorithm, "StrictHostKeyChecking=yes", "ControlPath=none", "ProxyCommand=none", "ProxyJump=none"} {
+					if !strings.Contains(handoff.SSHCommand, shellQuote(option)) {
+						t.Fatalf("editor command=%q missing %q", handoff.SSHCommand, option)
+					}
+				}
+			}
+			if handoff.SSHCommand != want {
+				t.Fatalf("editor command=%q want %q", handoff.SSHCommand, want)
+			}
+		})
 	}
 }
 
