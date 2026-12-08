@@ -22622,8 +22622,12 @@ export class FleetCoordinator {
         }
       }
       const deleteServer = options.deleteServer && !isRegisteredLease(current);
+      const unresolvedCreation =
+        !current.cloudID &&
+        Boolean(current.provisioningRequestStartedAt || current.provisioningResourceMayExist);
       const shouldDelete = Boolean(
         deleteServer &&
+        !unresolvedCreation &&
         (current.providerKeyCleanupPending ||
           (current.cloudID && (leaseIsLive(current) || !leaseProviderCleanupConfirmed(current)))),
       );
@@ -30014,7 +30018,7 @@ export interface CloudProvider {
     instanceId: string;
     instanceState: string;
     rootVolumeId: string;
-    rootVolumePresent: boolean;
+    rootVolumePresent?: boolean;
     rootIdentityEvidence?: { eventID: string; eventTime: string };
   }>;
   releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void>;
@@ -33065,7 +33069,7 @@ export class AWSProvider implements CloudProvider {
     instanceId: string;
     instanceState: string;
     rootVolumeId: string;
-    rootVolumePresent: boolean;
+    rootVolumePresent?: boolean;
     rootIdentityEvidence?: { eventID: string; eventTime: string };
   }> {
     return this.withLeaseOperation(async (session) => {
@@ -33076,9 +33080,21 @@ export class AWSProvider implements CloudProvider {
       const server = await this.observeLeaseServer(
         lease,
         session,
-        () => session.findServer(lease.cloudID),
-        "machine",
+        () =>
+          lease.cloudID
+            ? session.findServer(lease.cloudID)
+            : lease.network?.awsPrivate
+              ? session.findWorkspaceServerByLease(lease.id, true)
+              : session.findCrabboxServerByLease(lease.id, true),
+        lease.cloudID ? "machine" : "labels",
       );
+      if (!lease.cloudID) {
+        if (!server) {
+          // Tag absence cannot establish an unrecorded original root volume's fate.
+          return { instanceId: "", instanceState: "not-found", rootVolumeId: "" };
+        }
+        lease = { ...lease, cloudID: server.cloudID };
+      }
       const disk = lease.awsOriginalRootDisk;
       if (
         disk &&

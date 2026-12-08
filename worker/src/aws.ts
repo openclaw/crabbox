@@ -382,8 +382,14 @@ export interface AWSLeaseOperation {
   verifiedIdentity(): Promise<AWSIdentity>;
   findServer(instanceID: string): Promise<ProviderMachine | undefined>;
   waitForServerVisibility(instanceID: string): Promise<ProviderMachine>;
-  findCrabboxServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
-  findWorkspaceServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
+  findCrabboxServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
+  findWorkspaceServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
   stopRetainedServer(
     instanceID: string,
     leaseID: string,
@@ -964,10 +970,14 @@ export class EC2SpotClient {
         withAccount((account) => client.findServerWith(instanceID, query(account))),
       waitForServerVisibility: (instanceID) =>
         withAccount((account) => client.waitForServerVisibilityWith(instanceID, query(account))),
-      findCrabboxServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, false, query(account))),
-      findWorkspaceServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, true, query(account))),
+      findCrabboxServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, false, query(account), includeTerminal),
+        ),
+      findWorkspaceServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, true, query(account), includeTerminal),
+        ),
       stopRetainedServer: (instanceID, leaseID, retainedIdentity, assertOwner) =>
         withAccount((account) =>
           client.stopRetainedServerWith(
@@ -1345,6 +1355,7 @@ export class EC2SpotClient {
     leaseID: string,
     privateWorkspace: boolean,
     options: AWSQueryOptions,
+    includeTerminal = false,
   ): Promise<ProviderMachine | undefined> {
     const matches = await this.describeAllInstances(
       privateWorkspace
@@ -1364,6 +1375,9 @@ export class EC2SpotClient {
             "Filter.6.Value.2": "running",
             "Filter.6.Value.3": "stopping",
             "Filter.6.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.6.Value.5": "shutting-down", "Filter.6.Value.6": "terminated" }
+              : {}),
           }
         : {
             "Filter.1.Name": "tag:crabbox",
@@ -1377,6 +1391,9 @@ export class EC2SpotClient {
             "Filter.4.Value.2": "running",
             "Filter.4.Value.3": "stopping",
             "Filter.4.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.4.Value.5": "shutting-down", "Filter.4.Value.6": "terminated" }
+              : {}),
           },
       options,
     );
