@@ -106,7 +106,7 @@ function Invoke-CrabboxNonAdminTest {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
     $sid = $user.SID.Value
     # Include implicit local batch-logon groups as well as indirect local memberships.
-    $sids = @($sid, 'S-1-1-0', 'S-1-2-0', 'S-1-5-3', 'S-1-5-11', 'S-1-5-113', 'S-1-5-64-10')
+    $sids = @($sid, 'S-1-1-0', 'S-1-2-0', 'S-1-5-3', 'S-1-5-11', 'S-1-5-15', 'S-1-5-113', 'S-1-5-64-10')
     $groups = @(Get-LocalGroup | ForEach-Object {
       @{ SID = $_.SID.Value; Members = @(Get-LocalGroupMember -SID $_.SID | ForEach-Object { $_.SID.Value }) }
     })
@@ -181,16 +181,22 @@ try {
       $action.WorkingDirectory = $output
       $task = $folder.RegisterTaskDefinition($name, $definition, 6, "$env:COMPUTERNAME\$name", $password, 1)
       $instance = $task.Run($null)
+      $instanceID = $instance.InstanceGuid
       $budget = if ($phase -eq 'preflight') { 30 } else { $TimeoutSeconds }
       $deadline = [DateTime]::UtcNow.AddSeconds($budget)
       $startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
       do {
         Start-Sleep -Milliseconds 200
-        $instance.Refresh()
+        try { $instance.Refresh(); $state = $instance.State } catch {
+          $native = $_.Exception
+          while ($native.InnerException) { $native = $native.InnerException }
+          if ($native.HResult -ne -2147216629) { throw }
+          $state = 0
+        }
         $code = [int]$task.LastTaskResult
-        if ($instance.State -notin @(2, 4) -and $code -ne 0x41303) { break }
-        if ([DateTime]::UtcNow -ge $startupDeadline -and -not (Test-Path "$output\$phase.started")) { throw "$phase task failed to start; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$($instance.InstanceGuid)" }
-        if ([DateTime]::UtcNow -ge $deadline) { throw "$phase did not complete within ${budget}s; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$($instance.InstanceGuid)" }
+        if ($state -notin @(2, 4) -and $code -ne 0x41303) { break }
+        if ([DateTime]::UtcNow -ge $startupDeadline -and -not (Test-Path "$output\$phase.started")) { throw "$phase task failed to start; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$instanceID" }
+        if ([DateTime]::UtcNow -ge $deadline) { throw "$phase did not complete within ${budget}s; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$instanceID" }
       } while ($true)
       $stdout = if (Test-Path "$output\$phase.stdout") { Get-Content -Raw -LiteralPath "$output\$phase.stdout" } else { '' }
       $stderr = if (Test-Path "$output\$phase.stderr") { Get-Content -Raw -LiteralPath "$output\$phase.stderr" } else { '' }
@@ -234,9 +240,20 @@ try {
         if ([Crabbox.TestUserPolicy]::Rights($user.SID.Value) -contains 'SeBatchLogonRight') { throw 'Test-user batch right remains' }
       } catch { $cleanupErrors += $_.ToString() }
       try {
-        Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" | Remove-CimInstance
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+          $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'"
+          if (-not $profile) { break }
+          if (-not $profile.Loaded) {
+            try { $profile | Remove-CimInstance; break } catch {
+              if ($_.Exception.HResult -ne -2147024864) { throw }
+            }
+          }
+          if ([DateTime]::UtcNow -ge $deadline) { throw 'Test-user profile did not unload for deletion' }
+          Start-Sleep -Milliseconds 200
+        } while ($true)
         if (Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'") { throw 'Test-user profile remains' }
-      } catch { $cleanupErrors += $_.ToString() }
+      } catch { $cleanupErrors += "Profile removal: $($_.ToString()) HRESULT=$($_.Exception.HResult)" }
       try { Remove-LocalUser -SID $user.SID } catch { $cleanupErrors += $_.ToString() }
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
