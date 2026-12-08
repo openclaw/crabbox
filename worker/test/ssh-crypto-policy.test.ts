@@ -188,6 +188,54 @@ describe("workspace SSH KEX policy", () => {
     }
   });
 
+  it("preserves the original SSH error when its owning workspace is cancelled", async () => {
+    const peer = await realWorkspaceSSHPeer();
+    try {
+      for (const kexPolicy of ["provider-default", "classical-only"] as const) {
+        let cancelled = false;
+        let attempts = 0;
+        let endCalls = 0;
+        let originalError: Error | undefined;
+        let clientClosed: Promise<void> | undefined;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- independent cancellation policies.
+        const failure: unknown = await connectWorkspaceSSH(
+          peer.privateKey,
+          "0".repeat(64),
+          peer.lease,
+          {
+            kexPolicy,
+            shouldStop: () => cancelled,
+            connecting: (client) => {
+              attempts++;
+              const end = client.end.bind(client);
+              client.end = () => {
+                endCalls++;
+                return end();
+              };
+              clientClosed = new Promise<void>((resolve) => client.once("close", resolve));
+              client.once("error", (error) => {
+                originalError = error;
+                cancelled = true;
+              });
+            },
+          },
+        ).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
+        expect(originalError).toBeInstanceOf(Error);
+        expect((failure as Error).cause).toBe(originalError);
+        expect((failure as Error).message).toBe("workspace connection closed");
+        expect(attempts).toBe(1);
+        expect(endCalls).toBeGreaterThan(0);
+        expect(clientClosed).toBeDefined();
+        // oxlint-disable-next-line eslint/no-await-in-loop -- join the real cancelled client.
+        await clientClosed;
+      }
+      expect(peer.authenticated()).toBe(0);
+    } finally {
+      await peer.close();
+    }
+  });
+
   it("does not create a client after the owning workspace is cancelled", async () => {
     let attempts = 0;
     await expect(
