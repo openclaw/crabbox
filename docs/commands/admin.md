@@ -129,6 +129,14 @@ crabbox admin lifetime-readback --id cbx_abcdef123456 --json
 deletion. The coordinator verifies recorded ownership and resource identity
 before reporting provider state. This operation is admin-only and read-only.
 
+If provisioning did not record an instance ID, readback searches by the exact
+lease tags in the recorded account and Region, including terminating and
+terminated instances. Ambiguous matches or mismatched ownership remain errors.
+No matching instance reports `instanceState: "not-found"` with empty instance
+and root-volume IDs and no `rootVolumePresent` field (the CLI shows `unknown`).
+This observation does not confirm cleanup or absence of an unrecorded root
+volume, and does not shorten interrupted-provisioning discovery waits.
+
 When the coordinator resolves the original root identity from a matching
 provider allocation event, JSON also contains `rootIdentityEvidence` with only
 the original `eventID` and `eventTime`. The field is omitted when no such evidence

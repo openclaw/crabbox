@@ -25691,6 +25691,58 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.releaseDeletesServer).toBeUndefined();
   });
 
+  it("keeps hostless create recovery ahead of key-only admin cleanup", async () => {
+    const storage = new MemoryStorage();
+    const lease = testLease({
+      id: "cbx_abcdef123456",
+      provider: "aws",
+      state: "released",
+      cloudID: "",
+      serverID: 0,
+      host: "",
+      region: "eu-west-1",
+      providerScope: "aws:account:123456789012",
+      releaseDeletesServer: true,
+      providerKeyCleanupPending: true,
+      provisioningResourceMayExist: true,
+      provisioningRequestStartedAt: new Date(Date.now() - 60_000).toISOString(),
+      cleanupError: "provider provisioning was interrupted; provider resource not yet visible",
+      cleanupFailedAt: new Date().toISOString(),
+      cleanupAttempts: 1,
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    const releaseLease = vi.fn<() => Promise<void>>(async () => {});
+    const fleet = testFleet(storage, { aws: { releaseLease } });
+    const remove = () =>
+      fleet.fetch(
+        request("POST", `/v1/admin/leases/${lease.id}/delete`, {
+          headers: { "x-crabbox-admin": "true" },
+        }),
+      );
+    expect((await remove()).status).toBe(200);
+    expect(releaseLease).not.toHaveBeenCalled();
+    const pending = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(pending).toMatchObject({
+      provisioningResourceMayExist: true,
+      providerKeyCleanupPending: true,
+      cleanupError: lease.cleanupError,
+    });
+    expect(pending.cleanupCompletedAt).toBeUndefined();
+    // Only the existing discovery owner may establish that the create is settled.
+    delete pending.provisioningRequestStartedAt;
+    pending.provisioningResourceMayExist = false;
+    storage.seed(`lease:${lease.id}`, pending);
+    const response = await remove();
+    expect(response.status).toBe(200);
+    expect(releaseLease).toHaveBeenCalledOnce();
+    expect((await response.json()).lease).toMatchObject({ cleanupStatus: "complete" });
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)).toMatchObject({
+      provisioningResourceMayExist: false,
+      cleanupCompletedAt: expect.any(String),
+    });
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.cleanupError).toBeUndefined();
+  });
+
   it("keeps an active cleanup owner fenced from force-admin deletion", async () => {
     const storage = new MemoryStorage();
     const cleanupStartedAt = new Date().toISOString();
@@ -62866,6 +62918,101 @@ describe("maximum lifetime safety net", () => {
       rootVolumePresent: true,
     });
     expect(lifetimeReadback).toHaveBeenCalledWith(expect.objectContaining({ id: f.lease.id }));
+  });
+
+  it.each([
+    "missing",
+    "running",
+    "shutting-down",
+    "terminated",
+    "private",
+    "denied",
+    "malformed",
+    "ambiguous",
+    "ownership",
+    "scope",
+  ])("reads a hostless AWS lease without changing cleanup custody: %s", async (scenario) => {
+    const f = fixture();
+    const lease = testLease({
+      ...f.lease,
+      id: "cbx_abcdef123456",
+      owner: "alice@example.com",
+      org: "example-org",
+      cloudID: "",
+      serverID: 0,
+      host: "",
+      releaseDeletesServer: true,
+      ...(scenario === "private" ? { network: { awsPrivate: true } } : {}),
+      providerScope: scenario === "scope" ? "aws:account:999999999999" : f.lease.providerScope,
+      lifetimePolicy: { ...f.lease.lifetimePolicy!, retainedIdentity: f.identity },
+    });
+    f.storage.seed(`lease:${lease.id}`, lease);
+    const fleet = testFleet(
+      f.storage,
+      {},
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" },
+    );
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const params = new URLSearchParams(await requestBodyForTest(input, init));
+      if (params.get("Action") === "GetCallerIdentity") return awsIdentityResponse("123456789012");
+      expect(scenario).not.toBe("scope");
+      if (params.get("Action") === "DescribeVolumes") {
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>InvalidVolume.NotFound</Code></Error></Errors></Response>",
+          400,
+        );
+      }
+      expect(params.get("Action")).toBe("DescribeInstances");
+      expect(params.has("InstanceId.1")).toBe(false);
+      const leaseFilter = scenario === "private" ? 5 : 3;
+      expect(params.get(`Filter.${leaseFilter}.Name`)).toBe("tag:lease");
+      expect(params.get(`Filter.${leaseFilter}.Value.1`)).toBe(lease.id);
+      expect(params.get(`Filter.${leaseFilter + 1}.Value.5`)).toBe("shutting-down");
+      expect(params.get(`Filter.${leaseFilter + 1}.Value.6`)).toBe("terminated");
+      if (scenario === "missing") return awsEmptyDescribeInstancesResponse();
+      if (scenario === "denied")
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>UnauthorizedOperation</Code></Error></Errors></Response>",
+          403,
+        );
+      if (scenario === "malformed") return ec2XMLResponse("<DescribeInstancesResponse/>");
+      if (scenario === "ambiguous")
+        return awsOwnedInstancesResponse([f.lease.cloudID, "i-fffffffffffffffff"]);
+      if (scenario === "ownership")
+        return awsOwnedInstancesResponse([f.lease.cloudID], "other_example.com");
+      return ec2XMLResponse(
+        (await awsOwnedInstanceResponse(f.lease.cloudID).text())
+          .replace(
+            "<name>running</name>",
+            `<name>${scenario === "private" ? "running" : scenario}</name>`,
+          )
+          .replace(
+            "<tagSet>",
+            "<rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>",
+          ),
+      );
+    });
+    const response = await fleet.fetch(
+      request("GET", `/v1/admin/leases/${lease.id}/lifetime-readback`, {
+        headers: { "x-crabbox-admin": "true" },
+      }),
+    );
+    const failed = ["denied", "malformed", "ambiguous", "ownership", "scope"].includes(scenario);
+    expect(response.status).toBe(failed ? 409 : 200);
+    const body = await response.json();
+    expect(body).toMatchObject(
+      failed
+        ? { error: "lifetime_readback_failed" }
+        : scenario === "missing"
+          ? { instanceId: "", instanceState: "not-found", rootVolumeId: "" }
+          : {
+              instanceId: f.lease.cloudID,
+              instanceState: scenario === "private" ? "running" : scenario,
+              rootVolumePresent: false,
+            },
+    );
+    expect(Object.hasOwn(body, "rootVolumePresent")).toBe(!failed && scenario !== "missing");
+    expect(f.storage.value(`lease:${lease.id}`)).toEqual(lease);
   });
 
   it("reads the original retained volume after termination and refuses another account", async () => {
