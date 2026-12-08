@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- AWS: report lost brokered instances as failed in inspect and status using bounded exact-instance readbacks, without inferring companion-resource cleanup. [PR 3320](https://github.com/openclaw/crabbox/pull/3320).
 - Run: admit concurrent commands on an existing managed lease against the current claim under one lock, preventing routine activity updates from failing with a claim conflict. [PR 3290](https://github.com/openclaw/crabbox/pull/3290).
 - Run: carry the Linux command lifecycle over one framed SSH conversation, read cached helper pages during boot, and prevent history reads from blocking admission or finish, with coordinator timing headers for stall attribution. [PR 3287](https://github.com/openclaw/crabbox/pull/3287).
 - Run: overlap Linux helper verification with workspace ownership and batch cache discovery, terminal telemetry, and helper cleanup to reduce reusable command overhead. [PR 3286](https://github.com/openclaw/crabbox/pull/3286).

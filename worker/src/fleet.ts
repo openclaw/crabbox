@@ -1257,6 +1257,15 @@ export class FleetCoordinator {
   private readonly viewerSessionValidationTimes = new WeakMap<WebSocket, number>();
   private readonly deviceMembershipCache = new Map<string, DeviceMembershipCacheEntry>();
   private readonly activeRunLogReaders = new Map<string, number>();
+  private readonly leaseServerObservations = new Map<
+    string,
+    {
+      lease: LeaseRecord;
+      startedAt: number;
+      pending: boolean;
+      result: Promise<ProviderMachine | undefined>;
+    }
+  >();
   private currentAdminGrantVersion: string | undefined;
   private bridgeRestoreReady: Promise<boolean> | undefined;
   private readonly readyPoolBorrowLock = new AsyncMutex();
@@ -8247,7 +8256,7 @@ export class FleetCoordinator {
       ) {
         return this.authoritativeLeaseProviderMetadata(refreshed, request, admin);
       }
-      return json({ lease: this.leaseForRequest(refreshed, request, admin) });
+      return this.observedLeaseResponse(refreshed, request, admin);
     }
     if (method === "GET" && action === "events") {
       const lease = await this.resolveLease(leaseID, request, false);
@@ -21518,6 +21527,87 @@ export class FleetCoordinator {
     };
   }
 
+  private observeLeaseServer(
+    lease: LeaseRecord,
+    provider: CloudProvider,
+    authoritative = false,
+  ): Promise<ProviderMachine | undefined> {
+    const previous = this.leaseServerObservations.get(lease.id);
+    if (
+      previous &&
+      sameProviderObservationLease(previous.lease, lease) &&
+      (previous.pending || (!authoritative && Date.now() - previous.startedAt < 10_000))
+    ) {
+      return previous.result;
+    }
+    // Keep failures in the same short window so an outage cannot amplify polling.
+    if (this.leaseServerObservations.size >= 256) {
+      this.leaseServerObservations.delete(this.leaseServerObservations.keys().next().value!);
+    }
+    const observation = {
+      lease: structuredClone(lease),
+      startedAt: Date.now(),
+      pending: true,
+      result: Promise.resolve()
+        .then(() => provider.inspectLeaseServer!(lease))
+        .catch((error: unknown) => {
+          if (error instanceof ProviderResourceUnresolvedError) {
+            throw new ProviderResourceUnresolvedError(
+              "Provider could not verify the lease scope or instance identity",
+            );
+          }
+          throw error;
+        }),
+    };
+    observation.result = observation.result.finally(() => {
+      observation.pending = false;
+    });
+    this.leaseServerObservations.set(lease.id, observation);
+    return observation.result;
+  }
+
+  private leaseWithObservedServer(
+    lease: LeaseRecord,
+    provider: CloudProvider,
+    server: ProviderMachine | undefined,
+  ): LeaseRecord {
+    if (!provider.leaseServerLost?.(server)) return lease;
+    // Availability is not proof that companion resources have been cleaned up.
+    // Keep durable lifecycle/cleanup ownership with the ordinary release path.
+    return {
+      ...lease,
+      state: "failed",
+      failureError: "Backing provider instance was lost; resource cleanup is unconfirmed.",
+    };
+  }
+
+  private async observedLeaseResponse(
+    lease: LeaseRecord,
+    request: Request,
+    admin: boolean,
+  ): Promise<Response> {
+    const providerID = managedLeaseProvider(lease);
+    if (lease.state !== "active" || !lease.cloudID || !providerID) {
+      return json({ lease: this.leaseForRequest(lease, request, admin) });
+    }
+    const provider = this.provider(providerID, lease.region, lease.providerProject);
+    if (!provider.inspectLeaseServer || !provider.leaseServerLost) {
+      return json({ lease: this.leaseForRequest(lease, request, admin) });
+    }
+    // A failed readback is not loss evidence; ordinary inspection keeps the stored lease.
+    const observation = await this.observeLeaseServer(lease, provider).then(
+      (server) => ({ server }),
+      () => undefined,
+    );
+    const current = await this.resolveLease(lease.id, request, false);
+    if (!current) return notFound();
+    const observed =
+      observation && sameProviderObservationLease(current, lease)
+        ? this.leaseWithObservedServer(current, provider, observation.server)
+        : current;
+    return json({ lease: this.leaseForRequest(observed, request, admin) });
+  }
+
   private async authoritativeLeaseProviderMetadata(
     lease: LeaseRecord,
     request: Request,
@@ -21527,7 +21617,7 @@ export class FleetCoordinator {
     if (!provider.inspectLeaseServer) {
       throw new Error("AWS provider cannot attest instance metadata");
     }
-    const observation = await provider.inspectLeaseServer(lease).then(
+    const observation = await this.observeLeaseServer(lease, provider, true).then(
       (server) => ({ server }),
       (error: unknown) => ({ error }),
     );
@@ -21555,6 +21645,15 @@ export class FleetCoordinator {
       throw observation.error;
     }
     const { server } = observation;
+    if (current.state === "active" && provider.leaseServerLost?.(server)) {
+      return json({
+        lease: this.leaseForRequest(
+          this.leaseWithObservedServer(current, provider, server),
+          request,
+          admin,
+        ),
+      });
+    }
     if (!server) {
       return json(
         {
@@ -29865,6 +29964,8 @@ export interface CloudProvider {
   getServer?(id: string): Promise<ProviderMachine>;
   // A missing result requires a complete exact lookup in the lease's recorded provider scope.
   inspectLeaseServer?(lease: LeaseRecord): Promise<ProviderMachine | undefined>;
+  // Classify only a successful exact observation; lookup errors are never absence.
+  leaseServerLost?(server: ProviderMachine | undefined): boolean;
   prepareLeaseConfig?(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>>;
@@ -31903,11 +32004,20 @@ export class AWSProvider implements CloudProvider {
 
   inspectLeaseServer(lease: LeaseRecord): Promise<ProviderMachine | undefined> {
     return this.withLeaseOperation((session) =>
-      this.observeLeaseServer(lease, session, async () => {
-        const servers = await session.findServersByIDFilter([lease.cloudID]);
-        return servers.get(lease.cloudID);
-      }),
+      this.observeLeaseServer(
+        lease,
+        session,
+        async () => {
+          const servers = await session.findServersByIDFilter([lease.cloudID]);
+          return servers.get(lease.cloudID);
+        },
+        "machine",
+      ),
     );
+  }
+
+  leaseServerLost(server: ProviderMachine | undefined): boolean {
+    return !server || isAWSTerminalInstanceState(server.status);
   }
 
   getServer(id: string): Promise<ProviderMachine> {
