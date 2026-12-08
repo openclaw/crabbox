@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -246,7 +245,7 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(private)
+	keyBlock, err := xssh.MarshalPrivateKey(private, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +253,7 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 	address, authenticated, connections := policyTestSSHPeerWithConnections(t, hostSigner, userSigner, "curve25519-sha256")
 	target := policyTestTarget(t, SSHKEXProviderDefault)
 	target.Key = filepath.Join(t.TempDir(), "identity")
-	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(keyBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
@@ -388,7 +387,7 @@ func policyTestRealLogin(t *testing.T, policy SSHKEXPolicy) (SSHTarget, xssh.Sig
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(private)
+	keyBlock, err := xssh.MarshalPrivateKey(private, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +399,7 @@ func policyTestRealLogin(t *testing.T, policy SSHKEXPolicy) (SSHTarget, xssh.Sig
 	address, authenticated, connections := policyTestSSHPeerWithConnections(t, hostSigner, userSigner, algorithm)
 	target := policyTestTarget(t, SSHKEXProviderDefault)
 	target.Key = filepath.Join(t.TempDir(), "identity")
-	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(keyBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
@@ -549,7 +548,7 @@ func TestSSHKEXPolicyRealOpenSSHTrustAndNoDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(private)
+	keyBlock, err := xssh.MarshalPrivateKey(private, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +556,7 @@ func TestSSHKEXPolicyRealOpenSSHTrustAndNoDowngrade(t *testing.T) {
 	address, authenticated := policyTestSSHPeer(t, hostSigner, userSigner, "curve25519-sha256")
 	target := policyTestTarget(t, SSHKEXProviderDefault)
 	target.Key = filepath.Join(t.TempDir(), "identity")
-	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(keyBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
