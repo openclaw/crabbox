@@ -21,6 +21,11 @@ namespace Crabbox {
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool LogonUser(string user, string domain, string password, int type, int provider, out IntPtr token);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool DeleteProfileW(string sid, string path, string computer);
+    public static int DeleteUserProfile(string sid) {
+      return DeleteProfileW(sid, null, null) ? 0 : Marshal.GetLastWin32Error();
+    }
     static void Check(uint status) {
       if (status != 0) { int code = (int)LsaNtStatusToWinError(status); throw new Win32Exception(code, "LSA error " + code + ": " + new Win32Exception(code).Message); }
     }
@@ -245,22 +250,21 @@ try {
         if ($granted) { [Crabbox.TestUserPolicy]::SetRight($user.SID.Value, 'SeBatchLogonRight', $true) }
         if ([Crabbox.TestUserPolicy]::Rights($user.SID.Value) -contains 'SeBatchLogonRight') { throw 'Test-user batch right remains' }
       } catch { $cleanupErrors += $_.ToString() }
-      try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        do {
-          $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'"
-          if (-not $profile) { break }
-          if (-not $profile.Loaded) {
-            try { $profile | Remove-CimInstance; break } catch {
-              if ($_.Exception.HResult -ne -2147024864) { throw }
-            }
-          }
-          if ([DateTime]::UtcNow -ge $deadline) { throw 'Test-user profile did not unload for deletion' }
-          Start-Sleep -Milliseconds 200
-        } while ($true)
-        if (Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'") { throw 'Test-user profile remains' }
-      } catch { $cleanupErrors += "Profile removal: $($_.ToString()) HRESULT=$($_.Exception.HResult)" }
       try { Remove-LocalUser -SID $user.SID } catch { $cleanupErrors += $_.ToString() }
+      try {
+        $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'"
+        $profilePath = if ($profile) { $profile.LocalPath } else { $null }
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ($profile) {
+          $nativeCode = [Crabbox.TestUserPolicy]::DeleteUserProfile($user.SID.Value)
+          if ($nativeCode -eq 0) { break }
+          if ($nativeCode -notin @(32, 170) -or [DateTime]::UtcNow -ge $deadline) {
+            throw "DeleteProfile failed: Win32 $nativeCode ($([ComponentModel.Win32Exception]::new($nativeCode).Message))"
+          }
+          Start-Sleep -Milliseconds 200
+        }
+        if ((Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'") -or ($profilePath -and (Test-Path -LiteralPath $profilePath))) { throw 'Test-user profile remains' }
+      } catch { $cleanupErrors += "Profile removal: $($_.ToString())" }
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {
