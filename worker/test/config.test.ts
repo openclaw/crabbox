@@ -154,7 +154,6 @@ describe("machine class config", () => {
       "m7i.48xlarge",
       "r7a.48xlarge",
       "c7a.32xlarge",
-      "c7i.32xlarge",
       "m7a.32xlarge",
       "c7a.24xlarge",
       "c7a.16xlarge",
