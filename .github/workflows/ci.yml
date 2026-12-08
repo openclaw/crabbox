@@ -578,6 +578,9 @@ jobs:
       - name: Test pond mesh cancellation
         run: go test ./internal/cli/ -run PondMeshCancel -count=1 -v
 
+      - name: Test temporary non-admin Windows execution
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/test-windows-non-admin.ps1
+
       - name: Test native Windows runtime prerequisite
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/test-windows-runtime.ps1
 
