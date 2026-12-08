@@ -96,6 +96,7 @@ function Invoke-CrabboxNonAdminTest {
   $name = 'cbxt' + [guid]::NewGuid().ToString('N').Substring(0, 12)
   $stage = Join-Path $env:ProgramData $name
   $user = $null; $task = $null; $granted = $false; $failure = $null
+  $instance = $action = $definition = $folder = $service = $null
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
@@ -208,6 +209,8 @@ try {
         if (-not (Test-Path "$output\test.stdout") -or -not (Test-Path "$output\test.stderr")) { throw "Test did not start: LastTaskResult=$code" }
         $result = [pscustomobject]@{ ExitCode = $code; StdOut = $stdout; StdErr = $stderr; SID = $sid }
       }
+      foreach ($com in @($instance, $task, $action, $definition)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
+      $instance = $task = $action = $definition = $null
     }
   } catch {
     $failure = $_
@@ -225,6 +228,9 @@ try {
         Unregister-ScheduledTask -TaskName $name -Confirm:$false
       }
     } catch { $cleanupErrors += $_.ToString() }
+    foreach ($com in @($instance, $task, $action, $definition, $folder, $service)) {
+      if ($com) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) } catch { $cleanupErrors += $_.ToString() } }
+    }
     if ($user) {
       try {
         Disable-LocalUser -SID $user.SID
