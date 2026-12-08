@@ -2640,6 +2640,10 @@ require_empty_seed_destination() {
        { [ -e "$workdir/HEAD" ] && { [ -d "$workdir/objects" ] || [ -d "$workdir/refs" ]; }; }; then
       reject_seed_destination
     fi
+    if [ ! -L "$workdir/.crabbox" ] && [ ! -L "$workdir/.crabbox/runs" ] &&
+       [ ! -L "$workdir/.crabbox/runs/tmp" ]; then
+      rmdir -- "$workdir/.crabbox/runs/tmp" "$workdir/.crabbox/runs" "$workdir/.crabbox" 2>/dev/null || :
+    fi
     # The sentinel also detects entries whose names consist only of newlines.
     entries="$(ls -A -- "$workdir" && printf .)" || reject_seed_destination
     [ "$entries" = . ] || exit ` + strconv.Itoa(gitSeedRawWorkspaceExitCode) + `
