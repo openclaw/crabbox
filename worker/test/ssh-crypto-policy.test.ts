@@ -163,13 +163,23 @@ describe("workspace SSH KEX policy", () => {
         [peer.fingerprint, { ...peer.lease, sshUser: "other" }],
       ] as const) {
         let attempts = 0;
+        let originalError: Error | undefined;
         // oxlint-disable-next-line eslint/no-await-in-loop -- independent admission failures.
-        await expect(
-          connectWorkspaceSSH(peer.privateKey, fingerprint, lease, {
-            kexPolicy: "classical-only",
-            connecting: () => attempts++,
-          }),
-        ).rejects.toThrow(SSHKEXPolicyError);
+        const failure: unknown = await connectWorkspaceSSH(peer.privateKey, fingerprint, lease, {
+          kexPolicy: "classical-only",
+          connecting: (client) => {
+            attempts++;
+            client.once("error", (error) => {
+              originalError = error;
+            });
+          },
+        }).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(SSHKEXPolicyError);
+        expect(originalError).toBeInstanceOf(Error);
+        expect((failure as SSHKEXPolicyError).cause).toBe(originalError);
+        expect((failure as SSHKEXPolicyError).message).toBe(
+          "workspace SSH KEX policy: ssh2 rejected negotiation, authentication, or host trust; no weaker retry was attempted",
+        );
         expect(attempts).toBe(1);
       }
       expect(peer.authenticated()).toBe(0);

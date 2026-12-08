@@ -84,7 +84,9 @@ export async function connectWorkspaceSSH(
         candidate.end();
         if (options.shouldStop?.()) throw new Error("workspace connection closed");
         if (policy !== "provider-default" && !retryableWorkspaceSSHConnectionError(error)) {
-          throw new SSHKEXPolicyError("ssh2 rejected negotiation, authentication, or host trust");
+          throw new SSHKEXPolicyError("ssh2 rejected negotiation, authentication, or host trust", {
+            cause: error,
+          });
         }
       }
     }

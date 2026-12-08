@@ -1,8 +1,8 @@
 export type SSHKEXPolicy = "provider-default" | "hybrid-required" | "classical-only";
 
 export class SSHKEXPolicyError extends Error {
-  constructor(reason: string) {
-    super(`workspace SSH KEX policy: ${reason}; no weaker retry was attempted`);
+  constructor(reason: string, options?: ErrorOptions) {
+    super(`workspace SSH KEX policy: ${reason}; no weaker retry was attempted`, options);
     this.name = "SSHKEXPolicyError";
   }
 }
