@@ -21594,12 +21594,17 @@ export class FleetCoordinator {
     if (!provider.inspectLeaseServer || !provider.leaseServerLost) {
       return json({ lease: this.leaseForRequest(lease, request, admin) });
     }
-    const server = await this.observeLeaseServer(lease, provider);
+    // A failed readback is not loss evidence; ordinary inspection keeps the stored lease.
+    const observation = await this.observeLeaseServer(lease, provider).then(
+      (server) => ({ server }),
+      () => undefined,
+    );
     const current = await this.resolveLease(lease.id, request, false);
     if (!current) return notFound();
-    const observed = sameProviderObservationLease(current, lease)
-      ? this.leaseWithObservedServer(current, provider, server)
-      : current;
+    const observed =
+      observation && sameProviderObservationLease(current, lease)
+        ? this.leaseWithObservedServer(current, provider, observation.server)
+        : current;
     return json({ lease: this.leaseForRequest(observed, request, admin) });
   }
 

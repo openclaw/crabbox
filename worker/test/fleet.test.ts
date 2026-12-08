@@ -56365,8 +56365,11 @@ describe("AWS lease availability inspection", () => {
           ),
         );
       });
-      expect((await read()).status).toBe(500);
-      expect((await read()).status).toBe(500);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await read();
+        expect(response.status).toBe(200);
+        expect((await response.json()).lease.state).toBe("active");
+      }
       expect(reads).toHaveBeenCalledOnce();
       expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.state).toBe("active");
     },
