@@ -21,11 +21,6 @@ namespace Crabbox {
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool LogonUser(string user, string domain, string password, int type, int provider, out IntPtr token);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool DeleteProfileW(string sid, string path, string computer);
-    public static int DeleteUserProfile(string sid) {
-      return DeleteProfileW(sid, null, null) ? 0 : Marshal.GetLastWin32Error();
-    }
     static void Check(uint status) {
       if (status != 0) { int code = (int)LsaNtStatusToWinError(status); throw new Win32Exception(code, "LSA error " + code + ": " + new Win32Exception(code).Message); }
     }
@@ -251,27 +246,14 @@ try {
         if ([Crabbox.TestUserPolicy]::Rights($user.SID.Value) -contains 'SeBatchLogonRight') { throw 'Test-user batch right remains' }
       } catch { $cleanupErrors += $_.ToString() }
       try { Remove-LocalUser -SID $user.SID } catch { $cleanupErrors += $_.ToString() }
-      try {
-        $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'"
-        $profilePath = if ($profile) { $profile.LocalPath } else { $null }
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while ($profile) {
-          $nativeCode = [Crabbox.TestUserPolicy]::DeleteUserProfile($user.SID.Value)
-          if ($nativeCode -eq 0) { break }
-          if ($nativeCode -notin @(32, 170) -or [DateTime]::UtcNow -ge $deadline) {
-            throw "DeleteProfile failed: Win32 $nativeCode ($([ComponentModel.Win32Exception]::new($nativeCode).Message))"
-          }
-          Start-Sleep -Milliseconds 200
-        }
-        if ((Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'") -or ($profilePath -and (Test-Path -LiteralPath $profilePath))) { throw 'Test-user profile remains' }
-      } catch { $cleanupErrors += "Profile removal: $($_.ToString())" }
+
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {
       if ((Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $name) -or (Test-Path -LiteralPath $stage) -or (Get-LocalUser | Where-Object Name -eq $name)) { $cleanupErrors += 'Test task, scratch or user remains' }
     } catch { $cleanupErrors += $_.ToString() }
     if ($cleanupErrors.Count) { throw "Test-user cleanup failed: $($cleanupErrors -join '; '); original failure: $failure" }
-    Write-Host "Cleanup verified: $name user, task, processes, batch right, profile and scratch absent"
+    Write-Host "Cleanup verified: $name user, task, processes, batch right and scratch absent; release the disposable lease to remove Windows-managed profile state"
   }
   return $result
 }

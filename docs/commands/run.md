@@ -1099,8 +1099,11 @@ right or machine environment setting is changed. The host's `TMPDIR`, `TMP` and
 The demand-only Password/LeastPrivilege task has no triggers. Registration is
 not execution proof. Failures include native logon errors or task results and
 available Task Scheduler events. The helper stops owned processes and removes
-its task, batch right, profile, user and scratch on success, failure or timeout,
-verifying absence before returning captured output. This is a trusted-test
+its task, batch right, user and scratch on success, failure or timeout,
+verifying absence before returning captured output. Windows can retain the
+deleted account's profile files while system handles remain open; the lease owner
+must destroy the VM after the command to remove that OS-managed state. Do not
+reuse the machine or run this helper on a permanent host. This is a trusted-test
 fixture, not a sandbox for hostile code. Forced host termination cannot run its
 `finally` block: always release the disposable lease with `--stop-after always`
 and verify provider cleanup. It does not replace the same-identity detached
