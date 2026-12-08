@@ -482,7 +482,10 @@ receiving files. Their witnessed lifetime ends with the receiver, including
 failed transfers, so an unrelated rsync process cannot keep a detached guard
 alive and block the next run. WSL2 retains its platform-specific phase guard.
 
-Origin seeding only installs a clone into an absent or empty destination. A
+Origin seeding only installs a clone into an absent or empty destination. On
+POSIX, it first removes empty reserved `.crabbox/runs/tmp`, `.crabbox/runs`, and
+`.crabbox` scaffold directories, without following symlinks. Retained scratch
+files and other nonempty data still prevent seed publication. A
 non-empty directory without Git metadata keeps its files and uses plain manifest
 sync, with Git coherence and reusable fingerprints disabled for that transfer.
 This preserves dependencies, build output, and unmanaged files when origin
