@@ -321,6 +321,170 @@ func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
 	}
 }
 
+func policyTestRealLogin(t *testing.T, policy SSHKEXPolicy) (SSHTarget, xssh.Signer, xssh.Signer, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	if _, err := exec.LookPath(directSSHExecutable()); err != nil {
+		t.Skip("OpenSSH client is unavailable")
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSigner, err := xssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner := jumpTestSigner(t)
+	algorithm, err := policy.algorithm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, authenticated, connections := policyTestSSHPeerWithConnections(t, hostSigner, userSigner, algorithm)
+	target := policyTestTarget(t, SSHKEXProviderDefault)
+	target.Key = filepath.Join(t.TempDir(), "identity")
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
+	target.HostKeyAlias = "crabbox-static-policy-test"
+	trust := knownhosts.Line([]string{target.HostKeyAlias}, hostSigner.PublicKey()) + "\n"
+	if err := os.WriteFile(target.KnownHostsFile, []byte(trust), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindSSHLoginPolicy(t.Context(), &target, policy); err != nil {
+		t.Fatal(err)
+	}
+	return target, hostSigner, userSigner, authenticated, connections
+}
+
+func TestSSHKEXPolicyStaticTailscaleNetwork(t *testing.T) {
+	for _, policy := range []SSHKEXPolicy{SSHKEXHybridRequired, SSHKEXClassicalOnly} {
+		t.Run(string(policy), func(t *testing.T) {
+			target, _, _, authenticated, connections := policyTestRealLogin(t, policy)
+			trust, err := os.ReadFile(target.KnownHostsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				name           string
+				provider       string
+				serverProvider string
+				host           string
+				mode           NetworkMode
+				want           NetworkMode
+			}{
+				{"static name", "ssh", "", "localhost", NetworkTailscale, NetworkTailscale},
+				{"static IP", "ssh", "", "127.0.0.1", NetworkTailscale, NetworkTailscale},
+				{"static alias", "static", "", "127.0.0.1", NetworkTailscale, NetworkTailscale},
+				{"static-ssh alias", "static-ssh", "", "localhost", NetworkTailscale, NetworkTailscale},
+				{"resolved static provider", "", staticProvider, "127.0.0.1", NetworkTailscale, NetworkTailscale},
+				{"public unchanged", "ssh", "", "127.0.0.1", NetworkPublic, NetworkPublic},
+				{"auto unchanged", "ssh", "", "localhost", NetworkAuto, NetworkPublic},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					cfg := baseConfig()
+					cfg.Provider, cfg.Network = test.provider, test.mode
+					next := target
+					next.Host = test.host
+					before := authenticated.Load()
+					got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, Server{Provider: test.serverProvider}, next)
+					want := next
+					want.NetworkKind = test.want
+					want.recordPreparedEndpoint(want.Port)
+					if err != nil || got.Network != test.want || got.FallbackReason != "" || !reflect.DeepEqual(got.Target, want) || authenticated.Load() != before+1 {
+						t.Fatalf("static network selection: result=%#v authenticated=%d err=%v", got, authenticated.Load()-before, err)
+					}
+				})
+			}
+
+			cfg := baseConfig()
+			cfg.Network = NetworkTailscale
+			before := connections.Load()
+			got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, Server{}, target)
+			if err == nil || exitCode(err) != 5 || !strings.Contains(err.Error(), "has no tailnet address") || got.Target.Host != "" || connections.Load() != before {
+				t.Fatalf("managed target without metadata was probed: result=%#v err=%v", got, err)
+			}
+			if data, err := os.ReadFile(target.KnownHostsFile); err != nil || !bytes.Equal(data, trust) {
+				t.Fatalf("static selection changed host trust: %v", err)
+			}
+		})
+	}
+}
+
+func TestSSHKEXPolicyStaticTailscaleAddressCancellation(t *testing.T) {
+	// Cancellation reaches the real dial path without DNS or connections to a
+	// real tailnet. The separate loopback peer test proves successful login.
+	for _, policy := range []SSHKEXPolicy{SSHKEXHybridRequired, SSHKEXClassicalOnly} {
+		for _, host := range []string{"builder.example.ts.net", "100.64.0.7", "fd7a:115c:a1e0::7"} {
+			t.Run(string(policy)+"/"+host, func(t *testing.T) {
+				target := policyTestTarget(t, policy)
+				target.Host = host
+				cfg := baseConfig()
+				cfg.Provider, cfg.Network = "ssh", NetworkTailscale
+				cause := errors.New("static route canceled before dial")
+				ctx, cancel := context.WithCancelCause(t.Context())
+				cancel(cause)
+				got, err := resolveExplicitSSHLoginNetwork(ctx, cfg, Server{}, target)
+				if !errors.Is(err, cause) || got.Target.Host != "" || got.Network != "" {
+					t.Fatalf("configured address did not reach the policy probe: result=%#v err=%v", got, err)
+				}
+			})
+		}
+	}
+}
+
+func TestSSHKEXPolicyStaticTailscaleFailures(t *testing.T) {
+	for _, policy := range []SSHKEXPolicy{SSHKEXHybridRequired, SSHKEXClassicalOnly} {
+		t.Run(string(policy), func(t *testing.T) {
+			target, hostSigner, userSigner, authenticated, _ := policyTestRealLogin(t, policy)
+			otherAlgorithm := "curve25519-sha256"
+			if policy == SSHKEXClassicalOnly {
+				otherAlgorithm = "mlkem768x25519-sha256"
+			}
+			otherAddress, otherAuthenticated := policyTestSSHPeer(t, hostSigner, userSigner, otherAlgorithm)
+			wrongTrust := filepath.Join(t.TempDir(), "known_hosts")
+			if err := os.WriteFile(wrongTrust, []byte(knownhosts.Line([]string{target.HostKeyAlias}, jumpTestSigner(t).PublicKey())+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				name   string
+				mutate func(*SSHTarget)
+			}{
+				{"authentication", func(s *SSHTarget) { s.User = "other" }},
+				{"host trust", func(s *SSHTarget) { s.KnownHostsFile = wrongTrust }},
+				{"policy mismatch", func(s *SSHTarget) { s.Port = fmt.Sprint(otherAddress.(*net.TCPAddr).Port) }},
+				{"changed admission", func(s *SSHTarget) { s.KEXPolicy = SSHKEXProviderDefault }},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					cfg := baseConfig()
+					cfg.Provider, cfg.Network = "ssh", NetworkTailscale
+					next := target
+					test.mutate(&next)
+					next.FallbackPorts = []string{target.Port}
+					var policyErr *SSHKEXPolicyError
+					got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, Server{}, next)
+					if !errors.As(err, &policyErr) || got.Target.Host != "" || got.Network != "" || authenticated.Load() != 0 || otherAuthenticated.Load() != 0 || shouldRetrySSHPort(err) {
+						t.Fatalf("static failure retried or weakened policy: result=%#v authenticated=%d/%d err=%v", got, authenticated.Load(), otherAuthenticated.Load(), err)
+					}
+				})
+			}
+			cfg := baseConfig()
+			cfg.Provider, cfg.Network = "ssh", NetworkTailscale
+			unreachable := target
+			unreachable.Host = "127.0.0.2"
+			got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, Server{}, unreachable)
+			var policyErr *SSHKEXPolicyError
+			if err == nil || errors.As(err, &policyErr) || !strings.Contains(err.Error(), "no advertised endpoint was reachable") || got.Target.Host != "" || got.Network != "" || authenticated.Load() != 0 || otherAuthenticated.Load() != 0 {
+				t.Fatalf("unreachable static target selected a fallback: result=%#v err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestSSHKEXPolicyRealOpenSSHTrustAndNoDowngrade(t *testing.T) {
 	if _, err := exec.LookPath(directSSHExecutable()); err != nil {
 		t.Skip("OpenSSH client is unavailable")

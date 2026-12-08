@@ -248,7 +248,12 @@ func resolveExplicitSSHLoginNetwork(ctx context.Context, cfg Config, server Serv
 	}
 	host := tailscaleTargetHost(serverTailscaleMetadata(server))
 	if cfg.Network == NetworkTailscale && host == "" {
-		return resolvedNetworkTarget{}, Exit(5, "network=tailscale requested but lease %s has no tailnet address", blank(server.Labels["lease"], server.Name))
+		if !isStaticProvider(cfg.Provider) && server.Provider != staticProvider {
+			return resolvedNetworkTarget{}, Exit(5, "network=tailscale requested but lease %s has no tailnet address", blank(server.Labels["lease"], server.Name))
+		}
+		// Static hosts may already name their tailnet endpoint. Keep the
+		// admitted route and require the same policy and host-trust probe.
+		host = target.Host
 	}
 	target.NetworkKind = NetworkPublic
 	if cfg.Network != NetworkPublic && host != "" {
