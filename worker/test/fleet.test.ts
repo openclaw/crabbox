@@ -56094,7 +56094,7 @@ describe("authoritative lease provider metadata", () => {
   }
 
   it.each([
-    { label: "recorded account and Region", expected: 409 },
+    { label: "recorded account and Region", expected: 200 },
     {
       label: "matching instance without recorded account",
       scope: undefined,
@@ -56159,10 +56159,11 @@ describe("authoritative lease provider metadata", () => {
     );
     expect(response.status).toBe(expected);
     const body = await response.json();
-    expect(body.error === "provider_resource_not_observed").toBe(expected === 409);
+    const lost = expected === 200 && page !== "present";
+    expect(lost ? body.lease.state : undefined).toBe(lost ? "failed" : undefined);
     expect(body.error ?? "").not.toMatch(/123456789012|210987654321/);
     expect(body.lease?.providerMetadata).toEqual(
-      expected === 200 ? { instanceProfileAttached: false } : undefined,
+      expected === 200 && !lost ? { instanceProfileAttached: false } : undefined,
     );
     expect(queryIDs).toEqual(scenario.noLookup ? [] : [lease.cloudID]);
     expect(storage.value<LeaseRecord>(key)).toEqual(lease);
@@ -56228,6 +56229,171 @@ describe("authoritative lease provider metadata", () => {
     await expect(response.json()).resolves.not.toHaveProperty("lease.providerMetadata");
     expect(inspectServer).not.toHaveBeenCalled();
   });
+});
+
+describe("AWS lease availability inspection", () => {
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  const env = { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as Env;
+
+  function fixture() {
+    const lease = testLease({
+      id: "cbx_abcdef123456",
+      provider: "aws",
+      owner: "alice@example.com",
+      org: "example-org",
+      providerScope: "aws:account:123456789012",
+      region: "eu-west-1",
+      cloudID: "i-0123456789abcdef0",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const storage = new MemoryStorage();
+    storage.seed(`lease:${lease.id}`, lease);
+    const fleet = testFleet(storage, {}, env);
+    const read = (metadata = false) =>
+      fleet.fetch(
+        request(
+          "GET",
+          `/v1/leases/${lease.id}${metadata ? "?providerMetadata=authoritative" : ""}`,
+          { headers },
+        ),
+      );
+    return { lease, storage, read };
+  }
+
+  function lookup(reply: () => Response | Promise<Response>) {
+    const reads = vi.fn<() => Response | Promise<Response>>(reply);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const params = new URLSearchParams(await requestBodyForTest(input, init));
+      if (params.get("Action") === "GetCallerIdentity") return awsIdentityResponse("123456789012");
+      expect(params.get("Action")).toBe("DescribeInstances");
+      expect(params.get("Filter.1.Name")).toBe("instance-id");
+      expect(params.get("Filter.1.Value.1")).toBe("i-0123456789abcdef0");
+      return reads();
+    });
+    return reads;
+  }
+
+  it.each(["terminated", "shutting-down", "missing", "running", "stopped"])(
+    "reports %s without changing cleanup custody",
+    async (state) => {
+      const { lease, storage, read } = fixture();
+      lookup(async () =>
+        state === "missing"
+          ? awsEmptyDescribeInstancesResponse()
+          : ec2XMLResponse(
+              (await awsOwnedInstanceResponse(lease.cloudID).text()).replace(
+                "<name>running</name>",
+                `<name>${state}</name>`,
+              ),
+            ),
+      );
+      await Promise.all(
+        [false, true].map(async (metadata) => {
+          const response = await read(metadata);
+          expect(response.status).toBe(200);
+          const body = await response.json();
+          expect(body.lease.state).toBe(
+            ["running", "stopped"].includes(state) ? "active" : "failed",
+          );
+          expect(body.lease.cleanupCompletedAt).toBeUndefined();
+        }),
+      );
+      expect(storage.value(`lease:${lease.id}`)).toEqual(lease);
+    },
+  );
+
+  it("bounds ordinary polls and detects loss at the ten-second refresh", async () => {
+    const { lease, read } = fixture();
+    let missing = false;
+    const reads = lookup(() =>
+      missing ? awsEmptyDescribeInstancesResponse() : awsOwnedInstanceResponse(lease.cloudID),
+    );
+    const clock = vi.spyOn(Date, "now");
+    const now = Date.now();
+    clock.mockReturnValue(now);
+    expect((await (await read()).json()).lease.state).toBe("active");
+    missing = true;
+    clock.mockReturnValue(now + 9_999);
+    const cached = await Promise.all(
+      Array.from({ length: 20 }, async () => (await (await read()).json()).lease.state),
+    );
+    expect(cached).toEqual(Array(20).fill("active"));
+    expect(reads).toHaveBeenCalledOnce();
+    clock.mockReturnValue(now + 10_000);
+    expect((await (await read()).json()).lease.state).toBe("failed");
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces concurrent reads and preserves authoritative metadata freshness", async () => {
+    const { lease, read } = fixture();
+    let finish!: (response: Response) => void;
+    const reads = lookup(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = Array.from({ length: 20 }, () => read());
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledOnce());
+    finish(awsOwnedInstanceResponse(lease.cloudID));
+    expect((await Promise.all(pending)).every((r) => r.status === 200)).toBe(true);
+    reads.mockImplementation(() => awsEmptyDescribeInstancesResponse());
+    expect((await (await read(true)).json()).lease.state).toBe("failed");
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect((await (await read()).json()).lease.state).toBe("failed");
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["permission", "malformed", "ownership", "scope"])(
+    "never treats %s failure as loss",
+    async (failure) => {
+      const { lease, storage, read } = fixture();
+      if (failure === "scope")
+        storage.seed(`lease:${lease.id}`, { ...lease, providerScope: undefined });
+      const reads = lookup(async () => {
+        if (failure === "permission")
+          return ec2XMLResponse(
+            "<Response><Errors><Error><Code>UnauthorizedOperation</Code></Error></Errors></Response>",
+            403,
+          );
+        if (failure === "malformed") return ec2XMLResponse("<DescribeInstancesResponse/>");
+        if (failure === "scope") return awsEmptyDescribeInstancesResponse();
+        return ec2XMLResponse(
+          (await awsOwnedInstanceResponse(lease.cloudID).text()).replace(
+            "alice_example.com",
+            "other_example.com",
+          ),
+        );
+      });
+      expect((await read()).status).toBe(500);
+      expect((await read()).status).toBe(500);
+      expect(reads).toHaveBeenCalledOnce();
+      expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.state).toBe("active");
+    },
+  );
+
+  it.each(["released", "rebound", "revoked"])(
+    "rechecks %s while the provider read is pending",
+    async (change) => {
+      const { lease, storage, read } = fixture();
+      lookup(() => {
+        storage.seed(`lease:${lease.id}`, {
+          ...lease,
+          ...(change === "released"
+            ? { state: "released" }
+            : change === "rebound"
+              ? { cloudID: "i-aaaaaaaaaaaaaaaaa" }
+              : { owner: "other@example.com" }),
+        });
+        return awsEmptyDescribeInstancesResponse();
+      });
+      const response = await read();
+      expect(response.status).toBe(change === "revoked" ? 404 : 200);
+      expect((await response.json()).lease?.state).toBe(
+        change === "released" ? "released" : change === "rebound" ? "active" : undefined,
+      );
+    },
+  );
 });
 
 describe("OVH coordinator leases", () => {
@@ -64388,23 +64554,21 @@ describe("coordinator lease lifetime policy", () => {
     expect(await again.json()).toMatchObject({ error: "lease_extension_not_advancing" });
   });
   it("loads an existing AWS record after a policy-only upgrade without rewriting TTL or activity", async () => {
-    const { fleet: before, storage, lease } = fixture({ provider: "aws", ttlSeconds: 14400 });
+    const { storage, lease } = fixture({ provider: "aws", ttlSeconds: 14400 });
+    const providers = { aws: fakeProvider() };
+    const before = testFleet(storage, providers);
     const previous = await before.fetch(request("GET", `/v1/leases/${lease.id}`, { headers }));
     expect(await previous.json()).toMatchObject({
       lease: { ttlSeconds: 14400, leasePolicy: { maxTTLSeconds: 14400 } },
     });
     const recorded = structuredClone(storage.value<LeaseRecord>(`lease:${lease.id}`));
-    const after = testFleet(
-      storage,
-      {},
-      {
-        CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
-          owners: {
-            [lease.owner]: { maxTTLSeconds: 43200 },
-          },
-        }),
-      },
-    );
+    const after = testFleet(storage, providers, {
+      CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
+        owners: {
+          [lease.owner]: { maxTTLSeconds: 43200 },
+        },
+      }),
+    });
     const current = await after.fetch(request("GET", `/v1/leases/${lease.id}`, { headers }));
     expect(current.status).toBe(200);
     expect(await current.json()).toMatchObject({

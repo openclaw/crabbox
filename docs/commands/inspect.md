@@ -30,6 +30,16 @@ SSH readiness follows the lease's recorded target OS and Windows mode, as in
 [`status`](status.md#waiting-for-readiness); allocation-time platform flags do
 not need to be repeated.
 
+For active brokered AWS leases, inspection checks the exact instance in its
+recorded account and Region. A terminated, shutting-down, or missing instance
+is reported as `failed` rather than `active`. Ordinary reads share a ten-second
+observation window and concurrent requests share one readback. `inspect --json`
+keeps its fresh authoritative provider-metadata read and uses that same readback
+to report instance loss. Provider errors and unverified absence return an error.
+This is a read-only availability observation: it does not rewrite lease history,
+confirm companion-resource deletion, or change retention. Use `crabbox stop`
+to finish the ordinary owned-resource cleanup.
+
 For an acquired fixed Daytona lease removed by native TTL or external deletion,
 inspection can persist its terminal tombstone after verifying the original
 organization and complete provider database absence. It reports `released` and

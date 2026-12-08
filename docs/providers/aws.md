@@ -97,6 +97,14 @@ alongside active/provisioning leases. A released lease may still hold a kept
 instance; use the lease ID and `keep`/cleanup fields to distinguish it from a
 confirmed deletion. Listing is read-only.
 
+`inspect` and `status` validate active brokered leases against an exact AWS
+instance readback. Terminated, shutting-down, and verified missing instances
+report `failed`, with ordinary reads bounded to one observation per lease per
+ten seconds in each coordinator runtime. This availability projection leaves
+durable lifecycle and cleanup ownership unchanged; it does not declare retained
+volumes or Dedicated Hosts deleted. Account/Region, ownership, permission, and
+response-validation failures never establish absence. See [`inspect`](../commands/inspect.md).
+
 ### Retained lifetime rollout canary
 
 The coordinator's [maximum-age safety net](../features/lifecycle-cleanup.md#maximum-age-safety-net-for-retained-compute)

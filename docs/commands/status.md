@@ -84,6 +84,12 @@ from idling out only when an exact local claim matches the configured provider
 scope and live resource identity. Claimless or mismatched resources remain
 strictly read-only while status waits.
 
+Active brokered AWS leases also receive the bounded exact-instance readback
+described under [`inspect`](inspect.md). A terminated, shutting-down, or verified
+missing instance reports `failed`; provider errors do not count as loss. Ordinary
+reads may reuse an observation for up to ten seconds, plus provider request time.
+This does not confirm cleanup of disks, keys, or Dedicated Hosts.
+
 Windows WSL2 snapshots allow up to 30 seconds for WSL startup, SFTP negotiation,
 and the Linux ready check. Other SSH targets retain a four-second probe budget.
 Readiness is checked on every request; a failed probe reports `ready: false`
