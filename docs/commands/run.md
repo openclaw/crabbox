@@ -1065,6 +1065,47 @@ and archive/read failures do not trigger fallback, and explicit stdout/stderr
 capture paths never move. See [local capture storage](../observability.md#capturing-run-output-locally)
 for the state path and retention details.
 
+## Temporary non-admin Windows tests
+
+On an elevated, disposable standalone Windows lease, dot-source
+`scripts/windows-non-admin.ps1` from this repository and run a self-contained
+PowerShell test script:
+
+```powershell
+. .\scripts\windows-non-admin.ps1
+$result = Invoke-CrabboxNonAdminTest -ScriptPath .\test.ps1
+[Console]::Out.Write($result.StdOut)
+[Console]::Error.Write($result.StdErr)
+exit $result.ExitCode
+```
+
+The helper copies the script into private staging and runs it with a writable,
+empty working directory as a new standard local user. Stage any test inputs in
+that script; it does not change permissions on the synced repository or forward
+administrator credentials. Node must already be installed and readable by the
+standard user. Before the workload, actual PowerShell and Node children must
+prove their identity, stdout, stderr and known nonzero exit codes. The default
+workload limit is 600 seconds (`-TimeoutSeconds`); startup and preflight are
+bounded separately to 30 seconds.
+
+Effective `SeDenyBatchLogonRight` assignments for the user and its groups are
+checked first. A matching deny or an unreadable policy fails closed. Only the
+disposable SID receives `SeBatchLogonRight`, using Windows LSA APIs, followed by
+an actual batch-logon check. Domain-joined machines are refused rather than
+changing domain policy. No administrator membership, deny policy, global group
+right or machine environment setting is changed. The host's `TMPDIR`, `TMP` and
+`TEMP` are preserved; children use the temporary account's environment.
+
+The demand-only Password/LeastPrivilege task has no triggers. Registration is
+not execution proof. Failures include native logon errors or task results and
+available Task Scheduler events. The helper stops owned processes and removes
+its task, batch right, profile, user and scratch on success, failure or timeout,
+verifying absence before returning captured output. This is a trusted-test
+fixture, not a sandbox for hostile code. Forced host termination cannot run its
+`finally` block: always release the disposable lease with `--stop-after always`
+and verify provider cleanup. It does not replace the same-identity detached
+launcher or qualify a different Windows client build.
+
 ## Test results
 
 Add `--junit <path>` (comma-separated) or configure `results.junit` to attach
