@@ -147,6 +147,7 @@ func TestGCPRootDiskProjectRelativeImage(t *testing.T) {
 func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
 	for _, tc := range []struct{ name, response, wantError string }{
 		{"denied", "", "UnauthorizedOperation"},
+		{"not found", "", "InvalidAMIID.NotFound"},
 		{"missing AMI", "<imagesSet/>", "expected one AMI"},
 		{"missing device", "<imagesSet><item><imageId>ami-test</imageId></item></imagesSet>", "no root EBS"},
 		{"wrong mapping", "<imagesSet><item><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sdf</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet>", "no root EBS"},
@@ -160,7 +161,7 @@ func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
 					return
 				}
 				if tc.response == "" {
-					writeEC2Error(w, "UnauthorizedOperation", "denied", http.StatusForbidden)
+					writeEC2Error(w, tc.wantError, "lookup failed", http.StatusBadRequest)
 					return
 				}
 				writeEC2XML(w, "<DescribeImagesResponse>"+tc.response+"</DescribeImagesResponse>")
@@ -169,8 +170,14 @@ func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
 			cfg := BaseConfig()
 			cfg.AWSRootGB = 40
 			_, err := testAWSClient(server.URL).createServer(context.Background(), cfg, "ssh-ed25519 test", "cbx_abcdef123456", "test", false, "ami-test", "sg-test", false, nil)
-			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("got error %v, want %q", err, tc.wantError)
+			hint := "select an accessible EBS-backed AMI"
+			if tc.name == "denied" {
+				hint = "grant ec2:DescribeImages"
+			}
+			for _, want := range []string{tc.wantError, hint, "no instance was launched"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("got error %v, want %q", err, want)
+				}
 			}
 		})
 	}

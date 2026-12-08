@@ -2978,6 +2978,7 @@ describe("aws provider", () => {
 
   it("uses the capability-selected AMI for a Linux region", async () => {
     let discoveryQueries = 0;
+    const rootDevices: (string | null)[] = [];
     let runImage = "";
     let userData = "";
     vi.stubGlobal(
@@ -3006,7 +3007,7 @@ describe("aws provider", () => {
           return ec2XMLResponse("<DescribeImagesResponse><imagesSet /></DescribeImagesResponse>");
         }
         if (action === "RunInstances") {
-          expect(params.get("BlockDeviceMapping.1.DeviceName")).toBe("/dev/xvda");
+          rootDevices.push(params.get("BlockDeviceMapping.1.DeviceName"));
           runImage = params.get("ImageId") ?? "";
           userData = params.get("UserData") ?? "";
           return ec2XMLResponse(`<?xml version="1.0" encoding="UTF-8"?>
@@ -3048,6 +3049,7 @@ describe("aws provider", () => {
       "alice@example.com",
     );
 
+    expect(rootDevices).toEqual(["/dev/xvda"]);
     expect(runImage).toBe("ami-capable");
     expect(discoveryQueries).toBe(0);
     expect(await gunzipBase64(userData)).not.toContain("\napt:\n");

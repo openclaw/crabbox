@@ -1,7 +1,7 @@
 // oxlint-disable eslint/no-await-in-loop -- Each case has an isolated provider fixture.
 import { expect, it, vi } from "vitest";
 
-import { EC2SpotClient } from "../src/aws";
+import { AWSQueryError, EC2SpotClient } from "../src/aws";
 import { leaseConfig } from "../src/config";
 import { GCPClient } from "../src/gcp";
 import type { Env } from "../src/types";
@@ -278,13 +278,17 @@ it.each([
   [40, "incomplete"],
   [40, "denied"],
   [40, "missing"],
+  [40, "notFound"],
 ] as const)("refuses an AWS launch at %s GiB when metadata is %s", async (size, failure) => {
   const client = new EC2SpotClient(
     { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" } as Env,
     "eu-west-1",
   );
-  const ec2 = vi.fn(async () => {
+  const ec2 = vi.fn<EC2SpotClient["ec2"]>(async () => {
     if (failure === "denied") throw new Error("UnauthorizedOperation");
+    if (failure === "notFound") {
+      throw new AWSQueryError("DescribeImages", 400, "InvalidAMIID.NotFound", "image not found");
+    }
     if (failure === "missing") return { imagesSet: {} };
     return { imagesSet: { item: { imageId: "ami-test", rootDeviceName: "/dev/sda1" } } };
   });
@@ -306,9 +310,10 @@ it.each([
     ),
   ).rejects.toThrow(
     {
-      denied: "UnauthorizedOperation",
-      missing: "not found",
-      incomplete: "no root EBS volume size",
+      denied: /UnauthorizedOperation.*ec2:DescribeImages.*no instance was launched/,
+      notFound: /image not found.*accessible EBS-backed AMI.*no instance was launched/,
+      missing: /not found.*accessible EBS-backed AMI.*no instance was launched/,
+      incomplete: /no root EBS volume size.*accessible EBS-backed AMI.*no instance was launched/,
     }[failure],
   );
   expect(ec2).toHaveBeenCalledOnce();

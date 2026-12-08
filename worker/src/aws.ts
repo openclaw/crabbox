@@ -3191,15 +3191,32 @@ export class EC2SpotClient {
   }
 
   private async amiRootDisk(imageID: string): Promise<{ rootDevice: string; minimum: number }> {
-    const root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
+    const imageHint = "select an accessible EBS-backed AMI; no instance was launched";
+    let root: Record<string, unknown>;
+    try {
+      root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
+    } catch (error) {
+      const hint =
+        error instanceof AWSQueryError && error.code === "InvalidAMIID.NotFound"
+          ? imageHint
+          : "ask your AWS operator to verify or grant ec2:DescribeImages; no instance was launched";
+      // Preserve typed AWS errors used by image fallback and retry decisions.
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = `resolve AWS root disk for AMI ${imageID}: ${detail}; ${hint}`;
+      if (error instanceof AWSQueryError) {
+        error.message = message;
+        throw error;
+      }
+      throw new Error(message, { cause: error });
+    }
     const images = items(record(root["imagesSet"])["item"]).map(record);
     if (images.length === 0 && Object.hasOwn(root, "imagesSet")) {
       throw new AWSImageNotFoundError(
-        `resolve AWS root disk: AMI ${imageID} not found in ${this.region}`,
+        `resolve AWS root disk: AMI ${imageID} not found in ${this.region}; ${imageHint}`,
       );
     }
     if (images.length !== 1) {
-      throw new Error(`resolve AWS root disk: expected one AMI ${imageID}`);
+      throw new Error(`resolve AWS root disk: expected one AMI ${imageID}; ${imageHint}`);
     }
     const image = images[0]!;
     const rootDevice = asString(image["rootDeviceName"]);
@@ -3208,7 +3225,9 @@ export class EC2SpotClient {
       .find((item) => asString(item["deviceName"]) === rootDevice);
     const minimum = Number(asString(record(mapping?.["ebs"])["volumeSize"]));
     if (!rootDevice || !Number.isSafeInteger(minimum) || minimum <= 0) {
-      throw new Error(`resolve AWS root disk: AMI ${imageID} has no root EBS volume size`);
+      throw new Error(
+        `resolve AWS root disk: AMI ${imageID} has no root EBS volume size; ${imageHint}`,
+      );
     }
     return { rootDevice, minimum };
   }
