@@ -616,6 +616,7 @@ CRABBOX_SERVE_ALLOWED_OWNERS      comma-separated owner IDs (e.g. github:12345);
 CRABBOX_ADMIN_TOKEN               required for admin routes and image promotion
 CRABBOX_WORKSPACE_SSH_PUBLIC_KEY  required for SSH-based /v1/workspaces provisioning; unused by private AWS mode
 CRABBOX_WORKSPACE_SSH_PRIVATE_KEY required for SSH-based terminal attachment; unused by private AWS mode
+CRABBOX_WORKSPACE_SSH_KEX_POLICY optional provider-default|hybrid-required|classical-only for SSH terminal/native-VNC
 CRABBOX_WORKSPACE_PROVIDER        optional workspace provider; hetzner, aws, azure, or gcp
 CRABBOX_WORKSPACE_CLASS           optional workspace machine class; default standard
 CRABBOX_WORKSPACE_PREWARM_COUNT   optional ready spares per active organization; default 0, maximum 4
@@ -712,6 +713,15 @@ also receives a coordinator-generated SSH host identity whose fingerprint is
 persisted before provisioning, so first attachment does not rely on TOFU.
 The versioned workspace `attachUrl` is a bearer-authenticated server-to-server
 endpoint for control planes such as Crabfleet, not a browser portal URL.
+
+The workspace SSH KEX policy defaults to `provider-default`, preserving the
+locked `ssh2` provider's existing algorithm lists. `classical-only` restricts
+KEX to `curve25519-sha256`. `hybrid-required` is rejected before creating an SSH
+client because this provider has no qualified hybrid KEX. Terminal and
+native-VNC availability report the same error; keys are not transferred to a
+subprocess provider. Private AWS workspace transport is separate. A recovery
+choice must be a deliberate new configuration/request using the same lease,
+generation, and pinned host identity.
 
 Private AWS workspaces intentionally omit terminal attachment. Their client
 contract is the dedicated service URL, `CRABBOX_RUNTIME_ADAPTER_TOKEN`, and
@@ -836,6 +846,7 @@ defaults. Creation and use reject excess work transactionally with
 HTTP 429 `checkpoint_limit_exceeded` or `checkpoint_claim_limit_exceeded`.
 Checkpoint events retain only the most recent 256 transitions, so operators
 must not interpret the event endpoint as complete checkpoint lifetime history.
+
 
 ## Routes And Access
 

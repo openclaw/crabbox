@@ -1,0 +1,392 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	xssh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+func policyTestTarget(t *testing.T, policy SSHKEXPolicy) SSHTarget {
+	t.Helper()
+	dir := t.TempDir()
+	knownHosts := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("# independently managed test trust\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := SSHTarget{TargetOS: targetLinux, WindowsMode: "normal", User: "alice", Host: "127.0.0.1", Port: "22", KnownHostsFile: knownHosts}
+	if policy != SSHKEXProviderDefault {
+		target.KEXPolicy, target.kexAdmittedPolicy = policy, policy
+		target.kexExecutable = filepath.Join(dir, "ssh")
+		target.NoControlMaster = true
+	}
+	return target
+}
+
+func TestSSHKEXPolicyClosedVocabulary(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  SSHKEXPolicy
+	}{
+		{"", SSHKEXProviderDefault}, {"provider-default", SSHKEXProviderDefault},
+		{"hybrid-required", SSHKEXHybridRequired}, {"classical-only", SSHKEXClassicalOnly},
+	} {
+		got, err := ParseSSHKEXPolicy(test.input)
+		if err != nil || got != test.want {
+			t.Fatalf("parse %q = %q, %v", test.input, got, err)
+		}
+	}
+	for _, invalid := range []string{"auto", "prefer-hybrid", "HYBRID-REQUIRED", "hybrid-required,curve25519-sha256"} {
+		if _, err := ParseSSHKEXPolicy(invalid); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}
+
+func TestSSHKEXPolicyPreservesDefaultAndSeparatesReuse(t *testing.T) {
+	baseline := policyTestTarget(t, SSHKEXProviderDefault)
+	wantArgs, wantControl, wantRoute := sshBaseArgs(baseline), sshControlPath(baseline), nativeRuntimeRouteKey(baseline)
+	if err := bindSSHLoginPolicy(context.Background(), &baseline, SSHKEXProviderDefault); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(wantArgs, sshBaseArgs(baseline)) || wantControl != sshControlPath(baseline) || wantRoute != nativeRuntimeRouteKey(baseline) {
+		t.Fatal("default changed legacy arguments or reuse identity")
+	}
+	for _, policy := range []SSHKEXPolicy{SSHKEXHybridRequired, SSHKEXClassicalOnly} {
+		target := baseline
+		target.KEXPolicy, target.kexAdmittedPolicy, target.kexExecutable = policy, policy, filepath.Join(t.TempDir(), "ssh")
+		target.NoControlMaster = true
+		algorithm, _ := policy.algorithm()
+		args := strings.Join(sshBaseArgs(target), "\n")
+		for _, required := range []string{"KexAlgorithms=" + algorithm, "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=none", "KnownHostsCommand=none", "VerifyHostKeyDNS=no", "UpdateHostKeys=no", "ControlPath=none", "ProxyCommand=none", "ProxyJump=none"} {
+			if !strings.Contains(args, required) {
+				t.Errorf("%s missing %q", policy, required)
+			}
+		}
+		if sshControlPath(target) == wantControl || nativeRuntimeRouteKey(target) == wantRoute {
+			t.Fatal("explicit policy can reuse default identity")
+		}
+		config, err := renderSSHTransportConfig(target, false)
+		if err != nil || !strings.Contains(config, "  KexAlgorithms "+algorithm+"\n") || !strings.Contains(config, "  StrictHostKeyChecking yes\n") || !strings.Contains(config, "  ControlPath none\n") {
+			t.Fatalf("private config=%q err=%v", config, err)
+		}
+		other := target
+		other.kexExecutable += "-other"
+		if sshControlPath(other) == sshControlPath(target) || nativeRuntimeRouteKey(other) == nativeRuntimeRouteKey(target) {
+			t.Fatal("different executable shares a reuse identity")
+		}
+	}
+}
+
+func TestSSHKEXPolicyFailsClosedAtRealCommandConstructors(t *testing.T) {
+	for _, mutate := range []func(*SSHTarget){
+		func(s *SSHTarget) { s.KEXPolicy = "unknown" },
+		func(s *SSHTarget) { s.KEXPolicy = SSHKEXProviderDefault },
+		func(s *SSHTarget) { s.kexExecutable = "ssh" },
+		func(s *SSHTarget) { s.ownerControlPath = "/tmp/stale-master" },
+		func(s *SSHTarget) { s.DisableHostKeyChecking = true },
+		func(s *SSHTarget) { s.SSHJump = &SSHJump{Host: "other"} },
+		func(s *SSHTarget) { s.ProxyCommand = "unaccounted proxy" },
+		func(s *SSHTarget) { s.SSHConfigFile = "/tmp/config" },
+		func(s *SSHTarget) { s.TargetOS = targetWindows },
+	} {
+		target := policyTestTarget(t, SSHKEXHybridRequired)
+		mutate(&target)
+		cmd := sshCommandContext(context.Background(), target, sshBaseArgs(target)...)
+		var policyErr *SSHKEXPolicyError
+		if !errors.As(cmd.Err, &policyErr) || shouldRetrySSHPort(cmd.Err) {
+			t.Fatalf("command admission did not reject target: %v", cmd.Err)
+		}
+		if _, err := newSSHTransportSession(context.Background(), target, false); !errors.As(err, &policyErr) {
+			t.Fatalf("private session admission=%v", err)
+		}
+	}
+}
+
+func TestSSHKEXPolicyBindsQueriedExecutableAndPrintedCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX test executable")
+	}
+	target := policyTestTarget(t, SSHKEXProviderDefault)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	executable := filepath.Join(dir, "ssh")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CRABBOX_KEX_TEST_LOG\"\ncase \" $* \" in *' -Q kex '*) printf '%s\\n' mlkem768x25519-sha256 curve25519-sha256;; *) printf connected;; esac\n"
+	if err := os.WriteFile(executable, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CRABBOX_KEX_TEST_LOG", log)
+	target.ownerControlPath = "old-owner"
+	if err := bindSSHLoginPolicy(context.Background(), &target, SSHKEXHybridRequired); err != nil {
+		t.Fatal(err)
+	}
+	if target.kexExecutable != executable || target.ownerControlPath != "" || target.AuthoritativeKnownHosts {
+		t.Fatalf("unexpected admission: %#v", target)
+	}
+	if command := sshCommandLine(target, false); !strings.Contains(command, executable) || !strings.Contains(command, "KexAlgorithms=mlkem768x25519-sha256") {
+		t.Fatalf("printed command=%q", command)
+	}
+	t.Setenv("PATH", t.TempDir())
+	var stdout bytes.Buffer
+	if err := runInteractiveSSH(context.Background(), target, strings.NewReader(""), &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil || strings.Count(string(data), "-Q kex") != 1 || !strings.Contains(string(data), "KexAlgorithms=mlkem768x25519-sha256") || stdout.String() != "connected" {
+		t.Fatalf("same executable/one query proof: %q, %q, %v", data, stdout.String(), err)
+	}
+}
+
+func policyTestSSHPeer(t *testing.T, hostSigner, userSigner xssh.Signer, algorithm string) (net.Addr, *atomic.Int32) {
+	t.Helper()
+	address, authenticated, _ := policyTestSSHPeerWithConnections(t, hostSigner, userSigner, algorithm)
+	return address, authenticated
+}
+
+func policyTestSSHPeerWithConnections(t *testing.T, hostSigner, userSigner xssh.Signer, algorithm string) (net.Addr, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticated := new(atomic.Int32)
+	connections := new(atomic.Int32)
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+				config := &xssh.ServerConfig{
+					Config: xssh.Config{KeyExchanges: []string{algorithm}},
+					PublicKeyCallback: func(meta xssh.ConnMetadata, key xssh.PublicKey) (*xssh.Permissions, error) {
+						if meta.User() != "alice" || !bytes.Equal(key.Marshal(), userSigner.PublicKey().Marshal()) {
+							return nil, errors.New("unauthorized synthetic identity")
+						}
+						return nil, nil
+					},
+				}
+				config.AddHostKey(hostSigner)
+				server, channels, requests, err := xssh.NewServerConn(conn, config)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				if server.Conn.(xssh.AlgorithmsConnMetadata).Algorithms().KeyExchange != algorithm {
+					return
+				}
+				authenticated.Add(1)
+				go xssh.DiscardRequests(requests)
+				for request := range channels {
+					if request.ChannelType() != "session" {
+						_ = request.Reject(xssh.UnknownChannelType, "session only")
+						continue
+					}
+					channel, messages, err := request.Accept()
+					if err != nil {
+						continue
+					}
+					for message := range messages {
+						if message.Type != "exec" {
+							_ = message.Reply(false, nil)
+							continue
+						}
+						_ = message.Reply(true, nil)
+						_, _ = channel.SendRequest("exit-status", false, xssh.Marshal(struct{ Status uint32 }{0}))
+						_ = channel.Close()
+						break
+					}
+				}
+			}()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close(); workers.Wait() })
+	return listener.Addr(), authenticated, connections
+}
+
+func TestSSHKEXPolicyRequiredTailscaleNetwork(t *testing.T) {
+	if _, err := exec.LookPath(directSSHExecutable()); err != nil {
+		t.Skip("OpenSSH client is unavailable")
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSigner, err := xssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner := jumpTestSigner(t)
+	address, authenticated, connections := policyTestSSHPeerWithConnections(t, hostSigner, userSigner, "curve25519-sha256")
+	target := policyTestTarget(t, SSHKEXProviderDefault)
+	target.Key = filepath.Join(t.TempDir(), "identity")
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
+	trust := knownhosts.Line([]string{address.String()}, hostSigner.PublicKey()) + "\n"
+	if err := os.WriteFile(target.KnownHostsFile, []byte(trust), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindSSHLoginPolicy(t.Context(), &target, SSHKEXClassicalOnly); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name         string
+		mode         NetworkMode
+		publicHost   string
+		tailnetHost  string
+		wantNetwork  NetworkMode
+		wantFallback string
+		wantMissing  bool
+	}{
+		{name: "required absent", mode: NetworkTailscale, publicHost: "127.0.0.1", wantMissing: true},
+		{name: "required present", mode: NetworkTailscale, publicHost: "127.0.0.2", tailnetHost: "127.0.0.1", wantNetwork: NetworkTailscale},
+		{name: "public ignores tailnet", mode: NetworkPublic, publicHost: "127.0.0.1", tailnetHost: "127.0.0.2", wantNetwork: NetworkPublic},
+		{name: "auto absent", mode: NetworkAuto, publicHost: "127.0.0.1", wantNetwork: NetworkPublic},
+		{name: "auto present", mode: NetworkAuto, publicHost: "127.0.0.2", tailnetHost: "127.0.0.1", wantNetwork: NetworkTailscale},
+		{name: "auto unavailable", mode: NetworkAuto, publicHost: "127.0.0.1", tailnetHost: "127.0.0.2", wantNetwork: NetworkPublic, wantFallback: "tailscale_unreachable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Network = test.mode
+			server := Server{Labels: map[string]string{"lease": "cbx_abcdef123456", "tailscale_ipv4": test.tailnetHost}}
+			next := target
+			next.Host = test.publicHost
+			beforeConnections, beforeAuthenticated := connections.Load(), authenticated.Load()
+			got, err := resolveExplicitSSHLoginNetwork(t.Context(), cfg, server, next)
+			if test.wantMissing {
+				if err == nil || exitCode(err) != 5 || !strings.Contains(err.Error(), "has no tailnet address") {
+					t.Fatalf("required tailnet without metadata: result=%#v err=%v", got, err)
+				}
+				if got.Target.Host != "" || got.Network != "" || connections.Load() != beforeConnections || authenticated.Load() != beforeAuthenticated {
+					t.Fatalf("required tailnet probed or relabeled public endpoint: result=%#v connections=%d authenticated=%d", got, connections.Load()-beforeConnections, authenticated.Load()-beforeAuthenticated)
+				}
+				return
+			}
+			if err != nil || got.Target.Host != "127.0.0.1" || got.Network != test.wantNetwork || got.Target.NetworkKind != test.wantNetwork || got.FallbackReason != test.wantFallback {
+				t.Fatalf("network selection: result=%#v err=%v", got, err)
+			}
+			if authenticated.Load() != beforeAuthenticated+1 || got.Target.KEXPolicy != target.KEXPolicy || got.Target.kexExecutable != target.kexExecutable || got.Target.KnownHostsFile != target.KnownHostsFile {
+				t.Fatalf("network selection changed authenticated policy or trust: result=%#v authenticated=%d", got, authenticated.Load()-beforeAuthenticated)
+			}
+		})
+	}
+
+	for _, mode := range []NetworkMode{NetworkPublic, NetworkAuto} {
+		cfg := baseConfig()
+		cfg.Network = mode
+		legacy := policyTestTarget(t, SSHKEXProviderDefault)
+		before := connections.Load()
+		got, err := resolveSSHTargetNetwork(t.Context(), cfg, Server{}, legacy, true)
+		if err != nil || got.Network != NetworkPublic || got.Target.Host != legacy.Host || got.Target.KEXPolicy != SSHKEXProviderDefault || connections.Load() != before {
+			t.Fatalf("provider-default %s changed: result=%#v err=%v", mode, got, err)
+		}
+	}
+	if data, err := os.ReadFile(target.KnownHostsFile); err != nil || string(data) != trust {
+		t.Fatalf("network selection changed existing host trust: %v", err)
+	}
+}
+
+func TestSSHKEXPolicyRealOpenSSHTrustAndNoDowngrade(t *testing.T) {
+	if _, err := exec.LookPath(directSSHExecutable()); err != nil {
+		t.Skip("OpenSSH client is unavailable")
+	}
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSigner, err := xssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner := jumpTestSigner(t)
+	address, authenticated := policyTestSSHPeer(t, hostSigner, userSigner, "curve25519-sha256")
+	target := policyTestTarget(t, SSHKEXProviderDefault)
+	target.Key = filepath.Join(t.TempDir(), "identity")
+	if err := os.WriteFile(target.Key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target.Port = fmt.Sprint(address.(*net.TCPAddr).Port)
+	trust := knownhosts.Line([]string{address.String()}, hostSigner.PublicKey()) + "\n"
+	if err := os.WriteFile(target.KnownHostsFile, []byte(trust), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindSSHLoginPolicy(t.Context(), &target, SSHKEXClassicalOnly); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeExplicitSSHLoginPolicy(t.Context(), &target, 5*time.Second); err != nil || authenticated.Load() != 1 {
+		t.Fatalf("real classical login: authenticated=%d err=%v", authenticated.Load(), err)
+	}
+	wrongUser := target
+	wrongUser.User = "other"
+	var policyErr *SSHKEXPolicyError
+	if err := probeExplicitSSHLoginPolicy(t.Context(), &wrongUser, 5*time.Second); !errors.As(err, &policyErr) || authenticated.Load() != 1 {
+		t.Fatalf("wrong user admitted: authenticated=%d err=%v", authenticated.Load(), err)
+	}
+	hybrid := target
+	hybrid.KEXPolicy, hybrid.kexAdmittedPolicy, hybrid.kexExecutable = "", "", ""
+	if err := bindSSHLoginPolicy(t.Context(), &hybrid, SSHKEXHybridRequired); err == nil {
+		if err := probeExplicitSSHLoginPolicy(t.Context(), &hybrid, 5*time.Second); !errors.As(err, &policyErr) || authenticated.Load() != 1 {
+			t.Fatalf("hybrid silently downgraded: authenticated=%d err=%v", authenticated.Load(), err)
+		}
+		hybridAddress, hybridAuthenticated := policyTestSSHPeer(t, hostSigner, userSigner, "mlkem768x25519-sha256")
+		hybrid.Port = fmt.Sprint(hybridAddress.(*net.TCPAddr).Port)
+		hybrid.preparedEndpoint = ""
+		hybrid.KnownHostsFile = filepath.Join(t.TempDir(), "known_hosts")
+		if err := os.WriteFile(hybrid.KnownHostsFile, []byte(knownhosts.Line([]string{hybridAddress.String()}, hostSigner.PublicKey())+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := probeExplicitSSHLoginPolicy(t.Context(), &hybrid, 5*time.Second); err != nil || hybridAuthenticated.Load() != 1 {
+			t.Fatalf("real hybrid login: authenticated=%d err=%v", hybridAuthenticated.Load(), err)
+		}
+	} else if !errors.As(err, &policyErr) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target.KnownHostsFile, []byte(knownhosts.Line([]string{address.String()}, jumpTestSigner(t).PublicKey())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeExplicitSSHLoginPolicy(t.Context(), &target, 5*time.Second); !errors.As(err, &policyErr) || authenticated.Load() != 1 {
+		t.Fatalf("wrong host key admitted: authenticated=%d err=%v", authenticated.Load(), err)
+	}
+	if data, err := os.ReadFile(target.KnownHostsFile); err != nil || string(data) == trust {
+		t.Fatalf("policy rewrote existing host trust: %v", err)
+	}
+}

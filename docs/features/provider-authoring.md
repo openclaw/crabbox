@@ -28,6 +28,12 @@ The interfaces below live in `internal/cli/provider_backend.go`. The provider
 package imports that package (conventionally aliased `core`) and implements
 against it.
 
+For an explicit SSH KEX request, use the optional
+[`SSHLoginPolicyBackend` contract](../provider-backends.md#explicit-ssh-login-kex-policy).
+Do not advertise required hybrid negotiation from `FeatureSSH` alone. An
+adapter must account for all resolving/proxy/jump connections and preserve the
+existing identity and host-trust owner before opting into that contract.
+
 ## Step 1. Pick The Backend Shape
 
 Two execution models exist, selected by `ProviderSpec.Kind`:

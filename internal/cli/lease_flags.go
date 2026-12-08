@@ -637,12 +637,12 @@ func (a App) resolveNetworkLeaseTargetForRepo(ctx context.Context, cfg Config, i
 	return a.resolveNetworkLeaseTargetForRepoWithConfig(ctx, &cfg, id, printFallback, reclaim)
 }
 
-func (a App) resolveNetworkLoginLeaseTargetForRepo(ctx context.Context, cfg *Config, id string, printFallback, reclaim, probeTransport bool) (LeaseTarget, error) {
+func (a App) resolveNetworkLoginLeaseTargetForRepo(ctx context.Context, cfg *Config, id string, printFallback, reclaim, probeTransport bool, kexPolicy SSHKEXPolicy) (LeaseTarget, error) {
 	repo, err := findCommandRepo(cfg)
 	if err != nil {
 		return LeaseTarget{}, err
 	}
-	req := ResolveRequest{Repo: repo, ID: id, Reclaim: reclaim, RejectAuthSecret: !probeTransport}
+	req := ResolveRequest{Repo: repo, ID: id, Reclaim: reclaim, RejectAuthSecret: !probeTransport, SSHKEXPolicy: kexPolicy}
 	lease, err := a.resolveSSHLeaseWithRequestConfig(ctx, cfg, req, true)
 	if err != nil {
 		return LeaseTarget{}, err
@@ -650,12 +650,23 @@ func (a App) resolveNetworkLoginLeaseTargetForRepo(ctx context.Context, cfg *Con
 	if !probeTransport && lease.SSH.AuthSecret {
 		return LeaseTarget{}, Exit(2, "crabbox connect does not support token-as-username SSH targets; use crabbox ssh --show-secret in a trusted terminal")
 	}
-	resolved, err := resolveSSHTargetNetwork(ctx, *cfg, lease.Server, lease.SSH, true)
+	var resolved resolvedNetworkTarget
+	if kexPolicy != SSHKEXProviderDefault {
+		resolved, err = resolveExplicitSSHLoginNetwork(ctx, *cfg, lease.Server, lease.SSH)
+	} else {
+		resolved, err = resolveSSHTargetNetwork(ctx, *cfg, lease.Server, lease.SSH, true)
+	}
 	if err != nil {
 		return LeaseTarget{}, err
 	}
 	lease.SSH = resolved.Target
-	if lease.SSH.Host != "" {
+	if lease.SSH.KEXPolicy != kexPolicy {
+		return LeaseTarget{}, unsupportedSSHKEX(kexPolicy, "network resolution changed the request policy")
+	}
+	if err := validateBoundSSHKEXPolicy(lease.SSH); err != nil {
+		return LeaseTarget{}, err
+	}
+	if kexPolicy == SSHKEXProviderDefault && lease.SSH.Host != "" {
 		if probeTransport {
 			_ = probeSSHTransport(ctx, &lease.SSH, 4*time.Second)
 		} else {
