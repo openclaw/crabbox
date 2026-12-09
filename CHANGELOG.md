@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- AWS developer images: cancel region-mismatched warmups before workspace readiness, report the original regional launch error, and clean up rejected leases even when retention was requested.
+
 ## 0.85.1 - 2026-12-08
 
 ### Fixed

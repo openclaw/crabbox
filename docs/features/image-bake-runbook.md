@@ -493,12 +493,21 @@ sets `CRABBOX_CAPACITY_REGIONS` to that single region for all lifecycle and
 measurement leases. The wrapper clears configured capacity AZ defaults unless
 `CRABBOX_CAPACITY_AVAILABILITY_ZONES` is explicitly nonempty. These client hints
 cannot disable the broker's additional fallback regions: the coordinator merges
-its own region list. Region-checked minting therefore requires coordinator admin
-auth to verify the exact lease's recorded region as well as the selected-image
-line. Missing or mismatched evidence stops the lease immediately, even with
-`--keep-lease`, before preparation, capture, or smoke. Retry when quota/capacity
-is available in the requested region, or choose another region explicitly.
-Measured runs apply the same check to each retained sample before acceptance.
+its own region list. The publisher supervises warmup and cancels as soon as the
+CLI reports an image selected in another region, before waiting for workspace
+readiness. It reads the exact lease's original regional provisioning errors
+(such as EC2 `VcpuLimitExceeded`) and stops the rejected lease through Crabbox,
+even with `--keep-lease`. This guard also covers retained measurement samples.
+If the original regional error is unavailable in recent lease history, it warns
+without delaying or skipping the stop attempt.
+It can reject a routed allocation on existing coordinators; it does not prevent
+the coordinator from briefly allocating that instance.
+
+Region-checked minting still requires coordinator admin auth to verify the exact
+lease's recorded region as well as the selected-image line after warmup. Missing
+or mismatched evidence stops the lease before preparation, capture, or smoke.
+Retry when quota/capacity is available in the requested region, or choose another
+region explicitly. Ordinary warmup routing is unchanged.
 
 The captured checkpoint's region must also match before a candidate boots.
 On failure before promotion, EXIT cleanup deletes only the checkpoint created

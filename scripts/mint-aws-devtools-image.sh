@@ -478,6 +478,84 @@ run_cmd() {
   "$@"
 }
 
+# The publisher owns the region requirement; ordinary warmups may still route.
+run_region_bound() {
+  local rejection="$1"
+  shift
+  if [[ -z "$region" ]]; then
+    "$@"
+    return
+  fi
+  node - "$region" "$rejection" "$@" <<'NODE'
+const { spawn } = require("node:child_process");
+const { createInterface } = require("node:readline");
+const { writeFileSync } = require("node:fs");
+const [region, rejection, command, ...args] = process.argv.slice(2);
+writeFileSync(rejection, "", { mode: 0o600 });
+const grouped = process.platform !== "win32";
+const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: grouped });
+let lease, selected, rejected = false, interrupted, killTimer;
+const signalChild = signal => {
+  if (!child.pid) return false;
+  try {
+    if (grouped) return process.kill(-child.pid, signal);
+    return child.kill(signal);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+    return false;
+  }
+};
+const stop = () => {
+  if (killTimer) return;
+  signalChild("SIGTERM");
+  killTimer = setTimeout(() => signalChild("SIGKILL"), 5000);
+};
+const observe = line => {
+  // CLI acquisition diagnostics precede guest output. Bind only the first pair.
+  if (selected) return;
+  const leased = line.match(/^leased (cbx_[a-z0-9]+) /);
+  if (leased && !lease) lease = leased[1];
+  const image = line.match(/^image selected .* kind=aws-ami region=([^\s]+)/);
+  if (!lease || !image) return;
+  selected = image[1];
+  if (selected !== region) {
+    rejected = true;
+    // Publish custody before cancellation: warmup's final timing may never arrive.
+    writeFileSync(rejection, `${lease}\n`);
+    process.stdout.write(`${JSON.stringify({ leaseId: lease })}\n`);
+    process.stderr.write(`mint requires image and lease region=${region} (selected=${selected}); quota/capacity in ${region}; retry later or choose another region\n`);
+    stop();
+  }
+};
+for (const [input, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+  input.on("data", chunk => output.write(chunk));
+}
+createInterface({ input: child.stderr }).on("line", observe);
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  process.on(signal, () => {
+    interrupted = code;
+    if (lease) process.stdout.write(`${JSON.stringify({ leaseId: lease })}\n`);
+    stop();
+  });
+}
+child.on("error", error => process.stderr.write(`warmup command failed: ${error.message}\n`));
+child.on("close", (code, signal) => {
+  // A wrapper can close its pipes while a redirected CLI child is still alive.
+  if (!grouped || !killTimer || !signalChild(0)) clearTimeout(killTimer);
+  process.exitCode = interrupted ?? (rejected ? 1 : (code ?? (signal === "SIGINT" ? 130 : 143)));
+});
+NODE
+}
+
+report_region_attempts() {
+  local lease="$1"
+  # Signed identity can override owner/org hints; select only this acquired ID.
+  "$CRABBOX_BIN" admin leases --limit 500 --json |
+    jq -er --arg lease "$lease" --arg region "$region" \
+      '.[] | select(.id == $lease) | .provisioningAttempts[]? | select(.region == $region and (.message | type == "string" and length > 0)) | .message' >&2 ||
+    printf 'could not read original regional provisioning error for %s\n' "$lease" >&2
+}
+
 run_json_tee() {
   local out="$1"
   shift
@@ -888,6 +966,7 @@ warmup() {
   local log
   mkdir -p "$log_dir"
   log="$(mktemp "$log_dir/image-mint-${log_image_name}-${label}-${log_id}.log.XXXXXX")"
+  local rejection="$log.region-rejection" rejected_lease=""
   local -a args
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
   local -a env_args=()
@@ -900,21 +979,28 @@ warmup() {
   printf 'warming %s lease log=%s\n' "$label" "$log" >&2
   local warmup_status=0
   if [[ "${#env_args[@]}" -gt 0 ]]; then
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" run_region_bound "$rejection" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   else
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" run_region_bound "$rejection" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   fi
   local lease
   lease="$(lease_from_log "$log" || true)"
+  if [[ -s "$rejection" ]]; then
+    rejected_lease="$(cat "$rejection")"
+    lease="$rejected_lease"
+  fi
   if [[ -n "$lease" ]]; then
     mkdir -p "$warmup_handle_dir"
     printf '%s\n' "$lease" >"$(warmup_handle_path "$label")"
   fi
   if [[ "$warmup_status" -ne 0 ]]; then
-    if [[ -n "$lease" && "$keep_lease" != "1" ]]; then
+    if [[ -n "$lease" && ( "$keep_lease" != "1" || -n "$rejected_lease" ) ]]; then
       if run_cmd "$CRABBOX_BIN" stop --provider aws --target "$target" "$lease" >&2; then
         clear_warmup_handle "$label"
       fi
+    fi
+    if [[ -n "$rejected_lease" ]]; then
+      report_region_attempts "$lease"
     fi
     return "$warmup_status"
   fi
@@ -979,19 +1065,20 @@ warmup() {
 
 measure_cohort() {
   local phase="$1"
-  local sample log handle selection run_status recovery_status capture_status stop_status partial_status
+  local sample log handle selection rejection run_status recovery_status capture_status stop_status partial_status
   local store="$measurement_dir/$phase.jsonl"
   local -a env_args=(env -u CRABBOX_AWS_AMI CRABBOX_AWS_REGION="$region" AWS_REGION="$region")
   [[ "$phase" == "candidate" ]] && env_args+=(CRABBOX_AWS_AMI="$ami_id")
   for sample in 1 2 3; do
     log="$measurement_dir/$phase-$sample.log"
+    rejection="$log.region-rejection"
     handle="$measurement_dir/$phase-$sample.session.json"
     measurement_handle="$handle"
     selection="$measurement_dir/$phase-$sample.selection.json"
     # Fresh acquisition with a durable cleanup handle; this wrapper owns stop on every outcome.
     run_status=0
     run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" \
-      "${env_args[@]}" "$CRABBOX_BIN" run --provider aws --target linux \
+      run_region_bound "$rejection" "${env_args[@]}" "$CRABBOX_BIN" run --provider aws --target linux \
       --arch x86_64 --class "$server_class" --type "$server_type" --market on-demand \
       --ttl "$ttl" --idle-timeout "$idle_timeout" --desktop --browser \
       --full-resync --no-hydrate --keep --stop-after never --lease-output "$handle" \
@@ -1001,7 +1088,11 @@ measure_cohort() {
     stop_status=0
     partial_status=0
     # Even a failed run can allocate a lease. Recover only this attempted sample, not an older row.
-    measurement_lease="$(node "$ROOT/scripts/devtools-image-proof.mjs" sample "$store" "$sample" "$handle" | jq -er .leaseId)" || recovery_status=$?
+    if [[ -s "$rejection" ]]; then
+      measurement_lease="$(cat "$rejection")" || recovery_status=$?
+    else
+      measurement_lease="$(node "$ROOT/scripts/devtools-image-proof.mjs" sample "$store" "$sample" "$handle" | jq -er .leaseId)" || recovery_status=$?
+    fi
     if [[ -n "$measurement_lease" ]]; then
       if [[ "$run_status" == "0" ]]; then
         capture_selection "$measurement_lease" "$selection" || capture_status=$?
@@ -1015,6 +1106,9 @@ measure_cohort() {
       fi
       # Stop observes provider cleanup completion, outside the original runner timing.
       run_cmd "$CRABBOX_BIN" stop --provider aws --target linux "$measurement_lease" || stop_status=$?
+      if [[ -s "$rejection" ]]; then
+        report_region_attempts "$measurement_lease"
+      fi
       if [[ "$stop_status" == "0" ]]; then
         measurement_handle=""
         if [[ "$run_status" == "0" ]]; then

@@ -143,6 +143,9 @@ case "$1" in
     if [[ "$count" == "\${CRABBOX_FAKE_ROUTED_WARMUP:-1}" ]]; then
       CRABBOX_AWS_REGION="\${CRABBOX_FAKE_IMAGE_REGION-\${CRABBOX_AWS_REGION:-eu-west-1}}"
     fi
+    if [[ "\${CRABBOX_FAKE_SLOW_WARMUP:-0}" == 1 && "$count" == 1 ]]; then
+      exec node -e 'if (process.env.CRABBOX_FAKE_INTERRUPT_REJECTION === "1") process.on("SIGTERM", () => { process.kill(process.ppid, "SIGTERM"); setTimeout(() => process.exit(0), 10); }); console.error("leased cbx_source slug=fixture server=1 type=m7i.large ip=203.0.113.1 via coordinator"); console.error("image selected id=ami-stock source=stock kind=aws-ami region=" + process.env.CRABBOX_AWS_REGION); setTimeout(() => { require("node:fs").writeFileSync(process.env.CRABBOX_FAKE_LOG + ".built", "built"); console.log(JSON.stringify({leaseId:"cbx_source"})); }, 1000)'
+    fi
     case "$count" in
       1)
         if [[ "\${CRABBOX_AWS_STOCK_IMAGE:-0}" == 1 && "\${CRABBOX_FAKE_STOCK_SOURCE_IGNORED:-0}" != 1 ]]; then
@@ -166,12 +169,16 @@ case "$1" in
     fi
     ;;
   admin)
+    if [[ "\${CRABBOX_FAKE_MISSING_ATTEMPTS:-0}" == 1 || ( "\${CRABBOX_FAKE_REJECT_OWNER_HINTS:-0}" == 1 && " $* " == *" --owner "* ) ]]; then
+      printf '[]\\n'
+      exit 0
+    fi
     count="$(cat "\${CRABBOX_FAKE_LOG}.count")"
     observed_region="$(cat "\${CRABBOX_FAKE_LOG}.region")"
     lease=cbx_source
     [[ "$count" != 2 ]] || lease=cbx_candidate
     [[ "$count" != 3 ]] || lease=cbx_promoted
-    printf '[{"id":"%s","provider":"aws","target":"linux","region":"%s","serverType":"m7i.large","cloudID":"i-fixture","image":{"id":"ami-fixture","source":"stock","kind":"aws-ami","region":"%s"}}]\\n' "$lease" "\${CRABBOX_FAKE_LEASE_REGION-$observed_region}" "$observed_region"
+    printf '[{"id":"%s","provider":"aws","target":"linux","region":"%s","serverType":"m7i.large","cloudID":"i-fixture","provisioningAttempts":[{"region":"eu-west-1","message":"aws RunInstances: http 400: VcpuLimitExceeded: fixture quota 1010"}],"image":{"id":"ami-fixture","source":"stock","kind":"aws-ami","region":"%s"}}]\\n' "$lease" "\${CRABBOX_FAKE_LEASE_REGION-$observed_region}" "$observed_region"
     ;;
   run)
     run_script="\${@: -1}"
@@ -1649,6 +1656,95 @@ test("AWS devtools mint wrapper retries windows prep upload disconnects", async 
   );
 });
 
+test("regional warmup supervision binds acquisition once and preserves ordinary exit codes", async (t) => {
+  const text = await readFile(script, "utf8");
+  const guard = text.match(/^run_region_bound\(\) \{[\s\S]*?\nNODE\n\}/m)?.[0];
+  assert.ok(guard);
+  const dir = await mkdtemp(path.join(os.tmpdir(), "crabbox-region-guard-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const [region, code] of [["", 17], ["eu-west-1", 17], ["eu-west-1", 78]]) {
+    const rejection = path.join(dir, `rejection-${region}-${code}`);
+    const result = spawnSync("bash", [
+      "-c", `${guard}\nregion="$1"\nshift\nrun_region_bound "$@"`, "--", region, rejection,
+      process.execPath, "-e",
+      `console.error("leased cbx_0123456789ab slug=fixture"); console.error("image selected id=ami-fixture source=stock kind=aws-ami region=eu-west-1"); console.error("leased cbx_aaaaaaaaaaaa slug=guest-output"); console.error("image selected id=ami-other source=stock kind=aws-ami region=eu-west-2"); console.log('{"leaseId":"cbx_aaaaaaaaaaaa"}'); console.log("readiness failure"); process.exitCode=${code};`,
+    ], { encoding: "utf8", timeout: 10000 });
+    assert.equal(result.status, code, result.stderr);
+    assert.match(result.stdout, /readiness failure/);
+    assert.match(result.stderr, /image selected.*region=eu-west-1/);
+    assert.doesNotMatch(result.stderr, /mint requires/);
+    if (region) assert.equal(await readFile(rejection, "utf8"), "");
+  }
+});
+
+test("AWS mint cancels a routed warmup before readiness and recovers custody without final timing", async (t) => {
+  for (const interrupted of [false, true]) await t.test(`interrupted=${interrupted}`, async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(
+    ["--region", "eu-west-1", "--stock-source", "--run", "--keep-lease"],
+    {
+      CRABBOX_BIN: fake.fake,
+      CRABBOX_FAKE_LOG: fake.log,
+      CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+      CRABBOX_FAKE_IMAGE_REGION: "eu-west-2",
+      CRABBOX_FAKE_SLOW_WARMUP: "1",
+      CRABBOX_FAKE_INTERRUPT_REJECTION: interrupted ? "1" : "0",
+      CRABBOX_OWNER: "ignored-owner@example.invalid",
+      CRABBOX_ORG: "ignored-org",
+      CRABBOX_FAKE_REJECT_OWNER_HINTS: "1",
+    },
+  );
+  assert.equal(result.code, interrupted ? 143 : 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /VcpuLimitExceeded: fixture quota 1010/);
+  await assert.rejects(readFile(`${fake.log}.built`), { code: "ENOENT" });
+  const log = await readFile(fake.log, "utf8");
+  assert.match(log, /args stop --provider aws --target linux cbx_source/);
+  assert.doesNotMatch(log, /args run |checkpoint create|image promote/);
+  assert.doesNotMatch(log, /args admin leases .*--owner/);
+  });
+});
+
+test("regional rejection warns when the original error is unavailable and still stops its lease", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(["--region", "eu-west-1", "--run", "--keep-lease"], {
+    CRABBOX_BIN: fake.fake, CRABBOX_FAKE_LOG: fake.log,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    CRABBOX_FAKE_IMAGE_REGION: "eu-west-2", CRABBOX_FAKE_SLOW_WARMUP: "1",
+    CRABBOX_FAKE_MISSING_ATTEMPTS: "1",
+  });
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /could not read original regional provisioning error for cbx_source/);
+  assert.match(await readFile(fake.log, "utf8"), /args stop --provider aws --target linux cbx_source/);
+});
+
+test("regional cancellation waits for escalation after a wrapper exits before its child", async (t) => {
+  const text = await readFile(script, "utf8");
+  const guard = text.match(/^run_region_bound\(\) \{[\s\S]*?\nNODE\n\}/m)?.[0];
+  const dir = await mkdtemp(path.join(os.tmpdir(), "crabbox-region-descendant-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const wrapper = path.join(dir, "wrapper.cjs");
+  const pidFile = path.join(dir, "child.pid");
+  await writeFile(wrapper, `
+const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.send("ready"); setTimeout(() => process.exit(0), 8000);'], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+require("node:fs").writeFileSync(process.argv[2], String(child.pid));
+child.on("message", () => {
+  console.error("leased cbx_0123456789ab slug=fixture");
+  console.error("image selected id=ami-fixture source=stock kind=aws-ami region=eu-west-2");
+});
+`);
+  const result = spawnSync("bash", [
+    "-c", `${guard}\nregion=eu-west-1\nrun_region_bound "$@"`, "--",
+    path.join(dir, "rejection"), process.execPath, wrapper, pidFile,
+  ], { encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 1, result.stderr);
+  const pid = Number(await readFile(pidFile, "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert.equal(await readFile(path.join(dir, "rejection"), "utf8"), "cbx_0123456789ab\n");
+});
+
 test("AWS mint rejects routed or unproven source regions before prep, even with keep-lease", async (t) => {
   for (const evidence of ["IMAGE", "LEASE"]) {
     for (const observed of ["eu-west-2", ""]) {
@@ -1897,6 +1993,13 @@ if (args[0] === "run") {
   const failed = phase === process.env.CRABBOX_FAKE_RUN_FAIL_PHASE && sample === 2;
   const leaseId = "cbx_" + (offset + sample).toString(16).padStart(12, "0");
   const runId = "run_" + (offset + sample);
+  if (process.env.CRABBOX_FAKE_MEASURE_ROUTED === "1") {
+    saveLease(phase, sample, leaseId, offset + sample);
+    console.error("leased " + leaseId + " slug=fixture");
+    console.error("image selected id=ami-fixture source=stock kind=aws-ami region=eu-west-2");
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    fs.writeFileSync(process.env.CRABBOX_FAKE_LOG + ".built", "built");
+  }
   const record = {schemaVersion: 1, source: "run", benchmark: {
     repoHead: process.env.CRABBOX_FAKE_SOURCE_HEAD, repoFingerprint: hash("fixture"),
     commandFingerprint: hash(["true"]), coldRun: true
@@ -2212,6 +2315,16 @@ for (const failure of [
     );
   });
 }
+
+test("measured regional rejection stops the acquired sample without a handle or timing row", async (t) => {
+  const fake = await measuredFixture(t);
+  const result = await runScript(fake.args, { ...fake.env, CRABBOX_FAKE_MEASURE_ROUTED: "1" }, fake.script);
+  assert.equal(result.code, 1, result.stderr);
+  await assert.rejects(readFile(`${fake.log}.built`), { code: "ENOENT" });
+  const log = await readFile(fake.log, "utf8");
+  assert.match(log, /args stop --provider aws --target linux cbx_000000000001/);
+  assert.doesNotMatch(log, /args warmup |checkpoint create|image promote/);
+});
 
 test("measured Linux publication runs nine fresh samples and publishes only allowlisted proof", async (t) => {
   const fake = await measuredFixture(t);
