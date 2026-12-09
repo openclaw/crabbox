@@ -193,7 +193,8 @@ try {
     if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) { throw 'Test task remains' }
     [IO.File]::WriteAllText("$PSScriptRoot\cleanup.controller-result", '0')
   } else {
-    $password = [Console]::In.ReadLine()
+    $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8, $true)
+    try { $password = $inputReader.ReadLine() } finally { $inputReader.Dispose() }
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $service = New-Object -ComObject 'Schedule.Service'
     $service.Connect()
