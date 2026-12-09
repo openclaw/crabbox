@@ -22794,7 +22794,10 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
         return await this.runtime.runExclusive(() => super.fetch(bufferedRequest));
       } catch (error) {
         const failure = runEventAppendFailureResponse(request);
-        if (failure) return failure;
+        if (failure) {
+          logDurableObjectFailure(error, request);
+          return failure;
+        }
         throw error;
       }
     };
