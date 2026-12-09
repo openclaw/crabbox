@@ -19,6 +19,23 @@ if ($VerifyExitPropagation) {
   $scratch = Join-Path $env:TEMP ('cbx-exit-canary-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $scratch | Out-Null
   try {
+    foreach ($mode in @('console', 'stream')) {
+      $readerPath=Join-Path $scratch ("input-$mode.ps1")
+      $read=if ($mode -eq 'console') { '$value=[Console]::In.ReadLine()' } else { '$reader=[IO.StreamReader]::new([Console]::OpenStandardInput(),[Text.Encoding]::UTF8,$true);$value=$reader.ReadLine();$reader.Dispose()' }
+      [IO.File]::WriteAllText($readerPath, ($read + '; if ($value -ceq "input-canary") { exit 0 }; if ($value -ceq ([char]0xfeff + "input-canary")) { exit 12 }; exit 13'))
+      $p=[Diagnostics.Process]::new()
+      $p.StartInfo.FileName=$shell
+      $p.StartInfo.Arguments='-NoProfile -NonInteractive -File "'+$readerPath+'"'
+      $p.StartInfo.UseShellExecute=$false
+      $p.StartInfo.CreateNoWindow=$true
+      $p.StartInfo.RedirectStandardInput=$true
+      try {
+        [void]$p.Start(); $p.StandardInput.WriteLine('input-canary'); $p.StandardInput.Close()
+        if (-not $p.WaitForExit(10000)) { $p.Kill(); [void]$p.WaitForExit(5000); throw 'Input canary timed out' }
+        Write-Host "Non-secret input canary reader=$mode exit=$($p.ExitCode)"
+        if ($mode -eq 'stream' -and $p.ExitCode -ne 0) { throw 'BOM-aware input did not round-trip' }
+      } finally { $p.Dispose() }
+    }
     foreach ($expected in @(0, 37)) {
       $sentinel = Join-Path $scratch ('exit-' + $expected + '.ps1')
       [IO.File]::WriteAllText($sentinel, "exit $expected")
