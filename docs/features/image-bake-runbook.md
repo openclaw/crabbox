@@ -749,7 +749,8 @@ Go 1.27.1 or another version does not satisfy the exact 1.27.4 cache slot.
 
 Before cache or network preparation, and again before changing the Go slot or
 marker, both public `go` and `gofmt` paths must be absent or exact same-name
-absolute symlinks into the Go 1.27.4 x64 slot or the preceding recipe's Go slot. Matching dangling links are
+absolute symlinks into the Go 1.27.4 x64 slot, the promoted image's Go 1.27.0
+slot, or the preceding recipe's Go 1.27.3 slot. Matching dangling links are
 allowed. Files, directories and other targets require operator resolution
 before rebaking; a conflict preserves the existing tree, marker and aliases.
 Publication uses the same private temporary-symlink replacement as Node,
