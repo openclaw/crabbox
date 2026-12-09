@@ -1275,6 +1275,10 @@ jq -n --argjson stock "$stock_source" --argjson root "${source_root_gb:-0}" --ar
   >"$log_dir/image-mint-${log_image_name}-${log_id}-source.json"
 stage_linux_readiness_producer "$source_lease"
 run_prep "$source_lease"
+if [[ "$target" == "linux" ]]; then
+  run_cmd "$CRABBOX_BIN" run --provider aws --target linux --id "$source_lease" --no-sync \
+    --script "$ROOT/scripts/prepare-aws-linux-boot.sh"
+fi
 reboot_windows_source_if_needed "$source_lease"
 smoke "$source_lease"
 

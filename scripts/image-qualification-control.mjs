@@ -37,6 +37,7 @@ const imageCapsulePaths = [
   "scripts/install-linux-developer-tools.sh",
   "scripts/linux-readiness.generated.sh",
   "scripts/mint-aws-devtools-image.sh",
+  "scripts/prepare-aws-linux-boot.sh",
 ];
 
 function relayNameForRun(runId) {
@@ -426,7 +427,7 @@ function imageCapsuleRecords(directory) {
     })
     .sort((left, right) => left.path.localeCompare(right.path));
   if (canonical(records.map((record) => record.path)) !== canonical(imageCapsulePaths)) {
-    throw new Error("retained capsule requires all 13 source inputs");
+    throw new Error(`retained capsule requires all ${imageCapsulePaths.length} source inputs`);
   }
   return records;
 }
