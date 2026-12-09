@@ -1,4 +1,4 @@
-name: Windows non-admin receipt proof
+name: Windows non-admin controller proof
 on:
   workflow_dispatch:
 permissions:
@@ -16,7 +16,7 @@ jobs:
       - name: Verify success and nonzero exits
         run: powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 -VerifyExitPropagation
   windows-native-contracts:
-    name: Hosted non-admin receipt proof
+    name: Hosted non-admin controller proof
     needs: wrapper-canary
     strategy:
       fail-fast: false

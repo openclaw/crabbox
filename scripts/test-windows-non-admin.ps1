@@ -7,6 +7,8 @@ $beforeTemp = @($env:TMPDIR, $env:TMP, $env:TEMP)
 $group = $null
 $script:denyMode = ''
 $script:createdSID = ''
+$script:pauseController = $false
+$script:controllerWatcher = $null
 function Assert-True($condition, [string]$message) { if (-not $condition) { throw $message } }
 function New-LocalUser {
   param($Name, $Password, [switch]$AccountNeverExpires)
@@ -14,6 +16,11 @@ function New-LocalUser {
   $script:createdSID = $user.SID.Value
   if ($script:denyMode -eq 'user') { [Crabbox.TestUserPolicy]::SetRight($user.SID.Value, 'SeDenyBatchLogonRight', $false) }
   if ($script:denyMode -eq 'group') { Add-LocalGroupMember -Group $group -Member $user }
+  if ($script:pauseController) {
+    $stage = Join-Path $env:ProgramData $Name
+    $script:controllerWatcher = Start-Process powershell.exe -ArgumentList ('-NoProfile -NonInteractive -File "' + $scratch + '\pause-controller.ps1" -Stage "' + $stage + '" -Receipt "' + $scratch + '\paused.json" -ParentID ' + $PID) -NoNewWindow -PassThru -RedirectStandardOutput "$scratch\watcher.stdout" -RedirectStandardError "$scratch\watcher.stderr"
+    $null = $script:controllerWatcher.Handle
+  }
   return $user
 }
 try {
@@ -31,6 +38,10 @@ try {
   Set-Content -LiteralPath $test -Encoding UTF8 -Value @'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Workload is administrator' }
+$denied = $false
+try { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'test.controller-result'), '0') }
+catch { if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied = $true } else { throw } }
+if (-not $denied) { throw 'Workload can forge the controller result' }
 [Console]::Out.WriteLine('workload SID=' + $identity.User.Value)
 [Console]::Error.WriteLine('workload-stderr')
 exit 37
@@ -52,16 +63,74 @@ exit 37
     Write-Host "PASS $mode deny precedes grant and task registration: $failure"
   }
   $script:denyMode = ''
+  Set-Content -LiteralPath "$scratch\pause-controller.ps1" -Encoding UTF8 -Value @'
+param([string]$Stage, [string]$Receipt, [int]$ParentID)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public static class PauseTestController {
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint SuspendThread(IntPtr thread);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static int Pause(int pid) {
+    int count = 0;
+    using (var process = Process.GetProcessById(pid)) {
+      foreach (ProcessThread thread in process.Threads) {
+        IntPtr handle = OpenThread(2, false, (uint)thread.Id);
+        if (handle == IntPtr.Zero) { int error = Marshal.GetLastWin32Error(); if (error == 87) continue; throw new Win32Exception(error); }
+        try {
+          if (SuspendThread(handle) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+          count++;
+        } finally { CloseHandle(handle); }
+      }
+    }
+    return count;
+  }
+}
+"@
+$deadline = [DateTime]::UtcNow.AddSeconds(60)
+while (-not (Test-Path "$Stage\test.controller-start")) {
+  if ([DateTime]::UtcNow -ge $deadline) { throw 'Test controller did not publish startup' }
+  Start-Sleep -Milliseconds 20
+}
+$started = Get-Content -Raw "$Stage\test.controller-start" | ConvertFrom-Json
+$process = Get-CimInstance Win32_Process -Filter "ProcessId=$($started.PID)"
+if (-not $process -or $process.ParentProcessId -ne $ParentID -or -not $process.CommandLine.Contains("$Stage\controller.ps1") -or -not $process.CommandLine.Contains('-Phase test')) { throw 'Refusing to pause a process outside the test controller' }
+$paused = [PauseTestController]::Pause([int]$started.PID)
+while (-not (Test-Path "$Stage\output\descendant.started")) {
+  if ([DateTime]::UtcNow -ge $deadline) { throw 'Workload descendant did not start' }
+  Start-Sleep -Milliseconds 20
+}
+$descendant = [int](Get-Content -Raw "$Stage\output\descendant.started")
+@{ Controller = $started.PID; Threads = $paused; Descendant = $descendant } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Receipt -Encoding UTF8
+exit 0
+'@
+  $script:pauseController = $true
   Set-Content -LiteralPath $test -Encoding UTF8 -Value @'
-Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 120'
+$child = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 120' -PassThru
+$ready = Join-Path (Get-Location).Path 'descendant.started'
+[IO.File]::WriteAllText(($ready + '.tmp'), [string]$child.Id)
+[IO.File]::Move(($ready + '.tmp'), $ready)
 Start-Sleep 120
 '@
   $failure = ''
   try { Invoke-CrabboxNonAdminTest -ScriptPath $test -TimeoutSeconds 2 | Out-Null } catch { $failure = $_.ToString() }
   Assert-True ($failure -like '*test did not complete within 2s*' -and $failure -notlike '*cleanup failed*') "Timeout did not terminate and clean up: $failure"
   Assert-True (@(Compare-Object $beforeUsers @(Get-LocalUser | ForEach-Object { $_.SID.Value })).Count -eq 0) 'Failure left a user'
+  Assert-True ($script:controllerWatcher.WaitForExit(5000) -and $script:controllerWatcher.ExitCode -eq 0) ("Controller pause fixture failed: " + (Get-Content -Raw "$scratch\watcher.stderr"))
+  $paused = Get-Content -Raw "$scratch\paused.json" | ConvertFrom-Json
+  Assert-True ($paused.Threads -gt 0 -and $paused.Descendant -gt 0) 'The fixture did not pause a real controller and start a descendant'
+  foreach ($id in @($paused.Controller, $paused.Descendant)) { Assert-True (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) "Owned process $id survived timeout" }
+  Write-Host "PASS suspended controller cannot block timeout: threads=$($paused.Threads) controller=$($paused.Controller) descendant=$($paused.Descendant) absent"
   Write-Host "PASS timeout and descendant cleanup: $failure"
 } finally {
+  if ($script:controllerWatcher) {
+    if (-not $script:controllerWatcher.HasExited) { $script:controllerWatcher.Kill(); Assert-True ($script:controllerWatcher.WaitForExit(5000)) 'Controller watcher did not terminate' }
+    $script:controllerWatcher.Dispose()
+  }
   Remove-Item Function:\New-LocalUser
   if ($script:createdSID -and [Crabbox.TestUserPolicy]::Rights($script:createdSID) -contains 'SeDenyBatchLogonRight') { [Crabbox.TestUserPolicy]::SetRight($script:createdSID, 'SeDenyBatchLogonRight', $true) }
   if ($group) {

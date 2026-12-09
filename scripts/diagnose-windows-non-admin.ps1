@@ -2,10 +2,19 @@ param([string]$ScriptPath = (Join-Path $PSScriptRoot 'test-windows-non-admin.ps1
 $ErrorActionPreference = 'Stop'
 $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if ($VerifyExitPropagation) {
-  foreach ($path in @($PSCommandPath, (Join-Path $PSScriptRoot 'windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'windows-non-admin-diagnostics.ps1'))) {
+  foreach ($path in @($PSCommandPath, (Join-Path $PSScriptRoot 'windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'test-windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'windows-non-admin-diagnostics.ps1'))) {
     $tokens=$null; $parseErrors=$null
     [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw ($parseErrors.Message -join '; ') }
+  }
+  $helper = Get-Content -Raw (Join-Path $PSScriptRoot 'windows-non-admin.ps1')
+  foreach ($name in @('probe', 'runner', 'controllerSource')) {
+    $pattern = '(?ms)^\s*\$' + $name + ' = @''\r?\n(.*?)^''@'
+    $match = [regex]::Match($helper, $pattern)
+    if (-not $match.Success) { throw "Missing embedded script: $name" }
+    $tokens=$null; $parseErrors=$null
+    [void][Management.Automation.Language.Parser]::ParseInput($match.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw ($name + ': ' + ($parseErrors.Message -join '; ')) }
   }
   $scratch = Join-Path $env:TEMP ('cbx-exit-canary-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $scratch | Out-Null
