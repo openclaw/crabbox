@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Boat: keep Crabbox's Boat API key out of your own Boat CLI login when `XDG_CONFIG_HOME` is set, by pointing the XDG directories at the isolated CLI home.
+- Boat: keep Crabbox's Boat API key out of your own Boat CLI login when `XDG_CONFIG_HOME` is set, by pointing the XDG directories at the isolated CLI home. [PR 3346](https://github.com/openclaw/crabbox/pull/3346).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
 ## 0.85.1 - 2026-12-08
