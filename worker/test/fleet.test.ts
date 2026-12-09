@@ -51513,24 +51513,75 @@ describe("fleet run history", () => {
     }
   });
 
-  it("returns a structured failure when an event request body disconnects", async () => {
+  it("logs a structured failure when an event request body disconnects", async () => {
     const fleet = testFleet();
+    const error = Object.assign(new Error("synthetic client disconnected"), {
+      retryable: true,
+      remote: true,
+    });
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.error(new Error("synthetic client disconnected"));
+        controller.enqueue(new TextEncoder().encode("private-body"));
+      },
+      pull(controller) {
+        controller.error(error);
       },
     });
-    const response = await fleet.fetch(
-      new Request("https://coordinator.test/v1/runs/run_example/events", {
-        method: "POST",
-        body,
-        duplex: "half",
-      } as RequestInit & { duplex: "half" }),
-    );
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "run_event_append_unavailable" });
-    const next = await fleet.fetch(request("POST", "/v1/runs/run_example/events", { body: {} }));
-    expect(next.status).toBe(404);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await fleet.fetch(
+        new Request("https://coordinator.test/v1/runs/run_example/events?token=private-query", {
+          method: "POST",
+          headers: { authorization: "Bearer private-auth", "x-private": "private-header" },
+          body,
+          duplex: "half",
+        } as RequestInit & { duplex: "half" }),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "run_event_append_unavailable" });
+      expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+        {
+          event: "coordinator.durable_object_failure",
+          kind: "unavailable",
+          method: "POST",
+          path: "/v1/runs/run_example/events",
+          retryable: true,
+          overloaded: false,
+          remote: true,
+          name: "Error",
+          message: error.message,
+        },
+      ]);
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("private-");
+      const next = await fleet.fetch(request("POST", "/v1/runs/run_example/events", { body: {} }));
+      expect(next.status).toBe(404);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("rethrows a disconnected non-event body without logging before the Worker boundary", async () => {
+    const error = new Error("synthetic client disconnected");
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(error);
+      },
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        testFleet().fetch(
+          new Request("https://coordinator.test/v1/runs/run_example/finish", {
+            method: "POST",
+            body,
+            duplex: "half",
+          } as RequestInit & { duplex: "half" }),
+        ),
+      ).rejects.toBe(error);
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("keeps live telemetry, reads, heartbeats and release available during a stalled run upload", async () => {
