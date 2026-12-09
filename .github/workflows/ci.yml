@@ -1,4 +1,4 @@
-name: Windows non-admin diagnostic
+name: Windows registered-task state comparison
 on:
   workflow_dispatch:
 permissions:
@@ -16,14 +16,14 @@ jobs:
       - name: Verify success and nonzero exits
         run: powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 -VerifyExitPropagation
   windows-native-contracts:
-    name: Hosted non-admin ${{ matrix.defer_refresh }}
+    name: Hosted registered-state ${{ matrix.registered_state }}
     needs: wrapper-canary
     strategy:
       fail-fast: false
       matrix:
-        defer_refresh: ['0']
+        registered_state: ['0', '1']
     env:
-      CRABBOX_DIAGNOSTIC_DEFER_REFRESH: ${{ matrix.defer_refresh }}
+      CRABBOX_DIAGNOSTIC_REGISTERED_STATE: ${{ matrix.registered_state }}
       CRABBOX_NON_ADMIN_DIAGNOSTICS: ${{ github.workspace }}\.diag-nonadmin
     runs-on: windows-latest
     timeout-minutes: 20
@@ -225,7 +225,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.defer_refresh }}
+          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.registered_state }}
           path: .diag-nonadmin
           include-hidden-files: true
           retention-days: 7

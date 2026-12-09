@@ -76,7 +76,7 @@ if ($WatchStatePath) {
           try { $event = $line | ConvertFrom-Json; if ($event.sid -eq $state.sid) { $owned += [int]$event.pid } } catch { }
         }
       }
-      if (-not $inspected -and ([DateTime]::UtcNow-[DateTime]::Parse($state.utc)).TotalSeconds -gt 35) {
+      if (-not $inspected -and $state.operation -eq 'Refresh.begin' -and ([DateTime]::UtcNow-[DateTime]::Parse($state.utc)).TotalSeconds -gt 1) {
         $inspected=$true
         $reader=Start-Process powershell.exe -ArgumentList ('-NoProfile -NonInteractive -File "'+$PSCommandPath+'" -InspectStatePath "'+$WatchStatePath+'"') -NoNewWindow -PassThru -RedirectStandardOutput ($WatchStatePath+'.registered-state.jsonl') -RedirectStandardError ($WatchStatePath+'.registered-state.stderr')
         if (-not $reader.WaitForExit(5000)) { $reader.Kill(); [void]$reader.WaitForExit(5000) }

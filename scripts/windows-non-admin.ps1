@@ -220,12 +220,18 @@ try {
           if ([DateTime]::UtcNow -ge $deadline) { throw "$phase did not complete within ${budget}s before startup receipt" }
           continue
         }
-        Trace-NonAdmin 'Refresh.begin'
-        try { $instance.Refresh(); Trace-NonAdmin 'Refresh.returned'; $state = $instance.State; Trace-NonAdmin "State.returned.value=$state" } catch {
-          $native = $_.Exception
-          while ($native.InnerException) { $native = $native.InnerException }
-          if ($native.HResult -ne -2147216629) { throw }
-          $state = 0
+        if ($env:CRABBOX_DIAGNOSTIC_REGISTERED_STATE -eq '1') {
+          Trace-NonAdmin 'RegisteredState.begin'
+          $state = [int]$task.State
+          Trace-NonAdmin "RegisteredState.end.state=$state"
+        } else {
+          Trace-NonAdmin 'Refresh.begin'
+          try { $instance.Refresh(); Trace-NonAdmin 'Refresh.returned'; $state = $instance.State; Trace-NonAdmin "State.returned.value=$state" } catch {
+            $native = $_.Exception
+            while ($native.InnerException) { $native = $native.InnerException }
+            if ($native.HResult -ne -2147216629) { throw }
+            $state = 0
+          }
         }
         Trace-NonAdmin 'LastTaskResult.begin'
         $code = [int]$task.LastTaskResult
