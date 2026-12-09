@@ -804,17 +804,20 @@ install_pinned_go
   });
 }
 
-for (const state of ["fresh", "current", "dangling", "released", "released-dangling"]) {
+for (const state of ["fresh", "current", "dangling", "released", "released-dangling", "promoted", "promoted-dangling"]) {
   test(`Go public aliases retain exact ownership on ${state} complete-flow repeat`, (t) => {
     const { root, destination, runGo } = goArchiveFixture(t);
-    if (state.startsWith("released")) {
+    let previous;
+    let previousState;
+    if (state.startsWith("released") || state.startsWith("promoted")) {
       fs.mkdirSync(path.join(root, "links"), { recursive: true });
-      const previous = path.join(root, "tools", "go", "1.27.3", "x64", "bin");
-      if (state === "released") fs.mkdirSync(previous, { recursive: true });
+      previous = path.join(root, "tools", "go", state.startsWith("promoted") ? "1.27.0" : "1.27.3", "x64", "bin");
+      if (!state.endsWith("dangling")) fs.mkdirSync(previous, { recursive: true });
       for (const tool of ["go", "gofmt"]) {
-        if (state === "released") writeTool(path.join(previous, tool), "exit 79");
+        if (!state.endsWith("dangling")) writeTool(path.join(previous, tool), "exit 79");
         fs.symlinkSync(path.join(previous, tool), path.join(root, "links", tool));
       }
+      previousState = fileState(previous);
     } else if (state !== "fresh") {
       success(runGo("install_pinned_go"));
       if (state === "dangling") fs.rmSync(path.join(destination, "bin"), { recursive: true });
@@ -839,13 +842,14 @@ done
       );
     }
     assert.equal(fs.existsSync(`${destination}.complete`), true);
+    if (previous) assert.deepEqual(fileState(previous), previousState);
     assert.deepEqual(fs.readdirSync(path.join(root, "tmp")), []);
     assert.deepEqual(fs.readdirSync(path.join(root, "links")).sort(), ["go", "gofmt"]);
   });
 }
 
 for (const entry of ["install_go_toolchain", "install_pinned_go"]) {
-  for (const kind of ["regular", "directory", "foreign", "wrong-name", "relative", "newline"]) {
+  for (const kind of ["regular", "directory", "foreign", "unrecognized-version", "predecessor-wrong-name", "wrong-name", "relative", "newline"]) {
     test(`Go public aliases reject last ${kind} conflict through ${entry} before preparation`, (t) => {
       const { root, destination, runGo, run, shell, pack } = goArchiveFixture(t);
       success(runGo("install_pinned_go"));
@@ -860,6 +864,8 @@ for (const entry of ["install_go_toolchain", "install_pinned_go"]) {
       } else {
         const target = {
           foreign: path.join(root, "foreign", "gofmt"),
+          "unrecognized-version": path.join(root, "tools", "go", "1.27.2", "x64", "bin", "gofmt"),
+          "predecessor-wrong-name": path.join(root, "tools", "go", "1.27.0", "x64", "bin", "go"),
           "wrong-name": path.join(destination, "bin", "go"),
           relative: path.relative(links, path.join(destination, "bin", "gofmt")),
           newline: path.join(destination, "bin", "gofmt") + "\n",
