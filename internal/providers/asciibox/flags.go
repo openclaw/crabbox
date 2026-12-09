@@ -7,6 +7,8 @@ import (
 )
 
 type flagValues struct {
+	From        *string
+	Environment *string
 	NoSnapshots *bool
 	Visibility  *string
 	NoEnv       *bool
@@ -17,6 +19,8 @@ type flagValues struct {
 
 func RegisterAsciiBoxProviderFlags(fs *flag.FlagSet, defaults core.Config) any {
 	return flagValues{
+		From:        fs.String("ascii-box-from", defaults.AsciiBox.From, "Boat saved snapshot name or share code to create from"),
+		Environment: fs.String("ascii-box-environment", defaults.AsciiBox.Environment, "Boat environment name to attach (empty uses the account default)"),
 		NoSnapshots: fs.Bool("ascii-box-no-snapshots", defaults.AsciiBox.NoSnapshots, "disable Boat snapshots at creation"),
 		Visibility:  fs.String("ascii-box-visibility", defaults.AsciiBox.Visibility, "Boat organization visibility: private or shared (empty uses its default)"),
 		NoEnv:       fs.Bool("ascii-box-no-env", defaults.AsciiBox.NoEnv, "create without Boat account environment secrets"),
@@ -30,6 +34,14 @@ func ApplyAsciiBoxProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 	v, ok := values.(flagValues)
 	if !ok {
 		return nil
+	}
+	if core.FlagWasSet(fs, "ascii-box-from") {
+		cfg.AsciiBox.From = *v.From
+		core.RecordProviderFlagInputs(cfg, true, "ascii-box")
+	}
+	if core.FlagWasSet(fs, "ascii-box-environment") {
+		cfg.AsciiBox.Environment = *v.Environment
+		core.RecordProviderFlagInputs(cfg, true, "ascii-box")
 	}
 	if core.FlagWasSet(fs, "ascii-box-no-snapshots") {
 		cfg.AsciiBox.NoSnapshots = *v.NoSnapshots
@@ -57,6 +69,9 @@ func ApplyAsciiBoxProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 	}
 	if cfg.Provider == providerName || cfg.Provider == "ascii" || cfg.Provider == "asciibox" || cfg.Provider == "ascii-box" {
 		if err := validateBoxVisibility(cfg.AsciiBox.Visibility); err != nil {
+			return err
+		}
+		if err := validateBoxSource(*cfg); err != nil {
 			return err
 		}
 		cleaned, err := cleanWorkdir(workdir(*cfg))

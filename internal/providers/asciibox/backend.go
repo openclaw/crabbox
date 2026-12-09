@@ -69,7 +69,7 @@ func (b *backend) Acquire(ctx context.Context, req core.AcquireRequest) (core.Le
 	}
 	cfg.TTL = ttl
 	fmt.Fprintf(b.rt.Stderr, "provisioning provider=%s lease=%s slug=%s ttl=%s\n", providerName, leaseID, slug, core.Blank(ttl.String(), "-"))
-	box, createErr := client.CreateBox(ctx, createRequest{TTL: ttl, Type: cfg.ServerType, NoEnv: cfg.AsciiBox.NoEnv, NoSnapshots: cfg.AsciiBox.NoSnapshots, Visibility: cfg.AsciiBox.Visibility})
+	box, createErr := client.CreateBox(ctx, createRequest{TTL: ttl, Type: cfg.ServerType, From: cfg.AsciiBox.From, Environment: cfg.AsciiBox.Environment, NoEnv: cfg.AsciiBox.NoEnv, NoSnapshots: cfg.AsciiBox.NoSnapshots, Visibility: cfg.AsciiBox.Visibility})
 	if !concreteBoxID(box.createdID) || box.ID != box.createdID {
 		if createErr != nil {
 			return core.LeaseTarget{}, fmt.Errorf("ascii-box creation did not establish an original Box ID; retaining any resource: %w", createErr)
@@ -554,6 +554,9 @@ func (b *backend) configForRun() (core.Config, error) {
 	}
 	cfg.WorkRoot = cleaned
 	if err := validateBoxVisibility(cfg.AsciiBox.Visibility); err != nil {
+		return core.Config{}, err
+	}
+	if err := validateBoxSource(cfg); err != nil {
 		return core.Config{}, err
 	}
 	cfg.ServerType = (Provider{}).ServerTypeForConfig(cfg)

@@ -18,6 +18,8 @@ const boxCreationLabel = "ascii_box_created_at"
 const boxNoEnvLabel = "ascii_box_no_env"
 const boxNoSnapshotsRequestLabel = "ascii_box_requested_no_snapshots"
 const boxVisibilityRequestLabel = "ascii_box_requested_visibility"
+const boxFromRequestLabel = "ascii_box_requested_from"
+const boxEnvironmentRequestLabel = "ascii_box_requested_environment"
 const boxDeletionLabel = "ascii_box_deletion_completed"
 const boxDeletionBindingDomain = "completed-native-operation/v1\x00"
 const boxDeletionOperationLabel = "ascii_box_deletion_operation"
@@ -60,6 +62,12 @@ func recordBoxPrivacyRequest(labels map[string]string, cfg core.Config) {
 	if cfg.AsciiBox.Visibility != "" {
 		labels[boxVisibilityRequestLabel] = cfg.AsciiBox.Visibility
 	}
+	if cfg.AsciiBox.From != "" {
+		labels[boxFromRequestLabel] = cfg.AsciiBox.From
+	}
+	if cfg.AsciiBox.Environment != "" {
+		labels[boxEnvironmentRequestLabel] = cfg.AsciiBox.Environment
+	}
 }
 
 func validateBoxCreationPolicy(cfg core.Config, claim core.LeaseClaim) error {
@@ -72,6 +80,21 @@ func validateBoxCreationPolicy(cfg core.Config, claim core.LeaseClaim) error {
 	}
 	if claim.Labels[boxNoSnapshotsRequestLabel] != noSnapshots || claim.Labels[boxVisibilityRequestLabel] != cfg.AsciiBox.Visibility {
 		return core.Exit(2, "ascii-box lease %s has incompatible or unknown privacy creation policy; create a new lease (status and stop remain available)", claim.LeaseID)
+	}
+	if claim.Labels[boxFromRequestLabel] != cfg.AsciiBox.From || claim.Labels[boxEnvironmentRequestLabel] != cfg.AsciiBox.Environment {
+		return core.Exit(2, "ascii-box lease %s was created from a different snapshot or environment; create a new lease (status and stop remain available)", claim.LeaseID)
+	}
+	return nil
+}
+
+func validateBoxSource(cfg core.Config) error {
+	for _, field := range []struct{ name, value string }{{"from", cfg.AsciiBox.From}, {"environment", cfg.AsciiBox.Environment}} {
+		if field.value != "" && (strings.TrimSpace(field.value) != field.value || strings.HasPrefix(field.value, "-")) {
+			return core.Exit(2, "ascii-box %s must be a snapshot or environment name without surrounding spaces or a leading dash", field.name)
+		}
+	}
+	if cfg.AsciiBox.Environment != "" && cfg.AsciiBox.NoEnv {
+		return core.Exit(2, "ascii-box environment and noEnv cannot be combined")
 	}
 	return nil
 }
@@ -91,6 +114,9 @@ func validateBoxPrivacy(cfg core.Config, box boxData) error {
 	}
 	if cfg.AsciiBox.Visibility != "" && box.Visibility != cfg.AsciiBox.Visibility {
 		return core.Exit(2, "ascii-box %s did not confirm requested visibility %s; refusing SSH access", box.ID, cfg.AsciiBox.Visibility)
+	}
+	if cfg.AsciiBox.Environment != "" && box.Environment != "" && box.Environment != cfg.AsciiBox.Environment {
+		return core.Exit(2, "ascii-box %s reports environment %s, not the requested %s; refusing SSH access", box.ID, box.Environment, cfg.AsciiBox.Environment)
 	}
 	return nil
 }
@@ -265,7 +291,7 @@ func (Provider) PrepareLeaseClaimEndpoint(existing core.LeaseClaim, provider, sl
 		return core.Server{}, core.Exit(2, "refusing to retarget ascii-box lease %s", existing.LeaseID)
 	}
 	labels := shared.CloneLabels(server.Labels)
-	for _, key := range []string{"provider", "box_id", "ascii_box_scope", boxCreationLabel, boxNoEnvLabel, boxNoSnapshotsRequestLabel, boxVisibilityRequestLabel, boxDeletionLabel, boxDeletionOperationLabel, boxDeletionOperationBindingLabel} {
+	for _, key := range []string{"provider", "box_id", "ascii_box_scope", boxCreationLabel, boxNoEnvLabel, boxNoSnapshotsRequestLabel, boxVisibilityRequestLabel, boxFromRequestLabel, boxEnvironmentRequestLabel, boxDeletionLabel, boxDeletionOperationLabel, boxDeletionOperationBindingLabel} {
 		original := existing.Labels[key]
 		if original != "" && labels[key] != "" && labels[key] != original {
 			return core.Server{}, core.Exit(2, "ascii-box lease %s changed %s", existing.LeaseID, key)

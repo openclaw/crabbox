@@ -50,7 +50,9 @@ func (b *backend) acquireFixed(ctx context.Context, cfg core.Config, client api,
 				NoEnv                      bool   `json:",omitempty"`
 				NoSnapshots                bool   `json:",omitempty"`
 				Visibility                 string `json:",omitempty"`
-			}{scope, cfg.WorkRoot, core.NormalizeLeaseSlug(req.RequestedSlug), core.NormalizePondName(cfg.Pond), ttl, cfg.IdleTimeout, req.Keep, kind, cfg.AsciiBox.NoEnv, cfg.AsciiBox.NoSnapshots, cfg.AsciiBox.Visibility})
+				From                       string `json:",omitempty"`
+				Environment                string `json:",omitempty"`
+			}{scope, cfg.WorkRoot, core.NormalizeLeaseSlug(req.RequestedSlug), core.NormalizePondName(cfg.Pond), ttl, cfg.IdleTimeout, req.Keep, kind, cfg.AsciiBox.NoEnv, cfg.AsciiBox.NoSnapshots, cfg.AsciiBox.Visibility, cfg.AsciiBox.From, cfg.AsciiBox.Environment})
 			return core.FixedLeaseBinding{ProviderScope: scope, Fingerprint: fingerprint, AllocateSlug: true, RequestedSlug: req.RequestedSlug}, err
 		},
 		Plan: func(_ context.Context, claim core.LeaseClaim) (core.FixedAttemptPlan, error) {
@@ -61,7 +63,7 @@ func (b *backend) acquireFixed(ctx context.Context, cfg core.Config, client api,
 		},
 		ObserveExact: fixedBoxObserver(cfg, client),
 		Submit: func(ctx context.Context, tx *core.FixedTransaction) (boxData, error) {
-			box, createErr := client.CreateBox(ctx, createRequest{TTL: ttl, Type: cfg.ServerType, NoEnv: cfg.AsciiBox.NoEnv, NoSnapshots: cfg.AsciiBox.NoSnapshots, Visibility: cfg.AsciiBox.Visibility, IdempotencyKey: tx.Claim.FixedCreateIntent.Attempt["idempotency_key"]})
+			box, createErr := client.CreateBox(ctx, createRequest{TTL: ttl, Type: cfg.ServerType, From: cfg.AsciiBox.From, Environment: cfg.AsciiBox.Environment, NoEnv: cfg.AsciiBox.NoEnv, NoSnapshots: cfg.AsciiBox.NoSnapshots, Visibility: cfg.AsciiBox.Visibility, IdempotencyKey: tx.Claim.FixedCreateIntent.Attempt["idempotency_key"]})
 			if concreteBoxID(box.createdID) && box.ID == box.createdID {
 				server := fixedBoxServer(cfg, box, *tx.Claim)
 				server.Labels[boxNoEnvLabel] = fmt.Sprint(cfg.AsciiBox.NoEnv)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Boat: create sandboxes from a saved snapshot or share code (`asciiBox.from`) and attach a named Boat environment (`asciiBox.environment`), with both bound to lease reuse.
+
 ### Fixed
 
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).

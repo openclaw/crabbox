@@ -48,6 +48,8 @@ type client struct {
 const boxCommandOutputLimit = 8 << 20
 
 type createRequest struct {
+	From           string
+	Environment    string
 	NoSnapshots    bool
 	Visibility     string
 	NoEnv          bool
@@ -76,6 +78,7 @@ type boxData struct {
 	deletionOperationID string
 	Snapshots           *bool  `json:"snapshots,omitempty"`
 	Visibility          string `json:"visibility,omitempty"`
+	Environment         string `json:"environment,omitempty"`
 	ID                  string `json:"id"`
 	Name                string `json:"name,omitempty"`
 	Type                string `json:"type,omitempty"`
@@ -167,6 +170,12 @@ func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, err
 		return c.createKeyedBox(ctx, req)
 	}
 	args := []string{"new"}
+	if req.From != "" {
+		args = append(args, "--from", req.From)
+	}
+	if req.Environment != "" {
+		args = append(args, "--environment", req.Environment)
+	}
 	if req.NoSnapshots {
 		args = append(args, "--no-snapshots")
 	}
@@ -854,6 +863,7 @@ func mergeBox(base, update boxData) boxData {
 	// Privacy must be confirmed by the latest metadata, not an earlier event.
 	base.Snapshots = update.Snapshots
 	base.Visibility = update.Visibility
+	base.Environment = update.Environment
 	if update.Type != "" {
 		base.Type = update.Type
 	}
