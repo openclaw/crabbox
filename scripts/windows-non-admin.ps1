@@ -96,7 +96,7 @@ function Invoke-CrabboxNonAdminTest {
   $name = 'cbxt' + [guid]::NewGuid().ToString('N').Substring(0, 12)
   $stage = Join-Path $env:ProgramData $name
   $user = $null; $granted = $false; $failure = $null
-  $controller = $null; $controllerPrepared = $false; $controllerCleanupError = $diagnosticCleanupError = $null
+  $controller = $null; $controllerPrepared = $false; $controllerCleanupError = $cancellationError = $null
   $controllerPath = Join-Path $stage 'controller.ps1'
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -161,12 +161,17 @@ exit 31
 param([string]$Phase)
 $ErrorActionPreference = 'Stop'
 try {
+  $started = Get-Content -Raw -LiteralPath "$PSScriptRoot\$Phase.controller-start" | ConvertFrom-Json
+  $budget = if ($Phase -eq 'preflight') { 30 } else { __TIMEOUT__ }
+  $deadline = [DateTime]::new([long]$started.Ticks, [DateTimeKind]::Utc).AddSeconds($budget)
+  if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
   [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.started", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+  if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
   $child = Start-Process -FilePath '__SHELL__' -ArgumentList ('-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\' + $Phase + '.ps1"') -WorkingDirectory "$PSScriptRoot\output" -NoNewWindow -PassThru -Wait -RedirectStandardOutput "$PSScriptRoot\output\$Phase.stdout" -RedirectStandardError "$PSScriptRoot\output\$Phase.stderr"
   exit $child.ExitCode
 } catch { [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.start-error", $_.ToString()); exit 1 }
 '@
-    [IO.File]::WriteAllText((Join-Path $stage 'runner.ps1'), $runner.Replace('__SHELL__', $shell.Replace("'", "''")), [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText((Join-Path $stage 'runner.ps1'), $runner.Replace('__SHELL__', $shell.Replace("'", "''")).Replace('__TIMEOUT__', [string]$TimeoutSeconds), [Text.UTF8Encoding]::new($true))
     $controllerSource = @'
 param([string]$TaskName, [ValidateSet('preflight', 'test', 'diagnostics', 'cleanup')][string]$Phase, [int]$TimeoutSeconds, [long]$SinceTicks)
 $ErrorActionPreference = 'Stop'
@@ -306,28 +311,18 @@ exit $exitCode
     }
   } catch {
     $failure = $_
+    if ($controllerPrepared) {
+      try { [IO.File]::WriteAllText("$stage\cancelled", 'cancelled') } catch { $cancellationError = $_.ToString() }
+    }
     if ($controller) {
       try { & $stopController $controller } catch { $controllerCleanupError = $_.ToString() }
       $controller = $null
-    }
-    $diagnosticController = $null
-    try {
-      if ($controllerPrepared) {
-        $diagnosticController = & $startController 'diagnostics'
-        if (-not $diagnosticController.WaitForExit(3000)) { Write-Warning 'Task Scheduler diagnostics did not complete within 3s' }
-        elseif ($diagnosticController.ExitCode -ne 0) { Write-Warning "Task Scheduler diagnostics failed: exit=$($diagnosticController.ExitCode)" }
-      }
-    } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
-    finally {
-      if ($diagnosticController) {
-        try { & $stopController $diagnosticController } catch { $diagnosticCleanupError = $_.ToString() }
-      }
     }
     throw $failure
   } finally {
     $cleanupErrors = @()
     if ($controllerCleanupError) { $cleanupErrors += $controllerCleanupError }
-    if ($diagnosticCleanupError) { $cleanupErrors += $diagnosticCleanupError }
+    if ($cancellationError) { $cleanupErrors += $cancellationError }
     if ($controller) {
       try { & $stopController $controller } catch { $cleanupErrors += $_.ToString() }
     }
@@ -362,11 +357,31 @@ exit $exitCode
       try { Remove-LocalUser -SID $user.SID } catch { $cleanupErrors += $_.ToString() }
 
     }
+    if ($failure -and $controllerPrepared) {
+      $diagnosticController = $null
+      try {
+        $diagnosticController = & $startController 'diagnostics'
+        if (-not $diagnosticController.WaitForExit(3000)) { Write-Warning 'Task Scheduler diagnostics did not complete within 3s' }
+        elseif ($diagnosticController.ExitCode -ne 0) { Write-Warning "Task Scheduler diagnostics failed: exit=$($diagnosticController.ExitCode)" }
+      } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
+      finally {
+        if ($diagnosticController) {
+          try { & $stopController $diagnosticController } catch { $cleanupErrors += $_.ToString() }
+        }
+      }
+    }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {
       if ((Test-Path -LiteralPath $stage) -or (Get-LocalUser | Where-Object Name -eq $name)) { $cleanupErrors += 'Test task, scratch or user remains' }
     } catch { $cleanupErrors += $_.ToString() }
-    if ($cleanupErrors.Count) { throw "Test-user cleanup failed: $($cleanupErrors -join '; '); original failure: $failure" }
+    if ($cleanupErrors.Count) {
+      if ($failure) {
+        $failure.Exception.Data['CleanupErrors'] = [string[]]$cleanupErrors
+        $failure.ErrorDetails = [System.Management.Automation.ErrorDetails]::new("$failure; Test-user cleanup failed: $($cleanupErrors -join '; ')")
+        throw $failure
+      }
+      throw "Test-user cleanup failed: $($cleanupErrors -join '; ')"
+    }
     Write-Host "Cleanup verified: $name user, task, processes, batch right and scratch absent; release the disposable lease to remove Windows-managed profile state"
   }
   return $result

@@ -110,7 +110,14 @@ while (-not (Test-Path "$Stage\output\descendant.started")) {
   Start-Sleep -Milliseconds 20
 }
 $descendant = [int](Get-Content -Raw "$Stage\output\descendant.started")
-@{ Controller = $started.PID; Threads = $paused; PausedAt = $pausedAt.ToString(); Descendant = $descendant; DescendantStartedAt = (Get-Process -Id $descendant).StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Receipt -Encoding UTF8
+$child = Get-Process -Id $descendant
+$null = $child.Handle
+$childStartedAt = $child.StartTime.ToUniversalTime().Ticks
+$nominalDeadline = [long]$started.Ticks + 2 * [TimeSpan]::TicksPerSecond
+while ([DateTime]::UtcNow.Ticks -lt $nominalDeadline) { Start-Sleep -Milliseconds 10 }
+$aliveAtDeadline = -not $child.HasExited -or $child.ExitTime.ToUniversalTime().Ticks -ge $nominalDeadline
+$child.Dispose()
+@{ Controller = $started.PID; Threads = $paused; PausedAt = $pausedAt.ToString(); Descendant = $descendant; DescendantStartedAt = $childStartedAt.ToString(); Deadline = $nominalDeadline.ToString(); AliveAtDeadline = $aliveAtDeadline } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Receipt -Encoding UTF8
 exit 0
 '@
   $script:pauseController = $true
@@ -129,9 +136,9 @@ Start-Sleep 120
   $paused = Get-Content -Raw "$scratch\paused.json" | ConvertFrom-Json
   Assert-True ($paused.Threads -gt 0 -and $paused.Descendant -gt 0) 'The fixture did not pause a real controller and start a descendant'
   $elapsed = [double]$timeout.Data['ElapsedSeconds']
-  $timedOutAt = [long]$timeout.Data['TimedOutUtcTicks']
+  Assert-True (-not $timeout.Data['CleanupErrors']) 'Timeout cleanup reported failures'
   Assert-True ($elapsed -ge 2 -and $elapsed -lt 3) "Two-second timeout was detected after ${elapsed}s, excluding cleanup"
-  Assert-True ([long]$paused.PausedAt -le $timedOutAt -and [long]$paused.DescendantStartedAt -le $timedOutAt) 'Controller suspension or descendant startup happened after timeout'
+  Assert-True ([long]$paused.PausedAt -lt [long]$paused.Deadline -and [long]$paused.DescendantStartedAt -lt [long]$paused.Deadline -and $paused.AliveAtDeadline) 'The controller was not paused with a live descendant at the nominal deadline'
   foreach ($id in @($paused.Controller, $paused.Descendant)) { Assert-True (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) "Owned process $id survived timeout" }
   Write-Host "PASS suspended controller cannot block timeout: detected-after=${elapsed}s threads=$($paused.Threads) controller=$($paused.Controller) descendant=$($paused.Descendant) absent"
   Write-Host "PASS timeout and descendant cleanup: $failure"
