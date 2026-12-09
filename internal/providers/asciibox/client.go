@@ -712,6 +712,9 @@ func (c *client) waitForBoxReady(ctx context.Context, box boxData) (boxData, err
 
 func (c *client) env() []string {
 	env := setEnv(os.Environ(), "HOME", c.home)
+	for key, dir := range map[string]string{"XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache"} {
+		env = setEnv(env, key, filepath.Join(c.home, dir))
+	}
 	return setEnv(setEnv(env, "BOX_API_KEY", c.apiKey), "BOAT_API_KEY", c.apiKey)
 }
 
