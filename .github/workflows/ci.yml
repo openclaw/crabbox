@@ -194,5 +194,6 @@ jobs:
         with:
           name: non-admin-diagnostic-${{ github.run_id }}
           path: .diag-nonadmin
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn

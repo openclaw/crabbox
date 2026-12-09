@@ -12,6 +12,18 @@ function Save-NonAdminOutput([string]$Stage, [string]$Destination) {
     } catch { }
   }
 }
+function Get-OwnedProcessSnapshot([int]$ProcessID) {
+  $p=Get-Process -Id $ProcessID -ErrorAction SilentlyContinue
+  if (-not $p) { return @{pid=$ProcessID;exited=$true} }
+  $threads=@()
+  foreach ($t in @($p.Threads | Select-Object -First 24)) {
+    $reason=if ($t.ThreadState -eq 'Wait') { [string]$t.WaitReason } else { '' }
+    $threads+=@{id=$t.Id;state=[string]$t.ThreadState;wait=$reason}
+  }
+  $modules=@()
+  try { $modules=@($p.Modules | Select-Object -First 40 | ForEach-Object { $_.ModuleName }) } catch { }
+  return @{pid=$p.Id;name=$p.ProcessName;cpu=$p.CPU;workingSet=$p.WorkingSet64;start=$p.StartTime.ToUniversalTime().ToString('o');threads=$threads;modules=$modules;window=$p.MainWindowTitle}
+}
 if ($WatchStatePath) {
   $seen = @{}; $ticks = 0
   while (-not (Test-Path "$WatchStatePath.done") -and $ticks -lt 1200) {
@@ -34,14 +46,19 @@ if ($WatchStatePath) {
         $snapshot = @()
         foreach ($id in $ids) {
           $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-          if ($p) { $snapshot += @{pid=$p.Id;name=$p.ProcessName;cpu=$p.CPU;workingSet=$p.WorkingSet64} }
+          if ($p) { $snapshot += Get-OwnedProcessSnapshot $id }
           [Console]::Out.WriteLine((@{utc=[DateTime]::UtcNow.ToString('o');operation='diagnostic.children.begin';parent=$id}|ConvertTo-Json -Compress))
           foreach ($child in Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" -OperationTimeoutSec 2) {
-            $snapshot += @{pid=$child.ProcessId;parent=$id;name=$child.Name}
+            $entry=Get-OwnedProcessSnapshot $child.ProcessId; $entry.parent=$id; $snapshot += $entry
           }
         }
-        $json = @{utc=[DateTime]::UtcNow.ToString('o');operation='owned-processes';task=$state.name;instance=$state.instance;phase=$state.phase;processes=$snapshot}|ConvertTo-Json -Compress -Depth 5
+        $json = @{utc=[DateTime]::UtcNow.ToString('o');operation='owned-processes';task=$state.name;instance=$state.instance;phase=$state.phase;processes=$snapshot}|ConvertTo-Json -Compress -Depth 8
         [IO.File]::AppendAllText(($WatchStatePath+'.processes.jsonl'),$json+[Environment]::NewLine)
+        $files=@()
+        foreach ($f in Get-ChildItem ($WatchStatePath+'.output') -File -ErrorAction SilentlyContinue) {
+          if ($f.Name -notmatch '\.trace\.jsonl$') { $files+=@{name=$f.Name;length=$f.Length;content=([IO.File]::ReadAllText($f.FullName))} }
+        }
+        [Console]::Out.WriteLine((@{utc=[DateTime]::UtcNow.ToString('o');operation='owned-output';files=$files}|ConvertTo-Json -Compress -Depth 5))
         [Console]::Out.WriteLine($json)
       }
     } catch { [Console]::Out.WriteLine('{"operation":"diagnostic.snapshot.unavailable"}') }
