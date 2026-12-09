@@ -207,7 +207,9 @@ try {
       Trace-NonAdmin 'Run.begin'
       $instance = $task.Run($null)
       Trace-NonAdmin 'Run.end'
+      Trace-NonAdmin 'InstanceGuid.begin'
       $instanceID = $instance.InstanceGuid
+      Trace-NonAdmin 'InstanceGuid.end'
       $budget = if ($phase -eq 'preflight') { 30 } else { $TimeoutSeconds }
       $deadline = [DateTime]::UtcNow.AddSeconds($budget)
       $startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -219,7 +221,7 @@ try {
           continue
         }
         Trace-NonAdmin 'Refresh.begin'
-        try { $instance.Refresh(); $state = $instance.State; Trace-NonAdmin "Refresh.end.state=$state" } catch {
+        try { $instance.Refresh(); Trace-NonAdmin 'Refresh.returned'; $state = $instance.State; Trace-NonAdmin "State.returned.value=$state" } catch {
           $native = $_.Exception
           while ($native.InnerException) { $native = $native.InnerException }
           if ($native.HResult -ne -2147216629) { throw }

@@ -25,7 +25,7 @@ function Get-OwnedProcessSnapshot([int]$ProcessID) {
   return @{pid=$p.Id;name=$p.ProcessName;cpu=$p.CPU;workingSet=$p.WorkingSet64;start=$p.StartTime.ToUniversalTime().ToString('o');threads=$threads;modules=$modules;window=$p.MainWindowTitle}
 }
 if ($WatchStatePath) {
-  $seen = @{}; $ticks = 0
+  $seen = @{}; $ticks = 0; $ownershipErrors = 0; $eventSeen = @{}
   while (-not (Test-Path "$WatchStatePath.done") -and $ticks -lt 1200) {
     $ticks++
     try {
@@ -35,7 +35,7 @@ if ($WatchStatePath) {
       foreach ($candidate in Get-CimInstance Win32_Process -OperationTimeoutSec 2) {
         try {
           if ((Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid -ErrorAction Stop -OperationTimeoutSec 2).Sid -eq $state.sid) { $owned += [int]$candidate.ProcessId }
-        } catch { }
+        } catch { $ownershipErrors++ }
       }
       foreach ($file in Get-ChildItem "$($state.stage)\output\*.trace.jsonl" -ErrorAction SilentlyContinue) {
         $lines = @(Get-Content -LiteralPath $file.FullName)
@@ -57,7 +57,7 @@ if ($WatchStatePath) {
             $entry=Get-OwnedProcessSnapshot $child.ProcessId; $entry.parent=$id; $snapshot += $entry
           }
         }
-        $json = @{utc=[DateTime]::UtcNow.ToString('o');operation='owned-processes';task=$state.name;instance=$state.instance;phase=$state.phase;processes=$snapshot}|ConvertTo-Json -Compress -Depth 8
+        $json = @{ownershipErrors=$ownershipErrors;utc=[DateTime]::UtcNow.ToString('o');operation='owned-processes';task=$state.name;instance=$state.instance;phase=$state.phase;processes=$snapshot}|ConvertTo-Json -Compress -Depth 8
         [IO.File]::AppendAllText(($WatchStatePath+'.processes.jsonl'),$json+[Environment]::NewLine)
         $files=@()
         foreach ($f in Get-ChildItem ($WatchStatePath+'.output') -File -ErrorAction SilentlyContinue) {
@@ -65,6 +65,19 @@ if ($WatchStatePath) {
         }
         [Console]::Out.WriteLine((@{utc=[DateTime]::UtcNow.ToString('o');operation='owned-output';files=$files}|ConvertTo-Json -Compress -Depth 5))
         [Console]::Out.WriteLine($json)
+        [Console]::Out.Flush()
+        if ($ticks % 6 -eq 0) {
+          try {
+            $events = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational'; StartTime=(Get-Date).AddMinutes(-2); Id=@(100,101,102,104,106,110,129,200,201,203)} -MaxEvents 100 -ErrorAction Stop | Where-Object { $_.Message -like "*$($state.name)*" })
+            foreach ($event in $events) {
+              if (-not $eventSeen.ContainsKey($event.RecordId)) {
+                $eventSeen[$event.RecordId] = $true
+                $entry=@{utc=$event.TimeCreated.ToUniversalTime().ToString('o');id=$event.Id;message=$event.Message}|ConvertTo-Json -Compress
+                [IO.File]::AppendAllText(($WatchStatePath+'.events.jsonl'), $entry+[Environment]::NewLine)
+              }
+            }
+          } catch { [Console]::Out.WriteLine('{"operation":"owned-event-query.unavailable"}') }
+        }
       }
     } catch { [Console]::Out.WriteLine('{"operation":"diagnostic.snapshot.unavailable"}') }
     Start-Sleep -Seconds 1
