@@ -484,6 +484,7 @@ func deleteNativeCheckpointImage(ctx context.Context, store checkpointStore, lif
 func waitForImage(ctx context.Context, coord *CoordinatorClient, imageID string, ref CoordinatorImageRef, timeout time.Duration, stderr io.Writer) (CoordinatorImage, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, Exit(5, "timed out waiting for image %s", imageID))
 	defer cancel()
+	ctx = withCoordinatorPollReads(ctx)
 	deadline := time.Now().Add(timeout)
 	var last CoordinatorImage
 	for {

@@ -2775,12 +2775,18 @@ func (c *CoordinatorClient) Health(ctx context.Context) error {
 // Control requests share one deadline across authentication and HTTP response bodies.
 // Provisioning and image operations keep their budget.
 func (c *CoordinatorClient) doControl(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
 	defer cancel()
 	return c.do(ctx, method, path, body, out)
 }
 
 func (c *CoordinatorClient) do(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	return c.doWithHeaders(ctx, method, path, body, out, nil)
 }
 

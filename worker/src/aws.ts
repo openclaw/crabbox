@@ -49,6 +49,7 @@ import {
   providerRequestTimeoutMs,
   providerSleep,
   waitForProviderSignal,
+  withProviderOperationDeadline,
 } from "./provider-deadline";
 import {
   leaseIDForProviderKey,
@@ -400,6 +401,11 @@ export interface AWSLeaseOperation {
   checkRetainedStopPermission(instanceID: string, leaseID: string): Promise<string>;
   retainedVolumePresent(identity: string, leaseID: string): Promise<boolean>;
   confirmRetainedVolumeDeleted(identity: string): Promise<void>;
+  deleteReleasedRootVolume(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+  ): Promise<void>;
   terminateServerAndWait(instanceID: string): Promise<void>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
 }
@@ -1003,6 +1009,10 @@ export class EC2SpotClient {
       retainedVolumePresent: (diskIdentity, leaseID) =>
         withAccount((account) =>
           client.retainedVolumePresentWith(diskIdentity, leaseID, query(account)),
+        ),
+      deleteReleasedRootVolume: (diskIdentity, leaseID, assertOwner) =>
+        withAccount((account) =>
+          client.deleteReleasedRootVolumeWith(diskIdentity, leaseID, assertOwner, query(account)),
         ),
       terminateServerAndWait: (instanceID) =>
         withAccount((account) => client.terminateServerAndWaitWith(instanceID, query(account))),
@@ -2390,8 +2400,7 @@ export class EC2SpotClient {
     try {
       await this.ec2("DescribeVolumes", { "VolumeId.1": match[1]! }, options);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("InvalidVolume.NotFound")) return;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return;
       throw error;
     }
     throw new AWSLeaseObservationError("retained root volume deletion has not been confirmed");
@@ -2402,6 +2411,52 @@ export class EC2SpotClient {
     leaseID: string,
     options: AWSQueryOptions,
   ): Promise<boolean> {
+    return (await this.originalRootVolumeWith(identity, leaseID, options)) !== undefined;
+  }
+
+  private async deleteReleasedRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+    options: AWSQueryOptions,
+  ): Promise<void> {
+    await withProviderOperationDeadline(5 * 60_000, async () => {
+      let volume = await this.originalRootVolumeWith(identity, leaseID, options);
+      if (!volume) return;
+      const state = asString(volume["status"]);
+      if (
+        !["available", "deleting"].includes(state) ||
+        items(record(volume["attachmentSet"])["item"]).length !== 0
+      )
+        throw new AWSLeaseObservationError(
+          "original AWS root volume is not detached and available",
+        );
+      if (state === "available") {
+        await assertOwner();
+        await this.ec2("DeleteVolume", { VolumeId: asString(volume["volumeId"]) }, options);
+      }
+      // Accepted deletion is asynchronous. Resume observation without another
+      // mutation if an earlier cleanup already left this exact disk deleting.
+      for (;;) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- observe the same owned volume until deletion or the operation deadline.
+        volume = await this.originalRootVolumeWith(identity, leaseID, options);
+        if (!volume) return;
+        if (items(record(volume["attachmentSet"])["item"]).length !== 0)
+          throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
+        // oxlint-disable-next-line eslint/no-await-in-loop -- cancellation and the inherited operation deadline bound each wait.
+        await providerSleep(
+          2_000,
+          providerRequestSignal(3_000, this.requestSignal, "aws", "root volume deletion"),
+        );
+      }
+    });
+  }
+
+  private async originalRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    options: AWSQueryOptions,
+  ): Promise<Record<string, unknown> | undefined> {
     const match = /^(i-[a-f0-9]+):(vol-[a-f0-9]+):(\/dev\/[a-z0-9]+)$/.exec(identity);
     if (!match) throw new AWSLeaseAuthorityError("invalid retained AWS disk identity");
     try {
@@ -2423,9 +2478,10 @@ export class EC2SpotClient {
         )
       )
         throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
-      return true;
+      return volumes[0]!;
     } catch (error) {
-      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return false;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound")
+        return undefined;
       throw error;
     }
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EC2SpotClient } from "../src/aws";
+import { withProviderOperationDeadline } from "../src/provider-deadline";
 import type { Env } from "../src/types";
 
 const instanceID = "i-0123456789abcdef0";
@@ -21,10 +22,17 @@ function fixture(
     movedVolume?: boolean;
     detachedVolume?: boolean;
     volumeDenied?: boolean;
+    deleteDenied?: boolean;
+    deleteDelayed?: boolean;
+    deletePendingReads?: number;
+    initiallyDeleting?: boolean;
   } = {},
 ) {
   const actions: string[] = [];
   const requests: URLSearchParams[] = [];
+  let deleted = false;
+  let deletionStarted = options.initiallyDeleting ?? false;
+  let pendingReads = options.deletePendingReads ?? 0;
   const xml = (text: string, status = 200) =>
     new Response(text, { status, headers: { "content-type": "text/xml" } });
   vi.stubGlobal(
@@ -52,15 +60,31 @@ function fixture(
           "<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>private details</Message></Error></Errors></Response>",
           403,
         );
-      if (action === "DescribeVolumes" && options.volumeMissing)
+      if (
+        action === "DescribeVolumes" &&
+        deletionStarted &&
+        !options.deleteDelayed &&
+        pendingReads-- <= 0
+      )
+        deleted = true;
+      if (action === "DescribeVolumes" && (options.volumeMissing || deleted))
         return xml(
           "<Response><Errors><Error><Code>InvalidVolume.NotFound</Code><Message>missing</Message></Error></Errors></Response>",
           400,
         );
       if (action === "DescribeVolumes")
         return xml(
-          `<DescribeVolumesResponse><volumeSet><item><volumeId>${volumeID}</volumeId><tagSet><item><key>lease</key><value>${options.wrongVolumeOwner ? "another-lease" : leaseID}</value></item></tagSet><attachmentSet>${options.detachedVolume ? "" : "<item><instanceId>" + (options.movedVolume ? "i-fffffffffffffffff" : instanceID) + "</instanceId><device>/dev/sda1</device><status>attached</status></item>"}</attachmentSet></item></volumeSet></DescribeVolumesResponse>`,
+          `<DescribeVolumesResponse><volumeSet><item><volumeId>${volumeID}</volumeId><status>${deletionStarted ? "deleting" : options.detachedVolume ? "available" : "in-use"}</status><tagSet><item><key>lease</key><value>${options.wrongVolumeOwner ? "another-lease" : leaseID}</value></item></tagSet><attachmentSet>${options.detachedVolume ? "" : "<item><instanceId>" + (options.movedVolume ? "i-fffffffffffffffff" : instanceID) + "</instanceId><device>/dev/sda1</device><status>attached</status></item>"}</attachmentSet></item></volumeSet></DescribeVolumesResponse>`,
         );
+      if (action === "DeleteVolume") {
+        if (options.deleteDenied)
+          return xml(
+            "<Response><Errors><Error><Code>UnauthorizedOperation</Code></Error></Errors></Response>",
+            403,
+          );
+        deletionStarted = true;
+        return xml("<DeleteVolumeResponse><return>true</return></DeleteVolumeResponse>");
+      }
       if (
         action === "StopInstances" &&
         params.get("DryRun") === "true" &&
@@ -84,7 +108,113 @@ function fixture(
   return { client, actions, requests };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("released original AWS root disk", () => {
+  it("deletes exactly the detached owned original and verifies absence", async () => {
+    const f = fixture({ detachedVolume: true });
+    const guard = vi.fn<() => Promise<void>>(async () => {});
+    await f.client.withLeaseOperation((session) =>
+      session.deleteReleasedRootVolume(identity, leaseID, guard),
+    );
+    expect(guard).toHaveBeenCalledOnce();
+    expect(
+      f.requests.filter((p) => p.get("Action") === "DeleteVolume").map((p) => p.get("VolumeId")),
+    ).toEqual([volumeID]);
+    expect(f.actions.slice(-3)).toEqual(["DescribeVolumes", "DeleteVolume", "DescribeVolumes"]);
+  });
+  it.each([
+    [{}, "not detached"],
+    [{ movedVolume: true }, "attachment changed"],
+    [{ detachedVolume: true, wrongVolumeOwner: true }, "ownership mismatch"],
+    [{ detachedVolume: true, volumeDenied: true }, "UnauthorizedOperation"],
+  ] as const)("refuses unsafe provider state %j", async (options, message) => {
+    const f = fixture(options);
+    await expect(
+      f.client.withLeaseOperation((session) =>
+        session.deleteReleasedRootVolume(identity, leaseID, async () => {}),
+      ),
+    ).rejects.toThrow(message);
+    expect(f.actions).not.toContain("DeleteVolume");
+  });
+  it("honors the cleanup fence before deleting", async () => {
+    const f = fixture({ detachedVolume: true });
+    await expect(
+      f.client.withLeaseOperation((session) =>
+        session.deleteReleasedRootVolume(identity, leaseID, async () => {
+          throw new Error("claim changed");
+        }),
+      ),
+    ).rejects.toThrow("claim changed");
+    expect(f.actions).not.toContain("DeleteVolume");
+  });
+  it.each([[{ detachedVolume: true, deleteDenied: true }, "UnauthorizedOperation"]] as const)(
+    "does not mistake delete acceptance or failure for absence: %j",
+    async (options, message) => {
+      const f = fixture(options);
+      await expect(
+        f.client.withLeaseOperation((session) =>
+          session.deleteReleasedRootVolume(identity, leaseID, async () => {}),
+        ),
+      ).rejects.toThrow(message);
+      expect(f.actions.filter((action) => action === "DeleteVolume")).toHaveLength(1);
+    },
+  );
+  it("accepts an already absent original without mutation", async () => {
+    const f = fixture({ volumeMissing: true });
+    await f.client.withLeaseOperation((session) =>
+      session.deleteReleasedRootVolume(identity, leaseID, async () => {}),
+    );
+    expect(f.actions).not.toContain("DeleteVolume");
+  });
+  it.each([false, true])(
+    "waits for asynchronous deletion without replay (already deleting=%s)",
+    async (initiallyDeleting) => {
+      const f = fixture({
+        detachedVolume: true,
+        deletePendingReads: initiallyDeleting ? 2 : 1,
+        initiallyDeleting,
+      });
+      await f.client.withLeaseOperation((session) =>
+        session.deleteReleasedRootVolume(identity, leaseID, async () => {}),
+      );
+      expect(f.actions.filter((action) => action === "DeleteVolume")).toHaveLength(
+        initiallyDeleting ? 0 : 1,
+      );
+      expect(f.actions.filter((action) => action === "DescribeVolumes")).toHaveLength(3);
+    },
+  );
+  it("bounds an unconfirmed deletion without repeating the mutation", async () => {
+    const f = fixture({ detachedVolume: true, deleteDelayed: true });
+    const start = Date.now();
+    await expect(
+      withProviderOperationDeadline(1_000, () =>
+        f.client.withLeaseOperation((session) =>
+          session.deleteReleasedRootVolume(identity, leaseID, async () => {}),
+        ),
+      ),
+    ).rejects.toThrow("timed out");
+    expect(Date.now() - start).toBeLessThan(4_000);
+    expect(f.actions.filter((action) => action === "DeleteVolume")).toHaveLength(1);
+  });
+  it("honors caller cancellation during deletion observation", async () => {
+    const f = fixture({ detachedVolume: true, deleteDelayed: true });
+    const cancellation = new AbortController();
+    await expect(
+      f.client.withLeaseOperation(
+        (session) =>
+          session.deleteReleasedRootVolume(identity, leaseID, async () => {
+            setTimeout(() => cancellation.abort(new Error("caller canceled cleanup")), 100);
+          }),
+        cancellation.signal,
+      ),
+    ).rejects.toThrow("caller canceled cleanup");
+    expect(f.actions.filter((action) => action === "DeleteVolume")).toHaveLength(1);
+  });
+});
 
 describe("AWS lifetime stop", () => {
   it("checks stop permission with a dry run against the exact owned instance", async () => {

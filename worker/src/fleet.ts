@@ -5584,9 +5584,9 @@ export class FleetCoordinator {
     const generation = newCreateAttemptGeneration();
     const operationID = crypto.randomUUID();
     // Preparation is outside the lifecycle lock; only its final admission may mutate state.
-    const { accessLeases: leases } = await this.mergedLeaseAdmissionState(
-      { owner, org },
-      now,
+    // Slug preparation needs only live/access leases. Monthly accounting belongs
+    // to the final admission transaction, not a second full history scan here.
+    const leases = await this.providerAccessLeaseRecords(
       await this.readProviderAccessRecords(now.getTime()),
     );
     const slug = allocateLeaseSlug(
@@ -20953,18 +20953,21 @@ export class FleetCoordinator {
     return { accessLeases, costUsage };
   }
 
-  private async providerAccessLeaseRecords(): Promise<LeaseRecord[]> {
-    const providerAccessLeases = await this.providerAccessRecords();
+  private async providerAccessLeaseRecords(provided?: LeaseRecord[]): Promise<LeaseRecord[]> {
+    const providerAccessLeases = provided ?? (await this.providerAccessRecords());
     const providerAccessByID = new Map(providerAccessLeases.map((lease) => [lease.id, lease]));
     const accessLeases: LeaseRecord[] = [];
-    await this.visitMaintenanceLeaseRecords((lease) => {
-      if (
-        !providerAccessByID.has(lease.id) &&
-        (leaseIsLive(lease) || leaseOwnsAWSSSHAccess(lease))
-      ) {
-        accessLeases.push(lease);
-      }
-    });
+    await this.visitMaintenanceLeaseRecords(
+      (lease) => {
+        if (
+          !providerAccessByID.has(lease.id) &&
+          (leaseIsLive(lease) || leaseOwnsAWSSSHAccess(lease))
+        ) {
+          accessLeases.push(lease);
+        }
+      },
+      { allowConcurrency: true },
+    );
     accessLeases.push(...providerAccessByID.values());
     return accessLeases;
   }
@@ -22625,11 +22628,19 @@ export class FleetCoordinator {
       const unresolvedCreation =
         !current.cloudID &&
         Boolean(current.provisioningRequestStartedAt || current.provisioningResourceMayExist);
+      const provider = managedLeaseProvider(current);
+      const verifyCleanup =
+        options.awaitProviderCleanup &&
+        provider &&
+        this.provider(provider, current.region, current.providerProject).needsCleanupVerification?.(
+          current,
+        );
       const shouldDelete = Boolean(
         deleteServer &&
         !unresolvedCreation &&
         (current.providerKeyCleanupPending ||
-          (current.cloudID && (leaseIsLive(current) || !leaseProviderCleanupConfirmed(current)))),
+          (current.cloudID &&
+            (leaseIsLive(current) || !leaseProviderCleanupConfirmed(current) || verifyCleanup))),
       );
       if (!shouldDelete) {
         const released = finalizedReleasedLease(current, deleteServer, options.keep);
@@ -30025,6 +30036,7 @@ export interface CloudProvider {
     rootIdentityEvidence?: { eventID: string; eventTime: string };
   }>;
   releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void>;
+  needsCleanupVerification?(lease: LeaseRecord): boolean;
   deleteServer(id: string): Promise<void>;
   deleteOwnedServer?(lease: LeaseRecord): Promise<void>;
   inspectCleanup?(lease: LeaseRecord, archive?: unknown): Promise<unknown>;
@@ -33219,9 +33231,35 @@ export class AWSProvider implements CloudProvider {
     });
   }
 
+  needsCleanupVerification(lease: LeaseRecord): boolean {
+    return Boolean(lease.awsOriginalRootDisk);
+  }
+
   async releaseLease(lease: LeaseRecord, context?: ProviderReleaseContext): Promise<void> {
     await this.withLeaseOperation(async (session) => {
       const recordedAccount = await this.verifyLeaseOperationAuthority(lease, session);
+      const disk = lease.awsOriginalRootDisk;
+      if (
+        disk &&
+        (!validAWSRootDiskIdentity(disk) ||
+          disk.leaseID !== lease.id ||
+          disk.instanceID !== lease.cloudID ||
+          disk.region !== lease.region ||
+          disk.providerScope !== lease.providerScope)
+      )
+        throw new ProviderResourceUnresolvedError(
+          "original AWS root disk binding does not match lease",
+        );
+      const originalIdentity = disk
+        ? [disk.instanceID, disk.volumeID, disk.deviceName].join(":")
+        : undefined;
+      if (
+        originalIdentity &&
+        [lease.lifetimePolicy?.retainedIdentity, lease.lifetimePolicy?.readiness?.identity].some(
+          (identity) => identity !== undefined && identity !== originalIdentity,
+        )
+      )
+        throw new ProviderResourceUnresolvedError("original AWS root disk records conflict");
       if (
         context?.credentialFingerprint &&
         context.credentialFingerprint !== (await session.credentialFingerprint())
@@ -33243,6 +33281,14 @@ export class AWSProvider implements CloudProvider {
           )
         : undefined;
       if (server && server.status !== "terminated") {
+        if (
+          originalIdentity &&
+          [server.cloudID, server.awsRootVolumeID, server.awsRootDeviceName].join(":") !==
+            originalIdentity
+        )
+          throw new ProviderResourceUnresolvedError(
+            "current AWS root disk does not match original identity",
+          );
         if (lease.lifetimePolicy?.deleteStartedAt && server.status === "shutting-down") {
           throw new AWSLeaseObservationError(
             "retained AWS instance termination is still in progress",
@@ -33270,6 +33316,10 @@ export class AWSProvider implements CloudProvider {
       }
       if (lease.lifetimePolicy?.retainedIdentity) {
         await session.confirmRetainedVolumeDeleted(lease.lifetimePolicy.retainedIdentity);
+      } else if (originalIdentity) {
+        await session.deleteReleasedRootVolume(originalIdentity, lease.id, async () => {
+          await context?.assertCleanupOwner?.();
+        });
       }
       if (lease.network?.awsPrivate) {
         privateAWSWorkspaceLifecycleLog("terminated", {

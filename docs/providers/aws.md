@@ -139,6 +139,21 @@ ambiguous root mappings do not establish an original identity. A later acquisiti
 observation cannot replace that binding. This records identity only: it does not enroll a
 lease in retention, preserve a volume on termination, or change cleanup deadlines.
 
+For ordinary leases with this recorded identity, cleanup also verifies that the
+original root volume is absent after instance termination. If it remains
+detached and available, the coordinator deletes that exact lease-tagged volume
+under its existing account, Region, and cleanup-owner checks, then verifies
+absence. Attached, moved, mismatched, or inaccessible disks keep cleanup pending;
+delete acceptance alone is insufficient. Cleanup observes an accepted deletion
+for up to five minutes within its enclosing deadline, and resumes observation
+without another delete if the disk is already deleting. The coordinator needs scoped
+`ec2:DeleteVolume` permission, included in the generated admin provider policy
+and ECS template. An explicit blocking stop or `admin delete --id <lease-id>
+--force` rechecks the original disk even after an older cleanup-complete receipt.
+Historical leases without a recorded original identity retain their existing
+cleanup behavior; current tags or replacement mappings do not authorize guessing
+which disk to delete. Lifetime-retained disks retain their separate policy.
+
 `crabbox admin lifetime-readback --id <lease-id> --json` uses that recorded
 identity even after the instance disappears. A current instance mapping cannot
 stand in for the original disk. Conflicting records, a replaced root, or an

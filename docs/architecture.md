@@ -372,6 +372,12 @@ records instead of the full lease history. These scans still do work proportiona
 to retained history; paging bounds each list request rather than introducing a
 new persisted index or deleting diagnostic evidence.
 
+Durable creation uses the existing maintenance inventory for provisional slug
+selection instead of calculating monthly usage twice. This preparation uses
+read-only provider-access records and ungated inventory reads; its result grants
+no admission authority. The final storage transaction still validates the slug
+and computes complete monthly accounting, including settled leases.
+
 Maintenance discovers workspace, bridge, and lease candidates without holding
 the lifecycle mutex. These paged discovery reads also opt out of Cloudflare's
 storage input gate, allowing incoming lease reads and mutations to proceed
@@ -468,6 +474,19 @@ Idempotent run admission retries transient failures up to four attempts within
 authentication. Both use exponential backoff with jitter and honor `Retry-After`
 up to eight seconds; admission stops if the next delay would exceed its remaining
 budget. Lease-create recovery and run-event replay contracts remain unchanged.
+
+Deadline-bound checkpoint/image availability, `status --wait`, lease activation,
+and release observation opt their coordinator GETs into the wait owner's full
+remaining budget. Each attempt is bounded to 30 seconds. Exponential backoff
+with jitter is capped at eight seconds, while a longer `Retry-After` remains a
+minimum wait. These waits do not inherit the ordinary five-attempt/one-minute
+cutoff. The context changes only reads; mutations keep their replay contracts.
+
+Provider adapters can implement `needsCleanupVerification(lease)` to require
+fresh companion-resource proof on an explicit blocking deletion even when a
+prior coordinator recorded cleanup complete. Core retains cleanup claims and
+fences; the adapter owns which resources require verification and their exact
+ownership checks. AWS uses this for recorded original root disks.
 
 Coordinator API requests negotiate HTTP/2 over TLS when the server supports it,
 so independent requests can share a connection. HTTP/1 coordinators and the

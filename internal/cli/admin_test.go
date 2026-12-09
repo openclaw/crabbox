@@ -272,6 +272,8 @@ func TestAdminAWSPolicyCanIncludeMacHostPermissions(t *testing.T) {
 	out := stdout.String()
 	for _, want := range []string{
 		`"ec2:RunInstances"`,
+		`"ec2:DeleteVolume"`,
+		`"ec2:ResourceTag/lease": "cbx_????????????"`,
 		`"ec2:DescribeInstanceTypes"`,
 		`"ec2:DescribeSpotPriceHistory"`,
 		`"ec2:AllocateHosts"`,

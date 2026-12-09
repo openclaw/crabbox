@@ -888,6 +888,7 @@ func (b *coordinatorLeaseBackend) recoverCoordinatorLeaseAfterCreateError(
 }
 
 func (b *coordinatorLeaseBackend) waitForCoordinatorLeaseActivation(ctx context.Context, cfg Config, leaseID string, current CoordinatorLease, observe func(CoordinatorLease)) (CoordinatorLease, error) {
+	ctx = withCoordinatorPollReads(ctx)
 	ticker := time.NewTicker(coordinatorCreateLeaseRecoveryInterval)
 	defer ticker.Stop()
 	for {
@@ -1038,8 +1039,11 @@ func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveReques
 		// Leave the caller's budget available for the provider-scoped release fallback.
 		timeout = coordinatorReleaseResolveTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if !coordinatorPollReads(ctx) || req.ReleaseOnly {
+		readCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ctx = readCtx
+	}
 	coord := b.coord
 	lease, err := coord.GetLease(ctx, req.ID)
 	if prepare && ctx.Err() != nil {

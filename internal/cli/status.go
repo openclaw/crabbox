@@ -54,6 +54,7 @@ func (a App) status(ctx context.Context, args []string) error {
 	cancel := func() {}
 	if *wait {
 		statusCtx, cancel = context.WithTimeout(ctx, *waitTimeout)
+		statusCtx = withCoordinatorPollReads(statusCtx)
 	}
 	defer cancel()
 	fallbackPrinted := false

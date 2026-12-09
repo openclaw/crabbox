@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Coordinator reliability: keep deadline-bound CLI waits alive through retryable read failures, avoid duplicate admission history scans, and verify cleanup of recorded AWS root volumes before reporting success.
+
 ### Changed
 
 - AWS developer images: remove randomized DHCP discovery delay and preflight builder capabilities during cloud-init while retaining full per-lease readiness checks. [PR 3338](https://github.com/openclaw/crabbox/pull/3338).
