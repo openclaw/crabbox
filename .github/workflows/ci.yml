@@ -1,4 +1,4 @@
-name: Windows non-admin diagnostic
+name: Windows non-admin receipt proof
 on:
   workflow_dispatch:
 permissions:
@@ -16,7 +16,7 @@ jobs:
       - name: Verify success and nonzero exits
         run: powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 -VerifyExitPropagation
   windows-native-contracts:
-    name: Hosted non-admin ${{ matrix.defer_refresh }}
+    name: Hosted non-admin receipt proof
     needs: wrapper-canary
     strategy:
       fail-fast: false
@@ -199,13 +199,15 @@ jobs:
 
       - name: Test temporary non-admin Windows execution
         run: |
-          $debugger = @((Get-Command cdb.exe -ErrorAction SilentlyContinue).Source, 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-          $env:CRABBOX_DIAGNOSTIC_CDB = $debugger
-          Write-Host "Native stack debugger available: $([bool]$debugger)"
+          New-Item -ItemType Directory -Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS -Force | Out-Null
+          Get-FileHash scripts/windows-non-admin.ps1,scripts/test-windows-non-admin.ps1 -Algorithm SHA256 | Format-Table -AutoSize
           for ($iteration = 1; $iteration -le 3; $iteration++) {
-            Write-Host "Fresh-account diagnostic iteration=$iteration"
-            powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Exact candidate native iteration=$iteration"
+            powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 | Tee-Object -FilePath (Join-Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS "iteration-$iteration.log")
+            $code=$LASTEXITCODE
+            Write-Host "Native wrapper exit=$code"
+            if ($null -eq $code) { throw 'Native wrapper exit missing' }
+            if ($code -ne 0) { exit $code }
           }
 
       - name: Restore scheduler log setting
