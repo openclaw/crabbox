@@ -983,7 +983,12 @@ crabbox checkpoint fork chk_example --provider aws \
 
 Progress stays on stderr. On AWS, observations of the existing systemd boot
 owners identify phases such as `ownership-repair`, `bootstrap`, `cloud-final`,
-and `workspace-ready`. Missing diagnostics report an unknown phase. These
+and `workspace-ready`. Fixed forks overlap up to four TCP endpoint probes while
+preserving configured port priority and the existing connection timeouts.
+Cold TCP probe time counts toward the existing retry interval.
+SSH diagnostics run only after transport authenticates,
+using that endpoint, so a closed primary port does not delay fallback readiness.
+Missing diagnostics report an unknown phase. These
 observations never establish readiness: the current-boot marker and the normal
 readiness command must still pass. Elapsed time measures the current wait;
 `wait_deadline` is its effective local deadline. `observed_lease_deadline`, when

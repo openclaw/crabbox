@@ -436,6 +436,12 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 	policy, checkpointWait := checkpointReadinessFromContext(ctx)
 	statusTarget := *target
 	retryDelay := 250 * time.Millisecond
+	var portProbes *sshReadinessPortProbes
+	defer func() {
+		if portProbes != nil {
+			portProbes.stop()
+		}
+	}()
 	check := func(probeErr error) error {
 		if stopped := sshReadinessProbeContextError(ctx, lastProbe); stopped != nil {
 			return stopped.cause
@@ -464,22 +470,30 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 		}
 		return nil
 	}
-	for {
+	// Status is diagnostic SSH traffic. Probe it only on the route that has
+	// authenticated, so a closed primary port cannot delay a usable fallback.
+	observeStatus := func() error {
+		if !checkpointWait || target.ReadinessStatus == "" {
+			return nil
+		}
+		status, stage := observeReadinessStatus(probeCtx, statusTarget)
 		if err := check(nil); err != nil {
 			return err
 		}
-		if checkpointWait && target.ReadinessStatus != "" {
-			status, stage := observeReadinessStatus(probeCtx, statusTarget)
-			if err := check(nil); err != nil {
-				return err
+		if status != "" {
+			blocking = stage
+			if status == "failed" {
+				return policy.failure("bootstrap_failed", blocking, time.Since(start), deadline)
 			}
-			if status != "" {
-				blocking = stage
-				if status == "failed" {
-					return policy.failure("bootstrap_failed", blocking, time.Since(start), deadline)
-				}
-				fmt.Fprintf(stderr, "provisioning lease=%s state=pending phase=%s elapsed=%s wait_deadline=%s%s\n", policy.LeaseID, blocking, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary())
-			}
+			fmt.Fprintf(stderr, "provisioning lease=%s state=pending phase=%s elapsed=%s wait_deadline=%s%s\n", policy.LeaseID, blocking, time.Since(start).Round(time.Second), deadline.UTC().Format(time.RFC3339), policy.lifetimeSummary())
+		}
+		return nil
+	}
+	for {
+		probeRoundStarted := time.Now()
+		tcpWaitPaced := false
+		if err := check(nil); err != nil {
+			return err
 		}
 		if isWindowsWSL2Target(*target) {
 			lastProbe = "transport"
@@ -531,13 +545,21 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 				authenticated = true
 				lastProbe = "readiness"
 				lastPorts = "proxy:ready"
+				if err := observeStatus(); err != nil {
+					return err
+				}
 			}
 			fmt.Fprintln(stderr, sshWaitProgressMessage(target, phase, target.Port, "", lastPorts, time.Since(start), time.Until(deadline)))
 		} else {
 			reachablePort := ""
 			transportPort := ""
-			probes := make([]string, 0, len(sshPortCandidates(target.Port, target.FallbackPorts)))
-			for _, port := range sshPortCandidates(target.Port, target.FallbackPorts) {
+			ports := sshPortCandidates(target.Port, target.FallbackPorts)
+			probes := make([]string, 0, len(ports))
+			dialer := net.Dialer{Timeout: 5 * time.Second}
+			if checkpointWait {
+				portProbes = startSSHReadinessPortProbes(probeCtx, target.Host, ports, dialer.DialContext)
+			}
+			for i, port := range ports {
 				lastProbe = "transport"
 				if err := check(nil); err != nil {
 					return err
@@ -545,8 +567,16 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 				probe := *target
 				probe.Port = port
 				probe.FallbackPorts = []string{}
-				dialer := net.Dialer{Timeout: 5 * time.Second}
-				conn, err := dialer.DialContext(probeCtx, "tcp", net.JoinHostPort(probe.Host, probe.Port))
+				var err error
+				if portProbes != nil {
+					err = portProbes.next(i)
+				} else {
+					var conn net.Conn
+					conn, err = dialer.DialContext(probeCtx, "tcp", net.JoinHostPort(probe.Host, probe.Port))
+					if conn != nil {
+						_ = conn.Close()
+					}
+				}
 				if err != nil {
 					if stopped := check(err); stopped != nil {
 						return stopped
@@ -554,7 +584,6 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 					probes = append(probes, port+":"+sshDialFailureStatus(err))
 					continue
 				}
-				_ = conn.Close()
 				recordCreationObservation(probeCtx, "ssh_tcp_accept")
 				if reachablePort == "" {
 					reachablePort = probe.Port
@@ -605,6 +634,9 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 				// the target as ready or changing the normal port selection.
 				statusTarget.Port = probe.Port
 				statusTarget.FallbackPorts = []string{}
+				if err := observeStatus(); err != nil {
+					return err
+				}
 				probes = append(probes, port+":ready")
 				if canWaitForLinuxReadiness(probe) {
 					lastPorts = strings.Join(probes, ",")
@@ -631,7 +663,12 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 					}
 				}
 			}
+			if portProbes != nil {
+				portProbes.stop()
+				portProbes = nil
+			}
 			lastPorts = strings.Join(probes, ",")
+			tcpWaitPaced = checkpointWait && reachablePort == ""
 			if transportPort != "" {
 				lastProbe = "readiness"
 			}
@@ -642,7 +679,12 @@ func waitForSSHReadyWithProbeContext(ctx, probeCtx context.Context, target *SSHT
 		}
 		// Newly booted guests often become ready just after the first probe.
 		// Back off for longer boots without delaying the first retries.
-		if err := sleepContext(probeCtx, retryDelay); err != nil {
+		retryPause := retryDelay
+		if tcpWaitPaced {
+			// Cold TCP timeouts already pace fixed checkpoint retries.
+			retryPause = max(0, retryDelay-time.Since(probeRoundStarted))
+		}
+		if err := sleepContext(probeCtx, retryPause); err != nil {
 			return check(err)
 		}
 		retryDelay = min(2*retryDelay, 5*time.Second)

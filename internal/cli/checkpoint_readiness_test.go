@@ -330,6 +330,8 @@ func TestCheckpointReadinessStatusFollowsAuthenticatedFallback(t *testing.T) {
 	target.FallbackPorts = []string{workingPort}
 	target.ReadinessStatus = "fixture-status"
 	t.Setenv("CRABBOX_WORKING_STATUS_PORT", workingPort)
+	statusCalls := filepath.Join(dir, "status-calls")
+	t.Setenv("CRABBOX_STATUS_CALLS", statusCalls)
 	script := `#!/bin/sh
 previous= port=
 for arg; do
@@ -339,6 +341,7 @@ for arg; do
 done
 case "$remote" in
  fixture-status)
+   printf '%s\n' "$port" >>"$CRABBOX_STATUS_CALLS"
    if test "$port" != "$CRABBOX_WORKING_STATUS_PORT"; then exec sleep 30; fi
    echo 'failed bootstrap'; exit 0;;
  'exit 0') exit 0;;
@@ -355,5 +358,45 @@ esac
 	}
 	if target.Port != configuredPort {
 		t.Fatal("a status observation admitted the target's endpoint before readiness")
+	}
+	if calls, err := os.ReadFile(statusCalls); err != nil || string(calls) != workingPort+"\n" {
+		t.Fatalf("status must use only the authenticated fallback: calls=%q error=%v", calls, err)
+	}
+}
+
+func TestCheckpointReadinessReadyFallbackSkipsStatus(t *testing.T) {
+	target, dir := readinessWaitFixture(t, "ready")
+	workingPort := target.Port
+	primary, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, target.Port, _ = net.SplitHostPort(primary.Addr().String())
+	if err := primary.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target.FallbackPorts = []string{workingPort}
+	target.ReadinessStatus = "fixture-status"
+	statusCall := filepath.Join(dir, "status-called")
+	t.Setenv("CRABBOX_STATUS_CALL", statusCall)
+	script := `#!/bin/sh
+for remote; do :; done
+if test "$remote" = fixture-status; then
+  touch "$CRABBOX_STATUS_CALL"
+  exec sleep 30
+fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForSSHReady(checkpointWaitContext(t.Context(), 12*time.Second), &target, io.Discard, "bootstrap", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if target.Port != workingPort {
+		t.Fatal("readiness did not select the working fallback")
+	}
+	if _, err := os.Stat(statusCall); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("successful readiness must not run diagnostics: %v", err)
 	}
 }
