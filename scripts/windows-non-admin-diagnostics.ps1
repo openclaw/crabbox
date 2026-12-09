@@ -1,5 +1,35 @@
-param([string]$WatchStatePath)
+param([string]$WatchStatePath, [string]$InspectStatePath)
 $ErrorActionPreference = 'Stop'
+if ($InspectStatePath) {
+  $state=Get-Content -Raw -LiteralPath $InspectStatePath | ConvertFrom-Json
+  function Mark([string]$value) { [Console]::Out.WriteLine(([ordered]@{utc=[DateTime]::UtcNow.ToString('o');operation=$value}|ConvertTo-Json -Compress)); [Console]::Out.Flush() }
+  Mark 'registered.connect.begin'
+  $service=New-Object -ComObject Schedule.Service; $service.Connect()
+  $task=$service.GetFolder('\').GetTask($state.name)
+  Mark 'registered.state.begin'
+  $value=$task.State
+  Mark ('registered.state='+$value)
+  $value=$task.LastTaskResult
+  Mark ('registered.result='+$value)
+  exit 0
+}
+function Save-OwnedStack([int]$ProcessID, [string]$Destination) {
+  $debugger=$env:CRABBOX_DIAGNOSTIC_CDB
+  if (-not $debugger) { return }
+  $scratch=Join-Path $env:TEMP ('cbx-stack-'+[guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $scratch | Out-Null
+  $p=$null
+  try {
+    $args='-pvr -noshell -nosqm -sins -p '+$ProcessID+' -y "srv*'+$scratch+'\symbols*https://msdl.microsoft.com/download/symbols" -c "~* k 12; qd"'
+    $p=Start-Process -FilePath $debugger -ArgumentList $args -WorkingDirectory $scratch -NoNewWindow -PassThru -RedirectStandardOutput "$scratch\stdout" -RedirectStandardError "$scratch\stderr"
+    if (-not $p.WaitForExit(15000)) { $p.Kill(); [void]$p.WaitForExit(5000) }
+    $lines=@(Get-Content "$scratch\stdout" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*[0-9a-f`]+\s+[0-9a-f`]+\s+\S+!' -or $_ -match '^\s*\d+\s+Id:' } | Select-Object -First 240)
+    [IO.File]::WriteAllLines($Destination, @('Stack-only non-suspending capture UTC='+[DateTime]::UtcNow.ToString('o')+' pid='+$ProcessID+' frames='+$lines.Count)+$lines)
+  } finally {
+    if ($p) { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }; $p.Dispose() }
+    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
 function Save-NonAdminOutput([string]$Stage, [string]$Destination) {
   if (-not (Test-Path "$Stage\output")) { return }
   New-Item -ItemType Directory -Path $Destination -Force | Out-Null
@@ -25,7 +55,7 @@ function Get-OwnedProcessSnapshot([int]$ProcessID) {
   return @{pid=$p.Id;name=$p.ProcessName;cpu=$p.CPU;workingSet=$p.WorkingSet64;start=$p.StartTime.ToUniversalTime().ToString('o');threads=$threads;modules=$modules;window=$p.MainWindowTitle}
 }
 if ($WatchStatePath) {
-  $seen = @{}; $ticks = 0; $ownershipErrors = 0; $eventSeen = @{}
+  $seen = @{}; $ticks = 0; $ownershipErrors = 0; $eventSeen = @{}; $stackSeen = @{}; $inspected=$false
   while (-not (Test-Path "$WatchStatePath.done") -and $ticks -lt 1200) {
     $ticks++
     try {
@@ -34,7 +64,7 @@ if ($WatchStatePath) {
       $owned = @([int]$state.pid)
       foreach ($candidate in Get-CimInstance Win32_Process -OperationTimeoutSec 2) {
         try {
-          if ((Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid -ErrorAction Stop -OperationTimeoutSec 2).Sid -eq $state.sid) { $owned += [int]$candidate.ProcessId }
+          $owner=Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid -ErrorAction Stop -OperationTimeoutSec 2; if ($owner.ReturnValue -ne 0) { $ownershipErrors++ }; if ($owner.Sid -eq $state.sid) { $owned += [int]$candidate.ProcessId }
         } catch { $ownershipErrors++ }
       }
       foreach ($file in Get-ChildItem "$($state.stage)\output\*.trace.jsonl" -ErrorAction SilentlyContinue) {
@@ -46,12 +76,25 @@ if ($WatchStatePath) {
           try { $event = $line | ConvertFrom-Json; if ($event.sid -eq $state.sid) { $owned += [int]$event.pid } } catch { }
         }
       }
+      if (-not $inspected -and ([DateTime]::UtcNow-[DateTime]::Parse($state.utc)).TotalSeconds -gt 35) {
+        $inspected=$true
+        $reader=Start-Process powershell.exe -ArgumentList ('-NoProfile -NonInteractive -File "'+$PSCommandPath+'" -InspectStatePath "'+$WatchStatePath+'"') -NoNewWindow -PassThru -RedirectStandardOutput ($WatchStatePath+'.registered-state.jsonl') -RedirectStandardError ($WatchStatePath+'.registered-state.stderr')
+        if (-not $reader.WaitForExit(5000)) { $reader.Kill(); [void]$reader.WaitForExit(5000) }
+        $reader.Dispose()
+      }
       if ($ticks % 3 -eq 0) {
         $ids = @($owned | Sort-Object -Unique)
         $snapshot = @()
         foreach ($id in $ids) {
           $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-          if ($p) { $snapshot += Get-OwnedProcessSnapshot $id }
+          if ($p) {
+            $snapshot += Get-OwnedProcessSnapshot $id
+            $stalled=([DateTime]::UtcNow-[DateTime]::Parse($state.utc)).TotalSeconds -gt 10
+            if ($stackSeen.Count -lt 4 -and -not $stackSeen.ContainsKey($id) -and (($id -eq $state.pid -and $stalled) -or ($id -ne $state.pid -and ([DateTime]::UtcNow-$p.StartTime.ToUniversalTime()).TotalSeconds -gt 10))) {
+              $stackSeen[$id]=$true
+              Save-OwnedStack $id ($WatchStatePath+'.stack-'+$id+'.txt')
+            }
+          }
           [Console]::Out.WriteLine((@{utc=[DateTime]::UtcNow.ToString('o');operation='diagnostic.children.begin';parent=$id}|ConvertTo-Json -Compress))
           foreach ($child in Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" -OperationTimeoutSec 2) {
             $entry=Get-OwnedProcessSnapshot $child.ProcessId; $entry.parent=$id; $snapshot += $entry
@@ -68,7 +111,7 @@ if ($WatchStatePath) {
         [Console]::Out.Flush()
         if ($ticks % 6 -eq 0) {
           try {
-            $events = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational'; StartTime=(Get-Date).AddMinutes(-2); Id=@(100,101,102,104,106,110,129,200,201,203)} -MaxEvents 100 -ErrorAction Stop | Where-Object { $_.Message -like "*$($state.name)*" })
+            $events = @(Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -FilterXPath ("*[EventData[Data[@Name='TaskName']='\"+$state.name+"']]") -MaxEvents 100 -ErrorAction Stop)
             foreach ($event in $events) {
               if (-not $eventSeen.ContainsKey($event.RecordId)) {
                 $eventSeen[$event.RecordId] = $true

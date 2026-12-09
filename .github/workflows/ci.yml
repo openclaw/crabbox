@@ -190,14 +190,35 @@ jobs:
       - name: Test pond mesh cancellation
         run: go test ./internal/cli/ -run PondMeshCancel -count=1 -v
 
+      - name: Enable temporary scheduler diagnostics
+        run: |
+          $log = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
+          $log.IsEnabled.ToString() | Set-Content "$env:RUNNER_TEMP\cbx-task-log-enabled.txt"
+          $log.IsEnabled = $true
+          $log.SaveChanges()
+
       - name: Test temporary non-admin Windows execution
         run: |
           $debugger = @((Get-Command cdb.exe -ErrorAction SilentlyContinue).Source, 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          $env:CRABBOX_DIAGNOSTIC_CDB = $debugger
           Write-Host "Native stack debugger available: $([bool]$debugger)"
           for ($iteration = 1; $iteration -le 3; $iteration++) {
             Write-Host "Fresh-account diagnostic iteration=$iteration"
             powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Restore scheduler log setting
+        if: always()
+        run: |
+          $receipt="$env:RUNNER_TEMP\cbx-task-log-enabled.txt"
+          if (Test-Path $receipt) {
+            $log=Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
+            $log.IsEnabled=[bool]::Parse((Get-Content -Raw $receipt).Trim())
+            $log.SaveChanges()
+            if ((Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational').IsEnabled -ne $log.IsEnabled) { throw 'Scheduler log setting not restored' }
+            Remove-Item -LiteralPath $receipt
+            Write-Host 'Scheduler log setting restored'
           }
 
       - name: Retain bounded non-admin diagnostics
