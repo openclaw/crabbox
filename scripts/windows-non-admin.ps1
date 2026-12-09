@@ -96,7 +96,7 @@ function Invoke-CrabboxNonAdminTest {
   $name = 'cbxt' + [guid]::NewGuid().ToString('N').Substring(0, 12)
   $stage = Join-Path $env:ProgramData $name
   $user = $null; $granted = $false; $failure = $null
-  $controller = $null; $controllerPrepared = $false; $diagnosticCleanupError = $null
+  $controller = $null; $controllerPrepared = $false; $controllerCleanupError = $diagnosticCleanupError = $null
   $controllerPath = Join-Path $stage 'controller.ps1'
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -205,11 +205,10 @@ try {
     $action.WorkingDirectory = "$PSScriptRoot\output"
     $task = $folder.RegisterTaskDefinition($TaskName, $definition, 6, "$env:COMPUTERNAME\$TaskName", $password, 1)
     $password = $null
-    $instance = $task.Run($null)
-    $instanceID = $instance.InstanceGuid
-    $started = @{ Ticks = ([DateTime]::UtcNow.Ticks).ToString(); Instance = $instanceID; PID = $PID } | ConvertTo-Json -Compress
+    $started = @{ Ticks = ([DateTime]::UtcNow.Ticks).ToString(); PID = $PID } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-start.tmp", $started)
     [IO.File]::Move("$PSScriptRoot\$Phase.controller-start.tmp", "$PSScriptRoot\$Phase.controller-start")
+    $instance = $task.Run($null)
     do {
       Start-Sleep -Milliseconds 200
       try { $instance.Refresh(); $state = $instance.State } catch {
@@ -271,7 +270,7 @@ exit $exitCode
       $controller = & $startController $phase
       $budget = if ($phase -eq 'preflight') { 30 } else { $TimeoutSeconds }
       $startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
-      $deadline = $null; $instanceID = $null
+      $deadline = $null; $runAt = $null
       while (-not $controller.HasExited) {
         if (-not $deadline -and (Test-Path "$stage\$phase.controller-start")) {
           $started = Get-Content -Raw -LiteralPath "$stage\$phase.controller-start" | ConvertFrom-Json
@@ -279,10 +278,15 @@ exit $exitCode
           $runAt = [DateTime]::new([long]$started.Ticks, [DateTimeKind]::Utc)
           $deadline = $runAt.AddSeconds($budget)
           $startupDeadline = $runAt.AddSeconds(30)
-          $instanceID = $started.Instance
         }
-        if ([DateTime]::UtcNow -ge $startupDeadline -and (-not $deadline -or -not (Test-Path "$output\$phase.started"))) { throw "$phase task failed to start; controller=$($controller.Id), instance=$instanceID" }
-        if ($deadline -and [DateTime]::UtcNow -ge $deadline) { throw "$phase did not complete within ${budget}s; controller=$($controller.Id), instance=$instanceID" }
+        if ([DateTime]::UtcNow -ge $startupDeadline -and (-not $deadline -or -not (Test-Path "$output\$phase.started"))) { throw "$phase task failed to start; controller=$($controller.Id), task=$name" }
+        $now = [DateTime]::UtcNow
+        if ($deadline -and $now -ge $deadline) {
+          $timeoutError = [System.Management.Automation.RuntimeException]::new("$phase did not complete within ${budget}s; controller=$($controller.Id), task=$name")
+          $timeoutError.Data['ElapsedSeconds'] = ($now - $runAt).TotalSeconds
+          $timeoutError.Data['TimedOutUtcTicks'] = $now.Ticks
+          throw $timeoutError
+        }
         Start-Sleep -Milliseconds 200
       }
       if (Test-Path "$stage\$phase.controller-error") { throw (Get-Content -Raw -LiteralPath "$stage\$phase.controller-error") }
@@ -302,6 +306,10 @@ exit $exitCode
     }
   } catch {
     $failure = $_
+    if ($controller) {
+      try { & $stopController $controller } catch { $controllerCleanupError = $_.ToString() }
+      $controller = $null
+    }
     $diagnosticController = $null
     try {
       if ($controllerPrepared) {
@@ -318,6 +326,7 @@ exit $exitCode
     throw $failure
   } finally {
     $cleanupErrors = @()
+    if ($controllerCleanupError) { $cleanupErrors += $controllerCleanupError }
     if ($diagnosticCleanupError) { $cleanupErrors += $diagnosticCleanupError }
     if ($controller) {
       try { & $stopController $controller } catch { $cleanupErrors += $_.ToString() }

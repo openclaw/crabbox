@@ -99,13 +99,18 @@ while (-not (Test-Path "$Stage\test.controller-start")) {
 $started = Get-Content -Raw "$Stage\test.controller-start" | ConvertFrom-Json
 $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($started.PID)"
 if (-not $process -or $process.ParentProcessId -ne $ParentID -or -not $process.CommandLine.Contains("$Stage\controller.ps1") -or -not $process.CommandLine.Contains('-Phase test')) { throw 'Refusing to pause a process outside the test controller' }
+while (-not (Test-Path "$Stage\output\test.started")) {
+  if ([DateTime]::UtcNow -ge $deadline) { throw 'Workload runner did not start' }
+  Start-Sleep -Milliseconds 20
+}
 $paused = [PauseTestController]::Pause([int]$started.PID)
+$pausedAt = [DateTime]::UtcNow.Ticks
 while (-not (Test-Path "$Stage\output\descendant.started")) {
   if ([DateTime]::UtcNow -ge $deadline) { throw 'Workload descendant did not start' }
   Start-Sleep -Milliseconds 20
 }
 $descendant = [int](Get-Content -Raw "$Stage\output\descendant.started")
-@{ Controller = $started.PID; Threads = $paused; Descendant = $descendant } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Receipt -Encoding UTF8
+@{ Controller = $started.PID; Threads = $paused; PausedAt = $pausedAt.ToString(); Descendant = $descendant; DescendantStartedAt = (Get-Process -Id $descendant).StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Receipt -Encoding UTF8
 exit 0
 '@
   $script:pauseController = $true
@@ -116,15 +121,19 @@ $ready = Join-Path (Get-Location).Path 'descendant.started'
 [IO.File]::Move(($ready + '.tmp'), $ready)
 Start-Sleep 120
 '@
-  $failure = ''
-  try { Invoke-CrabboxNonAdminTest -ScriptPath $test -TimeoutSeconds 2 | Out-Null } catch { $failure = $_.ToString() }
+  $failure = ''; $timeout = $null
+  try { Invoke-CrabboxNonAdminTest -ScriptPath $test -TimeoutSeconds 2 | Out-Null } catch { $failure = $_.ToString(); $timeout = $_.Exception }
   Assert-True ($failure -like '*test did not complete within 2s*' -and $failure -notlike '*cleanup failed*') "Timeout did not terminate and clean up: $failure"
   Assert-True (@(Compare-Object $beforeUsers @(Get-LocalUser | ForEach-Object { $_.SID.Value })).Count -eq 0) 'Failure left a user'
   Assert-True ($script:controllerWatcher.WaitForExit(5000) -and $script:controllerWatcher.ExitCode -eq 0) ("Controller pause fixture failed: " + (Get-Content -Raw "$scratch\watcher.stderr"))
   $paused = Get-Content -Raw "$scratch\paused.json" | ConvertFrom-Json
   Assert-True ($paused.Threads -gt 0 -and $paused.Descendant -gt 0) 'The fixture did not pause a real controller and start a descendant'
+  $elapsed = [double]$timeout.Data['ElapsedSeconds']
+  $timedOutAt = [long]$timeout.Data['TimedOutUtcTicks']
+  Assert-True ($elapsed -ge 2 -and $elapsed -lt 3) "Two-second timeout was detected after ${elapsed}s, excluding cleanup"
+  Assert-True ([long]$paused.PausedAt -le $timedOutAt -and [long]$paused.DescendantStartedAt -le $timedOutAt) 'Controller suspension or descendant startup happened after timeout'
   foreach ($id in @($paused.Controller, $paused.Descendant)) { Assert-True (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) "Owned process $id survived timeout" }
-  Write-Host "PASS suspended controller cannot block timeout: threads=$($paused.Threads) controller=$($paused.Controller) descendant=$($paused.Descendant) absent"
+  Write-Host "PASS suspended controller cannot block timeout: detected-after=${elapsed}s threads=$($paused.Threads) controller=$($paused.Controller) descendant=$($paused.Descendant) absent"
   Write-Host "PASS timeout and descendant cleanup: $failure"
 } finally {
   if ($script:controllerWatcher) {
