@@ -329,6 +329,41 @@ it("bounds durable admission history reads while preserving monthly cost account
   expect(storage.writes).not.toContain(staleAccessKey);
 });
 
+it("does not scan settled history to choose a provisional lease slug", async () => {
+  const storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  vi.stubGlobal("fetch", azure.fetch);
+  storage.values.set("lease-maintenance-state", { version: 1, complete: true });
+  for (let index = 0; index < 300; index++) {
+    const leaseID = `cbx_${index.toString(16).padStart(12, "0")}`;
+    storage.values.set(`lease:${leaseID}`, {
+      id: leaseID,
+      owner: "alice@example.com",
+      org,
+      provider: "azure",
+      state: "released",
+      cloudID: `retired-${index}`,
+      slug: "retired",
+      host: "",
+      releaseDeletesServer: true,
+      cleanupCompletedAt: new Date().toISOString(),
+      provisioningResourceMayExist: false,
+      createdAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      estimatedHourlyUSD: 1,
+      maxEstimatedUSD: 1,
+      ttlSeconds: 3600,
+    });
+  }
+  const response = await fleet(storage, azure).coordinator.fetch(
+    request("POST", "/v1/leases", input()),
+  );
+  expect(response.status).toBe(202);
+  const historyReads = storage.listOptions.filter((options) => options?.prefix === "lease:");
+  // Monthly accounting still reads the complete history once, inside final admission.
+  expect(historyReads).toHaveLength(3);
+});
+
 describe("Azure definite VM rejections", () => {
   const rejections = [
     { status: 409, code: "SkuNotAvailable" },

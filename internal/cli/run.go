@@ -4939,6 +4939,7 @@ func observeCoordinatorReleaseCompletion(
 	timeout := coordinatorReleaseCompletionTimeout
 	observeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	observeCtx = withCoordinatorPollReads(observeCtx)
 	// Expiry owns cleanup without first changing active to released. Pin its
 	// resource and claim while observing; a replacement is not our completion.
 	expiry := lease.State == "active" && coordinatorReleaseCleanupPending(lease) || lease.State == "expired"

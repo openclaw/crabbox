@@ -572,6 +572,7 @@ type egressHostUpgradeOverload struct {
 func (a App) retryInitialEgressHost(ctx context.Context, coord *CoordinatorClient, leaseID, sessionID, profile string, allow []string, delay time.Duration) (*egressBridge, error) {
 	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
 	defer cancel()
+	ctx = withCoordinatorPollReads(ctx)
 	if err := sleepContext(ctx, delay); err != nil {
 		return nil, err
 	}

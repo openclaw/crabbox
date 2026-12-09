@@ -56334,6 +56334,57 @@ describe("authoritative lease provider metadata", () => {
   });
 });
 
+describe("explicit cleanup revalidation", () => {
+  it.each([false, true])(
+    "rechecks an old completed receipt before acknowledging deletion (failure=%s)",
+    async (failure) => {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        id: "cbx_abcdef123456",
+        provider: "aws",
+        cloudID: "i-0123456789abcdef0",
+        serverID: 0,
+        owner: "alice@example.com",
+        org: "example-org",
+        providerKey: "",
+        host: "",
+        state: "released",
+        keep: false,
+        releaseDeletesServer: true,
+        cleanupCompletedAt: new Date().toISOString(),
+        provisioningResourceMayExist: false,
+        awsOriginalRootDisk: {
+          leaseID: "cbx_abcdef123456",
+          instanceID: "i-0123456789abcdef0",
+          volumeID: "vol-0123456789abcdef0",
+          deviceName: "/dev/sda1",
+          region: "eu-west-1",
+          providerScope: "aws:account:123456789012",
+        },
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const cleanup = vi.fn<() => Promise<void>>(async () => {
+        if (failure) throw new Error("root deletion unconfirmed");
+      });
+      const provider = {
+        ...fakeProvider(undefined, { provider: "aws", onReleaseLease: cleanup }),
+        needsCleanupVerification: (record: LeaseRecord) =>
+          AWSProvider.prototype.needsCleanupVerification(record),
+      };
+      const response = await testFleet(storage, { aws: provider }).fetch(
+        request("POST", `/v1/admin/leases/${lease.id}/delete`, {
+          headers: { "x-crabbox-admin": "true" },
+        }),
+      );
+      expect(cleanup).toHaveBeenCalledOnce();
+      const saved = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(response.ok).toBe(!failure);
+      expect(saved.cleanupCompletedAt !== undefined).toBe(!failure);
+      expect(saved.cleanupError?.includes("root deletion unconfirmed") ?? false).toBe(failure);
+    },
+  );
+});
+
 describe("AWS lease availability inspection", () => {
   const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
   const env = { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as Env;
@@ -61006,6 +61057,7 @@ function stubAWSLeaseOperation(
       overrides.checkRetainedStopPermission ?? (async () => "test-retained-identity"),
     retainedVolumePresent: overrides.retainedVolumePresent ?? (async () => true),
     confirmRetainedVolumeDeleted: overrides.confirmRetainedVolumeDeleted ?? (async () => undefined),
+    deleteReleasedRootVolume: async () => undefined,
     terminateServerAndWait: overrides.terminateServerAndWait ?? (async () => undefined),
     deleteSSHKey: overrides.deleteSSHKey ?? (async () => undefined),
   };

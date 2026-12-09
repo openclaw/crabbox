@@ -131,13 +131,24 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 			if tc.partialOutput {
 				timingSink = partialRejectionTimingWriter{&stdout}
 			}
-			err := (App{Stdout: timingSink, Stderr: &stderr}).warmup(context.Background(), args)
+			ctx := t.Context()
+			if tc.acceptedFirst {
+				// Rate-limited observations now use the caller's full deadline.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+			}
+			err := (App{Stdout: timingSink, Stderr: &stderr}).warmup(ctx, args)
 			var response CoordinatorHTTPError
 			wantMessage := body
 			if len(wantMessage) > 600 {
 				wantMessage = strings.TrimSpace(wantMessage[:600])
 			}
-			if !errors.As(err, &response) || response.StatusCode != status || response.Message != wantMessage {
+			if tc.acceptedFirst {
+				if !errors.Is(err, context.DeadlineExceeded) || reads.Load() < 2 {
+					t.Fatalf("accepted creation must keep observing until its deadline: reads=%d err=%v", reads.Load(), err)
+				}
+			} else if !errors.As(err, &response) || response.StatusCode != status || response.Message != wantMessage {
 				t.Fatalf("original rejection lost: %v; stderr=%s", err, stderr.String())
 			}
 			wantCreates := int32(1)

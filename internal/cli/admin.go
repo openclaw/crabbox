@@ -215,6 +215,21 @@ const awsProviderPolicyJSON = `{
       "Condition": {"StringEquals": {"aws:RequestedRegion": "<aws-region>"}}
     },
     {
+      "Sid": "DeleteOwnedRootVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:<aws-region>:<aws-resource-account>:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "<aws-region>",
+          "aws:ResourceAccount": "<aws-account>",
+          "ec2:ResourceTag/crabbox": "true",
+          "ec2:ResourceTag/created_by": "crabbox"
+        },
+        "StringLike": {"ec2:ResourceTag/lease": "cbx_????????????"}
+      }
+    },
+    {
       "Sid": "StopAndTerminateOwnedInstances",
       "Effect": "Allow",
       "Action": ["ec2:StopInstances", "ec2:TerminateInstances"],
