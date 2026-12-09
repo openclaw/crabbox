@@ -83,6 +83,23 @@ Flags:
 
 The text output prints one line per lease with ID, slug, provider, state, server type, host, owner, org, idle timeout, and expiry. Enrolled leases append their lifetime mode, canary marker, effective stop and confirmed-stop deletion deadlines, retention, status, readiness and warnings. JSON retains the complete `lifetimePolicy`.
 
+For a brokered lease with a bound create-attempt generation,
+`crabbox admin leases --state released --json` can include `releaseAttribution`:
+the first decision's time (`at`), reason code, actor, and broker-generated
+`requestID`. The release or bound cancellation request that recorded the
+decision returns its ID in `X-Crabbox-Release-Request-ID`. Shared bearer
+tokens identify a credential class, not a person.
+
+The broker stores one private key (`lease-release-audit:<lease-id>`) with
+`{ generation, attribution: { at, reason, actor, requestID } }`, separate
+from the lease. Cleanup and retries do not replace the first decision for
+that generation. Registered leases, workspace leases, leases without a
+create-attempt generation, and decisions made by older brokers do not acquire
+attribution. Ordinary lease reads and shared views never include it, even
+when an older broker reads the same store. No flag, configuration change,
+database migration, or backfill is required. Clients and brokers that do
+not know this optional response field continue to work without it.
+
 Blocked or failed cleanup appends a summary, for example
 `cleanup=blocked since=2026-10-01T02:00:00Z error=resource identity changed`.
 Deferred cleanup can add this diagnostic to an active lease without changing its

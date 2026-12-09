@@ -11,6 +11,7 @@ import {
   completeLeaseProviderCleanup,
 } from "./lease-cleanup";
 import { putLeaseRecord } from "./lease-record-store";
+import { recordLeaseRelease, type LeaseReleaseAudit } from "./lease-release-audit";
 import { ProviderCleanupRefusedError } from "./provider-provisioning";
 import type {
   FrozenProvisioningPlan,
@@ -219,7 +220,9 @@ export async function cancelProvisioningOperation(
   transaction: CoordinatorStorageView,
   lease: LeaseRecord,
   at: number,
-  options: { deleteServer: boolean; keep?: boolean } = { deleteServer: true },
+  options: { deleteServer: boolean; keep?: boolean; audit?: LeaseReleaseAudit | undefined } = {
+    deleteServer: true,
+  },
 ): Promise<LeaseRecord | undefined> {
   const operation = await transaction.get<LeaseProvisioningOperation>(
     provisioningOperationKey(lease.id),
@@ -253,6 +256,7 @@ export async function cancelProvisioningOperation(
     operation.step.blockedDetail,
     operation.step.blockedSince,
   );
+  if (options.audit) await recordLeaseRelease(transaction, lease, options.audit);
   await putLeaseRecord(transaction, released);
   return released;
 }

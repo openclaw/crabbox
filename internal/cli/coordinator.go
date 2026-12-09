@@ -95,7 +95,19 @@ type CoordinatorLeasePolicy struct {
 	RuntimeExtension          bool   `json:"runtimeExtension"`
 }
 
+type CoordinatorLeaseReleaseAttribution struct {
+	At        string `json:"at"`
+	RequestID string `json:"requestID"`
+	Reason    string `json:"reason"`
+	Actor     struct {
+		Auth  string `json:"auth"`
+		Owner string `json:"owner,omitempty"`
+	} `json:"actor"`
+}
+
 type CoordinatorLease struct {
+	ReleaseAttribution *CoordinatorLeaseReleaseAttribution `json:"releaseAttribution,omitempty"`
+
 	PricingFallback              *CoordinatorPriceFallback          `json:"pricingFallback,omitempty"`
 	LeasePolicy                  *CoordinatorLeasePolicy            `json:"leasePolicy,omitempty"`
 	PolicyNotice                 string                             `json:"policyNotice,omitempty"`

@@ -1,5 +1,6 @@
 import type { CoordinatorStorageView } from "./coordinator-runtime";
 import { leaseProviderCleanupConfirmed } from "./lease-cleanup";
+import { deleteLeaseReleaseAudit } from "./lease-release-audit";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import type { LeaseRecord } from "./types";
 
@@ -91,6 +92,7 @@ export async function deleteLeaseRecord(
 ): Promise<void> {
   await writeInSupersetOrder(storage, [
     () => storage.delete(`lease:${leaseID}`),
+    () => deleteLeaseReleaseAudit(storage, leaseID),
     ...leaseIndexes.map((index) => () => storage.delete(`${index.prefix}${leaseID}`)),
   ]);
 }
