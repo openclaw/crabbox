@@ -98,6 +98,7 @@ function Invoke-CrabboxNonAdminTest {
   $user = $null; $granted = $false; $failure = $null
   $controller = $null; $controllerPrepared = $false; $controllerCleanupError = $cancellationError = $null
   $controllerPath = Join-Path $stage 'controller.ps1'
+  $script:diagnosticMonitors = @()
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
@@ -177,6 +178,12 @@ param([string]$TaskName, [ValidateSet('preflight', 'test', 'diagnostics', 'clean
 $ErrorActionPreference = 'Stop'
 $service = $folder = $definition = $action = $task = $instance = $null
 $exitCode = 0
+function Mark([string]$Operation) {
+  $value=@{utc=[DateTime]::UtcNow.ToString('o');operation=$Operation;pid=$PID;task=$TaskName;phase=$Phase}|ConvertTo-Json -Compress
+  [IO.File]::WriteAllText("$PSScriptRoot\$Phase.diagnostic.json", $value)
+  [Console]::Out.WriteLine($value); [Console]::Out.Flush()
+}
+Mark 'controller.enter'
 try {
   if ($Phase -eq 'diagnostics') {
     $since = [DateTime]::new($SinceTicks, [DateTimeKind]::Utc)
@@ -185,21 +192,30 @@ try {
         Where-Object { $_.Message -like "*$TaskName*" } | ForEach-Object { Write-Warning "Task Scheduler event $($_.Id): $($_.Message)" }
     } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
   } elseif ($Phase -eq 'cleanup') {
+    Mark 'cleanup.get.begin'
     if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) {
+      Mark 'cleanup.get.returned'
+      Mark 'cleanup.disable.begin'
       Disable-ScheduledTask -TaskName $TaskName | Out-Null
+      Mark 'cleanup.disable.returned'
+      Mark 'cleanup.stop.begin'
       Stop-ScheduledTask -TaskName $TaskName
+      Mark 'cleanup.stop.returned'
+      Mark 'cleanup.unregister.begin'
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+      Mark 'cleanup.unregister.returned'
     }
+    Mark 'cleanup.get.begin'
     if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) { throw 'Test task remains' }
     [IO.File]::WriteAllText("$PSScriptRoot\cleanup.controller-result", '0')
   } else {
     $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8, $true)
-    try { $password = $inputReader.ReadLine() } finally { $inputReader.Dispose() }
+    try { Mark 'input.begin'; $password = $inputReader.ReadLine(); Mark 'input.returned' } finally { $inputReader.Dispose() }
     $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $service = New-Object -ComObject 'Schedule.Service'
-    $service.Connect()
-    $folder = $service.GetFolder('\')
-    $definition = $service.NewTask(0)
+    Mark 'connect.begin'; $service.Connect(); Mark 'connect.returned'
+    Mark 'folder.begin'; $folder = $service.GetFolder('\'); Mark 'folder.returned'
+    Mark 'definition.begin'; $definition = $service.NewTask(0); Mark 'definition.returned'
     $definition.Principal.UserId = "$env:COMPUTERNAME\$TaskName"
     $definition.Principal.LogonType = 1
     $definition.Principal.RunLevel = 0
@@ -209,21 +225,23 @@ try {
     $action.Path = $shell
     $action.Arguments = '-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\runner.ps1" ' + $Phase
     $action.WorkingDirectory = "$PSScriptRoot\output"
+    Mark 'register.begin'
     $task = $folder.RegisterTaskDefinition($TaskName, $definition, 6, "$env:COMPUTERNAME\$TaskName", $password, 1)
     $password = $null
+    Mark 'register.returned'
     $started = @{ Ticks = ([DateTime]::UtcNow.Ticks).ToString(); PID = $PID } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-start.tmp", $started)
     [IO.File]::Move("$PSScriptRoot\$Phase.controller-start.tmp", "$PSScriptRoot\$Phase.controller-start")
-    $instance = $task.Run($null)
+    Mark 'run.begin'; $instance = $task.Run($null); Mark 'run.returned'
     do {
       Start-Sleep -Milliseconds 200
-      try { $instance.Refresh(); $state = $instance.State } catch {
+      try { Mark 'refresh.begin'; $instance.Refresh(); Mark 'refresh.returned'; Mark 'state.begin'; $state = $instance.State; Mark 'state.returned' } catch {
         $native = $_.Exception
         while ($native.InnerException) { $native = $native.InnerException }
         if ($native.HResult -ne -2147216629) { throw }
         $state = 0
       }
-      $code = [int]$task.LastTaskResult
+      Mark 'result.begin'; $code = [int]$task.LastTaskResult; Mark ('result.returned.'+$code)
       if ($state -notin @(2, 4) -and $code -ne 0x41303) { break }
     } while ($true)
     [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-result", [string]$code)
@@ -231,9 +249,10 @@ try {
 } catch {
   [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-error", $_.ToString(), [Text.UTF8Encoding]::new($true))
   $exitCode = 1
+  Mark 'controller.failed'
 } finally {
   foreach ($com in @($instance, $task, $action, $definition, $folder, $service)) {
-    if ($com) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
+    if ($com) { Mark 'release.begin'; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
   }
 }
 exit $exitCode
@@ -263,6 +282,10 @@ exit $exitCode
         if (-not $launched) { throw 'Test controller did not start' }
         if ($Phase -in @('preflight', 'test')) { $process.StandardInput.WriteLine($password) }
         $process.StandardInput.Close()
+        $trace = Join-Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS ($name + '.' + $Phase)
+        @{pid=$process.Id;parent=$PID;name=$name;sid=$sid;stage=$stage;phase=$Phase;utc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Compress | Set-Content -LiteralPath ($trace+'.json') -Encoding UTF8
+        $monitor = Start-Process -FilePath $shell -ArgumentList ('-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\observe-nonadmin-startup.ps1" -StatePath "' + $trace + '.json"') -PassThru -NoNewWindow -RedirectStandardOutput ($trace+'.monitor.jsonl') -RedirectStandardError ($trace+'.monitor.stderr')
+        $script:diagnosticMonitors += [pscustomobject]@{Process=$monitor;Trace=$trace}
         return $process
       } catch {
         $startFailure = $_
@@ -370,6 +393,11 @@ exit $exitCode
           try { & $stopController $diagnosticController } catch { $cleanupErrors += $_.ToString() }
         }
       }
+    }
+    foreach ($monitor in $script:diagnosticMonitors) {
+      [IO.File]::WriteAllText(($monitor.Trace+'.json.done'), 'done')
+      if (-not $monitor.Process.WaitForExit(1000)) { $monitor.Process.Kill(); [void]$monitor.Process.WaitForExit(5000) }
+      $monitor.Process.Dispose()
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {

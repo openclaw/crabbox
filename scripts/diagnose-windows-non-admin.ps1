@@ -2,7 +2,7 @@ param([string]$ScriptPath = (Join-Path $PSScriptRoot 'test-windows-non-admin.ps1
 $ErrorActionPreference = 'Stop'
 $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if ($VerifyExitPropagation) {
-  foreach ($path in @($PSCommandPath, (Join-Path $PSScriptRoot 'windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'test-windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'windows-non-admin-diagnostics.ps1'))) {
+  foreach ($path in @($PSCommandPath, (Join-Path $PSScriptRoot 'windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'test-windows-non-admin.ps1'), (Join-Path $PSScriptRoot 'windows-non-admin-diagnostics.ps1'), (Join-Path $PSScriptRoot 'observe-nonadmin-startup.ps1'))) {
     $tokens=$null; $parseErrors=$null
     [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw ($parseErrors.Message -join '; ') }

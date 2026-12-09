@@ -1,4 +1,4 @@
-name: Windows non-admin controller proof
+name: Windows non-admin startup diagnosis
 on:
   workflow_dispatch:
 permissions:
@@ -16,14 +16,14 @@ jobs:
       - name: Verify success and nonzero exits
         run: powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 -VerifyExitPropagation
   windows-native-contracts:
-    name: Hosted non-admin controller proof
+    name: Hosted non-admin startup diagnosis
     needs: wrapper-canary
     strategy:
       fail-fast: false
       matrix:
-        defer_refresh: ['0']
+        task_log: ['unchanged', 'enabled']
     env:
-      CRABBOX_DIAGNOSTIC_DEFER_REFRESH: ${{ matrix.defer_refresh }}
+      CRABBOX_DIAGNOSTIC_LOG_MODE: ${{ matrix.task_log }}
       CRABBOX_NON_ADMIN_DIAGNOSTICS: ${{ github.workspace }}\.diag-nonadmin
     runs-on: windows-latest
     timeout-minutes: 20
@@ -190,7 +190,14 @@ jobs:
       - name: Test pond mesh cancellation
         run: go test ./internal/cli/ -run PondMeshCancel -count=1 -v
 
+      - name: Select existing stack debugger
+        run: |
+          $cdb='C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (-not (Test-Path $cdb)) { throw 'Existing stack debugger unavailable' }
+          "CRABBOX_DIAGNOSTIC_CDB=$cdb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Enable temporary scheduler diagnostics
+        if: matrix.task_log == 'enabled'
         run: |
           $log = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
           $log.IsEnabled.ToString() | Set-Content "$env:RUNNER_TEMP\cbx-task-log-enabled.txt"
@@ -202,7 +209,7 @@ jobs:
           New-Item -ItemType Directory -Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS -Force | Out-Null
           Get-FileHash scripts/windows-non-admin.ps1,scripts/test-windows-non-admin.ps1 -Algorithm SHA256 | Format-Table -AutoSize
           for ($iteration = 1; $iteration -le 3; $iteration++) {
-            Write-Host "Exact candidate native iteration=$iteration"
+            Write-Host "Instrumented candidate iteration=$iteration"
             powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 | Tee-Object -FilePath (Join-Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS "iteration-$iteration.log")
             $code=$LASTEXITCODE
             Write-Host "Native wrapper exit=$code"
@@ -227,7 +234,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.defer_refresh }}
+          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.task_log }}
           path: .diag-nonadmin
           include-hidden-files: true
           retention-days: 7
