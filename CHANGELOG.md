@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- AWS developer images: cancel region-mismatched warmups before workspace readiness, report the original regional launch error, and clean up rejected leases even when retention was requested.
+- AWS developer images: cancel region-mismatched warmups before workspace readiness, report the original regional launch error, and clean up rejected leases even when retention was requested. [PR 3343](https://github.com/openclaw/crabbox/pull/3343).
 
 ## 0.85.1 - 2026-12-08
 
