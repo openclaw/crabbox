@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Coordinator reliability: keep deadline-bound CLI waits alive through retryable read failures, avoid duplicate admission history scans, and verify cleanup of recorded AWS root volumes before reporting success.
+- Coordinator reliability: keep deadline-bound CLI waits alive through retryable read failures, avoid duplicate admission history scans, and verify cleanup of recorded AWS root volumes before reporting success. [PR 3340](https://github.com/openclaw/crabbox/pull/3340).
 
 ### Changed
 
