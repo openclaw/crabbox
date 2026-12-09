@@ -4,7 +4,7 @@
 
 ### Changed
 
-- AWS developer images: remove randomized DHCP discovery delay and preflight builder capabilities during cloud-init while retaining full per-lease readiness checks.
+- AWS developer images: remove randomized DHCP discovery delay and preflight builder capabilities during cloud-init while retaining full per-lease readiness checks. [PR 3338](https://github.com/openclaw/crabbox/pull/3338).
 
 ## 0.85.0 - 2026-12-08
 
