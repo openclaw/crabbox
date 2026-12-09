@@ -476,7 +476,7 @@ up to eight seconds; admission stops if the next delay would exceed its remainin
 budget. Lease-create recovery and run-event replay contracts remain unchanged.
 
 Deadline-bound checkpoint/image availability, `status --wait`, lease activation,
-and release observation opt their coordinator GETs into the wait owner's full
+protected-egress recovery, and release observation opt their coordinator GETs into the wait owner's full
 remaining budget. Each attempt is bounded to 30 seconds. Exponential backoff
 with jitter is capped at eight seconds, while a longer `Retry-After` remains a
 minimum wait. These waits do not inherit the ordinary five-attempt/one-minute

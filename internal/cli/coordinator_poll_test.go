@@ -80,6 +80,45 @@ func TestCoordinatorPollContextDoesNotReplayMutations(t *testing.T) {
 	}
 }
 
+func TestEgressRecoveryReadsUseExistingDeadline(t *testing.T) {
+	for _, mode := range []string{"reconnect", "initial-host"} {
+		for _, failure := range []string{"503", "429", "transport"} {
+			t.Run(mode+"/"+failure, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					ctx, cancel := context.WithTimeout(t.Context(), egressRunReconnectWait)
+					defer cancel()
+					reads, mutations := 0, 0
+					client := &CoordinatorClient{BaseURL: "https://coordinator.test", readRetryWriter: io.Discard, Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						if r.Method != http.MethodGet {
+							mutations++
+						}
+						reads++
+						if failure == "transport" {
+							return nil, io.ErrUnexpectedEOF
+						}
+						code := 503
+						if failure == "429" {
+							code = 429
+						}
+						return &http.Response{StatusCode: code, Header: http.Header{"Retry-After": []string{"5"}}, Body: io.NopCloser(strings.NewReader(`{"retryable":true}`)), Request: r}, nil
+					})}}
+					app := App{Stderr: io.Discard}
+					var err error
+					if mode == "reconnect" {
+						_, err = app.reconnectRunEgress(ctx, client, SSHTarget{}, "lease", "session", "", nil)
+					} else {
+						_, err = app.retryInitialEgressHost(ctx, client, "lease", "session", "", nil, 0)
+					}
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != egressRunReconnectWait || reads > 8 || mutations != 0 {
+						t.Fatalf("recovery abandoned or hammered: reads=%d mutations=%d elapsed=%s err=%v", reads, mutations, time.Since(start), err)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestCoordinatorAvailabilityWaitSurvivesUnavailableReads(t *testing.T) {
 	for _, route := range []string{"checkpoint", "verification", "image"} {
 		for _, failure := range []string{"503", "429", "transport"} {
