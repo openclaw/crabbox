@@ -91,9 +91,16 @@ func callWorkspaceOwnerTransport(ctx context.Context, timeout time.Duration, tra
 }
 
 type sshWorkspaceOwnerTransport struct {
+	native  *workspaceOwnerNativeControl
 	target  SSHTarget
 	actions *workspaceOwnerActionsProbe
 	cleanup string
+}
+
+type workspaceOwnerNativeControl struct {
+	target  SSHTarget
+	path    string
+	request workspaceOwnerRemoteRequest
 }
 
 type workspaceOwnerActionsProbe struct {
@@ -125,18 +132,31 @@ func (t sshWorkspaceOwnerTransport) Do(ctx context.Context, req workspaceOwnerRe
 	defer cancel()
 	// Keep owner control independent of the workload's multiplexed connection.
 	t.target.NoControlMaster = true
-	remote := remoteWorkspaceOwnerCommand(t.target, req)
+	remote := ""
 	var input []byte
 	if isWindowsNativeTarget(t.target) {
-		script := remoteWorkspaceOwnerWindows(req)
-		input = []byte(script)
-		remote = windowsPowerShellStdinScriptCommand(len([]byte(script)))
-	} else if t.target.ownerControlPath != "" {
-		// Large argv envelopes exceed Darwin's mux descriptor-message limit.
-		// Consume and verify the entire frame before executing the same script.
-		script := remoteWorkspaceOwnerPOSIX(req)
-		input = []byte(base64.StdEncoding.EncodeToString([]byte(script)))
-		remote = remoteWorkspaceOwnerPOSIXInputLauncher(req.Key, req.Token, len(script))
+		if t.native == nil {
+			return "", errors.New("native owner control was not prepared")
+		}
+		if t.native.path == "" {
+			if err := t.stageNative(ctx, req); err != nil {
+				return "", err
+			}
+		}
+		if req.Key != t.native.request.Key || req.Token != t.native.request.Token || req.TTL != t.native.request.TTL {
+			return "", errors.New("native owner control identity changed")
+		}
+		t.target = t.native.target
+		remote = windowsOwnerControlCommand(t.native.path, req.Action)
+	} else {
+		remote = remoteWorkspaceOwnerCommand(t.target, req)
+		if t.target.ownerControlPath != "" {
+			// Large argv envelopes exceed Darwin's mux descriptor-message limit.
+			// Consume and verify the entire frame before executing the same script.
+			script := remoteWorkspaceOwnerPOSIX(req)
+			input = []byte(base64.StdEncoding.EncodeToString([]byte(script)))
+			remote = remoteWorkspaceOwnerPOSIXInputLauncher(req.Key, req.Token, len(script))
+		}
 	}
 	limit := workspaceOwnerCommandLimit(t.target, req.Action)
 	if req.Action == workspaceOwnerAcquire && t.actions != nil {
@@ -180,6 +200,68 @@ func (t sshWorkspaceOwnerTransport) Do(ctx context.Context, req workspaceOwnerRe
 			return response, err
 		}
 	}
+}
+
+func (t sshWorkspaceOwnerTransport) stageNative(ctx context.Context, req workspaceOwnerRemoteRequest) error {
+	script := []byte(remoteWorkspaceOwnerWindows(req))
+	if len(script) > sshControlMetadataLimit {
+		return errors.New("workspace owner metadata exceeds its accounted transport budget")
+	}
+	target := t.target
+	diagnostic := newSynchronizedBuffer(0)
+	if err := resolveSSHPortNoInput(ctx, &target, workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption, &diagnostic); err != nil {
+		detail := trimFailureDetail(RedactDiagnosticSecrets(redactSSHTransportDiagnostic(target, diagnostic.String()), req.Token))
+		return fmt.Errorf("resolve Windows owner control endpoint: %w: %s", err, detail)
+	}
+	target.FallbackPorts = []string{}
+	nonce, err := randomHex(16)
+	if err != nil {
+		return err
+	}
+	dirName := ".crabbox-owner-control-" + nonce
+	remoteDir, err := runWorkspaceOwnerSSHProtocol(ctx, target, PowershellCommand(windowsRunnerScriptStagingPowerShell(dirName)), nil, req.Token, workspaceOwnerCommandLimit(target, req.Action))
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(remoteDir, `\`+dirName) || strings.ContainsAny(remoteDir, "\x00\r\n") {
+		return errors.New("prepare private Windows owner script: unexpected path")
+	}
+	remotePath := remoteDir + `\owner.ps1`
+	if _, err := runWorkspaceOwnerSSHProtocol(ctx, target, windowsOwnerControlUploadCommand(remotePath, int64(len(script))), script, req.Token, workspaceOwnerCommandLimit(target, req.Action)); err != nil {
+		return err
+	}
+	t.native.target, t.native.path, t.native.request = target, remotePath, req
+	return nil
+}
+
+func windowsOwnerControlUploadCommand(path string, size int64) string {
+	return PowershellCommand(`$ErrorActionPreference = "Stop"
+$file = [IO.File]::Open(` + psQuote(path) + `, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try {
+	$bom = [byte[]](0xEF, 0xBB, 0xBF)
+	$file.Write($bom, 0, $bom.Length)
+` + windowsPowerShellCopyExactInput("$file", size) + `	$file.Flush($true)
+} finally { $file.Dispose() }
+`)
+}
+
+func windowsOwnerControlCommand(path string, action workspaceOwnerAction) string {
+	return PowershellCommand("$ErrorActionPreference = 'Stop'\n$LASTEXITCODE = 0\n& " + psQuote(path) + " -action " + psQuote(string(action)) + "\nexit $LASTEXITCODE")
+}
+
+func (t sshWorkspaceOwnerTransport) cleanupNative(ctx context.Context) error {
+	if t.native == nil || t.native.path == "" {
+		return nil
+	}
+	// A failed request can still be using the script. Only acknowledged release
+	// permits removal; otherwise the lease's normal teardown owns it.
+	directory := t.native.path[:strings.LastIndex(t.native.path, `\`)]
+	command := PowershellCommand(`$ErrorActionPreference = "Stop"; Remove-Item -LiteralPath ` + psQuote(directory) + ` -Recurse -Force`)
+	_, err := runWorkspaceOwnerSSHProtocol(contextWithoutWorkspaceOwner(ctx), t.native.target, command, nil, t.native.request.Token, workspaceOwnerCommandLimit(t.native.target, workspaceOwnerRelease))
+	if err != nil {
+		return fmt.Errorf("remove released Windows owner script: %w", err)
+	}
+	return nil
 }
 
 func runWorkspaceOwnerSSHProtocol(ctx context.Context, target SSHTarget, remote string, input []byte, requestToken string, limit sshCommandLimit) (output string, err error) {
@@ -399,6 +481,9 @@ func acquireWorkspaceOwnerPrepared(ctx context.Context, target SSHTarget, leaseI
 		return nil, err
 	}
 	transport := sshWorkspaceOwnerTransport{target: controlTarget}
+	if isWindowsNativeTarget(controlTarget) {
+		transport.native = &workspaceOwnerNativeControl{}
+	}
 	if readActions {
 		transport.actions = &workspaceOwnerActionsProbe{leaseID: leaseID}
 	}
@@ -748,6 +833,8 @@ func (o *workspaceOwner) Close(ctx context.Context) (err error) {
 		releaseErr = workspaceOwnerCallError("release remote workspace owner", releaseErr)
 	} else if response != "RELEASED" {
 		releaseErr = Exit(7, "release remote workspace owner failed closed: %s", strings.ToLower(firstNonBlank(response, "ambiguous")))
+	} else if transport, ok := o.transport.(sshWorkspaceOwnerTransport); ok {
+		releaseErr = transport.cleanupNative(ctx)
 	}
 	return errors.Join(renewErr, releaseErr)
 }
@@ -826,9 +913,6 @@ done
 }
 
 func remoteWorkspaceOwnerCommand(target SSHTarget, req workspaceOwnerRemoteRequest) string {
-	if isWindowsNativeTarget(target) {
-		return windowsPowerShellStdinScriptCommand(len([]byte(remoteWorkspaceOwnerWindows(req))))
-	}
 	if isWindowsWSL2Target(target) && req.Action == workspaceOwnerRenew {
 		return remoteWorkspaceOwnerWSL2Renew(req)
 	}
@@ -1014,11 +1098,11 @@ exit "$lock_status"
 }
 
 func remoteWorkspaceOwnerWindows(req workspaceOwnerRemoteRequest) string {
-	return `$ErrorActionPreference = "Stop"
+	return `param([string]$action)
+$ErrorActionPreference = "Stop"
 $root = Join-Path $HOME ".crabbox\workspace-owners"
 $key = ` + psQuote(req.Key) + `
 $token = ` + psQuote(req.Token) + `
-$action = ` + psQuote(string(req.Action)) + `
 $ttl = ` + strconv.FormatInt(workspaceOwnerTTLSeconds(req.TTL), 10) + `
 $state = Join-Path $root ($key + ".owner")
 $child = Join-Path $root ($key + ".child")
