@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- AWS developer images: remove randomized DHCP discovery delay and preflight builder capabilities during cloud-init while retaining full per-lease readiness checks.
+
 ## 0.85.0 - 2026-12-08
 
 ### Added

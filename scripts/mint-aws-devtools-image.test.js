@@ -175,6 +175,9 @@ case "$1" in
     ;;
   run)
     run_script="\${@: -1}"
+    if [[ "$run_script" == *prepare-aws-linux-boot.sh ]]; then
+      exit "\${CRABBOX_FAKE_BOOT_PREP_EXIT:-0}"
+    fi
     if [[ " $* " == *" --script-stdin "* ]]; then
       run_script="$(cat)"
       printf 'stdin script %s\\n' "$run_script" >>"\${CRABBOX_FAKE_LOG}"
@@ -2752,6 +2755,35 @@ test("AWS Linux image verification uses trusted source bytes instead of the inst
   assert.doesNotMatch(smoke, /test -f \/var\/lib\/crabbox.*(?:linux\.json|image-ready)/);
   assert.doesNotMatch(source, /sudo tee \/var\/lib\/crabbox\/image-ready/);
   assert.doesNotMatch(source, /printf 'crabbox-devtools-v1/);
+});
+
+test("AWS boot preparation is Linux-only and failure cleans the source without capturing an image", async (t) => {
+  for (const target of ["linux", "windows"]) {
+    await t.test(target, async (subtest) => {
+      const fake = await setupFakeCrabbox();
+      subtest.after(() => rm(fake.dir, { recursive: true, force: true }));
+      const result = await runScript(
+        ["--target", target, "--run", "--prep-script", target === "linux" ? fake.linuxPrep : fake.windowsPrep],
+        {
+          CRABBOX_BIN: fake.fake,
+          CRABBOX_FAKE_LOG: fake.log,
+          CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+          CRABBOX_FAKE_BOOT_PREP_EXIT: "61",
+          CRABBOX_IMAGE_WINDOWS_WARMUP_SETTLE_SECONDS: "0",
+        },
+      );
+      const log = await readFile(fake.log, "utf8");
+      if (target === "linux") {
+        assert.equal(result.code, 61, result.stderr);
+        assert.match(log, /--id cbx_source --no-sync --script .*prepare-aws-linux-boot.sh/);
+        assert.match(log, /stop --provider aws --target linux cbx_source/);
+        assert.doesNotMatch(log, /checkpoint create/);
+      } else {
+        assert.equal(result.code, 0, result.stderr);
+        assert.doesNotMatch(log, /prepare-aws-linux-boot.sh/);
+      }
+    });
+  }
 });
 
 test("publisher checks the builder profile in every Linux lifecycle phase", async (t) => {

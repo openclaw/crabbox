@@ -274,6 +274,18 @@ does not create or promote an AWS image. Actual publication is a successful
 `Publish Developer Image` workflow run, which executes the same source smoke,
 candidate smoke, promotion, and promoted-image smoke described below.
 
+For Linux, the wrapper also runs `scripts/prepare-aws-linux-boot.sh` before
+capturing the candidate. It configures cloud-init's temporary `dhcpcd` client
+to send its first DHCP request without a randomized delay. A systemd image
+preflight overlaps the builder capability probes with cloud-init so their cold
+disk reads can finish earlier. Per-lease bootstrap still performs the complete
+manifest and capability verification, including a pip-enabled virtual
+environment; the preflight supplies no reusable readiness attestation. SSH
+host-key generation, host trust, and the per-boot workspace marker keep their
+existing ordering and checks. These changes require rebuilding the image and
+any checkpoints that should inherit them; installing a newer CLI alone does
+not update an existing image or checkpoint.
+
 Configure the `image-publisher` GitHub environment with:
 
 - the `CRABBOX_COORDINATOR` environment variable;
