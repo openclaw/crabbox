@@ -1086,7 +1086,9 @@ administrator credentials. Node must already be installed and readable by the
 standard user. Before the workload, actual PowerShell and Node children must
 prove their identity, stdout, stderr and known nonzero exit codes. The default
 workload limit is 600 seconds (`-TimeoutSeconds`); startup and preflight are
-bounded separately to 30 seconds.
+bounded separately to 30 seconds. Task Scheduler control runs in an owned local
+process so a blocked scheduler call cannot stop the caller from enforcing those
+deadlines. Task cleanup has its own five-second controller allowance.
 
 Effective `SeDenyBatchLogonRight` assignments for the user and its groups are
 checked first. A matching deny or an unreadable policy fails closed. Only the
