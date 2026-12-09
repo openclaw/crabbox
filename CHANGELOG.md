@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+## 0.85.1 - 2026-12-08
+
 ### Fixed
 
 - Coordinator reliability: keep deadline-bound CLI waits alive through retryable read failures, avoid duplicate admission history scans, and verify cleanup of recorded AWS root volumes before reporting success. [PR 3340](https://github.com/openclaw/crabbox/pull/3340).
+- Windows: stage and reuse the workspace-owner program during long dependency installs, preserving ownership renewal and fail-closed result collection. [PR 3334](https://github.com/openclaw/crabbox/pull/3334). Thanks @daniel-lxs and @roboclaw-bot.
 
 ### Changed
 
