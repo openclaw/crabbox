@@ -1,3 +1,4 @@
+. (Join-Path $PSScriptRoot 'windows-non-admin-diagnostics.ps1')
 # Dot-source on an elevated, disposable, non-domain Windows test machine.
 if (-not ('Crabbox.TestUserPolicy' -as [type])) {
   Add-Type -TypeDefinition @'
@@ -97,6 +98,7 @@ function Invoke-CrabboxNonAdminTest {
   $stage = Join-Path $env:ProgramData $name
   $user = $null; $task = $null; $granted = $false; $failure = $null
   $instance = $action = $definition = $folder = $service = $null
+  $monitor = $null; $statePath = $null
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
@@ -120,6 +122,9 @@ function Invoke-CrabboxNonAdminTest {
       }
     } while ($added)
     Write-Host "Test identity SID=$sid groups=$($sids -join ',')"
+    Trace-NonAdmin 'identity.ready'
+    $statePath=Join-Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS ($name+'.state.json')
+    $monitor=Start-Process powershell.exe -ArgumentList ('-NoProfile -NonInteractive -File "'+$PSScriptRoot+'\windows-non-admin-diagnostics.ps1" -WatchStatePath "'+$statePath+'"') -NoNewWindow -PassThru
     if ($sids -contains 'S-1-5-32-544') { throw 'Test identity belongs to Administrators' }
     foreach ($member in $sids) {
       if ([Crabbox.TestUserPolicy]::Rights($member) -contains 'SeDenyBatchLogonRight') { throw "SeDenyBatchLogonRight applies via $member; policy unchanged" }
@@ -128,7 +133,9 @@ function Invoke-CrabboxNonAdminTest {
       [Crabbox.TestUserPolicy]::SetRight($sid, 'SeBatchLogonRight', $false)
       $granted = $true
     }
+    Trace-NonAdmin 'CheckLogon.begin'
     [Crabbox.TestUserPolicy]::CheckLogon($name, $password, $sid)
+    Trace-NonAdmin 'CheckLogon.end'
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($owner in @('S-1-5-18', 'S-1-5-32-544', $sid)) {
@@ -144,11 +151,17 @@ function Invoke-CrabboxNonAdminTest {
     Set-Acl -LiteralPath $output -AclObject $outputAcl
     [IO.File]::WriteAllText((Join-Path $stage 'test.ps1'), $source, [Text.UTF8Encoding]::new($true))
     $probe = @'
+function Child-Trace([string]$op) {
+  $line=@{utc=[DateTime]::UtcNow.ToString('o');operation=$op;pid=$PID;sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}|ConvertTo-Json -Compress
+  [IO.File]::AppendAllText((Join-Path $PSScriptRoot ('output\'+'preflight.trace.jsonl')), $line+[Environment]::NewLine)
+}
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($identity.User.Value -ne '__SID__' -or $admin) { throw 'Unexpected preflight identity or administrator token' }
+Child-Trace 'node.start-wait.begin'
 $node = Start-Process -FilePath '__NODE__' -ArgumentList '-e "process.stdout.write(''node-stdout'');process.stderr.write(''node-stderr'');process.exit(23)"' -NoNewWindow -PassThru -Wait -RedirectStandardOutput node.stdout -RedirectStandardError node.stderr
+Child-Trace ('node.start-wait.end.exit='+$node.ExitCode)
 if ($node.ExitCode -ne 23 -or (Get-Content -Raw node.stdout) -cne 'node-stdout' -or (Get-Content -Raw node.stderr) -cne 'node-stderr') { throw "Node preflight failed: exit=$($node.ExitCode)" }
 [Console]::Out.WriteLine("powershell SID=$($identity.User.Value) admin=$admin node-exit=$($node.ExitCode)")
 [Console]::Error.WriteLine('powershell-stderr')
@@ -158,16 +171,24 @@ exit 31
     [IO.File]::WriteAllText((Join-Path $stage 'preflight.ps1'), $probe, [Text.UTF8Encoding]::new($true))
     $runner = @'
 param([string]$Phase)
+function Child-Trace([string]$op) {
+  $line=@{utc=[DateTime]::UtcNow.ToString('o');operation=$op;pid=$PID;sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}|ConvertTo-Json -Compress
+  [IO.File]::AppendAllText((Join-Path $PSScriptRoot ('output\'+($Phase+'.trace.jsonl'))), $line+[Environment]::NewLine)
+}
 $ErrorActionPreference = 'Stop'
 try {
   [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.started", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+  Child-Trace 'powershell.start-wait.begin'
   $child = Start-Process -FilePath '__SHELL__' -ArgumentList ('-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\' + $Phase + '.ps1"') -WorkingDirectory "$PSScriptRoot\output" -NoNewWindow -PassThru -Wait -RedirectStandardOutput "$PSScriptRoot\output\$Phase.stdout" -RedirectStandardError "$PSScriptRoot\output\$Phase.stderr"
+  Child-Trace ('powershell.start-wait.end.exit='+$child.ExitCode)
   exit $child.ExitCode
 } catch { [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.start-error", $_.ToString()); exit 1 }
 '@
     [IO.File]::WriteAllText((Join-Path $stage 'runner.ps1'), $runner.Replace('__SHELL__', $shell.Replace("'", "''")), [Text.UTF8Encoding]::new($true))
+    Trace-NonAdmin 'Schedule.Service.begin'
     $service = New-Object -ComObject 'Schedule.Service'
     $service.Connect()
+    Trace-NonAdmin 'Schedule.Service.connected'
     $folder = $service.GetFolder('\')
     foreach ($phase in @('preflight', 'test')) {
       $definition = $service.NewTask(0)
@@ -180,21 +201,28 @@ try {
       $action.Path = $shell
       $action.Arguments = '-NoProfile -NonInteractive -File "' + $stage + '\runner.ps1" ' + $phase
       $action.WorkingDirectory = $output
+      Trace-NonAdmin 'RegisterTask.begin'
       $task = $folder.RegisterTaskDefinition($name, $definition, 6, "$env:COMPUTERNAME\$name", $password, 1)
+      Trace-NonAdmin 'RegisterTask.end'
+      Trace-NonAdmin 'Run.begin'
       $instance = $task.Run($null)
+      Trace-NonAdmin 'Run.end'
       $instanceID = $instance.InstanceGuid
       $budget = if ($phase -eq 'preflight') { 30 } else { $TimeoutSeconds }
       $deadline = [DateTime]::UtcNow.AddSeconds($budget)
       $startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
       do {
         Start-Sleep -Milliseconds 200
-        try { $instance.Refresh(); $state = $instance.State } catch {
+        Trace-NonAdmin 'Refresh.begin'
+        try { $instance.Refresh(); $state = $instance.State; Trace-NonAdmin "Refresh.end.state=$state" } catch {
           $native = $_.Exception
           while ($native.InnerException) { $native = $native.InnerException }
           if ($native.HResult -ne -2147216629) { throw }
           $state = 0
         }
+        Trace-NonAdmin 'LastTaskResult.begin'
         $code = [int]$task.LastTaskResult
+        Trace-NonAdmin "LastTaskResult.end.code=$code"
         if ($state -notin @(2, 4) -and $code -ne 0x41303) { break }
         if ([DateTime]::UtcNow -ge $startupDeadline -and -not (Test-Path "$output\$phase.started")) { throw "$phase task failed to start; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$instanceID" }
         if ([DateTime]::UtcNow -ge $deadline) { throw "$phase did not complete within ${budget}s; LastTaskResult=$code (0x$('{0:X8}' -f $code)), instance=$instanceID" }
@@ -214,18 +242,28 @@ try {
     }
   } catch {
     $failure = $_
+    Trace-NonAdmin 'failure.before-scheduler-events'
+    Save-NonAdminOutput $stage ($statePath+'.output')
     try {
       Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; StartTime = $since; Id = @(101, 104, 203) } -ErrorAction Stop |
         Where-Object { $_.Message -like "*$name*" } | ForEach-Object { Write-Warning "Task Scheduler event $($_.Id): $($_.Message)" }
     } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
     throw $failure
   } finally {
+    Trace-NonAdmin 'cleanup.begin'
+    Save-NonAdminOutput $stage ($statePath+'.output')
     $cleanupErrors = @()
     try {
       if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $name) {
+        Trace-NonAdmin 'DisableTask.begin'
         Disable-ScheduledTask -TaskName $name | Out-Null
+        Trace-NonAdmin 'DisableTask.end'
+        Trace-NonAdmin 'StopTask.begin'
         Stop-ScheduledTask -TaskName $name
+        Trace-NonAdmin 'StopTask.end'
+        Trace-NonAdmin 'UnregisterTask.begin'
         Unregister-ScheduledTask -TaskName $name -Confirm:$false
+        Trace-NonAdmin 'UnregisterTask.end'
       }
     } catch { $cleanupErrors += $_.ToString() }
     foreach ($com in @($instance, $task, $action, $definition, $folder, $service)) {
@@ -233,25 +271,36 @@ try {
     }
     if ($user) {
       try {
+        Trace-NonAdmin 'DisableUser.begin'
         Disable-LocalUser -SID $user.SID
+        Trace-NonAdmin 'DisableUser.end'
+        Trace-NonAdmin 'CIM.enumerate.begin'
         $processes = @(Get-CrabboxTestUserProcess $user.SID.Value)
+        Trace-NonAdmin "CIM.enumerate.end.count=$($processes.Count)"
         foreach ($process in $processes) {
           $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
-          if ($running) { $running.Kill(); if (-not $running.WaitForExit(5000)) { throw 'Test-user process did not terminate' } }
+          if ($running) { Trace-NonAdmin "process.kill.begin.pid=$($running.Id)"; $running.Kill(); if (-not $running.WaitForExit(5000)) { throw 'Test-user process did not terminate' }; Trace-NonAdmin 'process.kill.end' }
         }
+        Trace-NonAdmin 'CIM.verify.begin'
         if (@(Get-CrabboxTestUserProcess $user.SID.Value).Count) { throw 'Test-user processes remain' }
+        Trace-NonAdmin 'CIM.verify.end'
       } catch { $cleanupErrors += $_.ToString() }
       try {
         if ($granted) { [Crabbox.TestUserPolicy]::SetRight($user.SID.Value, 'SeBatchLogonRight', $true) }
         if ([Crabbox.TestUserPolicy]::Rights($user.SID.Value) -contains 'SeBatchLogonRight') { throw 'Test-user batch right remains' }
       } catch { $cleanupErrors += $_.ToString() }
+      Trace-NonAdmin 'RemoveUser.begin'
       try { Remove-LocalUser -SID $user.SID } catch { $cleanupErrors += $_.ToString() }
+      Trace-NonAdmin 'RemoveUser.end'
 
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {
       if ((Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $name) -or (Test-Path -LiteralPath $stage) -or (Get-LocalUser | Where-Object Name -eq $name)) { $cleanupErrors += 'Test task, scratch or user remains' }
     } catch { $cleanupErrors += $_.ToString() }
+    Trace-NonAdmin 'cleanup.checked'
+    if ($statePath) { [IO.File]::WriteAllText(($statePath+'.done'), 'done') }
+    if ($monitor) { if (-not $monitor.WaitForExit(3000)) { $monitor.Kill(); $monitor.WaitForExit() }; $monitor.Dispose() }
     if ($cleanupErrors.Count) { throw "Test-user cleanup failed: $($cleanupErrors -join '; '); original failure: $failure" }
     Write-Host "Cleanup verified: $name user, task, processes, batch right and scratch absent; release the disposable lease to remove Windows-managed profile state"
   }
