@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+## 0.85.0 - 2026-12-08
+
 ### Added
 
+- Workload credentials: claim scoped credentials on Linux leases without requiring curl. [PR 3269](https://github.com/openclaw/crabbox/pull/3269). Thanks @daniel-lxs and @roboclaw-bot.
 - AWS: opt in to SSH over Session Manager with `aws.sshTransport: ssm` for private direct leases, with scoped session cleanup and retained checkpoint recovery. [PR 3128](https://github.com/openclaw/crabbox/pull/3128). Thanks @ggettert.
 - Sprites: support fixed lease IDs with strict replay and ownership checks, manual cleanup when safe deletion is unavailable, and opt-in keep-awake tasks. [PR 2877](https://github.com/openclaw/crabbox/pull/2877). Thanks @migelizaga-rgb.
 - AWS: opt in to Linux nested virtualization on supported Intel instance families with `--aws-nested-virtualization` or `aws.nestedVirtualization`. [PR 3210](https://github.com/openclaw/crabbox/pull/3210). Thanks @robojarvis.
@@ -11,6 +14,9 @@
 - UTM: add an experimental local Apple Silicon provider for Linux template clones, with lease-bound native checkpoints and in-place restore; retain pinned-key macOS leases while deferring fresh macOS acquisition. [PR 2893](https://github.com/openclaw/crabbox/pull/2893). Thanks @coygeek.
 - OVHcloud: add opt-in coordinator provisioning and ownership-checked reaping, with explicit total hourly rates for budgeted leases and unchanged direct CLI routing. [PR 3102](https://github.com/openclaw/crabbox/pull/3102). Thanks @excelsier.
 - Local Container: opt in to direct SSH over a validated internal IPv4 bridge on a colocated Linux Docker host without publishing ports. [PR 3138](https://github.com/openclaw/crabbox/pull/3138). Thanks @llbohacll.
+- Hyper-V: choose host-side lease storage with `--hyperv-storage`, and retain each lease's recorded directories for cleanup and checkpoint forks. [PR 3195](https://github.com/openclaw/crabbox/pull/3195). Thanks @paulcam206.
+- Hyper-V: opt in to nested virtualization for Windows guests with `--hyperv-nested-virtualization`, verified before first boot. [PR 3226](https://github.com/openclaw/crabbox/pull/3226). Thanks @TheAngryPit and @RomneyDa.
+- Coordinator: support exact per-owner concurrent-lease caps through runtime policy overrides without changing shared caps or monthly budgets. [PR 3230](https://github.com/openclaw/crabbox/pull/3230). Thanks @vincentkoc.
 
 ### Changed
 
@@ -21,6 +27,19 @@
 
 ### Fixed
 
+- Sync: verify exact checkouts before reuse, import selected unpublished Git ranges, and seed fresh workspaces even after an earlier resource probe created the directory. [PR 3289](https://github.com/openclaw/crabbox/pull/3289), [PR 3332](https://github.com/openclaw/crabbox/pull/3332). Thanks @daniel-lxs and @roboclaw-bot.
+- AWS: read back interrupted provisioning by exact lease tags when no instance ID was recorded, preserving ownership checks and cleanup uncertainty. [PR 3327](https://github.com/openclaw/crabbox/pull/3327). Thanks @daniel-lxs and @roboclaw-bot.
+- AWS: remove an invalid beast instance type so CPU and memory minimum verification can complete. [PR 3323](https://github.com/openclaw/crabbox/pull/3323). Thanks @daniel-lxs.
+- AWS: keep default workload scratch on the data disk and its parent directories private, avoiding root-disk quota failures. [PR 3310](https://github.com/openclaw/crabbox/pull/3310), [PR 3318](https://github.com/openclaw/crabbox/pull/3318). Thanks @daniel-lxs and @roboclaw-bot.
+- AWS: retry public IPv4 discovery before brokered warmup and require IPv4 SSH access for public leases. [PR 3306](https://github.com/openclaw/crabbox/pull/3306), [PR 3313](https://github.com/openclaw/crabbox/pull/3313). Thanks @daniel-lxs and @roboclaw-bot.
+- AWS: prepare stock Ubuntu fallback images for read-only sandboxes and preserve successful login-shell exit status during logout. [PR 3300](https://github.com/openclaw/crabbox/pull/3300), [PR 3314](https://github.com/openclaw/crabbox/pull/3314). Thanks @daniel-lxs and @roboclaw-bot.
+- Authentication: share transient GitHub verification failures across concurrent requests, honor Retry-After for signed requests, and let lease status retry temporary membership outages. [PR 3291](https://github.com/openclaw/crabbox/pull/3291), [PR 3294](https://github.com/openclaw/crabbox/pull/3294), [PR 3263](https://github.com/openclaw/crabbox/pull/3263). Thanks @daniel-lxs and @roboclaw-bot.
+- Run: preserve command history and running workloads during brief membership-check outages, and keep event-write overloads from aborting remote commands. [PR 3292](https://github.com/openclaw/crabbox/pull/3292), [PR 3258](https://github.com/openclaw/crabbox/pull/3258). Thanks @daniel-lxs and @roboclaw-bot.
+- Run: reject unresolved protected placeholders before starting commands, retry transient host-bridge startup failures, and keep load readings fresh during log uploads. [PR 3295](https://github.com/openclaw/crabbox/pull/3295), [PR 3268](https://github.com/openclaw/crabbox/pull/3268), [PR 3250](https://github.com/openclaw/crabbox/pull/3250). Thanks @daniel-lxs and @roboclaw-bot.
+- Run: explain failures that follow successful commands, suppress obsolete lease-recovery suggestions during cleanup, and log interrupted event uploads. [PR 3284](https://github.com/openclaw/crabbox/pull/3284), [PR 3282](https://github.com/openclaw/crabbox/pull/3282), [PR 3333](https://github.com/openclaw/crabbox/pull/3333). Thanks @daniel-lxs and @roboclaw-bot.
+- SSH: create new sync work directories with private permissions. [PR 3302](https://github.com/openclaw/crabbox/pull/3302). Thanks @daniel-lxs and @roboclaw-bot.
+- Egress: keep protected sessions responsive during usage reporting and identify the socket that ended a session. [PR 3311](https://github.com/openclaw/crabbox/pull/3311), [PR 3304](https://github.com/openclaw/crabbox/pull/3304). Thanks @daniel-lxs and @roboclaw-bot.
+- WSL2: start leases on Windows hosts where WSL is not yet installed. [PR 3262](https://github.com/openclaw/crabbox/pull/3262). Thanks @daniel-lxs and @roboclaw-bot.
 - AWS: report lost brokered instances as failed in inspect and status using bounded exact-instance readbacks, without inferring companion-resource cleanup. [PR 3320](https://github.com/openclaw/crabbox/pull/3320).
 - Run: admit concurrent commands on an existing managed lease against the current claim under one lock, preventing routine activity updates from failing with a claim conflict. [PR 3290](https://github.com/openclaw/crabbox/pull/3290).
 - Run: carry the Linux command lifecycle over one framed SSH conversation, read cached helper pages during boot, and prevent history reads from blocking admission or finish, with coordinator timing headers for stall attribution. [PR 3287](https://github.com/openclaw/crabbox/pull/3287).
@@ -51,17 +70,6 @@
 - Native runtime: match SSH readiness connection timeouts during setup, including reused ascii-box leases, and report bounded, redacted SSH failures. [PR 3254](https://github.com/openclaw/crabbox/pull/3254). Thanks @shunkakinokisoftware-gh-bot-10[bot].
 - Egress: keep protected runs alive after a transport reset or overload close, with fresh scoped tickets and no replay of interrupted requests; close incomplete proxy requests before recovery. [PR 3251](https://github.com/openclaw/crabbox/pull/3251).
 - Pond: render valid Linux cloud-init user data when `--pond` and `--tailscale` are used together, so leases can install and start the pond hosts timer. [PR 3278](https://github.com/openclaw/crabbox/pull/3278). Thanks @coygeek.
-
-## 0.85.0 - 2026-12-01
-
-### Added
-
-- Hyper-V: choose host-side lease storage with `--hyperv-storage`, and retain each lease's recorded directories for cleanup and checkpoint forks. [PR 3195](https://github.com/openclaw/crabbox/pull/3195). Thanks @paulcam206.
-- Hyper-V: opt in to nested virtualization for Windows guests with `--hyperv-nested-virtualization`, verified before first boot. [PR 3226](https://github.com/openclaw/crabbox/pull/3226). Thanks @TheAngryPit and @RomneyDa.
-- Coordinator: support exact per-owner concurrent-lease caps through runtime policy overrides without changing shared caps or monthly budgets. [PR 3230](https://github.com/openclaw/crabbox/pull/3230). Thanks @vincentkoc.
-
-### Fixed
-
 - Actions: keep native Windows Hyper-V runners alive beyond SSH setup, wait for their online registration, and renew leases during setup while preserving exact-runner cleanup on cancellation. [PR 3031](https://github.com/openclaw/crabbox/pull/3031). Thanks @paulcam206 and @RomneyDa.
 - MXC: use Microsoft's stable executor schema and deny network access by default; report migration guidance for unsupported legacy configuration. [PR 3226](https://github.com/openclaw/crabbox/pull/3226). Thanks @TheAngryPit and @RomneyDa.
 - Inspect: distinguish an unobserved instance in the lease’s recorded AWS account and Region from an inconclusive provider lookup. [PR 3238](https://github.com/openclaw/crabbox/pull/3238). Thanks @vincentkoc.
@@ -72,6 +80,7 @@
 
 ### Upgrade notes
 
+- Exact-revision runs stop when the requested Git commit cannot be fetched or verified. To send an unpublished linear range to a fresh POSIX SSH lease, explicitly select full commit IDs with `--git-seed-range BASE..HEAD`; selected Git objects can include deleted or excluded files. [PR 3289](https://github.com/openclaw/crabbox/pull/3289). Thanks @daniel-lxs.
 - Hyper-V storage is configured on the host through user config, environment, or flags; repository configuration cannot relocate host files. Existing leases retain their recorded locations.
 - MXC configurations using unsupported schemas or containment backends, DNS names in network rules, or the retired DACL fallback must migrate to the documented stable contract. Network access remains denied unless explicitly allowed.
 
