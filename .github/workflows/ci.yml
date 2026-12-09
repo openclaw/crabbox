@@ -13,6 +13,10 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify owned stack capture
+        run: |
+          $env:CRABBOX_DIAGNOSTIC_CDB='C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          powershell.exe -NoProfile -NonInteractive -File scripts/observe-nonadmin-startup.ps1 -VerifyStackCapture
       - name: Verify success and nonzero exits
         run: powershell.exe -NoProfile -NonInteractive -File scripts/diagnose-windows-non-admin.ps1 -VerifyExitPropagation
   windows-native-contracts:
@@ -21,9 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task_log: ['unchanged', 'enabled']
+        cleanup: ['cmdlet', 'com']
     env:
-      CRABBOX_DIAGNOSTIC_LOG_MODE: ${{ matrix.task_log }}
+      CRABBOX_DIAGNOSTIC_CLEANUP: ${{ matrix.cleanup }}
       CRABBOX_NON_ADMIN_DIAGNOSTICS: ${{ github.workspace }}\.diag-nonadmin
     runs-on: windows-latest
     timeout-minutes: 20
@@ -196,14 +200,6 @@ jobs:
           if (-not (Test-Path $cdb)) { throw 'Existing stack debugger unavailable' }
           "CRABBOX_DIAGNOSTIC_CDB=$cdb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Enable temporary scheduler diagnostics
-        if: matrix.task_log == 'enabled'
-        run: |
-          $log = Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
-          $log.IsEnabled.ToString() | Set-Content "$env:RUNNER_TEMP\cbx-task-log-enabled.txt"
-          $log.IsEnabled = $true
-          $log.SaveChanges()
-
       - name: Test temporary non-admin Windows execution
         run: |
           New-Item -ItemType Directory -Path $env:CRABBOX_NON_ADMIN_DIAGNOSTICS -Force | Out-Null
@@ -217,24 +213,11 @@ jobs:
             if ($code -ne 0) { exit $code }
           }
 
-      - name: Restore scheduler log setting
-        if: always()
-        run: |
-          $receipt="$env:RUNNER_TEMP\cbx-task-log-enabled.txt"
-          if (Test-Path $receipt) {
-            $log=Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
-            $log.IsEnabled=[bool]::Parse((Get-Content -Raw $receipt).Trim())
-            $log.SaveChanges()
-            if ((Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational').IsEnabled -ne $log.IsEnabled) { throw 'Scheduler log setting not restored' }
-            Remove-Item -LiteralPath $receipt
-            Write-Host 'Scheduler log setting restored'
-          }
-
       - name: Retain bounded non-admin diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.task_log }}
+          name: non-admin-diagnostic-${{ github.run_id }}-${{ matrix.cleanup }}
           path: .diag-nonadmin
           include-hidden-files: true
           retention-days: 7

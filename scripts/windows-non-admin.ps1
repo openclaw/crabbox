@@ -150,7 +150,9 @@ $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($identity.User.Value -ne '__SID__' -or $admin) { throw 'Unexpected preflight identity or administrator token' }
+[IO.File]::WriteAllText('node.launch-ticks', [DateTime]::UtcNow.Ticks.ToString())
 $node = Start-Process -FilePath '__NODE__' -ArgumentList '-e "process.stdout.write(''node-stdout'');process.stderr.write(''node-stderr'');process.exit(23)"' -NoNewWindow -PassThru -Wait -RedirectStandardOutput node.stdout -RedirectStandardError node.stderr
+[IO.File]::WriteAllText('node.exit-ticks', [DateTime]::UtcNow.Ticks.ToString())
 if ($node.ExitCode -ne 23 -or (Get-Content -Raw node.stdout) -cne 'node-stdout' -or (Get-Content -Raw node.stderr) -cne 'node-stderr') { throw "Node preflight failed: exit=$($node.ExitCode)" }
 [Console]::Out.WriteLine("powershell SID=$($identity.User.Value) admin=$admin node-exit=$($node.ExitCode)")
 [Console]::Error.WriteLine('powershell-stderr')
@@ -168,7 +170,9 @@ try {
   if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
   [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.started", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
   if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
+  [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.launch-ticks", [DateTime]::UtcNow.Ticks.ToString())
   $child = Start-Process -FilePath '__SHELL__' -ArgumentList ('-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\' + $Phase + '.ps1"') -WorkingDirectory "$PSScriptRoot\output" -NoNewWindow -PassThru -Wait -RedirectStandardOutput "$PSScriptRoot\output\$Phase.stdout" -RedirectStandardError "$PSScriptRoot\output\$Phase.stderr"
+  [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.exit-ticks", [DateTime]::UtcNow.Ticks.ToString())
   exit $child.ExitCode
 } catch { [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.start-error", $_.ToString()); exit 1 }
 '@
@@ -191,6 +195,26 @@ try {
       Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; StartTime = $since; Id = @(101, 104, 203) } -ErrorAction Stop |
         Where-Object { $_.Message -like "*$TaskName*" } | ForEach-Object { Write-Warning "Task Scheduler event $($_.Id): $($_.Message)" }
     } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
+  } elseif ($Phase -eq 'cleanup' -and $env:CRABBOX_DIAGNOSTIC_CLEANUP -eq 'com') {
+    Mark 'cleanup.connect.begin'
+    $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); $folder=$service.GetFolder('\')
+    Mark 'cleanup.get.begin'
+    try { $task=$folder.GetTask($TaskName) } catch {
+      $native=$_.Exception; while ($native.InnerException) { $native=$native.InnerException }
+      if ($native.HResult -ne -2147024894) { throw }
+    }
+    if ($task) {
+      Mark 'cleanup.disable.begin'; $task.Enabled=$false; Mark 'cleanup.disable.returned'
+      Mark 'cleanup.stop.begin'; $task.Stop(0); Mark 'cleanup.stop.returned'
+      Mark 'cleanup.delete.begin'; $folder.DeleteTask($TaskName,0); Mark 'cleanup.delete.returned'
+    }
+    $remaining=$null
+    try { $remaining=$folder.GetTask($TaskName) } catch {
+      $native=$_.Exception; while ($native.InnerException) { $native=$native.InnerException }
+      if ($native.HResult -ne -2147024894) { throw }
+    }
+    if ($remaining) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($remaining); throw 'Test task remains' }
+    [IO.File]::WriteAllText("$PSScriptRoot\cleanup.controller-result", '0')
   } elseif ($Phase -eq 'cleanup') {
     Mark 'cleanup.get.begin'
     if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) {
