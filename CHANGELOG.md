@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Checkpoints: overlap fixed native fork TCP endpoint probes, avoid stacking retry backoff after slow TCP probes, and defer SSH status diagnostics until a working endpoint authenticates. [PR 3337](https://github.com/openclaw/crabbox/pull/3337).
+
 ## 0.85.0 - 2026-12-08
 
 ### Added
@@ -20,7 +24,6 @@
 
 ### Changed
 
-- Checkpoints: overlap fixed native fork TCP endpoint probes, avoid stacking retry backoff after slow TCP probes, and defer SSH status diagnostics until a working endpoint authenticates.
 - CI: reuse Go build and module caches for native macOS checks while keeping every native test execution fresh. [PR 3244](https://github.com/openclaw/crabbox/pull/3244). Thanks @vincentkoc.
 - Sync: reuse verified local Git metadata for an unchanged bundle within the same repository, user, and workspace to avoid repeated history transfers. [PR 3100](https://github.com/openclaw/crabbox/pull/3100). Thanks @excelsier.
 - Dependencies: refresh managed developer tools and runtimes, including uv credential-handling fixes, alongside compatible Go, coordinator, and CI dependencies. [PR 3255](https://github.com/openclaw/crabbox/pull/3255).
