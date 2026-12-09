@@ -80,6 +80,54 @@ function Get-CrabboxTestUserProcess([string]$SID) {
   }
 }
 
+function Stop-CrabboxTestProcess([Diagnostics.Process]$Process) {
+  # Windows can deny termination when the task is already stopping the process.
+  try { $Process.Kill() } catch { if (-not $Process.WaitForExit(5000)) { throw } }
+  if (-not $Process.WaitForExit(5000)) { throw "Test process $($Process.Id) did not terminate" }
+}
+
+function Invoke-CrabboxTaskController([string]$Stage, [string]$Phase, [int]$Budget, [string]$Password) {
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $process.StartInfo.Arguments = '-NoProfile -NonInteractive -File "' + $Stage + '\controller.ps1" ' + $Phase + ' ' + $Budget
+  $process.StartInfo.UseShellExecute = $false
+  $process.StartInfo.RedirectStandardInput = $true
+  $launched = $false
+  $runsTask = $Phase -in @('preflight', 'test')
+  try {
+    $startedAt = [DateTime]::UtcNow
+    $launched = $process.Start()
+    if (-not $launched) { throw "Could not start $Phase controller" }
+    if ($runsTask) { $process.StandardInput.WriteLine($password) }
+    $process.StandardInput.Close()
+    $deadline = $startedAt.AddSeconds($Budget)
+    $dispatch = $null
+    if ($runsTask) { $deadline = $startupDeadline = $startedAt.AddSeconds(30) }
+    while (-not $process.WaitForExit(100)) {
+      if ($runsTask -and -not $dispatch -and (Test-Path "$Stage\$Phase.controller-start")) {
+        $dispatch = [IO.File]::GetCreationTimeUtc("$Stage\$Phase.controller-start")
+        $deadline = $dispatch.AddSeconds($Budget)
+        $startupDeadline = $dispatch.AddSeconds(30)
+      }
+      $now = [DateTime]::UtcNow
+      if ($runsTask -and $now -ge $startupDeadline -and -not (Test-Path "$Stage\output\$Phase.started")) { throw "$Phase task failed to start within 30s" }
+      if ($now -ge $deadline) { throw "$Phase did not complete within ${Budget}s" }
+    }
+    if ($process.ExitCode -ne 0) {
+      if (Test-Path "$Stage\$Phase.controller-error") { throw ([IO.File]::ReadAllText("$Stage\$Phase.controller-error")) }
+      throw "$Phase controller failed: exit=$($process.ExitCode)"
+    }
+  } catch {
+    $failure = $_
+    try {
+      try { if ($runsTask) { [IO.File]::WriteAllText("$Stage\cancelled", '') } } finally {
+        if ($launched -and -not $process.HasExited) { Stop-CrabboxTestProcess $process }
+      }
+    } catch { throw "$failure; controller cleanup failed: $_" }
+    throw $failure
+  } finally { $process.Dispose() }
+}
+
 function Invoke-CrabboxNonAdminTest {
   [CmdletBinding()]
   param(
@@ -96,13 +144,11 @@ function Invoke-CrabboxNonAdminTest {
   $name = 'cbxt' + [guid]::NewGuid().ToString('N').Substring(0, 12)
   $stage = Join-Path $env:ProgramData $name
   $user = $null; $granted = $false; $failure = $null
-  $controller = $null; $controllerPrepared = $false; $controllerCleanupError = $cancellationError = $null
-  $controllerPath = Join-Path $stage 'controller.ps1'
+  $controllerPrepared = $false
   $bytes = New-Object byte[] 32
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   $password = 'Aa1!' + [Convert]::ToBase64String($bytes)
-  $since = Get-Date
   try {
     $user = New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -AccountNeverExpires
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
@@ -158,147 +204,82 @@ exit 31
     $probe = $probe.Replace('__SID__', $sid).Replace('__NODE__', $node.Replace("'", "''"))
     [IO.File]::WriteAllText((Join-Path $stage 'preflight.ps1'), $probe, [Text.UTF8Encoding]::new($true))
     $runner = @'
-param([string]$Phase)
+param([string]$Phase, [int]$Budget)
 $ErrorActionPreference = 'Stop'
 try {
-  $started = Get-Content -Raw -LiteralPath "$PSScriptRoot\$Phase.controller-start" | ConvertFrom-Json
-  $budget = if ($Phase -eq 'preflight') { 30 } else { __TIMEOUT__ }
-  $deadline = [DateTime]::new([long]$started.Ticks, [DateTimeKind]::Utc).AddSeconds($budget)
-  if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
+  $started = [IO.File]::GetCreationTimeUtc("$PSScriptRoot\$Phase.controller-start")
+  $deadline = $started.AddSeconds($budget)
   [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.started", [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
   if ((Test-Path "$PSScriptRoot\cancelled") -or [DateTime]::UtcNow -ge $deadline) { throw 'Test phase admission expired or was cancelled' }
   $child = Start-Process -FilePath '__SHELL__' -ArgumentList ('-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\' + $Phase + '.ps1"') -WorkingDirectory "$PSScriptRoot\output" -NoNewWindow -PassThru -Wait -RedirectStandardOutput "$PSScriptRoot\output\$Phase.stdout" -RedirectStandardError "$PSScriptRoot\output\$Phase.stderr"
   exit $child.ExitCode
 } catch { [IO.File]::WriteAllText("$PSScriptRoot\output\$Phase.start-error", $_.ToString()); exit 1 }
 '@
-    [IO.File]::WriteAllText((Join-Path $stage 'runner.ps1'), $runner.Replace('__SHELL__', $shell.Replace("'", "''")).Replace('__TIMEOUT__', [string]$TimeoutSeconds), [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText((Join-Path $stage 'runner.ps1'), $runner.Replace('__SHELL__', $shell.Replace("'", "''")), [Text.UTF8Encoding]::new($true))
     $controllerSource = @'
-param([string]$TaskName, [ValidateSet('preflight', 'test', 'diagnostics', 'cleanup')][string]$Phase, [int]$TimeoutSeconds, [long]$SinceTicks)
+param([string]$Phase, [int]$Budget)
+$TaskName = Split-Path -Leaf $PSScriptRoot
 $ErrorActionPreference = 'Stop'
-$service = $folder = $definition = $action = $task = $instance = $null
-$exitCode = 0
 try {
   if ($Phase -eq 'diagnostics') {
-    $since = [DateTime]::new($SinceTicks, [DateTimeKind]::Utc)
+    $since = [IO.Directory]::GetCreationTime($PSScriptRoot)
     try {
       Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; StartTime = $since; Id = @(101, 104, 203) } -ErrorAction Stop |
         Where-Object { $_.Message -like "*$TaskName*" } | ForEach-Object { Write-Warning "Task Scheduler event $($_.Id): $($_.Message)" }
     } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
-  } elseif ($Phase -eq 'cleanup') {
-    if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) {
-      Disable-ScheduledTask -TaskName $TaskName | Out-Null
-      Stop-ScheduledTask -TaskName $TaskName
-      Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    exit 0
+  }
+  $service = New-Object -ComObject 'Schedule.Service'
+  $service.Connect()
+  $folder = $service.GetFolder('\')
+  if ($Phase -eq 'cleanup') {
+    try { $task = $folder.GetTask($TaskName) } catch {
+      if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw }
+      exit 0
     }
-    if (Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $TaskName) { throw 'Test task remains' }
-    [IO.File]::WriteAllText("$PSScriptRoot\cleanup.controller-result", '0')
+    $task.Enabled = $false
+    $task.Stop(0)
+    $folder.DeleteTask($TaskName, 0)
+    try { $null = $folder.GetTask($TaskName); throw 'Test task remains' } catch {
+      if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw }
+    }
   } else {
     $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8, $true)
     try { $password = $inputReader.ReadLine() } finally { $inputReader.Dispose() }
-    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $service = New-Object -ComObject 'Schedule.Service'
-    $service.Connect()
-    $folder = $service.GetFolder('\')
     $definition = $service.NewTask(0)
     $definition.Principal.UserId = "$env:COMPUTERNAME\$TaskName"
     $definition.Principal.LogonType = 1
     $definition.Principal.RunLevel = 0
-    $definition.Settings.ExecutionTimeLimit = 'PT' + ($TimeoutSeconds + 60) + 'S'
+    $definition.Settings.ExecutionTimeLimit = 'PT' + ($Budget + 60) + 'S'
     $definition.Settings.AllowDemandStart = $true
+    $definition.Settings.Priority = 4 # Normal priority for the foreground test.
     $action = $definition.Actions.Create(0)
-    $action.Path = $shell
-    $action.Arguments = '-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\runner.ps1" ' + $Phase
+    $action.Path = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action.Arguments = '-NoProfile -NonInteractive -File "' + $PSScriptRoot + '\runner.ps1" ' + $Phase + ' ' + $Budget
     $action.WorkingDirectory = "$PSScriptRoot\output"
     $task = $folder.RegisterTaskDefinition($TaskName, $definition, 6, "$env:COMPUTERNAME\$TaskName", $password, 1)
     $password = $null
-    $started = @{ Ticks = ([DateTime]::UtcNow.Ticks).ToString(); PID = $PID } | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-start.tmp", $started)
-    [IO.File]::Move("$PSScriptRoot\$Phase.controller-start.tmp", "$PSScriptRoot\$Phase.controller-start")
-    $instance = $task.Run($null)
-    do {
-      Start-Sleep -Milliseconds 200
-      try { $instance.Refresh(); $state = $instance.State } catch {
-        $native = $_.Exception
-        while ($native.InnerException) { $native = $native.InnerException }
-        if ($native.HResult -ne -2147216629) { throw }
-        $state = 0
-      }
-      $code = [int]$task.LastTaskResult
-      if ($state -notin @(2, 4) -and $code -ne 0x41303) { break }
-    } while ($true)
+    [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-start", '')
+    $null = $task.Run($null)
+    # The demand-only task has a single instance. Let its runner start before
+    # querying the scheduler, which can block during first logon.
+    while (-not [IO.File]::Exists("$PSScriptRoot\output\$Phase.started")) { Start-Sleep -Milliseconds 100 }
+    while ($task.State -in @(2, 4)) { Start-Sleep -Milliseconds 200 }
+    $code = [int]$task.LastTaskResult
     [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-result", [string]$code)
   }
 } catch {
   [IO.File]::WriteAllText("$PSScriptRoot\$Phase.controller-error", $_.ToString(), [Text.UTF8Encoding]::new($true))
-  $exitCode = 1
-} finally {
-  foreach ($com in @($instance, $task, $action, $definition, $folder, $service)) {
-    if ($com) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }
-  }
+  exit 1
 }
-exit $exitCode
+exit 0
 '@
-    [IO.File]::WriteAllText($controllerPath, $controllerSource, [Text.UTF8Encoding]::new($true))
-    $stopController = {
-      param($Process)
-      try {
-        if (-not $Process.HasExited) {
-          try { $Process.Kill() } catch { if (-not $Process.HasExited) { throw } }
-          if (-not $Process.WaitForExit(5000)) { throw 'Test controller did not terminate' }
-        }
-      } finally { $Process.Dispose() }
-    }
-    $startController = {
-      param([string]$Phase)
-      $process = [Diagnostics.Process]::new()
-      $process.StartInfo.FileName = $shell
-      $process.StartInfo.Arguments = '-NoProfile -NonInteractive -File "' + $controllerPath + '" -TaskName ' + $name + ' -Phase ' + $Phase + ' -TimeoutSeconds ' + $TimeoutSeconds + ' -SinceTicks ' + $since.ToUniversalTime().Ticks
-      $process.StartInfo.WorkingDirectory = $stage
-      $process.StartInfo.UseShellExecute = $false
-      $process.StartInfo.CreateNoWindow = $true
-      $process.StartInfo.RedirectStandardInput = $true
-      $launched = $false
-      try {
-        $launched = $process.Start()
-        if (-not $launched) { throw 'Test controller did not start' }
-        if ($Phase -in @('preflight', 'test')) { $process.StandardInput.WriteLine($password) }
-        $process.StandardInput.Close()
-        return $process
-      } catch {
-        $startFailure = $_
-        try { if ($launched) { & $stopController $process } else { $process.Dispose() } }
-        catch { throw "Controller launch cleanup failed: $_; original failure: $startFailure" }
-        throw $startFailure
-      }
-    }
+    [IO.File]::WriteAllText((Join-Path $stage 'controller.ps1'), $controllerSource, [Text.UTF8Encoding]::new($true))
     $controllerPrepared = $true
     foreach ($phase in @('preflight', 'test')) {
-      $controller = & $startController $phase
       $budget = if ($phase -eq 'preflight') { 30 } else { $TimeoutSeconds }
-      $startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
-      $deadline = $null; $runAt = $null
-      while (-not $controller.HasExited) {
-        if (-not $deadline -and (Test-Path "$stage\$phase.controller-start")) {
-          $started = Get-Content -Raw -LiteralPath "$stage\$phase.controller-start" | ConvertFrom-Json
-          if ([int]$started.PID -ne $controller.Id) { throw 'Unexpected test controller receipt' }
-          $runAt = [DateTime]::new([long]$started.Ticks, [DateTimeKind]::Utc)
-          $deadline = $runAt.AddSeconds($budget)
-          $startupDeadline = $runAt.AddSeconds(30)
-        }
-        if ([DateTime]::UtcNow -ge $startupDeadline -and (-not $deadline -or -not (Test-Path "$output\$phase.started"))) { throw "$phase task failed to start; controller=$($controller.Id), task=$name" }
-        $now = [DateTime]::UtcNow
-        if ($deadline -and $now -ge $deadline) {
-          $timeoutError = [System.Management.Automation.RuntimeException]::new("$phase did not complete within ${budget}s; controller=$($controller.Id), task=$name")
-          $timeoutError.Data['ElapsedSeconds'] = ($now - $runAt).TotalSeconds
-          $timeoutError.Data['TimedOutUtcTicks'] = $now.Ticks
-          throw $timeoutError
-        }
-        Start-Sleep -Milliseconds 200
-      }
-      if (Test-Path "$stage\$phase.controller-error") { throw (Get-Content -Raw -LiteralPath "$stage\$phase.controller-error") }
-      if ($controller.ExitCode -ne 0) { throw "$phase controller failed: exit=$($controller.ExitCode)" }
-      $code = [int](Get-Content -Raw -LiteralPath "$stage\$phase.controller-result")
-      $controller.Dispose(); $controller = $null
+      Invoke-CrabboxTaskController $stage $phase $budget $password
+      $code = [int][IO.File]::ReadAllText("$stage\$phase.controller-result")
       $stdout = if (Test-Path "$output\$phase.stdout") { Get-Content -Raw -LiteralPath "$output\$phase.stdout" } else { '' }
       $stderr = if (Test-Path "$output\$phase.stderr") { Get-Content -Raw -LiteralPath "$output\$phase.stderr" } else { '' }
       if (Test-Path "$output\$phase.start-error") { throw (Get-Content -Raw "$output\$phase.start-error") }
@@ -312,34 +293,11 @@ exit $exitCode
     }
   } catch {
     $failure = $_
-    if ($controllerPrepared) {
-      try { [IO.File]::WriteAllText("$stage\cancelled", 'cancelled') } catch { $cancellationError = $_.ToString() }
-    }
-    if ($controller) {
-      try { & $stopController $controller } catch { $controllerCleanupError = $_.ToString() }
-      $controller = $null
-    }
-    throw $failure
+    throw
   } finally {
     $cleanupErrors = @()
-    if ($controllerCleanupError) { $cleanupErrors += $controllerCleanupError }
-    if ($cancellationError) { $cleanupErrors += $cancellationError }
-    if ($controller) {
-      try { & $stopController $controller } catch { $cleanupErrors += $_.ToString() }
-    }
     if ($controllerPrepared) {
-      $cleanupController = $null
-      try {
-        $cleanupController = & $startController 'cleanup'
-        if (-not $cleanupController.WaitForExit(5000)) { throw 'Task cleanup did not complete within 5s' }
-        if (Test-Path "$stage\cleanup.controller-error") { throw (Get-Content -Raw -LiteralPath "$stage\cleanup.controller-error") }
-        if ($cleanupController.ExitCode -ne 0 -or -not (Test-Path "$stage\cleanup.controller-result")) { throw "Task cleanup controller failed: exit=$($cleanupController.ExitCode)" }
-      } catch { $cleanupErrors += $_.ToString() }
-      finally {
-        if ($cleanupController) {
-          try { & $stopController $cleanupController } catch { $cleanupErrors += $_.ToString() }
-        }
-      }
+      try { Invoke-CrabboxTaskController $stage 'cleanup' 5 } catch { $cleanupErrors += $_.ToString() }
     }
     if ($user) {
       try {
@@ -347,7 +305,9 @@ exit $exitCode
         $processes = @(Get-CrabboxTestUserProcess $user.SID.Value)
         foreach ($process in $processes) {
           $running = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
-          if ($running) { $running.Kill(); if (-not $running.WaitForExit(5000)) { throw 'Test-user process did not terminate' } }
+          if ($running) {
+            try { Stop-CrabboxTestProcess $running } finally { $running.Dispose() }
+          }
         }
         if (@(Get-CrabboxTestUserProcess $user.SID.Value).Count) { throw 'Test-user processes remain' }
       } catch { $cleanupErrors += $_.ToString() }
@@ -359,17 +319,7 @@ exit $exitCode
 
     }
     if ($failure -and $controllerPrepared) {
-      $diagnosticController = $null
-      try {
-        $diagnosticController = & $startController 'diagnostics'
-        if (-not $diagnosticController.WaitForExit(3000)) { Write-Warning 'Task Scheduler diagnostics did not complete within 3s' }
-        elseif ($diagnosticController.ExitCode -ne 0) { Write-Warning "Task Scheduler diagnostics failed: exit=$($diagnosticController.ExitCode)" }
-      } catch { Write-Warning "Task Scheduler diagnostics unavailable: $($_.Exception.Message)" }
-      finally {
-        if ($diagnosticController) {
-          try { & $stopController $diagnosticController } catch { $cleanupErrors += $_.ToString() }
-        }
-      }
+      try { Invoke-CrabboxTaskController $stage 'diagnostics' 3 } catch { Write-Warning "Task Scheduler diagnostics unavailable: $_" }
     }
     try { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { $cleanupErrors += $_.ToString() }
     try {
