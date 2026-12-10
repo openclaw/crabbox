@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -102,9 +103,11 @@ func TestNativeWatchedInputClosesOnMultiplexedCancellation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("frame never reached SSH channel")
 	}
+	cancelStarted := time.Now()
 	cancel()
+	var cancelErr error
 	select {
-	case <-done:
+	case cancelErr = <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("canceled SSH did not return")
 	}
@@ -113,6 +116,10 @@ func TestNativeWatchedInputClosesOnMultiplexedCancellation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("surviving master kept watched input alive")
 	}
+	if !errors.Is(cancelErr, context.Canceled) || isSSHCommandExitError(cancelErr) {
+		t.Fatalf("watched SSH did not exit on EOF after cancellation: %v", cancelErr)
+	}
+	t.Logf("cancellation delivered EOF and exited in %s", time.Since(cancelStarted))
 	if err := runSSHQuiet(t.Context(), target, "exit 0"); err != nil {
 		t.Fatal(err)
 	}

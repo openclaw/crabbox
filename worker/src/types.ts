@@ -1,5 +1,6 @@
 import type { AWSQualificationTransportBinding } from "./aws-qualification-contract";
 import type { LeaseLifetimePolicy } from "./lease-lifetime";
+import type { PricingFallback } from "./provider-pricing";
 import type { ServeRelayBackend } from "./serve-relay";
 
 export interface AWSCredentials {
@@ -25,6 +26,7 @@ export interface Env {
   CRABBOX_RETAINED_RECONCILE_LOOKUP_BUDGET?: string;
   CRABBOX_RETAINED_RECONCILE_INTERVAL_SECONDS?: string;
   CRABBOX_RETAINED_RECONCILE_AWS_LEGACY_ACCOUNT?: string;
+  CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256?: string;
 
   CRABBOX_LEASE_LIFETIME_MODE?: string;
   CRABBOX_BATCH_MAX_AGE_SECONDS?: string;
@@ -118,6 +120,14 @@ export interface Env {
   CRABBOX_DAYTONA_WORK_ROOT?: string;
   CRABBOX_DAYTONA_SSH_GATEWAY_HOST?: string;
   CRABBOX_DAYTONA_SSH_ACCESS_MINUTES?: string;
+  OVH_APPLICATION_KEY?: string;
+  OVH_APPLICATION_SECRET?: string;
+  OVH_CONSUMER_KEY?: string;
+  OVH_ENDPOINT?: string;
+  CRABBOX_OVH_PROJECT_ID?: string;
+  CRABBOX_OVH_REGION?: string;
+  CRABBOX_OVH_IMAGE?: string;
+  CRABBOX_OVH_FLAVOR?: string;
   CRABBOX_RUNTIME_ADAPTER_TOKEN?: string;
   CRABBOX_SHARED_TOKEN?: string;
   CRABBOX_SHARED_OWNER?: string;
@@ -127,6 +137,7 @@ export interface Env {
   CRABBOX_DURABLE_PROVISIONING_ADMISSION?: string;
   CRABBOX_USER_TOKEN_TTL_SECONDS?: string;
   CRABBOX_RUN_RETENTION_DAYS?: string;
+  CRABBOX_RUN_LOG_BUDGET_BYTES?: string;
   CRABBOX_GITHUB_CLIENT_ID?: string;
   CRABBOX_GITHUB_CLIENT_SECRET?: string;
   CRABBOX_GITHUB_ALLOWED_ORG?: string;
@@ -144,6 +155,7 @@ export interface Env {
   CRABBOX_WORKSPACE_PREWARM_COUNT?: string;
   CRABBOX_WORKSPACE_SSH_PUBLIC_KEY?: string;
   CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?: string;
+  CRABBOX_WORKSPACE_SSH_KEX_POLICY?: string;
   CRABBOX_WORKSPACE_AWS_PRIVATE?: string;
   CRABBOX_WORKSPACE_AWS_INSTANCE_TYPES?: string;
   CRABBOX_WORKSPACE_AWS_MAX_VCPUS?: string;
@@ -254,6 +266,7 @@ export interface LeaseRequest {
   awsRegion?: string;
   awsAMI?: string;
   awsUseStockImage?: boolean;
+  awsNestedVirtualization?: boolean;
   awsSnapshot?: string;
   awsSGID?: string;
   awsSubnetID?: string;
@@ -273,6 +286,7 @@ export interface LeaseRequest {
   azureOSDisk?: string;
   gcpProject?: string;
   gcpZone?: string;
+  ovhRegion?: string;
   gcpImage?: string;
   gcpMachineImage?: string;
   gcpSnapshot?: string;
@@ -445,6 +459,20 @@ export const coordinatorProviderRegistry = [
     adminAudit: false,
     supportsCapacityMarket: false,
   },
+  {
+    runtimeExtension: true,
+    provider: "ovh",
+    label: "OVHcloud",
+    requiredSecrets: [
+      "OVH_APPLICATION_KEY",
+      "OVH_APPLICATION_SECRET",
+      "OVH_CONSUMER_KEY",
+      "CRABBOX_OVH_PROJECT_ID",
+      "CRABBOX_OVH_REGION",
+    ],
+    adminAudit: false,
+    supportsCapacityMarket: false,
+  },
 ] as const satisfies readonly {
   runtimeExtension: boolean;
   provider: string;
@@ -521,6 +549,14 @@ export interface AWSRootDiskIdentity {
   deviceName: string;
   region: string;
   providerScope: string;
+}
+
+export interface LeaseAccountingResolution {
+  kind: "verified-cost" | "accept-estimate";
+  amountUSD: number;
+  reason: string;
+  actor: string;
+  timestamp: string;
 }
 
 export interface LeaseRecord {
@@ -640,6 +676,8 @@ export interface LeaseRecord {
   idleTimeoutSeconds?: number;
   estimatedHourlyUSD: number;
   maxEstimatedUSD: number;
+  pricingFallback?: PricingFallback;
+  accountingResolutions?: LeaseAccountingResolution[];
   state: "provisioning" | "active" | "released" | "expired" | "failed";
   createdAt: string;
   updatedAt: string;
@@ -652,6 +690,10 @@ export interface LeaseRecord {
   cleanupError?: string;
   cleanupFailedAt?: string;
   cleanupRetryAt?: string;
+  cleanupRefusedSince?: string;
+  cleanupBlockedAt?: string;
+  // Diagnostic only; never grants deletion authority.
+  deferredCleanupBlocked?: { name: string; error: string; blockedAt: string; retryingAt?: string };
   cleanupStartedAt?: string;
   cleanupClaimExpiresAt?: string;
   cleanupCompletedAt?: string;
@@ -1036,6 +1078,7 @@ export interface CoordinatorCheckpointRecord {
   updatedAt: string;
   lastUsedAt: string;
   nextSweepAt?: string;
+  imageRefreshAt?: string;
   createClaim?: CoordinatorCheckpointCreateClaim;
   deleteClaim?: CoordinatorCheckpointDeleteClaim;
   deleteRequestedAt?: string;
@@ -1132,6 +1175,7 @@ export interface PromotedImageRecord extends ProviderImage {
 }
 
 export interface RunRecord {
+  leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;
   leaseID: string;
@@ -1155,6 +1199,10 @@ export interface RunRecord {
   durationMs?: number;
   logBytes: number;
   logTruncated: boolean;
+  logEvicted?: "storage_pressure" | "retention";
+  storedLogBytes?: number;
+  commandStatus?: number;
+  cleanupFailure?: string;
   blockedStage?: string;
   retryLikely?: string;
   results?: TestResultSummary;
@@ -1194,6 +1242,7 @@ export interface TerminalRunReceipt {
 }
 
 export interface RunCreateRequest {
+  leaseBinding?: boolean;
   leaseID?: string;
   provider?: string;
   target?: TargetOS;
@@ -1217,6 +1266,8 @@ export interface RunFinishRequest {
   log?: string;
   logChunks?: string[];
   logTruncated?: boolean;
+  commandStatus?: number;
+  cleanupFailure?: string;
   blockedStage?: string;
   retryLikely?: string;
   results?: TestResultSummary;

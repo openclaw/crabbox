@@ -2197,7 +2197,7 @@ type fakeIsloSyncClient struct {
 }
 
 func isloTestNotFoundError() error {
-	return &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, errors.New("sandbox not found"))}
+	return &gosdk.NotFoundError{APIError: sdkcore.NewAPIError(http.StatusNotFound, nil, errors.New("sandbox not found"))}
 }
 
 func (f *fakeIsloSyncClient) registerSandbox(name, id string) {
@@ -2228,6 +2228,18 @@ func (f *fakeIsloSyncClient) liveSandbox(name string) *gosdk.SandboxResponse {
 	sandbox := &gosdk.SandboxResponse{ID: f.sandboxIDs[name], Name: name, Status: "running"}
 	if f.createdBy != "" {
 		sandbox.CreatedBy = stringValue(f.createdBy)
+	}
+	if f.createdByEntity != "" {
+		raw, err := json.Marshal(map[string]string{
+			"id": sandbox.ID, "name": name, "status": "running",
+			"created_by": f.createdBy, "created_by_entity": f.createdByEntity,
+		})
+		if err != nil {
+			panic(err)
+		}
+		if err := json.Unmarshal(raw, sandbox); err != nil {
+			panic(err)
+		}
 	}
 	return sandbox
 }

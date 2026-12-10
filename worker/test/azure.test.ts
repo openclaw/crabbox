@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AzureClient,
   AzureProvisioningRejectedError,
+  azureAttemptNameSeed,
   azureCleanupRecoveryAuditKey,
   azureLinuxCloudInit,
   azureLabelsFromTags,
@@ -28,8 +29,10 @@ import type { LeaseConfig } from "../src/config";
 import { sha256Hex } from "../src/encoding";
 import {
   ProviderProvisioningCleanupError,
+  ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
 } from "../src/provider-provisioning";
+import { leaseProviderName } from "../src/slug";
 import type { Env, LeaseRecord, ProviderMachine } from "../src/types";
 
 const baseEnv: Env = {
@@ -64,8 +67,8 @@ it("installs pinned TruffleHog once in Azure Linux cloud-init", () => {
   expect(got).toContain(
     "trufflehog/releases/download/v${trufflehog_version}/${trufflehog_archive}",
   );
-  expect(got).toContain("5ae9b313342d1bfa96404064c0f59e77a2cbd1824d797ca7b11e6655aa8fd9d1");
-  expect(got).toContain("e6285aff62e692131255dca91ad300a62a479330e0b72e4eb1d60ae58908f8d5");
+  expect(got).toContain("b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69");
+  expect(got).toContain("017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452");
   expect(got).toContain("trufflehog --no-update --version");
   expect(got.indexOf("sha256sum -c -")).toBeLessThan(got.indexOf("tar --no-same-owner"));
   expect(got.indexOf('trufflehog_candidate="$(mktemp')).toBeLessThan(
@@ -327,6 +330,141 @@ function testLeaseConfig(overrides: Partial<LeaseConfig> = {}): LeaseConfig {
     ...overrides,
   };
 }
+
+describe("Azure create cleanup-debt fence", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const lease = ownedAzureLease();
+  const name = leaseProviderName(azureAttemptNameSeed(lease.id, "eastus", "spot", 0), lease.slug!);
+  const claimKey = azureOwnedDeleteClaimKey(lease.providerScope!, name, lease.id);
+  const deferredKey = `azure-cleanup:sub:crabbox-leases:eastus:${name}`;
+
+  function fixture(withStorage = true) {
+    const store = memoryAzureDeleteClaimStorage();
+    const deferredCleanup = vi
+      .fn<(request: AzureDeferredCleanupRequest) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const client = new AzureClient(baseEnv, {
+      ...(withStorage ? { ownedDeleteClaimStorage: store.storage } : {}),
+      deferredCleanup,
+    });
+    seedAzureAuthCache(client);
+    const mutations: string[] = [];
+    client.fetcher = async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "PUT" || init?.method === "DELETE")
+        mutations.push(`${init.method} ${url.pathname}`);
+      if (url.pathname.includes("/virtualMachines/"))
+        return Response.json({
+          name: url.pathname.split("/").at(-1),
+          properties: { provisioningState: "Succeeded" },
+        });
+      if (url.pathname.includes("/publicIPAddresses/"))
+        return Response.json({ properties: { ipAddress: "192.0.2.10" } });
+      return Response.json({ value: [] });
+    };
+    vi.spyOn(AzureClient.prototype, "ensureSharedInfra").mockResolvedValue({
+      vnet: "vnet",
+      nsg: "nsg",
+    });
+    const rollback = vi.spyOn(AzureClient.prototype, "deleteOwnedServer");
+    const create = () =>
+      client.createServerWithFallback(
+        testLeaseConfig({ serverTypeExplicit: false }),
+        lease.id,
+        lease.slug!,
+        lease.owner,
+      );
+    return { ...store, client, create, mutations, deferredCleanup, rollback };
+  }
+
+  it.each([
+    ["delete claim", claimKey],
+    ["deferred cleanup record", deferredKey],
+  ])("refuses create with an outstanding %s without dispatch or fallback", async (_kind, key) => {
+    const f = fixture();
+    f.records.set(key, { cloudID: name });
+    const read = vi.spyOn(f.storage, "get");
+    const error = await f.create().catch((caught: unknown) => caught);
+    expect(providerProvisioningCleanupClaim(error)).toEqual({
+      provider: "azure",
+      cloudID: name,
+      region: "eastus",
+      providerScope: lease.providerScope,
+    });
+    expect(String(error)).toContain("outstanding cleanup");
+    expect(String(error)).toContain(`crabbox status --provider azure --id ${lease.id}`);
+    expect(String(error)).toContain(`crabbox stop --provider azure --id ${lease.id}`);
+    expect(f.mutations).toEqual([]);
+    expect(f.rollback).not.toHaveBeenCalled();
+    expect(f.deferredCleanup).not.toHaveBeenCalled();
+    expect(f.putKeys).toEqual([]);
+    expect(
+      read.mock.calls.filter(([readKey]) => readKey.startsWith("provider%3Aazure%3Adelete-claim:")),
+    ).toEqual([[claimKey]]);
+    expect(read).toHaveBeenCalledWith(deferredKey);
+  });
+
+  it.each(["no debt", "completed cleanup", "no storage"])(
+    "allows create with %s",
+    async (scenario) => {
+      const f = fixture(scenario !== "no storage");
+      if (scenario === "completed cleanup") {
+        f.records.set(claimKey, {
+          version: 2,
+          provider: "azure",
+          leaseID: lease.id,
+          slug: lease.slug,
+          owner: lease.owner,
+          cloudID: name,
+          providerScope: lease.providerScope,
+          completed: true,
+          stableResourceIdentity: "[]",
+        });
+        // All canonical resources are absent; successful cleanup clears the claim.
+        const createFetcher = f.client.fetcher;
+        f.client.fetcher = async (input) => azureResourceNotFoundResponse(new URL(String(input)));
+        await f.client.deleteOwnedServer({ ...lease, cloudID: name });
+        f.client.fetcher = createFetcher;
+        f.rollback.mockClear();
+      }
+      expect(f.records.has(claimKey)).toBe(false);
+      expect((await f.create()).server.cloudID).toBe(name);
+      expect(f.mutations).toEqual([
+        `PUT ${lease.providerScope}/providers/Microsoft.Network/publicIPAddresses/${name}-pip`,
+        `PUT ${lease.providerScope}/providers/Microsoft.Network/networkInterfaces/${name}-nic`,
+        `PUT ${lease.providerScope}/providers/Microsoft.Compute/virtualMachines/${name}`,
+      ]);
+      expect(f.rollback).not.toHaveBeenCalled();
+      expect(f.deferredCleanup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([claimKey, deferredKey])("fails closed when reading %s fails", async (key) => {
+    const f = fixture();
+    const get = f.storage.get;
+    const failure = new Error("cleanup storage read failed");
+    f.storage.get = async <T>(readKey: string) => {
+      if (readKey === key) throw failure;
+      return get<T>(readKey);
+    };
+    const error = await f.create().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("cleanup storage read failed"),
+      cause: failure,
+    });
+    expect(String(error)).toContain("retry after coordinator storage recovers");
+    expect(providerProvisioningCleanupClaim(error)).toEqual({
+      provider: "azure",
+      cloudID: name,
+      region: "eastus",
+      providerScope: lease.providerScope,
+    });
+    expect(f.mutations).toEqual([]);
+    expect(f.rollback).not.toHaveBeenCalled();
+    expect(f.deferredCleanup).not.toHaveBeenCalled();
+    expect(f.putKeys).toEqual([]);
+  });
+});
 
 describe("Azure LRO polling protocols", () => {
   const scope = "/subscriptions/sub/resourceGroups/crabbox-leases";
@@ -801,9 +939,13 @@ describe("Azure cleanup inspection", () => {
         return new Response(null, { status: outcome === "204" ? 204 : 200 });
       };
 
-      await expect(f.client.deleteOwnedServer(f.lease)).rejects.toThrow(
-        /synthetic|http 404|resource response is empty/,
+      const failure = await f.client.deleteOwnedServer(f.lease).catch((error: unknown) => error);
+      expect(failure).toEqual(
+        expect.objectContaining({
+          message: expect.stringMatching(/synthetic|http 404|resource response is empty/),
+        }),
       );
+      expect(failure).not.toBeInstanceOf(ProviderCleanupRefusedError);
       expect(f.records).toEqual(before);
     },
   );
@@ -2804,12 +2946,72 @@ describe("azure provider", () => {
       );
       const expectedFailure = expect.objectContaining({ message: expect.stringContaining(error) });
       expect(failure).toEqual(error ? expectedFailure : undefined);
+      expect(failure instanceof ProviderCleanupRefusedError).toBe(Boolean(error));
       expect(deletes).toEqual(error ? [] : [vmID, nicID, pipID, diskID]);
       expect(patches).toEqual([]);
       expect(resources.size).toBe(error ? 4 : 0);
       expect([...records.values()]).toEqual(error ? [originalClaim] : []);
     },
   );
+
+  it("refuses a same-name public IP replacement after recorded deletion progress, then completes when absent", async () => {
+    const { records, storage } = memoryAzureDeleteClaimStorage();
+    const client = new AzureClient(baseEnv, { ownedDeleteClaimStorage: storage });
+    seedAzureAuthCache(client);
+    const lease = ownedAzureLease();
+    const pipID = `${lease.providerScope}/providers/Microsoft.Network/publicIPAddresses/${lease.cloudID}-pip`;
+    let identity = "pip-immutable-id";
+    let present = true;
+    const deletes: string[] = [];
+    client.fetcher = async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "DELETE") {
+        deletes.push(url.pathname);
+        present = false;
+        return new Response(null, { status: 204 });
+      }
+      if (present && url.pathname === pipID)
+        return Response.json({
+          id: pipID,
+          name: `${lease.cloudID}-pip`,
+          location: "eastus",
+          tags: ownedAzureTags(),
+          properties: { resourceGuid: identity },
+        });
+      return azureResourceNotFoundResponse(url);
+    };
+    const put = storage.put;
+    storage.put = async (key, value) => {
+      await put(key, value);
+      if ((value as { deletedStableResourceIdentity?: string }).deletedStableResourceIdentity)
+        throw new Error("interrupted after public IP deletion progress");
+    };
+    await expect(client.deleteOwnedServer(lease)).rejects.toThrow(
+      "interrupted after public IP deletion progress",
+    );
+    expect(deletes).toEqual([pipID]);
+    const claim = records.get(
+      azureOwnedDeleteClaimKey(lease.providerScope!, lease.cloudID, lease.id),
+    );
+    expect(claim).toMatchObject({
+      deletedStableResourceIdentity: expect.stringContaining(identity),
+    });
+    storage.put = put;
+    deletes.length = 0;
+    present = true;
+    identity = "replacement-pip-immutable-id";
+    await expect(client.deleteOwnedServer(lease)).rejects.toThrow(
+      "observed resource identity changed",
+    );
+    expect(deletes).toEqual([]);
+    expect(
+      records.get(azureOwnedDeleteClaimKey(lease.providerScope!, lease.cloudID, lease.id)),
+    ).toEqual(claim);
+    present = false;
+    await expect(client.deleteOwnedServer(lease)).resolves.toBeUndefined();
+    expect(deletes).toEqual([]);
+    expect(records.size).toBe(0);
+  });
 
   it("refuses a fresh Azure NIC without durable public IP deletion progress", async () => {
     const { records, storage } = memoryAzureDeleteClaimStorage();

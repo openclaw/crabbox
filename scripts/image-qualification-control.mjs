@@ -5,39 +5,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
-import {
-  executorCredentialIdentity,
-  readExecutorCredential,
-} from "./image-qualification-executor-token.mjs";
-import {
-  readAdmission,
-  bindingShape,
-  namespaces,
-  ownedNamespaces,
-  verifyAuthority,
-  requireAbsent,
-  ownershipTags,
-  verifyOwned,
-  assertOwnedSettings,
-} from "./image-qualification-isolation.mjs";
-import { withQualificationJournal } from "./image-qualification-journal.mjs";
-import { handoffSession } from "./image-qualification-run-session.mjs";
-import {
-  packageFile,
-  qualificationPackagePath,
-  qualificationIdentity,
-  prepareQualificationBuild,
-} from "./image-qualification-package.mjs";
-import {
-  transportMarkers,
-  transportProfile,
-  transportBindingShape,
-  proveCandidateTransport,
-  settleCandidateTransport,
-} from "./image-qualification-transport.mjs";
+import { executorCredentialIdentity, readExecutorCredential } from "./image-qualification-executor-token.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sha40 = /^[0-9a-f]{40}$/;
@@ -46,60 +15,12 @@ const runIdPattern = /^image-qualification-[0-9]+-[0-9]+$/;
 const workerNamePattern = /^crabbox-image-qualification-[0-9]+-[0-9]+$/;
 const relayNamePattern = /^crabbox-image-qualification-relay-[0-9]+-[0-9]+$/;
 const maxRunMs = 120 * 60 * 1000;
-const firstWalkRunMs = 150 * 60 * 1000;
 const retainedRunMs = 38 * 60 * 1000;
 const retainedCleanupMs = 8 * 60 * 1000;
 const controllerName = "crabbox-image-qualification-controller";
 const authorityName = "crabbox-aws-qualification-authority";
 let executorTokenForRedaction;
 const qualificationWorkflowPath = ".github/workflows/image-qualification.yml";
-// Reviewed diagnostic recipe, carried as sealed candidate data rather than
-// installed in the production coordinator by the tooling prerequisite.
-export const firstWalkRecipeSha256 =
-  "eb26f129e9a7cb77ef2197688fcfb3b05356be86b889473e9808287cf016bbf4";
-const firstWalkRecipePath = "recipes/bootstrap/v1/linuxOwnershipRepair.sh";
-
-export function readFirstWalkRecipe(directory) {
-  let file = directory;
-  for (const segment of firstWalkRecipePath.split("/")) {
-    file = path.join(file, segment);
-    const stat = fs.lstatSync(file);
-    if (
-      stat.isSymbolicLink() ||
-      (file !== path.join(directory, firstWalkRecipePath) && !stat.isDirectory())
-    ) {
-      throw new Error("first-walk recipe path must not contain links or non-directories");
-    }
-  }
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > 16 * 1024) {
-    throw new Error("first-walk recipe is not a bounded regular file");
-  }
-  const recipe = fs.readFileSync(file);
-  if (digest(recipe) !== firstWalkRecipeSha256) {
-    throw new Error("first-walk recipe does not match the protected reviewed digest");
-  }
-  return recipe;
-}
-
-function readPackagedRecipe(directory) {
-  const recipe = packageFile(
-    directory,
-    `${qualificationPackagePath}/linuxOwnershipRepair.sh`,
-    16 * 1024,
-  );
-  if (digest(recipe) !== firstWalkRecipeSha256)
-    throw new Error("first-walk recipe does not match the protected reviewed digest");
-  return recipe;
-}
-
-export function stageFirstWalkRecipe(candidateDir, artifactDir) {
-  const recipe = readPackagedRecipe(candidateDir);
-  const destination = path.join(artifactDir, "candidate", firstWalkRecipePath);
-  fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(destination, recipe, { mode: 0o600, flag: "wx" });
-}
-
 const controllerSource = path.join(root, "scripts/image-qualification-controller-worker.mjs");
 const relaySource = path.join(root, "scripts/image-qualification-relay-worker.mjs");
 const imageCapsulePaths = [
@@ -116,6 +37,7 @@ const imageCapsulePaths = [
   "scripts/install-linux-developer-tools.sh",
   "scripts/linux-readiness.generated.sh",
   "scripts/mint-aws-devtools-image.sh",
+  "scripts/prepare-aws-linux-boot.sh",
 ];
 
 function relayNameForRun(runId) {
@@ -192,7 +114,7 @@ export function retainedImageFromEnv() {
     "QUALIFICATION_RETAINED_SOURCE_SHA",
     "QUALIFICATION_RETAINED_CAPSULE_SHA256",
   ];
-  if (mode === "mint" || mode === "first-walk") {
+  if (mode === "mint") {
     if (names.some((name) => process.env[name])) {
       throw new Error("mint mode cannot accept retained-image inputs");
     }
@@ -418,11 +340,8 @@ async function candidateArtifact(repository, workflowSha, defaultBranch) {
 
 export async function verifyCandidateIdentity({ artifact = false, cleanup = false } = {}) {
   retainedImageFromEnv();
-  const firstWalk = process.env.QUALIFICATION_MODE === "first-walk";
   const repository = required("GITHUB_REPOSITORY", /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
-  const number = firstWalk ? undefined : required("QUALIFICATION_PULL_REQUEST", /^[1-9][0-9]*$/);
-  if (firstWalk && process.env.QUALIFICATION_PULL_REQUEST?.trim())
-    throw new Error("first-walk selects an accepted source commit, not a pull request");
+  const number = required("QUALIFICATION_PULL_REQUEST", /^[1-9][0-9]*$/);
   const candidateSha = required("QUALIFICATION_CANDIDATE_SHA", sha40);
   const workflowSha = required("QUALIFICATION_WORKFLOW_SHA", sha40);
   const workflowRef = required("GITHUB_WORKFLOW_REF");
@@ -434,34 +353,20 @@ export async function verifyCandidateIdentity({ artifact = false, cleanup = fals
     if (workflowRef !== expectedRef)
       throw new Error("workflow is not the protected default-branch copy");
   }
-  const [source, branch] = await Promise.all([
-    github(
-      firstWalk
-        ? `/repos/${repository}/compare/${candidateSha}...${workflowSha}`
-        : `/repos/${repository}/pulls/${number}`,
-    ),
+  const [pull, branch] = await Promise.all([
+    github(`/repos/${repository}/pulls/${number}`),
     github(`/repos/${repository}/commits/${encodeURIComponent(defaultBranch)}`),
   ]);
   const exact =
-    branch.sha === workflowSha &&
-    (firstWalk
-      ? source.base_commit?.sha === candidateSha &&
-        source.merge_base_commit?.sha === candidateSha &&
-        source.status === (candidateSha === workflowSha ? "identical" : "ahead")
-      : source.state === "open" &&
-        source.head?.repo?.full_name === repository &&
-        source.head?.sha === candidateSha &&
-        source.base?.sha === workflowSha);
-  if (!exact)
-    throw new Error(
-      firstWalk
-        ? "first-walk source admission failed: select a compatible accepted ancestor SHA; finish any existing-run cleanup before a fresh dispatch from current protected main"
-        : "pull request, candidate SHA, or protected workflow SHA changed",
-    );
-  const identity = { candidateSha, ...(firstWalk ? {} : { number }), repository, workflowSha };
-  if (!artifact) return identity;
+    pull.state === "open" &&
+    pull.head?.repo?.full_name === repository &&
+    pull.head?.sha === candidateSha &&
+    pull.base?.sha === workflowSha &&
+    branch.sha === workflowSha;
+  if (!exact) throw new Error("pull request, candidate SHA, or protected workflow SHA changed");
+  if (!artifact) return { candidateSha, number, repository, workflowSha };
   const candidate = await candidateArtifact(repository, workflowSha, defaultBranch);
-  return { ...identity, ...candidate };
+  return { candidateSha, number, repository, workflowSha, ...candidate };
 }
 
 function filesUnder(directory, label = "artifact") {
@@ -522,7 +427,7 @@ function imageCapsuleRecords(directory) {
     })
     .sort((left, right) => left.path.localeCompare(right.path));
   if (canonical(records.map((record) => record.path)) !== canonical(imageCapsulePaths)) {
-    throw new Error("retained capsule requires all 13 source inputs");
+    throw new Error(`retained capsule requires all ${imageCapsulePaths.length} source inputs`);
   }
   return records;
 }
@@ -633,7 +538,6 @@ export function prepareCandidateBuild(
   receiptFile,
   candidateSha,
   workflowSha,
-  baselineDir,
 ) {
   if (!sha40.test(candidateSha) || !sha40.test(workflowSha)) {
     throw new Error("invalid protected build SHA");
@@ -641,23 +545,9 @@ export function prepareCandidateBuild(
   if (checkoutSha(harnessDir) !== workflowSha || checkoutSha(candidateDir) !== candidateSha) {
     throw new Error("protected build checkout SHA mismatch");
   }
-  if (process.env.QUALIFICATION_MODE === "first-walk") {
-    if (!baselineDir) throw new Error("first-walk build requires pinned baseline checkout");
-    const privateBuild = prepareQualificationBuild(harnessDir, candidateDir, baselineDir);
-    const receipt = {
-      version: 2,
-      candidateSha,
-      workflowSha,
-      workerSourceSha256: privateBuild.qualification.workerSourceSha256,
-      protectedBuildInputsSha256: privateBuild.productionInputsSha256,
-      qualification: privateBuild.qualification,
-    };
-    writeJSON(receiptFile, receipt);
-    return receipt;
-  }
   // Candidate source remains data: every executable build control comes from
   // the protected checkout, so a PR cannot smuggle a build hook into the bundle.
-  const fixedFiles = ["go.mod", "go.sum", "scripts/image-qualification-network.ts"];
+  const fixedFiles = ["go.mod", "go.sum"];
   const harnessWorkerInputs = trackedWorkerBuildInputs(harnessDir);
   const candidateWorkerInputs = trackedWorkerBuildInputs(candidateDir);
   if (canonical(harnessWorkerInputs) !== canonical(candidateWorkerInputs)) {
@@ -695,17 +585,12 @@ export function prepareCandidateBuild(
 
 function verifyBuildReceipt(candidateDir, artifactDir, candidateSha, workflowSha) {
   const receipt = readJSON(path.join(artifactDir, "build-inputs.json"));
-  const privateBuild = process.env.QUALIFICATION_MODE === "first-walk";
-  const expected = privateBuild ? qualificationIdentity(root) : null;
-  const sourceSha = privateBuild
-    ? expected.workerSourceSha256
-    : digest(canonical(workerSourceRecords(candidateDir).sourceRecords));
+  const { sourceRecords } = workerSourceRecords(candidateDir);
   if (
-    receipt.version !== (privateBuild ? 2 : 1) ||
-    (privateBuild && canonical(receipt.qualification) !== canonical(expected)) ||
+    receipt.version !== 1 ||
     receipt.candidateSha !== candidateSha ||
     receipt.workflowSha !== workflowSha ||
-    receipt.workerSourceSha256 !== sourceSha ||
+    receipt.workerSourceSha256 !== digest(canonical(sourceRecords)) ||
     !sha64.test(receipt.protectedBuildInputsSha256)
   ) {
     throw new Error("candidate build-input receipt mismatch");
@@ -718,17 +603,8 @@ export function createManifest(candidateDir, artifactDir, candidateSha, workflow
     throw new Error("invalid manifest SHA");
   const actualSha = checkoutSha(candidateDir);
   if (actualSha !== candidateSha) throw new Error("candidate checkout SHA mismatch");
-  const buildReceipt = verifyBuildReceipt(candidateDir, artifactDir, candidateSha, workflowSha);
+  verifyBuildReceipt(candidateDir, artifactDir, candidateSha, workflowSha);
   verifyRetainedCapsule(artifactDir, candidateSha);
-  if (process.env.QUALIFICATION_MODE === "first-walk") {
-    if (
-      !readPackagedRecipe(candidateDir).equals(
-        readFirstWalkRecipe(path.join(artifactDir, "candidate")),
-      )
-    ) {
-      throw new Error("sealed first-walk recipe differs from candidate source");
-    }
-  }
   const files = filesUnder(artifactDir)
     .filter((file) => path.basename(file) !== "manifest.json")
     .map((file) => ({
@@ -749,14 +625,8 @@ export function createManifest(candidateDir, artifactDir, candidateSha, workflow
     (file) => file.path.startsWith("worker/") && /\.(?:m?js)$/.test(file.path),
   );
   if (modules.length === 0) throw new Error("candidate Worker bundle is absent");
-  if (
-    buildReceipt.qualification &&
-    !files.some((file) => file.path === "authority/aws-qualification-authority.js")
-  )
-    throw new Error("private authority bundle is absent");
   const manifest = {
-    version: buildReceipt.version,
-    ...(buildReceipt.qualification ? { qualification: buildReceipt.qualification } : {}),
+    version: 1,
     candidateSha,
     workflowSha,
     createdAt: new Date().toISOString(),
@@ -771,21 +641,15 @@ export function createManifest(candidateDir, artifactDir, candidateSha, workflow
 export function verifyManifest(artifactDir, expectedCandidate, expectedWorkflow) {
   const manifest = readJSON(path.join(artifactDir, "manifest.json"));
   const receipt = readJSON(path.join(artifactDir, "build-inputs.json"));
-  const privateBuild = process.env.QUALIFICATION_MODE === "first-walk";
-  const expectedPackage = privateBuild ? qualificationIdentity(root) : null;
   const unsigned = { ...manifest };
   delete unsigned.manifestSha256;
   if (
-    manifest.version !== (privateBuild ? 2 : 1) ||
-    (privateBuild &&
-      (canonical(manifest.qualification) !== canonical(expectedPackage) ||
-        canonical(receipt.qualification) !== canonical(expectedPackage) ||
-        receipt.workerSourceSha256 !== expectedPackage.workerSourceSha256)) ||
+    manifest.version !== 1 ||
     manifest.candidateSha !== expectedCandidate ||
     manifest.workflowSha !== expectedWorkflow ||
     !sha64.test(manifest.manifestSha256) ||
     digest(canonical(unsigned)) !== manifest.manifestSha256 ||
-    receipt.version !== (privateBuild ? 2 : 1) ||
+    receipt.version !== 1 ||
     receipt.candidateSha !== expectedCandidate ||
     receipt.workflowSha !== expectedWorkflow ||
     !sha64.test(receipt.workerSourceSha256) ||
@@ -814,11 +678,6 @@ export function verifyManifest(artifactDir, expectedCandidate, expectedWorkflow)
   if (actual.some((file) => !expected.has(file)))
     throw new Error("candidate artifact has extra files");
   verifyRetainedCapsule(artifactDir, expectedCandidate);
-  if (process.env.QUALIFICATION_MODE === "first-walk") {
-    readFirstWalkRecipe(path.join(artifactDir, "candidate"));
-    if (!manifest.files.some((file) => file.path === "authority/aws-qualification-authority.js"))
-      throw new Error("private authority bundle is absent");
-  }
   if (retainedImageFromEnv()) {
     const installer = path.join(artifactDir, "candidate/scripts/install-linux-developer-tools.sh");
     if (fs.statSync(installer).size > 256 * 1024) {
@@ -937,47 +796,20 @@ export function verifyPublisherContract(source) {
   }
 }
 
-export class Cloudflare {
+class Cloudflare {
   constructor(accountId, token) {
     this.accountId = accountId;
     this.token = token;
     this.base = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
   }
 
-  async request(
-    pathname,
-    init = {},
-    {
-      allow404 = false,
-      envelope = false,
-      probeContentIdentity = false,
-      contentIdentityBytes,
-      boundedBytes,
-      responseMetadata = false,
-    } = {},
-  ) {
+  async request(pathname, init = {}, { allow404 = false } = {}) {
     const response = await fetch(`${this.base}${pathname}`, {
       ...init,
       headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
     });
-    const ray = response.headers.get("cf-ray");
-    const responseInfo = {
-      status: response.status,
-      ...(ray && /^[a-zA-Z0-9-]{1,128}$/.test(ray) ? { ray } : {}),
-    };
-    if (allow404 && response.status === 404) {
-      await response.body?.cancel();
-      return responseMetadata ? { result: undefined, response: responseInfo } : undefined;
-    }
-    if ((probeContentIdentity || contentIdentityBytes) && response.ok) {
-      const probe = await import("./image-qualification-binding-probe.mjs");
-      return await probe.probeContentIdentity(response, contentIdentityBytes);
-    }
-    const text = boundedBytes
-      ? await (
-          await import("./image-qualification-binding-probe.mjs")
-        ).readProbeResponse(response, boundedBytes)
-      : await response.text();
+    if (allow404 && response.status === 404) return undefined;
+    const text = await response.text();
     let parsed;
     try {
       parsed = text ? JSON.parse(text) : {};
@@ -985,59 +817,15 @@ export class Cloudflare {
       parsed = { raw: text.slice(0, 200) };
     }
     if (!response.ok || parsed.success === false) {
-      throw Object.assign(new Error(`Cloudflare API ${pathname} returned ${response.status}`), {
-        status: response.status,
-      });
+      throw new Error(`Cloudflare API ${pathname} returned ${response.status}`);
     }
     if (allow404 && (init.method ?? "GET") === "GET" && parsed.result === undefined) {
       throw new Error(`Cloudflare API ${pathname} did not confirm existence or absence`);
     }
-    if (responseMetadata) return { result: parsed.result, response: responseInfo };
-    return envelope ? parsed : parsed.result;
+    return parsed.result;
   }
 
-  async list(pathname) {
-    if (pathname === "/workers/scripts") {
-      const scripts = await this.request(pathname);
-      if (!Array.isArray(scripts)) throw new Error("Cloudflare script inventory was not an array");
-      return scripts;
-    }
-    const items = [];
-    for (let page = 1; page <= 1000; page++) {
-      const result = await this.request(
-        `${pathname}${pathname.includes("?") ? "&" : "?"}page=${page}&per_page=100`,
-        {},
-        { envelope: true },
-      );
-      const batch = result.result?.items ?? result.result;
-      if (!Array.isArray(batch)) throw new Error("Cloudflare inventory was not an array");
-      items.push(...batch);
-      if (
-        result.result_info?.total_pages !== undefined
-          ? page >= result.result_info.total_pages
-          : batch.length < 100
-      )
-        return items;
-    }
-    throw new Error("Cloudflare inventory pagination exceeded bound");
-  }
-
-  async upload(name, moduleFile, metadata, extraModules = [], options = {}) {
-    let retained = [];
-    if (metadata.keep_bindings !== undefined) {
-      if (canonical(metadata.keep_bindings) !== canonical(["secret_text"]))
-        throw new Error("qualification upload may retain only verified secret bindings");
-      const existing = await verifyOwned(this, name);
-      retained = bindingShape(existing.bindings.filter((b) => b.type === "secret_text"));
-      if (retained.some((b) => metadata.bindings.some((n) => n.name === b.name)))
-        throw new Error("qualification upload cannot replace a retained secret binding");
-    }
-    // Secrets are retained by type without reading or resending their values.
-    // Bind ownership to the effective returned settings, including those names.
-    metadata = {
-      ...metadata,
-      tags: ownershipTags(this, name, [...metadata.bindings, ...retained]),
-    };
+  async upload(name, moduleFile, metadata, extraModules = []) {
     const form = new FormData();
     form.set("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
     form.set(
@@ -1052,7 +840,7 @@ export class Cloudflare {
         module.name,
       );
     }
-    return await this.request(`/workers/scripts/${name}`, { method: "PUT", body: form }, options);
+    return await this.request(`/workers/scripts/${name}`, { method: "PUT", body: form });
   }
 
   async settings(name) {
@@ -1060,36 +848,10 @@ export class Cloudflare {
   }
 
   async latestVersion(name) {
-    const deployments = await this.request(`/workers/scripts/${name}/deployments`);
-    const active = (deployments?.deployments ?? deployments?.items ?? deployments)?.[0];
-    if (active?.versions?.length !== 1 || active.versions[0].percentage !== 100)
-      throw new Error("Cloudflare did not confirm one active Worker version");
-    return workerVersion(active.versions[0].version_id);
-  }
-
-  async verifyController() {
-    const version = await this.latestVersion(controllerName);
-    await verifyOwned(this, controllerName);
-    if (this.beforeRecoveryCall) await this.beforeRecoveryCall("controller-content");
-    const response = await fetch(`${this.base}/workers/scripts/${controllerName}/content/v2`, {
-      ...(this.recoverySignal ? { signal: this.recoverySignal(), redirect: "error" } : {}),
-      headers: { authorization: `Bearer ${this.token}` },
-    });
-    if (!response.ok) throw new Error("controller source unavailable");
-    const form = await response.formData();
-    const entries = [...form.entries()];
-    if (
-      entries.length !== 1 ||
-      entries[0][0] !== "controller.mjs" ||
-      digest(Buffer.from(await entries[0][1].arrayBuffer())) !==
-        digest(fs.readFileSync(controllerSource)) ||
-      (await this.latestVersion(controllerName)) !== version
-    )
-      throw new Error("controller source or version changed");
-    if (this.controllerVersion && this.controllerVersion !== version)
-      throw new Error("controller ownership version changed");
-    this.controllerVersion = version;
-    return version;
+    const versions = await this.request(`/workers/scripts/${name}/versions`);
+    const version = versions?.items?.[0] ?? versions?.[0];
+    if (!version?.id) throw new Error("Cloudflare did not return a Worker version");
+    return workerVersion(version.id);
   }
 
   async configureSubdomain(name, enabled) {
@@ -1117,15 +879,17 @@ export class Cloudflare {
   }
 
   async deleteScript(name) {
-    // References to any owned caller must block ordinary deletion.
-    await this.request(`/workers/scripts/${name}`, { method: "DELETE" }, { allow404: true });
+    await this.request(
+      `/workers/scripts/${name}?force=true`,
+      { method: "DELETE" },
+      { allow404: true },
+    );
     if (
       (await this.request(`/workers/scripts/${name}/settings`, {}, { allow404: true })) !==
       undefined
     ) {
       throw new Error(`Cloudflare Worker deletion was not observable for ${name}`);
     }
-    if (name === controllerName) this.controllerVersion = undefined;
   }
 }
 
@@ -1141,24 +905,20 @@ function qualificationConfig() {
     baseAmiId: required("QUALIFICATION_BASE_AMI_ID", /^ami-[0-9a-f]+$/),
     rootGB,
     instanceTypes: ["t3.small", "t3a.small"],
-    maxMinutes: process.env.QUALIFICATION_MODE === "first-walk" ? 150 : retainedImage ? 38 : 120,
+    maxMinutes: retainedImage ? 38 : 120,
     maxMonthlyUSD: 10,
     maxConcurrentInstances: 1,
-    maxLaunches: process.env.QUALIFICATION_MODE === "first-walk" ? 2 : retainedImage ? 1 : 3,
+    maxLaunches: retainedImage ? 1 : 3,
     fastSnapshotRestore: false,
-    ...(process.env.QUALIFICATION_MODE === "first-walk" ? { firstWalk: true } : {}),
     ...(retainedImage ? { retainedImage } : {}),
   };
 }
 
 function qualificationHandoff(identityCheck, manifestSha256, startsAt) {
   const config = qualificationConfig();
-  const session = handoffSession(process.env, identityCheck, manifestSha256);
-  if (session) startsAt = session.scope.startsAt;
   const runId = `image-qualification-${identityCheck.runId}-${required("GITHUB_RUN_ATTEMPT")}`;
   const expiresAt = new Date(
-    Date.parse(startsAt) +
-      (config.firstWalk ? firstWalkRunMs : config.retainedImage ? retainedRunMs : maxRunMs),
+    Date.parse(startsAt) + (config.retainedImage ? retainedRunMs : maxRunMs),
   ).toISOString();
   return {
     version: 1,
@@ -1181,16 +941,13 @@ function qualificationHandoff(identityCheck, manifestSha256, startsAt) {
       canonical({
         account: required("CLOUDFLARE_ACCOUNT_ID", /^[0-9a-f]{32}$/),
         config,
-        isolation: readAdmission().sha256,
-        ...(session ? { awsSessionScopeSha256: session.sha256 } : {}),
       }),
     ),
-    mode: config.firstWalk ? "first-walk" : config.retainedImage ? "retained" : "mint",
+    mode: config.retainedImage ? "retained" : "mint",
     ...(config.retainedImage ? { retainedCapsuleSha256: config.retainedImage.capsuleSha256 } : {}),
     startsAt,
     workExpiresAt: new Date(
-      Date.parse(expiresAt) -
-        (config.firstWalk ? 20 * 60_000 : config.retainedImage ? retainedCleanupMs : 0),
+      Date.parse(expiresAt) - (config.retainedImage ? retainedCleanupMs : 0),
     ).toISOString(),
     expiresAt,
   };
@@ -1216,8 +973,7 @@ function publishHandoff(identityCheck, manifest) {
     "QUALIFICATION_CONTROLLER_TOKEN",
     "QUALIFICATION_EXECUTOR_CREDENTIAL",
   ]) {
-    if (Object.hasOwn(process.env, name))
-      throw new Error(`${name} must be absent from preparation`);
+    if (Object.hasOwn(process.env, name)) throw new Error(`${name} must be absent from preparation`);
   }
   const handoff = qualificationHandoff(
     identityCheck,
@@ -1225,10 +981,9 @@ function publishHandoff(identityCheck, manifest) {
     new Date(Date.now()).toISOString(),
   );
   assertHandoffWindow(handoff);
-  const handoffSha256 = digest(canonical(handoff));
   const executorIdentity = executorCredentialIdentity({
     ...process.env,
-    QUALIFICATION_HANDOFF_SHA256: handoffSha256,
+    QUALIFICATION_HANDOFF_SHA256: digest(canonical(handoff)),
     QUALIFICATION_EXPIRES_AT: handoff.expiresAt,
   });
   const directory = path.resolve(required("QUALIFICATION_HANDOFF_DIR"));
@@ -1238,14 +993,9 @@ function publishHandoff(identityCheck, manifest) {
     flag: "wx",
     mode: 0o600,
   });
-  fs.writeFileSync(
-    path.join(directory, "executor-identity.json"),
-    `${canonical(executorIdentity)}\n`,
-    {
-      flag: "wx",
-      mode: 0o600,
-    },
-  );
+  fs.writeFileSync(path.join(directory, "executor-identity.json"), `${canonical(executorIdentity)}\n`, {
+    flag: "wx", mode: 0o600,
+  });
   let projection;
   if (handoff.mode === "retained") {
     projection = {
@@ -1294,15 +1044,12 @@ async function verifyHandoff(identityCheck, manifestSha256) {
     throw new Error("qualification handoff identity changed");
   }
   const artifactId = required("QUALIFICATION_HANDOFF_ARTIFACT_ID", /^[1-9][0-9]*$/);
-  const artifact = await github(
-    `/repos/${identityCheck.repository}/actions/artifacts/${artifactId}`,
-  );
+  const artifact = await github(`/repos/${identityCheck.repository}/actions/artifacts/${artifactId}`);
   if (
     String(artifact.id) !== artifactId ||
     artifact.name !== `image-qualification-handoff-${identityCheck.runId}-1` ||
     artifact.expired !== false ||
-    artifact.digest !==
-      normalizeArtifactDigest(required("QUALIFICATION_HANDOFF_ARTIFACT_DIGEST")) ||
+    artifact.digest !== normalizeArtifactDigest(required("QUALIFICATION_HANDOFF_ARTIFACT_DIGEST")) ||
     String(artifact.workflow_run?.id) !== identityCheck.runId ||
     artifact.workflow_run?.head_sha !== identityCheck.workflowSha
   ) {
@@ -1312,14 +1059,7 @@ async function verifyHandoff(identityCheck, manifestSha256) {
   return handoff;
 }
 
-function transportV2Enabled() {
-  const profile = process.env.QUALIFICATION_TRANSPORT_PROFILE;
-  if (profile !== undefined && profile !== "" && profile !== "candidate-transport-v2")
-    throw new Error("unknown transport profile");
-  return profile === "candidate-transport-v2";
-}
-
-function candidateBindings(identity, adminToken, sharedToken, config, stage = false) {
+function candidateBindings(identity, adminToken, sharedToken, config) {
   const vars = {
     CRABBOX_DEFAULT_ORG: "image-qualification",
     CRABBOX_GITHUB_ALLOWED_ORG: "example-org.invalid",
@@ -1350,17 +1090,12 @@ function candidateBindings(identity, adminToken, sharedToken, config, stage = fa
     ...Object.entries(vars).map(([name, text]) => ({ name, type: "plain_text", text })),
     { name: "CRABBOX_ADMIN_TOKEN", type: "secret_text", text: adminToken },
     { name: "CRABBOX_SHARED_TOKEN", type: "secret_text", text: sharedToken },
-    ...(transportV2Enabled() && stage
-      ? []
-      : [
-          {
-            name: "CRABBOX_AWS_QUALIFICATION_TRANSPORT",
-            type: "service",
-            service: authorityName,
-            props: identity,
-          },
-        ]),
-    ...(transportV2Enabled() ? transportMarkers(stage ? "stage-v2" : "final-v2", identity) : []),
+    {
+      name: "CRABBOX_AWS_QUALIFICATION_TRANSPORT",
+      type: "service",
+      service: authorityName,
+      props: identity,
+    },
     { name: "FLEET", type: "durable_object_namespace", class_name: "FleetDurableObject" },
     { name: "CF_VERSION_METADATA", type: "version_metadata" },
   ];
@@ -1378,12 +1113,11 @@ function candidateMetadata(mainModule, bindings, createNamespace = false) {
   };
 }
 
-function controllerMetadata(deploymentHash, token, v2 = transportV2Enabled()) {
+function controllerMetadata(deploymentHash, token) {
   return {
     main_module: "controller.mjs",
     compatibility_date: "2026-09-03",
     bindings: [
-      ...(v2 ? transportMarkers("controller-v2", { deploymentHash }) : []),
       { name: "CONTROLLER_TOKEN", type: "secret_text", text: token },
       {
         name: "AUTHORITY",
@@ -1409,9 +1143,6 @@ function relayMetadata(
     main_module: "relay.mjs",
     compatibility_date: "2026-09-03",
     bindings: [
-      ...(transportV2Enabled()
-        ? transportMarkers("relay-v2", { candidateWorker, deploymentHash: "0".repeat(64) })
-        : []),
       { name: "EXECUTOR_TOKEN", type: "secret_text", text: executorToken },
       { name: "CANDIDATE_ADMIN_TOKEN", type: "secret_text", text: adminToken },
       { name: "CANDIDATE_SHARED_TOKEN", type: "secret_text", text: sharedToken },
@@ -1419,21 +1150,27 @@ function relayMetadata(
       { name: "QUALIFICATION_OWNER", type: "plain_text", text: owner },
       { name: "QUALIFICATION_ORG", type: "plain_text", text: "image-qualification" },
       { name: "QUALIFICATION_EXPIRES_AT", type: "plain_text", text: expiresAt },
-      ...(config.firstWalk || config.retainedImage
-        ? [
-            {
-              name: "QUALIFICATION_MODE",
-              type: "plain_text",
-              text: config.firstWalk ? "first-walk" : "retained",
-            },
-          ]
+      ...(config.retainedImage
+        ? [{ name: "QUALIFICATION_MODE", type: "plain_text", text: "retained" }]
         : []),
       { name: "CANDIDATE", type: "service", service: candidateWorker },
     ],
   };
 }
 
-const publicBindingShape = (bindings) => bindingShape(transportBindingShape(bindings));
+function publicBindingShape(bindings) {
+  return bindings
+    .map((binding) => ({
+      name: binding.name,
+      type: binding.type,
+      ...(binding.service ? { service: binding.service } : {}),
+      ...(binding.entrypoint ? { entrypoint: binding.entrypoint } : {}),
+      ...(binding.class_name ? { class_name: binding.class_name } : {}),
+      ...(binding.props ? { props: binding.props } : {}),
+      ...(binding.type === "plain_text" ? { text: binding.text } : {}),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 function executionManifest(identity) {
   // The final version cannot be embedded in its own Worker bindings. Bind it
@@ -1456,7 +1193,6 @@ function executionManifest(identity) {
     enrolledAt: identity.enrolledAt,
     expiresAt: identity.expiresAt,
     ...(identity.retainedImage ? { retainedImage: identity.retainedImage } : {}),
-    ...(identity.firstWalk ? { firstWalk: true } : {}),
   };
 }
 
@@ -1486,7 +1222,6 @@ function qualificationExpectedFromEnv({ optional = false } = {}) {
     expiresAt: required("QUALIFICATION_EXPECTED_EXPIRES_AT"),
     executionManifestDigest: required("QUALIFICATION_EXPECTED_EXECUTION_MANIFEST_DIGEST", sha64),
     ...(retainedImage ? { retainedImage } : {}),
-    ...(process.env.QUALIFICATION_MODE === "first-walk" ? { firstWalk: true } : {}),
   };
 }
 
@@ -1527,16 +1262,13 @@ export function verifyAttestationIdentity(attestation, expected, { finalized } =
 }
 
 async function verifyExecutionDeployment(cf, expected) {
-  if (
-    expected.candidateWorker !== `crabbox-${expected.runId}` ||
-    expected.relayWorker !== relayNameForRun(expected.runId)
-  ) {
+  if (expected.relayWorker !== relayNameForRun(expected.runId)) {
     throw new Error("relay Worker does not match the registered qualification run");
   }
   const [settings, candidateVersion, relaySettings, relayVersion] = await Promise.all([
-    verifyOwned(cf, expected.candidateWorker),
+    cf.settings(expected.candidateWorker),
     cf.latestVersion(expected.candidateWorker),
-    verifyOwned(cf, expected.relayWorker),
+    cf.settings(expected.relayWorker),
     cf.latestVersion(expected.relayWorker),
   ]);
   await Promise.all([
@@ -1551,46 +1283,23 @@ async function verifyExecutionDeployment(cf, expected) {
   }
   const bindings = publicBindingShape(settings.bindings ?? []);
   const relayBindings = publicBindingShape(relaySettings.bindings ?? []);
-  const profile = transportProfile(settings.bindings ?? []);
   const transport = bindings.find(
     (binding) =>
       binding.name === "CRABBOX_AWS_QUALIFICATION_TRANSPORT" &&
       binding.type === "service" &&
       binding.service === authorityName,
   );
-  const transportProps = profile?.profile === "final-v2" ? profile.identity : transport?.props;
-  if (profile?.profile === "final-v2") {
-    await cf.verifyController();
-    const controllerURL = await cf.enableSubdomain(controllerName);
-    const reply = await controllerCall(
-      cf,
-      controllerURL,
-      required("QUALIFICATION_CONTROLLER_TOKEN"),
-      "transport-discover",
-    );
-    const proof = reply?.probe;
-    if (
-      !proof ||
-      proof.protocol !== 1 ||
-      proof.state !== "verified" ||
-      canonical(proof.identity) !== canonical(profile.identity) ||
-      proof.candidateVersion !== candidateVersion ||
-      proof.authorityVersion !== cf.admission.authority.version
-    )
-      throw new Error("execution lacks canonical candidate transport proof");
-  }
   const relayExpiry = relayBindings.find(
     (binding) => binding.name === "QUALIFICATION_EXPIRES_AT" && binding.type === "plain_text",
   );
   if (
     digest(canonical(bindings)) !== expected.bindingDigest ||
-    transportProps?.runId !== expected.runId ||
-    transportProps?.candidateSha !== expected.candidateSha ||
-    transportProps?.candidateWorker !== expected.candidateWorker ||
-    transportProps?.deploymentHash !== expected.deploymentHash ||
-    transportProps?.expiresAt !== expected.expiresAt ||
-    Boolean(transportProps?.firstWalk) !== Boolean(expected.firstWalk) ||
-    canonical(transportProps?.retainedImage ?? null) !==
+    transport?.props?.runId !== expected.runId ||
+    transport?.props?.candidateSha !== expected.candidateSha ||
+    transport?.props?.candidateWorker !== expected.candidateWorker ||
+    transport?.props?.deploymentHash !== expected.deploymentHash ||
+    transport?.props?.expiresAt !== expected.expiresAt ||
+    canonical(transport?.props?.retainedImage ?? null) !==
       canonical(expected.retainedImage ?? null) ||
     relayExpiry?.text !== expected.expiresAt ||
     digest(canonical(relayBindings)) !== expected.relayBindingDigest ||
@@ -1611,13 +1320,9 @@ async function verifyExecutionDeployment(cf, expected) {
   };
 }
 
-async function controllerCall(cf, url, token, action, value = {}, authorityCF = cf) {
-  await verifyAuthority(authorityCF);
-  await cf.verifyController();
-  if (cf.beforeRecoveryCall) await cf.beforeRecoveryCall(action);
+async function controllerCall(url, token, action, value = {}) {
   const response = await fetch(`${url}/${action}`, {
     method: "POST",
-    ...(cf.recoverySignal ? { signal: cf.recoverySignal(action), redirect: "error" } : {}),
     headers: {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",
@@ -1632,21 +1337,15 @@ async function controllerCall(cf, url, token, action, value = {}, authorityCF = 
   return data;
 }
 
-async function cloudflareFromEnv() {
-  const admission = readAdmission();
-  const cf = new Cloudflare(
+function cloudflareFromEnv() {
+  return new Cloudflare(
     required("CLOUDFLARE_ACCOUNT_ID", /^[0-9a-f]{32}$/),
     required("CLOUDFLARE_API_TOKEN"),
   );
-  cf.admission = admission;
-  await verifyAuthority(cf);
-  return cf;
 }
 
 async function deployController(cf, deploymentHash, token) {
-  await requireAbsent(cf, controllerName);
   await cf.upload(controllerName, controllerSource, controllerMetadata(deploymentHash, token));
-  await cf.verifyController();
   return await cf.enableSubdomain(controllerName);
 }
 
@@ -1672,14 +1371,13 @@ async function assertWorkerIsolation(cf, worker, durableObjectCount, workersDev)
   const [routes, schedules, domains, namespaceCount, subdomain] = await Promise.all([
     cf.request(`/workers/services/${worker}/environments/production/routes?show_zonename=true`),
     cf.request(`/workers/scripts/${worker}/schedules`),
-    cf.list(`/workers/domains?service=${worker}`),
+    cf.request(`/workers/domains/records?page=0&per_page=100&service=${worker}`),
     namespaceResidue(cf, worker),
     cf.request(`/workers/scripts/${worker}/subdomain`),
   ]);
   if (
     (routes ?? []).length !== 0 ||
-    !Array.isArray(schedules?.schedules) ||
-    schedules.schedules.length !== 0 ||
+    !Array.isArray(schedules?.schedules) || schedules.schedules.length !== 0 ||
     (domains ?? []).length !== 0 ||
     namespaceCount !== durableObjectCount ||
     subdomain?.enabled !== workersDev ||
@@ -1687,168 +1385,6 @@ async function assertWorkerIsolation(cf, worker, durableObjectCount, workersDev)
   ) {
     throw new Error(`Worker isolation verification failed for ${worker}`);
   }
-}
-
-// Only first-upload visibility for this run's relay is reconciled. No writes,
-// credential changes, enrollment, deadline resets or general API retries here.
-function assertRelayReadbackReserve(handoff) {
-  assertHandoffWindow(handoff);
-  const end = Date.parse(handoff.workExpiresAt) - 60_000;
-  if (Date.now() >= end) throw new Error("relay readback has no subsequent-gate reserve");
-  return end;
-}
-
-function relayDeploymentList(value) {
-  if (Array.isArray(value)) return value;
-  if (!value || typeof value !== "object") return undefined;
-  if (Object.hasOwn(value, "deployments")) return value.deployments;
-  return value.items;
-}
-
-// Persist structure and typed identifiers only, never arbitrary provider fields.
-function relayDeploymentSummary(value) {
-  const list = relayDeploymentList(value);
-  if (!Array.isArray(list)) return { classification: "malformed", count: null };
-  if (list.length === 0) return { classification: "empty", count: 0 };
-  const identifier = (id) => {
-    if (typeof id !== "string") return null;
-    try {
-      return workerVersion(id);
-    } catch {
-      return null;
-    }
-  };
-  const active = list[0];
-  const versions = Array.isArray(active?.versions) ? active.versions : null;
-  return {
-    classification: versions ? "nonempty" : "malformed",
-    count: list.length,
-    activeDeploymentId: identifier(active?.id),
-    versionCount: versions?.length ?? null,
-    versions:
-      versions?.slice(0, 2).map((version) => ({
-        id: identifier(version?.version_id),
-        percentage:
-          typeof version?.percentage === "number" && Number.isFinite(version.percentage)
-            ? version.percentage
-            : null,
-      })) ?? null,
-  };
-}
-
-async function readbackRelay(cf, worker, upload, expectedBindings, handoff) {
-  const directory = path.resolve(required("QUALIFICATION_PROOF_DIR"));
-  const readbackStopsAt = Date.now() + 10_000;
-  const receipt = {
-    version: 1,
-    worker,
-    upload: upload.response,
-    // Acknowledged creation is never proof of serving state.
-    state: "unresolved",
-    reads: [],
-  };
-  return await withQualificationJournal(
-    directory,
-    {
-      stateName: "relay-readback.json",
-      lockName: "relay-readback.lock",
-      create: true,
-      initial: () => receipt,
-    },
-    async (retained, save) => {
-      if (canonical(retained) !== canonical(receipt))
-        throw new Error(
-          "relay readback receipt already exists; use recovery, never replay deployment",
-        );
-      receipt.acknowledgedVersion = workerVersion(upload.result?.deployment_id);
-      await save(receipt);
-      const stopsAt = Math.min(readbackStopsAt, assertRelayReadbackReserve(handoff));
-      const stop = new AbortController();
-      const cancel = () => stop.abort();
-      const signal = AbortSignal.any([
-        stop.signal,
-        AbortSignal.timeout(Math.max(1, stopsAt - Date.now())),
-      ]);
-      process.once("SIGINT", cancel);
-      process.once("SIGTERM", cancel);
-      const check = () => {
-        if (signal.aborted || Date.now() >= stopsAt)
-          throw new Error("qualification relay readback cancelled or deadline exhausted");
-      };
-      const read = async (suffix) => {
-        check();
-        const observed = { endpoint: suffix, state: "pending" };
-        receipt.reads.push(observed);
-        await save(receipt);
-        // HTTP404 and a valid empty deployment list are unresolved visibility.
-        // Denial, malformed data and nonempty drift still fail without retries.
-        let result;
-        try {
-          const response = await cf.request(
-            `/workers/scripts/${worker}/${suffix}`,
-            { signal, redirect: "error" },
-            { allow404: true, boundedBytes: 64 * 1024, responseMetadata: true },
-          );
-          observed.response = response.response;
-          result = response.result;
-          observed.state = result === undefined ? "http404" : "visible";
-          if (suffix === "deployments" && result !== undefined)
-            observed.deployment = relayDeploymentSummary(result);
-        } catch (error) {
-          observed.state = "failed";
-          if (Number.isInteger(error.status)) observed.response = { status: error.status };
-          await save(receipt);
-          throw error;
-        }
-        await save(receipt);
-        check();
-        return result;
-      };
-      try {
-        for (let round = 0; round < 6; round++) {
-          const settings = await read("settings");
-          if (settings !== undefined) {
-            assertOwnedSettings(cf, worker, settings);
-            if (canonical(publicBindingShape(settings.bindings)) !== canonical(expectedBindings))
-              throw new Error(
-                "qualification relay settings do not match the reviewed binding contract",
-              );
-          }
-          const deployments = await read("deployments");
-          let deploymentVerified = false;
-          if (deployments !== undefined) {
-            const list = relayDeploymentList(deployments);
-            if (!Array.isArray(list))
-              throw new Error("qualification relay deployments are malformed");
-            if (list.length !== 0) {
-              const active = list[0];
-              if (
-                !Array.isArray(active?.versions) ||
-                active.versions.length !== 1 ||
-                active.versions[0]?.percentage !== 100 ||
-                workerVersion(active.versions[0]?.version_id) !== receipt.acknowledgedVersion
-              )
-                throw new Error(
-                  "qualification relay active version differs from acknowledged upload",
-                );
-              deploymentVerified = true;
-            }
-          }
-          if (settings !== undefined && deploymentVerified) {
-            check();
-            receipt.state = "verified";
-            await save(receipt);
-            return receipt.acknowledgedVersion;
-          }
-          if (round < 5) await delay(250, undefined, { signal });
-        }
-        throw new Error("qualification relay readback remains unresolved after six rounds");
-      } finally {
-        process.removeListener("SIGINT", cancel);
-        process.removeListener("SIGTERM", cancel);
-      }
-    },
-  );
 }
 
 async function deploy() {
@@ -1877,24 +1413,16 @@ async function deploy() {
     candidateWorker,
     expiresAt,
     ...(config.retainedImage ? { retainedImage: config.retainedImage } : {}),
-    ...(config.firstWalk ? { firstWalk: true } : {}),
   };
   const adminToken = crypto.randomBytes(32).toString("hex");
   const sharedToken = crypto.randomBytes(32).toString("hex");
   const { token: executorToken, tokenSha256: executorTokenSha256 } = readExecutorCredential({
-    ...process.env,
-    QUALIFICATION_EXPIRES_AT: expiresAt,
+    ...process.env, QUALIFICATION_EXPIRES_AT: expiresAt,
   });
   executorTokenForRedaction = executorToken;
   const controllerToken = required("QUALIFICATION_CONTROLLER_TOKEN");
   const placeholderIdentity = { ...baseIdentity, deploymentHash: "0".repeat(64) };
-  const stagingBindings = candidateBindings(
-    placeholderIdentity,
-    adminToken,
-    sharedToken,
-    config,
-    true,
-  );
+  const stagingBindings = candidateBindings(placeholderIdentity, adminToken, sharedToken, config);
   const mainFile = path.join(artifactDir, manifest.mainModule);
   const extraModules = manifest.files
     .filter(
@@ -1908,21 +1436,10 @@ async function deploy() {
       file: path.join(artifactDir, entry.path),
       type: entry.path.endsWith(".wasm") ? "application/wasm" : "application/javascript+module",
     }));
-  const cf = await cloudflareFromEnv();
-  await Promise.all(
-    [candidateWorker, relayWorker, controllerName].map((name) => requireAbsent(cf, name)),
-  );
+  const cf = cloudflareFromEnv();
   // Only this inert trusted bootstrap can be briefly public on first creation.
   // Candidate bytes are uploaded only after workers.dev is observably disabled.
-  await requireAbsent(cf, candidateWorker);
   await preparePrivateCandidate(cf, candidateWorker, stagingBindings);
-  const privateSettings = await cf.settings(candidateWorker);
-  await ownedNamespaces(cf, candidateWorker, privateSettings.bindings);
-  const namespaceId = privateSettings.bindings.find(
-    (binding) => binding.name === "FLEET",
-  )?.namespace_id;
-  stagingBindings.find((binding) => binding.name === "FLEET").namespace_id = namespaceId;
-  await verifyOwned(cf, candidateWorker);
   await cf.upload(
     candidateWorker,
     mainFile,
@@ -1979,8 +1496,6 @@ async function deploy() {
   );
   const identity = { ...baseIdentity, deploymentHash };
   const bindings = candidateBindings(identity, adminToken, sharedToken, config);
-  bindings.find((binding) => binding.name === "FLEET").namespace_id = namespaceId;
-  await verifyOwned(cf, candidateWorker);
   const finalUpload = await cf.upload(
     candidateWorker,
     mainFile,
@@ -2009,21 +1524,20 @@ async function deploy() {
     owner,
     expiresAt,
   );
-  await requireAbsent(cf, relayWorker);
-  // Acknowledgement is required: uncertain PUTs never enter a replay/retry path.
-  assertRelayReadbackReserve(handoff);
-  const relayUpload = await cf.upload(relayWorker, relaySource, expectedRelayMetadata, [], {
-    responseMetadata: true,
-  });
+  const relayUpload = await cf.upload(relayWorker, relaySource, expectedRelayMetadata);
+  const [relaySettings, relayVersion, relayURL] = await Promise.all([
+    cf.settings(relayWorker),
+    cf.latestVersion(relayWorker),
+    cf.enableSubdomain(relayWorker),
+  ]);
+  const relayBindings = publicBindingShape(relaySettings.bindings ?? []);
   const expectedRelayBindings = publicBindingShape(expectedRelayMetadata.bindings);
-  const relayVersion = await readbackRelay(
-    cf,
-    relayWorker,
-    relayUpload,
-    expectedRelayBindings,
-    handoff,
-  );
-  const relayURL = await cf.enableSubdomain(relayWorker);
+  if (
+    workerVersion(relayUpload.deployment_id) !== relayVersion ||
+    canonical(relayBindings) !== canonical(expectedRelayBindings)
+  ) {
+    throw new Error("qualification relay settings do not match the reviewed binding contract");
+  }
   const relayBindingDigest = digest(canonical(expectedRelayBindings));
   const controllerURL = await deployController(cf, deploymentHash, controllerToken);
   await Promise.all([
@@ -2033,71 +1547,10 @@ async function deploy() {
   ]);
   await verifyCandidateIdentity({ artifact: true });
   assertHandoffWindow(handoff);
-  if (transportV2Enabled()) {
-    const request = {
-      identity,
-      candidateVersion,
-      authorityVersion: cf.admission.authority.version,
-      challenge: crypto.randomBytes(32).toString("hex"),
-      expiresAt: new Date(Math.min(Date.now() + 10 * 60_000, Date.parse(expiresAt))).toISOString(),
-    };
-    const proofDirectory = path.join(
-      path.resolve(required("QUALIFICATION_PROOF_DIR")),
-      "transport-custody",
-    );
-    const verifyFences = async () => {
-      await verifyAuthority(cf);
-      await cf.verifyController();
-      for (const [worker, version, namespaceCount, publicURL] of [
-        [candidateWorker, candidateVersion, 1, false],
-        [relayWorker, relayVersion, 0, true],
-      ]) {
-        await verifyOwned(cf, worker);
-        await assertWorkerIsolation(cf, worker, namespaceCount, publicURL);
-        if ((await cf.latestVersion(worker)) !== version)
-          throw new Error("transport proof deployment drift");
-      }
-    };
-    await withQualificationJournal(
-      proofDirectory,
-      {
-        stateName: "transport-state.json",
-        lockName: "transport-state.lock",
-        create: true,
-        initial: () => ({ request, phase: "prepared" }),
-      },
-      async (state, save) => {
-        if (canonical(state.request) !== canonical(request))
-          throw new Error("transport intent already exists; recovery required");
-        await proveCandidateTransport({
-          request,
-          save,
-          controller: (action, input) =>
-            controllerCall(cf, controllerURL, controllerToken, action, input),
-          verifyFences,
-          invokeCandidate: async (challenge) => {
-            const response = await fetch(`${relayURL}/v1/qualification/transport-probe`, {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${executorToken}`,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({ challenge }),
-              signal: AbortSignal.timeout(10_000),
-              redirect: "error",
-            });
-            // Never inspect or accept a candidate-supplied identity, status or body.
-            await response.body?.cancel();
-          },
-        });
-      },
-    );
-    await verifyFences();
-  }
-  const record = await controllerCall(cf, controllerURL, controllerToken, "claim", { identity });
+  const record = await controllerCall(controllerURL, controllerToken, "claim", { identity });
   if (record.runId !== runId || record.cleanupState !== "claimed")
     throw new Error("authority claim readback mismatch");
-  const attestation = await controllerCall(cf, controllerURL, controllerToken, "attest", { runId });
+  const attestation = await controllerCall(controllerURL, controllerToken, "attest", { runId });
   const protectedIdentity = {
     ...identity,
     candidateVersion,
@@ -2203,15 +1656,13 @@ async function arm() {
     "authorityVersion",
     "policyHash",
   ]) {
-    if (expected[field] !== handoff[field])
-      throw new Error("deployment differs from prepared handoff");
+    if (expected[field] !== handoff[field]) throw new Error("deployment differs from prepared handoff");
   }
-  const cf = await cloudflareFromEnv();
+  const cf = cloudflareFromEnv();
   await verifyExecutionDeployment(cf, expected);
   const token = required("QUALIFICATION_CONTROLLER_TOKEN");
-  await cf.verifyController();
   const controllerURL = await cf.enableSubdomain(controllerName);
-  const discovered = await controllerCall(cf, controllerURL, token, "discover");
+  const discovered = await controllerCall(controllerURL, token, "discover");
   if (
     discovered.run?.runId !== expected.runId ||
     discovered.run?.candidateSha !== expected.candidateSha ||
@@ -2222,7 +1673,7 @@ async function arm() {
   ) {
     throw new Error("authority registry identity does not match protected expectations");
   }
-  const attestation = await controllerCall(cf, controllerURL, token, "attest", {
+  const attestation = await controllerCall(controllerURL, token, "attest", {
     runId: expected.runId,
   });
   verifyAttestationIdentity(attestation, expected, { finalized: false });
@@ -2250,13 +1701,14 @@ async function arm() {
 }
 
 async function namespaceResidue(cf, worker) {
-  return (await namespaces(cf)).filter((namespace) => namespace.script === worker).length;
+  const namespaces = await cf.request("/workers/durable_objects/namespaces");
+  return (namespaces ?? []).filter(
+    (namespace) => namespace.script === worker && namespace.class === "FleetDurableObject",
+  ).length;
 }
 
 async function deleteCandidate(cf, worker) {
   if (!workerNamePattern.test(worker)) throw new Error("refusing to delete an unexpected Worker");
-  const existing = await verifyOwned(cf, worker, { allowAbsent: true });
-  if (!existing) return;
   const tombstone = path.join(
     process.env.RUNNER_TEMP ?? "/tmp",
     `qualification-tombstone-${process.pid}.mjs`,
@@ -2267,25 +1719,16 @@ async function deleteCandidate(cf, worker) {
     { mode: 0o600 },
   );
   try {
-    if (existing.bindings.some((binding) => binding.type === "durable_object_namespace"))
-      await cf.upload(worker, tombstone, {
-        main_module: "tombstone.mjs",
-        compatibility_date: "2026-09-03",
-        keep_bindings: ["secret_text"],
-        bindings: existing.bindings.filter((binding) =>
-          [
-            "CRABBOX_AWS_QUALIFICATION_TRANSPORT",
-            "QUALIFICATION_TRANSPORT_PROFILE",
-            "QUALIFICATION_TRANSPORT_IDENTITY",
-          ].includes(binding.name),
-        ),
-        migrations: {
-          old_tag: "qualification-v1",
-          new_tag: "qualification-delete",
-          deleted_classes: ["FleetDurableObject"],
-        },
-      });
-    await verifyOwned(cf, worker);
+    await cf.upload(worker, tombstone, {
+      main_module: "tombstone.mjs",
+      compatibility_date: "2026-09-03",
+      bindings: [],
+      migrations: {
+        old_tag: "qualification-v1",
+        new_tag: "qualification-delete",
+        deleted_classes: ["FleetDurableObject"],
+      },
+    });
     await cf.deleteScript(worker);
   } finally {
     fs.rmSync(tombstone, { force: true });
@@ -2298,7 +1741,7 @@ async function deleteCandidate(cf, worker) {
 
 async function deleteRelay(cf, worker) {
   if (!relayNamePattern.test(worker)) throw new Error("refusing to delete an unexpected relay");
-  const existing = await verifyOwned(cf, worker, { allowAbsent: true });
+  const existing = await cf.request(`/workers/scripts/${worker}/settings`, {}, { allow404: true });
   if (existing === undefined) {
     if ((await namespaceResidue(cf, worker)) !== 0) {
       throw new Error("qualification relay Durable Object residue remains");
@@ -2315,12 +1758,13 @@ async function deleteRelay(cf, worker) {
 }
 
 async function qualificationCandidates(cf) {
-  const scripts = await cf.list("/workers/scripts");
+  const scriptsResult = await cf.request("/workers/scripts");
+  const scripts = scriptsResult?.items ?? scriptsResult ?? [];
   const candidates = [];
   for (const worker of scripts
     .map((item) => item.id ?? item.name)
     .filter((name) => workerNamePattern.test(name))) {
-    const settings = await verifyOwned(cf, worker);
+    const settings = await cf.settings(worker);
     const transport = (settings.bindings ?? []).find(
       (binding) =>
         binding.name === "CRABBOX_AWS_QUALIFICATION_TRANSPORT" &&
@@ -2328,21 +1772,19 @@ async function qualificationCandidates(cf) {
         binding.props?.candidateWorker === worker &&
         sha64.test(binding.props?.deploymentHash ?? ""),
     );
-    const profile = transportProfile(settings.bindings ?? []);
-    if (profile)
-      candidates.push({ worker, deploymentHash: profile.identity.deploymentHash, v2: true });
-    else if (transport) candidates.push({ worker, deploymentHash: transport.props.deploymentHash });
+    if (transport) candidates.push({ worker, deploymentHash: transport.props.deploymentHash });
   }
   return candidates;
 }
 
 async function qualificationRelays(cf) {
-  const scripts = await cf.list("/workers/scripts");
+  const scriptsResult = await cf.request("/workers/scripts");
+  const scripts = scriptsResult?.items ?? scriptsResult ?? [];
   const relays = [];
   for (const worker of scripts
     .map((item) => item.id ?? item.name)
     .filter((name) => relayNamePattern.test(name))) {
-    const settings = await verifyOwned(cf, worker);
+    const settings = await cf.settings(worker);
     const candidateWorker = worker.replace(
       "crabbox-image-qualification-relay-",
       "crabbox-image-qualification-",
@@ -2368,7 +1810,6 @@ function discoveredRun(value) {
   if (
     !runIdPattern.test(run.runId ?? "") ||
     !workerNamePattern.test(run.candidateWorker ?? "") ||
-    run.candidateWorker !== `crabbox-${run.runId}` ||
     !sha64.test(run.deploymentHash ?? "")
   ) {
     throw new Error("authority registry run identity is invalid");
@@ -2388,11 +1829,11 @@ async function requireControllerAbsent(cf) {
 }
 
 async function discoveryControllerVersion(cf, metadata, expectedVersion) {
-  const version = await cf.verifyController();
+  const version = await cf.latestVersion(controllerName);
   const settings = await cf.settings(controllerName);
   if (
     (expectedVersion !== undefined && version !== expectedVersion) ||
-    canonical([...(settings.tags ?? [])].sort()) !== canonical([...metadata.tags].sort()) ||
+    canonical(settings.tags) !== canonical(metadata.tags) ||
     canonical(publicBindingShape(settings.bindings ?? [])) !==
       canonical(publicBindingShape(metadata.bindings)) ||
     (await cf.latestVersion(controllerName)) !== version
@@ -2402,15 +1843,10 @@ async function discoveryControllerVersion(cf, metadata, expectedVersion) {
   return version;
 }
 
-async function discoverWithOwnedController(
-  cf,
-  deploymentHash,
-  token,
-  { idleOnly = false, probeOnly = false, v2 = transportV2Enabled() } = {},
-) {
+async function discoverWithOwnedController(cf, deploymentHash, token, { idleOnly = false } = {}) {
   const metadata = {
-    ...controllerMetadata(deploymentHash, token, v2),
-    tags: ownershipTags(cf, controllerName, controllerMetadata(deploymentHash, token, v2).bindings),
+    ...controllerMetadata(deploymentHash, token),
+    tags: [`qualification-discovery-${crypto.randomUUID()}`],
   };
   await requireControllerAbsent(cf);
   let version;
@@ -2424,19 +1860,12 @@ async function discoverWithOwnedController(
     version = await discoveryControllerVersion(cf, metadata);
     controllerURL = await cf.enableSubdomain(controllerName);
     await discoveryControllerVersion(cf, metadata, version);
-    if (probeOnly) {
-      discovered = await controllerCall(cf, controllerURL, token, "transport-discover");
-      if (!discovered || Object.keys(discovered).join(",") !== "probe")
-        throw new Error("invalid probe discovery");
-    } else {
-      if (v2 && !idleOnly) await recoverTransportProbe(cf, controllerURL, token);
-      discovered = await controllerCall(cf, controllerURL, token, "discover");
-    }
-    const run = probeOnly ? null : discoveredRun(discovered);
+    discovered = await controllerCall(controllerURL, token, "discover");
+    const run = discoveredRun(discovered);
     if (idleOnly && run !== null) {
       throw new Error("idle discovery found an active authority registry run");
     }
-    retainForFinalization = !idleOnly && !probeOnly;
+    retainForFinalization = !idleOnly;
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
   } finally {
@@ -2461,48 +1890,14 @@ async function discoverWithOwnedController(
   return { controllerURL, discovered };
 }
 
-async function recoverTransportProbe(cf, controllerURL, token) {
-  const reply = await controllerCall(cf, controllerURL, token, "transport-discover");
-  if (!reply || Object.keys(reply).join(",") !== "probe")
-    throw new Error("invalid transport discovery");
-  if (reply.probe === null) return;
-  const { protocol, state, observedAt, ...request } = reply.probe;
-  if (protocol !== 1 || !["pending", "observed", "verified", "cancelled"].includes(state))
-    throw new Error("invalid canonical transport probe");
-  // A retained tombstone is historical custody, not this controller's mutation
-  // target. It must not block cleanup of a later pre-probe partial deployment.
-  if (["verified", "cancelled"].includes(state)) return;
-  const settings = await verifyOwned(cf, controllerName);
-  const owner = transportProfile(settings.bindings ?? [])?.identity.deploymentHash;
-  if (owner !== request.identity.deploymentHash) {
-    // No candidate/registry mutation and no force: replace only our exact trusted
-    // caller, then let the existing recovery path settle the canonical owner.
-    await cf.verifyController();
-    await cf.disableSubdomain(controllerName);
-    await assertWorkerIsolation(cf, controllerName, 0, false);
-    await cf.deleteScript(controllerName);
-    await requireControllerAbsent(cf);
-    await discoverWithOwnedController(cf, request.identity.deploymentHash, token, { v2: true });
-    return;
-  }
-  await settleCandidateTransport({
-    request,
-    controller: (action, input) => controllerCall(cf, controllerURL, token, action, input),
-    save: async () => {}, // canonical settlement survives loss of local artifacts
-  });
-}
-
 async function cleanupRun({
   reaper = false,
   requireProof = false,
   expected,
   initialQualificationFailure,
-  recovery,
 } = {}) {
-  const cf = recovery?.callerCF ?? (await cloudflareFromEnv());
-  const token = recovery?.token ?? required("QUALIFICATION_CONTROLLER_TOKEN");
-  const call = (url, action, value = {}) =>
-    controllerCall(cf, url, token, action, value, recovery?.authorityCF ?? cf);
+  const cf = cloudflareFromEnv();
+  const token = required("QUALIFICATION_CONTROLLER_TOKEN");
   let controllerURL;
   let discovered;
   let idleProbe = false;
@@ -2513,22 +1908,9 @@ async function cleanupRun({
       { allow404: true },
     );
     if (settings !== undefined) {
-      await cf.verifyController();
       controllerURL = await cf.enableSubdomain(controllerName);
-      if (!recovery && transportProfile(settings.bindings ?? [])?.profile === "controller-v2")
-        await recoverTransportProbe(cf, controllerURL, token);
-      discovered = await call(controllerURL, "discover");
+      discovered = await controllerCall(controllerURL, token, "discover");
     } else {
-      if (recovery) {
-        if (!recovery.state.retired)
-          throw new Error("original controller unavailable before verified retirement");
-        await recovery.verifyAbsentCallers();
-        return {
-          result: "finalized",
-          runId: expected.runId,
-          attestation: recovery.state.attestation,
-        };
-      }
       if (!reaper) throw new Error("qualification controller is unavailable");
       const candidates = await qualificationCandidates(cf);
       for (const candidate of candidates) {
@@ -2537,7 +1919,6 @@ async function cleanupRun({
             cf,
             candidate.deploymentHash,
             token,
-            { v2: Boolean(candidate.v2) },
           ));
           break;
         } catch (error) {
@@ -2551,26 +1932,7 @@ async function cleanupRun({
           if (candidate === candidates.at(-1)) throw error;
         }
       }
-      if (candidates.length === 0 && transportV2Enabled()) {
-        // The canonical registry outlives lost candidate/relay/local artifacts.
-        // Discover without mutation, delete that temporary caller, then bind only
-        // to the exact owner returned by the trusted authority for settlement.
-        const observation = await discoverWithOwnedController(
-          cf,
-          digest("crabbox/image-qualification/transport-discovery/v2"),
-          token,
-          { probeOnly: true, v2: true },
-        );
-        if (observation.discovered.probe !== null) {
-          ({ controllerURL, discovered } = await discoverWithOwnedController(
-            cf,
-            observation.discovered.probe.identity.deploymentHash,
-            token,
-            { v2: true },
-          ));
-        }
-      }
-      if (candidates.length === 0 && !discovered) {
+      if (candidates.length === 0) {
         // A shape-valid controller can discover only an empty registry. Never
         // use this domain-separated hash to finalize an active run.
         ({ discovered } = await discoverWithOwnedController(
@@ -2593,21 +1955,6 @@ async function cleanupRun({
     };
   }
   if (discovered.run === null) {
-    if (recovery) {
-      if (!recovery.state.attestation)
-        throw new Error("idle registry without original finalization proof");
-      await recovery.checkpoint("retired", recovery.state.attestation);
-      await deleteRelay(cf, relayNameForRun(expected.runId));
-      await deleteCandidate(cf, expected.candidateWorker);
-      await cf.verifyController();
-      await cf.deleteScript(controllerName);
-      await recovery.verifyAbsentCallers();
-      return {
-        result: "finalized",
-        runId: expected.runId,
-        attestation: recovery.state.attestation,
-      };
-    }
     try {
       for (const relay of await qualificationRelays(cf)) {
         await deleteRelay(cf, relay.worker);
@@ -2615,10 +1962,7 @@ async function cleanupRun({
       for (const candidate of await qualificationCandidates(cf)) {
         await deleteCandidate(cf, candidate.worker);
       }
-      if (!idleProbe) {
-        await cf.verifyController();
-        await cf.deleteScript(controllerName);
-      }
+      if (!idleProbe) await cf.deleteScript(controllerName);
     } catch (error) {
       const message = `idle cleanup: ${error instanceof Error ? error.message : String(error)}`;
       return {
@@ -2639,13 +1983,6 @@ async function cleanupRun({
     return { result: "idle", reason: "registry has no active run" };
   }
   const run = discovered.run;
-  if (recovery) {
-    for (const key of ["runId", "candidateSha", "candidateWorker", "deploymentHash", "expiresAt"])
-      if (run[key] !== expected[key]) throw new Error("recovery registry owner differs");
-    const original = await call(controllerURL, "attest", { runId: run.runId });
-    verifyAttestationIdentity(original, expected);
-    if (!original.finalizingAt) throw new Error("recovery owner is not already finalizing");
-  }
   const relayWorker = relayNameForRun(run.runId);
   let failure;
   let firstAttestation;
@@ -2676,13 +2013,10 @@ async function cleanupRun({
   try {
     // Persist the authority fence before revoking ingress. Requests already admitted
     // by the relay can then reach neither the signer nor a reopened run.
-    await cf.verifyController();
-    await call(controllerURL, "begin-finalization", { runId: run.runId });
+    await controllerCall(controllerURL, token, "begin-finalization", { runId: run.runId });
     await deleteRelay(cf, relayWorker);
-    await call(controllerURL, "finalize", { runId: run.runId });
-    firstAttestation = await call(controllerURL, "attest", {
-      runId: run.runId,
-    });
+    await controllerCall(controllerURL, token, "finalize", { runId: run.runId });
+    firstAttestation = await controllerCall(controllerURL, token, "attest", { runId: run.runId });
     if (requireProof) {
       try {
         verifyAttestationIdentity(firstAttestation, expected, { finalized: true });
@@ -2690,15 +2024,14 @@ async function cleanupRun({
           firstAttestation,
           readExecutionProof(),
           expected?.retainedImage,
-          expected?.firstWalk,
         );
       } catch (error) {
         recordQualificationFailure(error);
       }
     }
     await deleteCandidate(cf, run.candidateWorker);
-    await call(controllerURL, "finalize", { runId: run.runId });
-    const finalAttestation = await call(controllerURL, "attest", {
+    await controllerCall(controllerURL, token, "finalize", { runId: run.runId });
+    const finalAttestation = await controllerCall(controllerURL, token, "attest", {
       runId: run.runId,
     });
     if (
@@ -2707,16 +2040,6 @@ async function cleanupRun({
     ) {
       throw new Error("authority did not attest zero AWS residue");
     }
-    if (recovery) {
-      verifyAttestationIdentity(finalAttestation, expected, { finalized: true });
-      if (
-        canonical(finalAttestation.finalReceipt?.finalCounts) !==
-          canonical({ images: 0, instances: 0, keyPairs: 0, snapshots: 0, volumes: 0 }) ||
-        finalAttestation.finalReceipt?.failureCodes?.length
-      )
-        throw new Error("recovery final receipt is incomplete");
-      await recovery.checkpoint("finalized", finalAttestation);
-    }
     if (requireProof) {
       try {
         verifyAttestationIdentity(finalAttestation, expected, { finalized: true });
@@ -2724,13 +2047,10 @@ async function cleanupRun({
         recordQualificationFailure(error);
       }
     }
-    await call(controllerURL, "retire", { runId: run.runId });
-    const after = await call(controllerURL, "discover");
+    await controllerCall(controllerURL, token, "retire", { runId: run.runId });
+    const after = await controllerCall(controllerURL, token, "discover");
     if (after.run !== null) throw new Error("authority registry still has an active run");
-    if (recovery) await recovery.checkpoint("retired", finalAttestation);
-    await cf.verifyController();
     await cf.deleteScript(controllerName);
-    if (recovery) await recovery.verifyAbsentCallers();
     if (qualificationFailure) {
       return {
         result: "failed",
@@ -2758,47 +2078,6 @@ async function cleanupRun({
   }
 }
 
-// Only the dedicated transition owner supplies this dependency; normal reaper,
-// deployment and candidate paths never admit a second identity record.
-export async function recoverActiveQualification(recovery, expected) {
-  return await cleanupRun({ recovery, expected });
-}
-
-// Read through the existing, authenticated original controller. Never create a
-// caller or enable a hostname while deciding whether cleanup issuance is safe.
-export async function observeRecoveryOwner({ callerCF, authorityCF, token }, expected) {
-  const domain = await callerCF.request("/workers/subdomain");
-  const exposure = await callerCF.request(`/workers/scripts/${controllerName}/subdomain`);
-  if (
-    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain?.subdomain ?? "") ||
-    exposure?.enabled !== true ||
-    exposure.previews_enabled !== false
-  )
-    throw new Error("original recovery controller is unavailable");
-  const url = `https://${controllerName}.${domain.subdomain}.workers.dev`;
-  const discovered = await controllerCall(callerCF, url, token, "discover", {}, authorityCF);
-  for (const key of ["runId", "candidateSha", "candidateWorker", "deploymentHash", "expiresAt"])
-    if (discovered?.run?.[key] !== expected[key])
-      throw new Error("original recovery registry owner differs");
-  const attestation = await controllerCall(
-    callerCF,
-    url,
-    token,
-    "attest",
-    { runId: expected.runId },
-    authorityCF,
-  );
-  verifyAttestationIdentity(attestation, expected);
-  const finalizing = Date.parse(attestation.finalizingAt ?? "");
-  if (
-    attestation.finalized !== false ||
-    !Number.isFinite(finalizing) ||
-    finalizing < Date.parse(attestation.enrolledAt)
-  )
-    throw new Error("original recovery owner is not awaiting finalization");
-  return attestation;
-}
-
 function readExecutionProof() {
   const directory = process.env.QUALIFICATION_EXECUTION_PROOF_DIR?.trim();
   if (!directory || !fs.existsSync(directory))
@@ -2813,20 +2092,6 @@ function readExecutionProof() {
       throw new Error("execution proof checksum mismatch");
     }
   }
-  if (process.env.QUALIFICATION_MODE === "first-walk") {
-    // A failed executor may stop before either observation file exists. Keep
-    // this a qualification failure; cleanupRun still exports its independent
-    // authoritative cleanup evidence and settles every admitted resource.
-    if (
-      !fs.existsSync(path.join(directory, "first-walk.json")) ||
-      !fs.existsSync(path.join(directory, "first-walk-result.json"))
-    )
-      throw new Error("first-walk observation unavailable: execution proof is incomplete");
-    return {
-      ...readJSON(path.join(directory, "first-walk.json")),
-      result: readJSON(path.join(directory, "first-walk-result.json")),
-    };
-  }
   return {
     spoof: readJSON(path.join(directory, "spoofed-admin.json")),
     fsr: readJSON(path.join(directory, "fsr-denial.json")),
@@ -2837,81 +2102,7 @@ function readExecutionProof() {
   };
 }
 
-// A fixed public data profile, prepared before capture with no repository hooks.
-// These identities also bind the sealed operational request to the exact workload.
-export function verifyFirstWalkPreparation(prepared) {
-  if (
-    prepared?.completed !== true ||
-    prepared.profile !== "fixed-node-monorepo-v1" ||
-    prepared.sourceCommit !== "8436c62514241a0afdef84bc2abb658dbdf57d40" ||
-    prepared.sourceArchiveSha256 !==
-      "ebaaa5f50f6b3ba54f825eaed7c602838e0a5eea936aee9b5212085591084dda" ||
-    prepared.lockSha256 !== "0c50a34a1f4f78e7fa5da6340878f54da7f6b9f36a0c04c3f67c61ab8fbb7d06" ||
-    prepared.nodeSha256 !== "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6" ||
-    prepared.pnpmSha256 !== "bcbd17511de1718a262be1acc42066559bbce8fcfb1adb584d1f5e8ad70fe218" ||
-    prepared.scriptsDisabled !== true ||
-    prepared.hooksDisabled !== true ||
-    prepared.sameFilesystem !== true ||
-    prepared.cachePopulated !== true ||
-    !Number.isSafeInteger(prepared.inventory?.entries) ||
-    prepared.inventory.entries <= 0 ||
-    prepared.inventory.entries > 600_000 ||
-    !Number.isSafeInteger(prepared.inventory?.allocatedBytes) ||
-    prepared.inventory.allocatedBytes < 0 ||
-    prepared.inventory.allocatedBytes > 12 * 1024 ** 3 ||
-    !Number.isFinite(prepared.elapsedSeconds) ||
-    prepared.elapsedSeconds < 0 ||
-    prepared.elapsedSeconds > 900
-  )
-    throw new Error("fixed source preparation did not qualify");
-}
-
-export function verifyQualificationEvidence(attestation, proof, retainedImage, firstWalk = false) {
-  if (firstWalk) {
-    const operations = attestation?.operations ?? [];
-    const receipt = attestation?.finalReceipt;
-    const walk = proof?.firstWalk;
-    const result = proof?.result;
-    verifyFirstWalkPreparation(walk?.sourcePreparation);
-    const accepted = (action) =>
-      operations.filter(
-        (op) =>
-          op.action === action &&
-          op.signerDispatches?.some((dispatch) => dispatch.outcome === "accepted"),
-      );
-    if (
-      !attestation?.finalized ||
-      !receipt?.completedAt ||
-      receipt.failureCodes?.length !== 0 ||
-      !receipt.finalCounts ||
-      Object.values(receipt.finalCounts).some(Number) ||
-      walk?.completed !== true ||
-      walk.launchCount !== 2 ||
-      walk.exit !== 0 ||
-      walk.recipeSha256 !== firstWalkRecipeSha256 ||
-      walk.runnerSha256 !==
-        digest(fs.readFileSync(path.join(root, "scripts/qualification-first-walk-guest.py"))) ||
-      walk.workloadSha256 !==
-        digest(fs.readFileSync(path.join(root, "scripts/qualification-first-walk-workload.py"))) ||
-      walk.resultSha256 !== digest(JSON.stringify(result)) ||
-      result?.completed !== true ||
-      result.unmounted !== true ||
-      result.ownership?.exit !== 0 ||
-      result.verification?.mismatched !== 0 ||
-      result.recipeSha256 !== walk.recipeSha256 ||
-      !result.ownership.summary?.includes("state=complete") ||
-      attestation.firstWalk?.finalized !== true ||
-      attestation.firstWalk.phase !== "attached" ||
-      result.volumeID !== attestation.firstWalk.volumeID ||
-      walk.readinessReceiptSha256 !== attestation.firstWalk.request?.readinessReceiptSha256 ||
-      accepted("RunInstances").length !== 2 ||
-      accepted("CreateImage").length !== 1 ||
-      accepted("CreateVolume").length !== 1 ||
-      accepted("AttachVolume").length !== 1
-    )
-      throw new Error("attestation does not prove one-copy first-walk settlement");
-    return;
-  }
+export function verifyQualificationEvidence(attestation, proof, retainedImage) {
   const operations = attestation?.operations ?? [];
   const millisecondTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
   const probeStarted = proof?.spoof?.startedAt ?? "";
@@ -3051,8 +2242,7 @@ function sanitizeEvidence(value) {
 }
 
 function redactText(value) {
-  if (executorTokenForRedaction)
-    value = value.replaceAll(executorTokenForRedaction, "[executor-token]");
+  if (executorTokenForRedaction) value = value.replaceAll(executorTokenForRedaction, "[executor-token]");
   return value
     .replace(/https?:\/\/[^\s"<>]+/g, "[url]")
     .replace(/\b(?:ami|i|vol|snap|key)-[0-9a-f]{8,}\b/gi, "[aws-resource]")
@@ -3075,14 +2265,6 @@ function writeEvidence(result) {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (["binding-probe-plan", "binding-probe-run", "binding-probe-recover"].includes(command)) {
-    const { bindingProbeCommand } = await import("./image-qualification-binding-probe.mjs");
-    return await bindingProbeCommand(command, args, Cloudflare);
-  }
-  if (["idle-controller-run", "idle-controller-recover"].includes(command)) {
-    const { idleControllerCommand } = await import("./image-qualification-idle-controller.mjs");
-    return await idleControllerCommand(command, args, Cloudflare);
-  }
   if (command === "retained-capsule") {
     createRetainedCapsule(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]));
     return;
@@ -3125,23 +2307,14 @@ async function main() {
     );
     return;
   }
-  if (command === "first-walk-recipe") {
-    if (args.length !== 2 || process.env.QUALIFICATION_MODE !== "first-walk") {
-      throw new Error("first-walk-recipe requires first-walk mode and two arguments");
-    }
-    stageFirstWalkRecipe(path.resolve(args[0]), path.resolve(args[1]));
-    return;
-  }
   if (command === "prepare-build") {
-    if (args.length !== (process.env.QUALIFICATION_MODE === "first-walk" ? 4 : 3))
-      throw new Error("prepare-build requires source checkouts and receipt");
+    if (args.length !== 3) throw new Error("prepare-build requires three arguments");
     prepareCandidateBuild(
       path.resolve(args[0]),
       path.resolve(args[1]),
       path.resolve(args[2]),
       required("QUALIFICATION_CANDIDATE_SHA", sha40),
       required("QUALIFICATION_WORKFLOW_SHA", sha40),
-      args[3],
     );
     return;
   }

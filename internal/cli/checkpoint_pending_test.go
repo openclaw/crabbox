@@ -23,7 +23,7 @@ func TestCheckpointManagedCreateWaitContinuesExactPendingOperation(t *testing.T)
 		ok   bool
 	}{
 		{"retained operation", 503, pending, true, true},
-		{"published operation", 201, "", true, true},
+		{"published operation survives read overload", 201, "", true, true},
 		{"non-waiting caller", 503, pending, false, false},
 		{"generic unavailable", 503, `{"error":"unavailable"}`, true, false},
 		{"duplicate reservation", 409, pending, true, false},
@@ -53,6 +53,12 @@ func TestCheckpointManagedCreateWaitContinuesExactPendingOperation(t *testing.T)
 					}
 				} else if r.Method == http.MethodGet && r.URL.Path == "/v1/checkpoints/"+id {
 					gets++
+					if test.code == http.StatusCreated && gets == 2 {
+						w.Header().Set("Retry-After", "1")
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(w, `{"error":"coordinator_overloaded","retryable":true}`)
+						return
+					}
 				} else {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 					http.NotFound(w, r)

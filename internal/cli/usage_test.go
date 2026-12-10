@@ -119,3 +119,137 @@ func TestUsageByMachine(t *testing.T) {
 		t.Fatalf("empty machine section: %s", &out)
 	}
 }
+
+func TestUsagePricingFallbackVisible(t *testing.T) {
+	for _, reason := range []string{"permission_denied", "quote_error"} {
+		for _, jsonOut := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/json=%t", reason, jsonOut), func(t *testing.T) {
+				clearConfigEnv(t)
+				t.Chdir(t.TempDir())
+				t.Setenv("CRABBOX_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprintf(w, `{"usage":{"month":"2026-05","scope":"user","pricingFallbacks":[{"provider":"aws","serverType":"c7a.2xlarge","reason":%q,"message":"provider quote unavailable","leases":1}]}}`, reason)
+				}))
+				defer server.Close()
+				t.Setenv("CRABBOX_COORDINATOR", server.URL)
+				t.Setenv("CRABBOX_COORDINATOR_TOKEN", "synthetic-usage-token")
+				var out bytes.Buffer
+				args := []string{"--month", "2026-05"}
+				if jsonOut {
+					args = append(args, "--json")
+				}
+				if err := (App{Stdout: &out}).usage(context.Background(), args); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []string{"fallback", reason, "c7a.2xlarge"} {
+					if !strings.Contains(strings.ToLower(out.String()), want) {
+						t.Fatalf("missing %q: %s", want, &out)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestUsageResolve(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		kind   string
+		amount *float64
+	}{
+		{name: "verified", args: []string{"--cost", "2.25"}, kind: "verified-cost", amount: usageTestFloatPtr(2.25)},
+		{name: "zero", args: []string{"--cost", "0"}, kind: "verified-cost", amount: usageTestFloatPtr(0)},
+		{name: "estimate", args: []string{"--accept-estimate"}, kind: "accept-estimate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("CRABBOX_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/admin/leases/cbx_000000000001/usage-resolution" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				var body struct {
+					Kind      string
+					AmountUSD *float64
+					Reason    string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Kind != tc.kind || body.Reason != "Invoice reviewed" || (body.AmountUSD == nil) != (tc.amount == nil) || body.AmountUSD != nil && *body.AmountUSD != *tc.amount {
+					t.Errorf("unexpected body: %+v", body)
+				}
+				fmt.Fprintf(w, `{"leaseID":"cbx_000000000001","resolutions":[{"kind":%q,"amountUSD":2.25,"reason":"Invoice reviewed","actor":"admin@example.com","timestamp":"2026-12-04T00:00:00Z"}]}`, tc.kind)
+			}))
+			defer server.Close()
+			t.Setenv("CRABBOX_COORDINATOR", server.URL)
+			t.Setenv("CRABBOX_ADMIN_TOKEN", "synthetic-admin-token")
+			for _, jsonOut := range []bool{false, true} {
+				var out, stderr bytes.Buffer
+				args := append([]string{"usage", "resolve", "cbx_000000000001"}, tc.args...)
+				args = append(args, "--reason", "Invoice reviewed")
+				if jsonOut {
+					args = append(args, "--json")
+				}
+				if err := (App{Stdout: &out, Stderr: &stderr}).Run(context.Background(), args); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []string{"cbx_000000000001", tc.kind, "2.25", "admin@example.com", "Invoice reviewed"} {
+					if !strings.Contains(out.String(), want) {
+						t.Errorf("missing %q: %s", want, out.String())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUsageResolveStillLive(t *testing.T) {
+	clearConfigEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("CRABBOX_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	const message = "the lease is still running; stop it or wait for it to end, then resolve its final cost"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "lease_still_live", "message": message})
+	}))
+	defer server.Close()
+	t.Setenv("CRABBOX_COORDINATOR", server.URL)
+	t.Setenv("CRABBOX_ADMIN_TOKEN", "synthetic-admin-token")
+	var out, stderr bytes.Buffer
+	err := (App{Stdout: &out, Stderr: &stderr}).Run(context.Background(), []string{
+		"usage", "resolve", "cbx_000000000001", "--cost", "0", "--reason", "Review",
+	})
+	if err == nil || err.Error() != message {
+		t.Fatalf("want verbatim running lease message, got %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("unexpected success output: %s", &out)
+	}
+}
+
+func TestUsageResolveValidation(t *testing.T) {
+	for _, args := range [][]string{
+		{"--cost", "1", "--reason", "x"},
+		{"cbx_000000000001", "--reason", "x"},
+		{"cbx_000000000001", "--cost", "1", "--accept-estimate", "--reason", "x"},
+		{"cbx_000000000001", "--cost", "-1", "--reason", "x"},
+		{"cbx_000000000001", "--cost", "NaN", "--reason", "x"},
+		{"cbx_000000000001", "--cost", "+Inf", "--reason", "x"},
+		{"cbx_000000000001", "--cost", "1"},
+		{"cbx_000000000001", "--accept-estimate", "--reason", "  "},
+		{"cbx_000000000001", "extra", "--accept-estimate", "--reason", "x"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			err := (App{Stdout: &out, Stderr: &stderr}).Run(context.Background(), append([]string{"usage", "resolve"}, args...))
+			if err == nil || ExitCodeForError(err, 1) != 2 {
+				t.Fatalf("want usage error, got %v", err)
+			}
+		})
+	}
+}
+
+func usageTestFloatPtr(value float64) *float64 { return &value }

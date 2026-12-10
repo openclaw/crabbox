@@ -1,6 +1,8 @@
+import { parsedPolicyOverrides } from "./config";
 import { lifetimeOwnsCompute, lifetimeRuntimeMs } from "./lease-lifetime";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
+import { pricingFallback, type PricingFallback } from "./provider-pricing";
 import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
@@ -8,11 +10,43 @@ export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
 export interface LeaseCost {
   hourlyUSD: number;
   maxUSD: number;
+  pricingFallback?: PricingFallback;
+}
+
+export async function quotedLeaseCost(
+  env: Pick<Env, "CRABBOX_COST_RATES_JSON">,
+  provider: Provider,
+  serverType: string,
+  ttlSeconds: number,
+  quote: () => Promise<number | undefined>,
+): Promise<LeaseCost> {
+  let failure: PricingFallback | undefined;
+  let hourlyUSD: number | undefined;
+  try {
+    hourlyUSD = await quote();
+  } catch (error) {
+    failure = pricingFallback(error);
+  }
+  const cost = leaseCost(env, provider, serverType, ttlSeconds, hourlyUSD);
+  if (failure && rateOverrides(env)[`${provider}:${serverType}`] === undefined) {
+    cost.pricingFallback = failure;
+    console.warn(
+      JSON.stringify({
+        event: "pricing_fallback",
+        provider,
+        serverType,
+        hourlyUSD: cost.hourlyUSD,
+        ...failure,
+      }),
+    );
+  }
+  return cost;
 }
 
 export interface CostLimits {
   maxActiveLeases: number;
   maxActiveLeasesPerOwner: number;
+  ownerActiveLeaseOverrides?: Record<string, number>;
   maxActiveLeasesPerOrg: number;
   capacityAdminOwners: string[];
   sharedCapacityOverrideOwners: string[];
@@ -32,6 +66,8 @@ export interface CostLimitUsage {
   committedUSD: number;
   ownerCommittedUSD: number;
   orgCommittedUSD: number;
+  pricingFallbacks?: { fleet: number; owner: number; org: number };
+  pricingFallbackLeaseIDs?: { fleet: string[]; owner: string[]; org: string[] };
 }
 
 export interface OwnerCapacity {
@@ -68,6 +104,11 @@ export interface UsageSummary {
   byProvider: UsageGroup[];
   byServerType: UsageGroup[];
   byMachine: UsageGroup[];
+  pricingFallbacks?: (PricingFallback & {
+    provider: string;
+    serverType: string;
+    leases: number;
+  })[];
 }
 
 export interface UsageGroup {
@@ -119,10 +160,23 @@ export function leaseCost(
 }
 
 function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+  const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
+  const [rate, rateScale] = decimalRatio(hourlyUSD);
+  // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
+  const divisor = secondsScale * rateScale * 36n;
+  const cents = (seconds * rate + divisor - 1n) / divisor;
   return {
     hourlyUSD,
-    maxUSD: roundUSD((Math.max(1, ttlSeconds) / 3600) * hourlyUSD),
+    maxUSD: Number(`${cents}e-2`),
   };
+}
+
+function decimalRatio(value: number): [bigint, bigint] {
+  const [mantissa, exponent = "0"] = value.toString().split("e");
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = BigInt(`${whole}${fraction}`);
+  const scale = fraction.length - Number(exponent);
+  return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
 }
 
 export function leaseExtensionReservationUSD(
@@ -138,6 +192,11 @@ export function costLimits(env: Env): CostLimits {
   return {
     maxActiveLeases: envInt(env.CRABBOX_MAX_ACTIVE_LEASES),
     maxActiveLeasesPerOwner: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_OWNER),
+    ownerActiveLeaseOverrides: Object.fromEntries(
+      Object.entries(parsedPolicyOverrides(env)?.owners ?? {})
+        .filter(([, policy]) => policy.maxActiveLeases !== undefined)
+        .map(([owner, policy]) => [owner, policy.maxActiveLeases!]),
+    ),
     maxActiveLeasesPerOrg: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_ORG),
     capacityAdminOwners: [
       ...envList(env.CRABBOX_CAPACITY_ADMIN_OWNERS),
@@ -202,6 +261,17 @@ export function addLeaseToCostLimitUsage(
     return;
   }
   const committedUSD = leaseUsage(lease, now).committedUSD;
+  if (lease.pricingFallback && !finalAccountingResolution(lease) && committedUSD > 0) {
+    const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
+    const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
+    const add = (scope: "fleet" | "owner" | "org") => {
+      fallbacks[scope]++;
+      if (ids[scope].length < 5) ids[scope].push(lease.id);
+    };
+    add("fleet");
+    if (lease.owner === usage.owner) add("owner");
+    if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
+  }
   usage.committedUSD = roundUSD(usage.committedUSD + committedUSD);
   if (lease.owner === usage.owner) {
     usage.ownerCommittedUSD = roundUSD(usage.ownerCommittedUSD + committedUSD);
@@ -247,10 +317,32 @@ export function enforceCostLimitUsage(
 
 export function enforceBudgetLimitUsage(
   usage: CostLimitUsage,
-  candidate: Pick<LeaseRecord, "maxEstimatedUSD">,
+  candidate: Pick<LeaseRecord, "maxEstimatedUSD" | "pricingFallback">,
   limits: CostLimits,
   existingReservationUSD?: number,
 ): string {
+  if (
+    (limits.maxMonthlyUSD > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.fleet)) ||
+    (limits.maxMonthlyUSDPerOwner > 0 &&
+      (candidate.pricingFallback || usage.pricingFallbacks?.owner)) ||
+    (limits.maxMonthlyUSDPerOrg > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.org))
+  ) {
+    if (candidate.pricingFallback) {
+      return `monthly budget cannot be verified: ${candidate.pricingFallback.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
+    }
+    const scope =
+      limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
+        ? "fleet"
+        : limits.maxMonthlyUSDPerOwner > 0 && usage.pricingFallbacks?.owner
+          ? "owner"
+          : "org";
+    const ids = usage.pricingFallbackLeaseIDs?.[scope] ?? [];
+    const remaining = (usage.pricingFallbacks?.[scope] ?? 0) - ids.length;
+    const commands = ids
+      .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
+      .join("; ");
+    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
+  }
   const headroom = (used: number, limit: number): string =>
     existingReservationUSD === undefined
       ? ""
@@ -288,8 +380,20 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
   const byServerType = new Map<string, UsageAccumulator>();
   const byMachine = new Map<string, UsageAccumulator>();
   const machineCPUSeconds = new Map<string, number>();
+  const pricingFallbacks = new Map<string, NonNullable<UsageSummary["pricingFallbacks"]>[number]>();
   const add = (lease: LeaseRecord) => {
     if (isRegisteredLease(lease) || !leaseMatchesUsageFilter(lease, filter)) return;
+    if (lease.pricingFallback && !finalAccountingResolution(lease)) {
+      const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
+      const entry = pricingFallbacks.get(key) ?? {
+        ...lease.pricingFallback,
+        provider: lease.provider,
+        serverType: lease.serverType,
+        leases: 0,
+      };
+      entry.leases++;
+      pricingFallbacks.set(key, entry);
+    }
     const item = leaseUsage(lease, now);
     addUsage(total, item);
     addUsage(mapAccumulator(byOwner, lease.owner || "unknown"), item);
@@ -333,6 +437,7 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
     if (filter.org) {
       summary.org = orgLabelForDisplay(filter.org);
     }
+    if (pricingFallbacks.size) summary.pricingFallbacks = [...pricingFallbacks.values()];
     return summary;
   };
   return { add, finish };
@@ -391,7 +496,7 @@ function leaseMatchesUsageFilter(lease: LeaseRecord, filter: UsageFilter): boole
   return true;
 }
 
-function leaseReservesBudget(lease: LeaseRecord): boolean {
+export function leaseReservesBudget(lease: LeaseRecord): boolean {
   if (leaseIsLive(lease) || lifetimeOwnsCompute(lease)) return true;
   // Failed or canceled provisioning can still own an unresolved provider resource.
   if (lease.provisioningResourceMayExist && !lease.cleanupCompletedAt) return true;
@@ -407,7 +512,11 @@ function leaseReservesBudget(lease: LeaseRecord): boolean {
   );
 }
 
-function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
+function finalAccountingResolution(lease: LeaseRecord) {
+  return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
+}
+
+export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const live = leaseIsLive(lease) || lifetimeOwnsCompute(lease);
   const created = parseTime(lease.createdAt, now);
   // Legacy terminal rows may lack endedAt. Their last persisted observation,
@@ -432,11 +541,13 @@ function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const provisioned = Boolean(
     lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
   );
-  const committedUSD = leaseReservesBudget(lease)
-    ? reservedUSD
-    : provisioned
-      ? Math.min(reservedUSD, estimatedUSD)
-      : 0;
+  const committedUSD =
+    finalAccountingResolution(lease)?.amountUSD ??
+    (leaseReservesBudget(lease)
+      ? reservedUSD
+      : provisioned
+        ? Math.min(reservedUSD, estimatedUSD)
+        : 0);
   return {
     leases: 1,
     activeLeases: live ? 1 : 0,
@@ -519,9 +630,13 @@ export function activeLeaseLimitsForOwner(limits: CostLimits, owner: string) {
     capacityAdmin && limits.sharedCapacityOverrideOwners.includes(owner.toLowerCase());
   return {
     fleet: sharedOverride ? 0 : limits.maxActiveLeases,
-    owner: capacityAdmin
-      ? Math.max(limits.maxActiveLeasesPerOwner, limits.maxActiveLeasesPerCapacityAdmin)
-      : limits.maxActiveLeasesPerOwner,
+    owner:
+      (Object.hasOwn(limits.ownerActiveLeaseOverrides ?? {}, owner)
+        ? limits.ownerActiveLeaseOverrides?.[owner]
+        : undefined) ??
+      (capacityAdmin
+        ? Math.max(limits.maxActiveLeasesPerOwner, limits.maxActiveLeasesPerCapacityAdmin)
+        : limits.maxActiveLeasesPerOwner),
     org: sharedOverride ? 0 : limits.maxActiveLeasesPerOrg,
   };
 }

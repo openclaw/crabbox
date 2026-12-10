@@ -18,6 +18,12 @@ path can run two ways:
   (`AWS_PROFILE`, env keys, or shared config) and provisions itself. This is the
   usual path for provider debugging.
 
+Direct leases can opt into [SSH over Session Manager](../providers/aws.md#ssh-over-session-manager-direct-mode)
+with `aws.sshTransport: ssm`. This preserves the SSH command, sync, and forwarding
+interfaces while supporting private subnets without inbound SSH. It requires
+the documented AWS CLI/plugin versions and IAM permissions; direct SSH remains
+the default, and brokered transport is unchanged.
+
 A specialized third shape, the
 [private AWS workspace service](aws-private-workspaces.md), exposes only the
 route-scoped workspace API. It uses an exact server-side small-instance
@@ -30,6 +36,7 @@ class or a client-selectable capacity fallback.
 | --- | --- |
 | Linux | Spot by default, On-Demand optional; cloud-init bootstrap. |
 | Windows native | EC2Launch, OpenSSH, Git for Windows, archive sync; optional desktop with `--desktop`. |
+| Linux KVM | Opt in with `--aws-nested-virtualization` on supported Intel families; disabled by default and unavailable with ready-pool borrowing. See [supported types](../providers/aws.md#nested-virtualization-linux-kvm). |
 | Windows WSL2 | Nested virtualization on C8i/M8i/R8i families; POSIX sync through WSL. |
 | macOS | Requires an available EC2 Mac Dedicated Host. Brokered mode can discover one; direct mode needs a host id. On-Demand only. |
 
@@ -102,12 +109,16 @@ providers.
 
 ### Class candidates
 
+Instance-type spellings checked against the
+[AWS API contract](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html)
+on 2026-12-08.
+
 ```text
 AWS Linux
 standard  c7a.8xlarge, c7i.8xlarge, m7a.8xlarge, m7i.8xlarge, c7a.4xlarge
 fast      c7a.16xlarge, c7i.16xlarge, m7a.16xlarge, m7i.16xlarge, c7a.12xlarge, c7a.8xlarge
 large     c7a.24xlarge, c7i.24xlarge, m7a.24xlarge, m7i.24xlarge, r7a.24xlarge, c7a.16xlarge, c7a.12xlarge
-beast     c7a.48xlarge, c7i.48xlarge, m7a.48xlarge, m7i.48xlarge, r7a.48xlarge, c7a.32xlarge, c7i.32xlarge, m7a.32xlarge, c7a.24xlarge, c7a.16xlarge
+beast     c7a.48xlarge, c7i.48xlarge, m7a.48xlarge, m7i.48xlarge, r7a.48xlarge, c7a.32xlarge, m7a.32xlarge, c7a.24xlarge, c7a.16xlarge
 
 AWS Linux ARM64 (--arch arm64)
 standard  c7g.8xlarge, m7g.8xlarge, r7g.8xlarge, c7g.4xlarge

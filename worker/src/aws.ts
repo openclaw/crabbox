@@ -28,6 +28,9 @@ import { awsRunInstancesUserData } from "./bootstrap";
 import {
   awsPromotedAMIConfigKey,
   awsInstanceTypeCandidatesForTargetClass,
+  awsInstanceTypeIsBareMetal,
+  awsInstanceTypeProvidesLinuxKVM,
+  awsNestedVirtualizationFallbackInstanceType,
   concreteStoredServerType,
   isCanonicalProviderClass,
   uniqueProviderMachineCandidates,
@@ -46,6 +49,7 @@ import {
   providerRequestTimeoutMs,
   providerSleep,
   waitForProviderSignal,
+  withProviderOperationDeadline,
 } from "./provider-deadline";
 import {
   leaseIDForProviderKey,
@@ -379,8 +383,14 @@ export interface AWSLeaseOperation {
   verifiedIdentity(): Promise<AWSIdentity>;
   findServer(instanceID: string): Promise<ProviderMachine | undefined>;
   waitForServerVisibility(instanceID: string): Promise<ProviderMachine>;
-  findCrabboxServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
-  findWorkspaceServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
+  findCrabboxServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
+  findWorkspaceServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
   stopRetainedServer(
     instanceID: string,
     leaseID: string,
@@ -391,6 +401,11 @@ export interface AWSLeaseOperation {
   checkRetainedStopPermission(instanceID: string, leaseID: string): Promise<string>;
   retainedVolumePresent(identity: string, leaseID: string): Promise<boolean>;
   confirmRetainedVolumeDeleted(identity: string): Promise<void>;
+  deleteReleasedRootVolume(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+  ): Promise<void>;
   terminateServerAndWait(instanceID: string): Promise<void>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
 }
@@ -855,6 +870,7 @@ export class EC2SpotClient {
   async legacyAllocationEvidence(
     lease: LeaseRecord,
     account: string,
+    archive?: unknown,
   ): Promise<AWSLegacyAllocationEvidence> {
     if (!this.credentialSnapshot || this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) {
       throw new AWSLeaseAuthorityError(
@@ -862,8 +878,16 @@ export class EC2SpotClient {
       );
     }
     const cloudtrail = new FixedAWSFetchClient(this.credentialSnapshot, "cloudtrail", this.region);
-    return lookupAWSLegacyAllocation(lease, account, (input, init) =>
-      cloudtrail.fetch(input, init),
+    return lookupAWSLegacyAllocation(
+      lease,
+      account,
+      (input, init) => cloudtrail.fetch(input, init),
+      archive === undefined
+        ? undefined
+        : {
+            proof: archive,
+            approvedSHA256: this.env.CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256,
+          },
     );
   }
 
@@ -952,10 +976,14 @@ export class EC2SpotClient {
         withAccount((account) => client.findServerWith(instanceID, query(account))),
       waitForServerVisibility: (instanceID) =>
         withAccount((account) => client.waitForServerVisibilityWith(instanceID, query(account))),
-      findCrabboxServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, false, query(account))),
-      findWorkspaceServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, true, query(account))),
+      findCrabboxServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, false, query(account), includeTerminal),
+        ),
+      findWorkspaceServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, true, query(account), includeTerminal),
+        ),
       stopRetainedServer: (instanceID, leaseID, retainedIdentity, assertOwner) =>
         withAccount((account) =>
           client.stopRetainedServerWith(
@@ -981,6 +1009,10 @@ export class EC2SpotClient {
       retainedVolumePresent: (diskIdentity, leaseID) =>
         withAccount((account) =>
           client.retainedVolumePresentWith(diskIdentity, leaseID, query(account)),
+        ),
+      deleteReleasedRootVolume: (diskIdentity, leaseID, assertOwner) =>
+        withAccount((account) =>
+          client.deleteReleasedRootVolumeWith(diskIdentity, leaseID, assertOwner, query(account)),
         ),
       terminateServerAndWait: (instanceID) =>
         withAccount((account) => client.terminateServerAndWaitWith(instanceID, query(account))),
@@ -1333,6 +1365,7 @@ export class EC2SpotClient {
     leaseID: string,
     privateWorkspace: boolean,
     options: AWSQueryOptions,
+    includeTerminal = false,
   ): Promise<ProviderMachine | undefined> {
     const matches = await this.describeAllInstances(
       privateWorkspace
@@ -1352,6 +1385,9 @@ export class EC2SpotClient {
             "Filter.6.Value.2": "running",
             "Filter.6.Value.3": "stopping",
             "Filter.6.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.6.Value.5": "shutting-down", "Filter.6.Value.6": "terminated" }
+              : {}),
           }
         : {
             "Filter.1.Name": "tag:crabbox",
@@ -1365,6 +1401,9 @@ export class EC2SpotClient {
             "Filter.4.Value.2": "running",
             "Filter.4.Value.3": "stopping",
             "Filter.4.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.4.Value.5": "shutting-down", "Filter.4.Value.6": "terminated" }
+              : {}),
           },
       options,
     );
@@ -1463,16 +1502,6 @@ export class EC2SpotClient {
       const automaticImageSelection =
         config.selectedImage?.source === "promoted" ||
         Object.keys(config.awsPromotedAMIs).length > 0;
-      const defaultImageID = await diagnostics.measure("image", async () =>
-        config.awsSnapshot
-          ? await (async () => {
-              transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
-              return this.waitForImageAvailable(transientImageID);
-            })()
-          : config.target === "macos" || capabilityImageRequired || automaticImageSelection
-            ? ""
-            : await this.resolveAMI(config),
-      );
       const quotaCache = new Map<string, Promise<number | undefined>>();
       const quotaForMarket = (market: LeaseConfig["capacityMarket"]) => {
         const code = awsQuotaCodeForMarket(market);
@@ -1483,22 +1512,37 @@ export class EC2SpotClient {
         }
         return quota;
       };
-      // Quota reads do not own ingress. Join both preparations before launch or
-      // transient-image cleanup so a failed branch cannot leave work running.
-      const [securityGroup, initialQuota] = await Promise.allSettled([
-        options.withIngress
-          ? options.withIngress(
-              (cidrs) =>
-                diagnostics.measure("security_group", () =>
-                  this.ensureSecurityGroup({ ...config, awsSSHCIDRs: cidrs }, options),
-                ),
-              diagnostics.record,
-            )
-          : diagnostics.measure("security_group", () => this.ensureSecurityGroup(config, options)),
+      // Image preparation does not own ingress. Join every branch even on
+      // failure so late image registration settles before transient cleanup.
+      const [image, securityGroup, initialQuota] = await Promise.allSettled([
+        diagnostics.measure("image", async () =>
+          config.awsSnapshot
+            ? await (async () => {
+                transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
+                return this.waitForImageAvailable(transientImageID);
+              })()
+            : config.target === "macos" || capabilityImageRequired || automaticImageSelection
+              ? ""
+              : await this.resolveAMI(config),
+        ),
+        (async () =>
+          options.withIngress
+            ? options.withIngress(
+                (cidrs) =>
+                  diagnostics.measure("security_group", () =>
+                    this.ensureSecurityGroup({ ...config, awsSSHCIDRs: cidrs }, options),
+                  ),
+                diagnostics.record,
+              )
+            : diagnostics.measure("security_group", () =>
+                this.ensureSecurityGroup(config, options),
+              ))(),
         quotaForMarket(config.capacityMarket),
       ]);
+      if (image.status === "rejected") throw image.reason;
       if (securityGroup.status === "rejected") throw securityGroup.reason;
       if (initialQuota.status === "rejected") throw initialQuota.reason;
+      const defaultImageID = image.value;
       const securityGroupID = securityGroup.value;
       const pinnedMacHostID = config.target === "macos" ? config.hostID || config.awsMacHostID : "";
       // An explicit Mac host is tied to one hardware family. Resolve that family once so a
@@ -1934,7 +1978,7 @@ export class EC2SpotClient {
         }
       : Object.fromEntries(ids.map((id, index) => [`InstanceId.${index + 1}`, id]));
     const described = await this.describeInstances(params, options);
-    if (asString(described.root["nextToken"]))
+    if (Object.hasOwn(described.root, "nextToken") && described.root["nextToken"] !== "")
       throw new AWSLeaseObservationError("unexpected pagination in exact instance batch");
     const result = new Map<string, ProviderMachine>();
     for (const reservation of described.reservations) {
@@ -2015,9 +2059,11 @@ export class EC2SpotClient {
     checkReadiness?: AWSReadinessCheck,
   ): Promise<ProviderMachine> {
     const deadline = Date.now() + 600_000;
+    let rootDeadline = deadline;
+    let addressedServer: ProviderMachine | undefined;
     let interval = 250;
     /* oxlint-disable eslint/no-await-in-loop -- Polling serially revalidates lease authority around each provider read. */
-    while (Date.now() < deadline) {
+    while (Date.now() < rootDeadline) {
       await checkReadiness?.();
       const server = await this.findServer(instanceID);
       if (server) await this.assertAcquireState(server);
@@ -2025,13 +2071,27 @@ export class EC2SpotClient {
       if (Date.now() >= deadline) break;
       const address = server?.host || (allowPrivateAddress ? server?.privateHost : "");
       if (server && address) {
-        return { ...server, host: address, creationEvents: observedRunning(server.status) };
+        addressedServer = {
+          ...server,
+          host: address,
+          creationEvents: observedRunning(server.status),
+        };
+        if (server.awsRootVolumeID && server.awsRootDeviceName) return addressedServer;
+        // Root metadata can lag the address, but remains optional for acquisition.
+        rootDeadline = Math.min(rootDeadline, Date.now() + 60_000);
       }
       // Request-layer retries and throttle errors remain authoritative.
-      await sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+      await sleep(Math.min(interval, Math.max(0, rootDeadline - Date.now())));
       interval = Math.min(interval * 2, 5_000);
     }
     /* oxlint-enable eslint/no-await-in-loop */
+    await checkReadiness?.();
+    if (addressedServer) {
+      console.warn(
+        `aws acquisition instance=${instanceID}: original root disk mapping unavailable after bounded wait; continuing without original root identity`,
+      );
+      return addressedServer;
+    }
     throw new Error(`timed out waiting for AWS instance network address: ${instanceID}`);
   }
 
@@ -2340,8 +2400,7 @@ export class EC2SpotClient {
     try {
       await this.ec2("DescribeVolumes", { "VolumeId.1": match[1]! }, options);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("InvalidVolume.NotFound")) return;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return;
       throw error;
     }
     throw new AWSLeaseObservationError("retained root volume deletion has not been confirmed");
@@ -2352,6 +2411,52 @@ export class EC2SpotClient {
     leaseID: string,
     options: AWSQueryOptions,
   ): Promise<boolean> {
+    return (await this.originalRootVolumeWith(identity, leaseID, options)) !== undefined;
+  }
+
+  private async deleteReleasedRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+    options: AWSQueryOptions,
+  ): Promise<void> {
+    await withProviderOperationDeadline(5 * 60_000, async () => {
+      let volume = await this.originalRootVolumeWith(identity, leaseID, options);
+      if (!volume) return;
+      const state = asString(volume["status"]);
+      if (
+        !["available", "deleting"].includes(state) ||
+        items(record(volume["attachmentSet"])["item"]).length !== 0
+      )
+        throw new AWSLeaseObservationError(
+          "original AWS root volume is not detached and available",
+        );
+      if (state === "available") {
+        await assertOwner();
+        await this.ec2("DeleteVolume", { VolumeId: asString(volume["volumeId"]) }, options);
+      }
+      // Accepted deletion is asynchronous. Resume observation without another
+      // mutation if an earlier cleanup already left this exact disk deleting.
+      for (;;) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- observe the same owned volume until deletion or the operation deadline.
+        volume = await this.originalRootVolumeWith(identity, leaseID, options);
+        if (!volume) return;
+        if (items(record(volume["attachmentSet"])["item"]).length !== 0)
+          throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
+        // oxlint-disable-next-line eslint/no-await-in-loop -- cancellation and the inherited operation deadline bound each wait.
+        await providerSleep(
+          2_000,
+          providerRequestSignal(3_000, this.requestSignal, "aws", "root volume deletion"),
+        );
+      }
+    });
+  }
+
+  private async originalRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    options: AWSQueryOptions,
+  ): Promise<Record<string, unknown> | undefined> {
     const match = /^(i-[a-f0-9]+):(vol-[a-f0-9]+):(\/dev\/[a-z0-9]+)$/.exec(identity);
     if (!match) throw new AWSLeaseAuthorityError("invalid retained AWS disk identity");
     try {
@@ -2373,9 +2478,10 @@ export class EC2SpotClient {
         )
       )
         throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
-      return true;
+      return volumes[0]!;
     } catch (error) {
-      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return false;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound")
+        return undefined;
       throw error;
     }
   }
@@ -3001,18 +3107,24 @@ export class EC2SpotClient {
 
   private async waitForImageAvailable(imageID: string): Promise<string> {
     const deadline = Date.now() + 600_000;
+    let interval = 250;
     for (;;) {
+      if (Date.now() >= deadline) {
+        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
+      }
       // oxlint-disable-next-line eslint/no-await-in-loop -- EC2 AMI availability is eventually consistent.
       const image = await this.getImage(imageID);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
+      }
       if (image.state === "available") return imageID;
       if (image.state === "failed" || image.state === "invalid") {
         throw new Error(`aws transient image ${imageID} is ${image.state}`);
       }
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for AWS transient image ${imageID}`);
-      }
       // oxlint-disable-next-line eslint/no-await-in-loop -- polling interval.
-      await sleep(5_000);
+      await sleep(Math.min(interval, remaining));
+      interval = Math.min(interval * 2, 5_000);
     }
   }
 
@@ -4604,8 +4716,9 @@ export function awsLaunchCandidates(
     LeaseConfig,
     "serverType" | "serverTypeExplicit" | "class" | "target" | "windowsMode" | "architecture"
   > &
-    Partial<Pick<LeaseConfig, "awsInstanceTypes">>,
+    Partial<Pick<LeaseConfig, "awsInstanceTypes" | "awsNestedVirtualization">>,
 ): string[] {
+  const nested = awsLinuxNestedVirtualization(config);
   const configuredInstanceTypes = config.awsInstanceTypes ?? [];
   if (configuredInstanceTypes.length > 0) {
     return uniqueStrings(configuredInstanceTypes);
@@ -4618,7 +4731,17 @@ export function awsLaunchCandidates(
     config.class,
     config.windowsMode,
     config.architecture,
+    nested,
   );
+  if (nested) {
+    const storedType = concreteStoredServerType(config.serverType, config.class);
+    const fallback = isCanonicalProviderClass(config.class)
+      ? []
+      : [awsNestedVirtualizationFallbackInstanceType];
+    return uniqueProviderMachineCandidates(
+      [storedType, ...profileCandidates, ...fallback].filter(awsInstanceTypeProvidesLinuxKVM),
+    );
+  }
   if (config.target === "macos" && !isCanonicalProviderClass(config.class)) {
     profileCandidates = uniqueProviderMachineCandidates([config.class, ...profileCandidates]);
   }
@@ -4691,11 +4814,22 @@ export function awsAvailabilityZoneForRegion(
 
 export function applyAWSRunInstanceTargetOptions(
   params: Record<string, string>,
-  config: Pick<LeaseConfig, "target" | "windowsMode">,
+  config: Pick<LeaseConfig, "target" | "windowsMode"> &
+    Partial<Pick<LeaseConfig, "serverType" | "awsNestedVirtualization">>,
 ): void {
-  if (config.target === "windows" && config.windowsMode === "wsl2") {
+  const wsl2 = config.target === "windows" && config.windowsMode === "wsl2";
+  // Bare-metal sizes already expose /dev/kvm and do not take the CPU option.
+  const linuxNested =
+    awsLinuxNestedVirtualization(config) && !awsInstanceTypeIsBareMetal(config.serverType ?? "");
+  if (wsl2 || linuxNested) {
     params["CpuOptions.NestedVirtualization"] = "enabled";
   }
+}
+
+function awsLinuxNestedVirtualization(
+  config: Pick<LeaseConfig, "target"> & Partial<Pick<LeaseConfig, "awsNestedVirtualization">>,
+): boolean {
+  return config.awsNestedVirtualization === true && config.target === "linux";
 }
 
 export function awsQuotaCodeForMarket(market: string): string {
@@ -4880,8 +5014,10 @@ function awsCapacityReadinessMessage(prefix: string, details: Record<string, str
 }
 
 function awsCapacityRecommendationCandidates(
-  config: Pick<LeaseConfig, "target" | "windowsMode" | "architecture">,
+  config: Pick<LeaseConfig, "target" | "windowsMode" | "architecture"> &
+    Partial<Pick<LeaseConfig, "awsNestedVirtualization">>,
 ): { machineClass: string; serverType: string }[] {
+  const nested = awsLinuxNestedVirtualization(config);
   const candidates: { machineClass: string; serverType: string }[] = [];
   for (const machineClass of ["beast", "large", "fast", "standard", "small", "tiny"]) {
     const [serverType] = awsInstanceTypeCandidatesForTargetClass(
@@ -4889,6 +5025,7 @@ function awsCapacityRecommendationCandidates(
       machineClass,
       config.windowsMode,
       config.architecture,
+      nested,
     );
     if (serverType) candidates.push({ machineClass, serverType });
   }
@@ -4897,6 +5034,7 @@ function awsCapacityRecommendationCandidates(
     "standard",
     config.windowsMode,
     config.architecture,
+    nested,
   )) {
     candidates.push({ machineClass: "standard", serverType });
   }
@@ -4904,7 +5042,8 @@ function awsCapacityRecommendationCandidates(
 }
 
 function awsRecommendedClassForQuota(
-  config: Pick<LeaseConfig, "target" | "windowsMode" | "architecture">,
+  config: Pick<LeaseConfig, "target" | "windowsMode" | "architecture"> &
+    Partial<Pick<LeaseConfig, "awsNestedVirtualization">>,
   limitVCPUs: number,
   vcpus: ReadonlyMap<string, number>,
 ): { machineClass: string; serverType: string } | undefined {

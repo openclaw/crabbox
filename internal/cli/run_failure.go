@@ -15,6 +15,8 @@ import (
 const runFailureEvidenceTimeout = 5 * time.Second
 
 type FailureClassification struct {
+	CommandStatus      *int
+	CleanupFailure     string
 	BlockedStage       string
 	ResourceExhaustion ResourceExhaustionReason
 	RetryLikely        string

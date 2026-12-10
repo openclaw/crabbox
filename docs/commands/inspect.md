@@ -30,6 +30,16 @@ SSH readiness follows the lease's recorded target OS and Windows mode, as in
 [`status`](status.md#waiting-for-readiness); allocation-time platform flags do
 not need to be repeated.
 
+For active brokered AWS leases, inspection checks the exact instance in its
+recorded account and Region. A terminated, shutting-down, or missing instance
+is reported as `failed` rather than `active`. Ordinary reads share a ten-second
+observation window and concurrent requests share one readback. `inspect --json`
+keeps its fresh authoritative provider-metadata read and uses that same readback
+to report instance loss. Provider errors and unverified absence return an error.
+This is a read-only availability observation: it does not rewrite lease history,
+confirm companion-resource deletion, or change retention. Use `crabbox stop`
+to finish the ordinary owned-resource cleanup.
+
 For an acquired fixed Daytona lease removed by native TTL or external deletion,
 inspection can persist its terminal tombstone after verifying the original
 organization and complete provider database absence. It reports `released` and
@@ -129,7 +139,7 @@ coordinator inspection.
 
 Brokered JSON records also expose the coordinator's provider-cleanup state:
 
-- `cleanupStatus`: for released leases, `pending`, `failed`, `complete`, or
+- `cleanupStatus`: for released leases, `pending`, `failed`, `blocked`, `complete`, or
   `retained`. This is computed from the current lifecycle record, not persisted
   as a separate state or used as provider deletion authority.
 - `cleanupStartedAt`: cleanup has started but is not yet terminal.
@@ -139,6 +149,12 @@ Brokered JSON records also expose the coordinator's provider-cleanup state:
 - `cleanupError`: cleanup remains unconfirmed; this can include legacy diagnostics
   for pending creation as well as observed failures.
 - `cleanupRetryAt`: the coordinator scheduled another cleanup attempt.
+- `cleanupRefusedSince`: the first verified provider refusal in the current retry window.
+- `cleanupBlockedAt`: automatic cleanup stopped after two hours of persistent provider
+  refusals; inspect the named resource, delete or restore it, then run `crabbox stop` again.
+- `deferredCleanupBlocked`: `{ name, error, blockedAt, retryingAt? }` for a refused
+  deferred candidate cleanup. `retryingAt` means an explicit stop re-armed it. This
+  diagnostic can appear on a healthy active lease and is never deletion authority.
 - `releaseDeletesServer`: whether release is intended to delete the provider
   resource.
 
@@ -181,6 +197,11 @@ Missing provider identity is not completion by itself. New pre-dispatch
 reservations carry explicit no-resource evidence, and only their fenced
 lifecycle owner may turn that evidence into `cleanupCompletedAt`; historical
 records that omit it remain unconfirmed.
+
+`blocked` preserves local claims and SSH files. Text output shows the blocked
+state and recovery action. A current cleanup claim still reports `pending` while
+an explicit retry runs. Transient errors do not trigger the two-hour refusal
+bound; see [lifecycle cleanup](../features/lifecycle-cleanup.md#refused-provider-cleanup).
 
 These fields report the coordinator's lifecycle observation. They are not an
 independent provider inventory check. `complete` does not override remaining
@@ -284,8 +305,39 @@ JSON, or fall back to inference. The response contains only the proposed scope,
 event ID and time, an unchanged-binding indicator, and a claim fingerprint;
 raw event bodies and bootstrap data are never returned or retained.
 
+For older records, an administrator can submit a CloudTrail-signed archive
+through the same cleanup endpoint. Send a POST with
+`action: "inspect-archived-allocation"` and an `archive` object containing
+`digest` and `log` as the exact decompressed UTF-8 S3 object contents and
+`signature` as the digest object's `x-amz-meta-signature` value. Use the log
+that contains the original allocation. Keep its original byte sequence, including
+whitespace. The digest and log are limited to 128 KiB and 2 MiB respectively.
+For a digest whose object key ends in `_backfill.json.gz`, also send
+`backfillGenerationTimestamp` with the digest object's original
+`x-amz-meta-backfill-generation-timestamp` value. Omit it for ordinary digests.
+
+The deployment operator first validates the original archive and reviews the
+allocation search for the lease's AWS account, Region, and lifetime. The review
+must establish exactly one matching allocation, including delayed and backfill
+logs. Then set `CRABBOX_AWS_ARCHIVED_CLEANUP_PROOF_SHA256` in the coordinator
+runtime to the lower-case SHA-256 hex of the UTF-8
+`JSON.stringify([leaseID, digest, log, signature])` for an ordinary digest.
+For a backfill digest, use
+`JSON.stringify([leaseID, digest, log, signature, backfillGenerationTimestamp])`.
+This setting authorizes a single bundle for a single lease. Remove it after
+recovery finishes.
+
+The coordinator reads the regional signing key through CloudTrail
+`ListPublicKeys`, verifies the digest signature and the archived log hash,
+and checks the same account, Region, instance, tags, and owned key as the
+recent-event path. The coordinator AWS principal needs the read-only
+`cloudtrail:ListPublicKeys` permission. The administrator retrieves the archive
+objects using their existing S3 permissions. See
+[CloudTrail log file validation](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html).
+
 After reviewing an inspection with `claimUnchanged: true`, send the same
 `acknowledge-missing-resource` request shown above with its `claimFingerprint`.
+For an archive inspection, include the same `archive` object in the acknowledgement.
 The administrator acknowledgement selects the recovery; it is not evidence.
 Crabbox rereads authoritative allocation evidence and confirms exact current
 instance absence. Immediately before committing, it rechecks administrator
@@ -355,7 +407,11 @@ lookup; direct inspection uses the local AWS client:
 
 Consumers can use this boolean to fail closed when a workload must not receive
 an IAM instance profile. The field is omitted when the backend cannot attest
-the association state.
+the association state. For a live brokered lease, a complete lookup in the
+recorded AWS account and Region can return HTTP 409 with
+`provider_resource_not_observed`. The lease still exists in the coordinator.
+This inspection supplies no evidence that cleanup of the lease or its resources
+has completed.
 
 ## Flags
 

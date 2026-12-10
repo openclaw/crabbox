@@ -471,6 +471,7 @@ Resources:
                   - ec2:DescribeInstances
                   - ec2:DescribeInstanceStatus
                   - ec2:DescribeInstanceTypes
+                  - ec2:DescribeSpotPriceHistory
                   - ec2:DescribeRouteTables
                   - ec2:DescribeSecurityGroups
                   - ec2:DescribeSubnets
@@ -580,6 +581,19 @@ Resources:
                     "aws:RequestTag/created_by": "crabbox"
                     "aws:RequestTag/crabbox_workspace": "true"
                     "aws:RequestTag/access_mode": "ssm"
+              - Sid: DeleteOwnedWorkspaceRootVolume
+                Effect: Allow
+                Action: ec2:DeleteVolume
+                Resource: !Sub arn:${AWS::Partition}:ec2:${ExpectedRegion}:${ExpectedAccountId}:volume/*
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref ExpectedRegion
+                    "ec2:ResourceTag/crabbox": "true"
+                    "ec2:ResourceTag/created_by": "crabbox"
+                    "ec2:ResourceTag/crabbox_workspace": "true"
+                    "ec2:ResourceTag/access_mode": "ssm"
+                  StringLike:
+                    "ec2:ResourceTag/lease": "cbx_????????????"
               - Sid: TerminateOwnedWorkspace
                 Effect: Allow
                 Action:

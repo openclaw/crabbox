@@ -23,7 +23,7 @@ const artifactFields = {
   windowsVCRuntimeX64: ["URL", "SHA256"], windowsVCRuntimeARM64: ["URL", "SHA256"],
   tightVNCMSI: ["URL", "SHA256"], gitForWindowsSetup: ["URL", "SHA256"],
   openSSHWin64Zip: ["URL", "SHA256"], ubuntuWSLRootFS: ["URL", "SHA256"],
-  wslTruffleHog: ["Version", "AMD64SHA256"],
+  wslX64MSI: ["URL", "SHA256"], wslTruffleHog: ["Version", "AMD64SHA256"],
   defaultTailscale: ["Version", "AMD64SHA256", "ARM64SHA256", "KeyringSHA256"],
   defaultCodeServer: ["Version", "AMD64SHA256", "ARM64SHA256"],
   googleLinuxSigningKey: ["Fingerprint"],
@@ -249,7 +249,10 @@ function fragmentFunction(fragment, constants, language) {
     const words = go ? `bootstrapQuoteWords(${token.parameter}, ${quote}, ${JSON.stringify(token.type.startsWith("ps") ? ", " : " ")})` : `${token.parameter}.map(${quote}).join(${JSON.stringify(token.type.startsWith("ps") ? ", " : " ")})`;
     return token.type.startsWith("ps") ? `("@(" + ${words} + ")")` : words;
   });
-  return go ? `func ${functionName(fragment.name)}(${params}) string {\nreturn ${expressions.join(" + ")}\n}\n` : `// prettier-ignore\nexport function ${functionName(fragment.name)}(${params}): string {\n  return ${expressions.join(" + ")};\n}\n`;
+  const lint = Object.values(fragment.parameters).includes("ps-strings")
+    ? "  // oxlint-disable-next-line eslint/no-useless-concat -- preserve generated PowerShell array boundaries.\n"
+    : "";
+  return go ? `func ${functionName(fragment.name)}(${params}) string {\nreturn ${expressions.join(" + ")}\n}\n` : `// prettier-ignore\nexport function ${functionName(fragment.name)}(${params}): string {\n${lint}  return ${expressions.join(" + ")};\n}\n`;
 }
 export function generateSources({ constants, catalog, fragments }) {
   let go = provenance + '\npackage cli\n\nimport "strings"\n\n';

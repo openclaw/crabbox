@@ -375,6 +375,15 @@ Once ownership is established, sync runs these steps:
 10. Finalize: git-hydrate the worktree against the configured base ref, run the
     mass-deletion sanity check, and record the new fingerprint.
 
+New POSIX SSH sync workdirs and any parent directories created with them are
+owner-only. Existing directories and the remote command’s umask are unchanged.
+
+POSIX manifest pruning probes Python before selecting it, then falls back to
+Perl if Python cannot start. This includes macOS templates whose Python command
+is an Xcode Command Line Tools installation shim. Once selected, an interpreter
+failure while processing a manifest still stops sync; it does not retry pruning
+with another interpreter.
+
 Finalization requests blob-filtered Git fetches, including when completing a
 shallow repository left by workflow setup or a previous command. On origins
 that support filtering, commit ancestry becomes available without downloading
@@ -473,7 +482,10 @@ receiving files. Their witnessed lifetime ends with the receiver, including
 failed transfers, so an unrelated rsync process cannot keep a detached guard
 alive and block the next run. WSL2 retains its platform-specific phase guard.
 
-Origin seeding only installs a clone into an absent or empty destination. A
+Origin seeding only installs a clone into an absent or empty destination. On
+POSIX, it first removes empty reserved `.crabbox/runs/tmp`, `.crabbox/runs`, and
+`.crabbox` scaffold directories, without following symlinks. Retained scratch
+files and other nonempty data still prevent seed publication. A
 non-empty directory without Git metadata keeps its files and uses plain manifest
 sync, with Git coherence and reusable fingerprints disabled for that transfer.
 This preserves dependencies, build output, and unmanaged files when origin
@@ -497,12 +509,11 @@ commit fetch from the same origin. This supports detached CI merge commits and
 other commits the remote serves by SHA without creating local tracking refs.
 The runner verifies the commit and tree in a private directory before publishing
 the seed, then ordinary manifest pruning and rsync apply local edits, additions,
-deletions, and excludes. Missing runner Git and a refused or unavailable exact
-commit fetch fall back to plain file sync; commit or tree verification failures
-abort before transfer. With `sync.delete: false`, this optimization stays off so
+deletions, and excludes. On `run`, missing runner Git, an unavailable exact commit, or a commit/tree
+mismatch stops the command. To run an unpublished revision, select the range
+explicitly as described below. With `sync.delete: false`, this optimization stays off so
 the seed cannot introduce excluded files that sync would then retain.
-When local Actions hydration is required and the detached commit is unavailable,
-Crabbox can seed a verified published ancestor shared with the configured or
+The separate `actions hydrate` preparation command can seed a verified published ancestor shared with the configured or
 inferred `sync.baseRef`. The full manifest still applies the exact selected working
 files and exclusions. Remote Git HEAD honestly remains that published ancestor;
 Crabbox does not transfer private Git history or certify it as the selected commit.
@@ -513,7 +524,8 @@ required. Seeding requires an empty cold workspace and does not adopt a populate
 raw directory or bypass repository and lease checks. When this operation publishes
 a fresh ancestor seed, pruning may remove all excluded files it just imported;
 the deletion policy for pre-existing workspace contents remains unchanged.
-`--no-hydrate` and ordinary file-only sync retain their existing behavior.
+Preparing a published ancestor does not authorize `run` to execute a different
+requested exact revision. Explicit file-only sync does not require Git metadata.
 
 These seeds do not enable branch-based coherence, reusable fingerprints, or Git
 overlay. Native Windows retains branch-only seeding because it transfers the
@@ -549,6 +561,31 @@ limited to 16 KiB in memory; oversized or unrecognized output produces an
 `unknown` diagnosis instead of guessing. Existing Git metadata may still be
 present; a failed seed has not established that it is current or usable.
 
+### Run an unpublished commit above a public base
+
+On a fresh POSIX SSH lease, supply both **full commit IDs**. The tip must be the
+current local HEAD. Nothing is pushed and this transfer never happens implicitly.
+
+```sh
+base=$(git rev-parse origin/main)
+head=$(git rev-parse HEAD)
+crabbox run --no-hydrate --git-seed-range "$base..$head" --stop-after always -- pnpm test
+```
+
+The runner fetches the exact base anonymously over HTTPS before the controller
+sends objects from the selected linear range. It imports no other refs or tags.
+The base is a shallow boundary: older parents are not available. The runner
+materializes eligible tracked files from the commit, not dirty or untracked local
+files. It verifies the detached HEAD and tree before the command. A refused base,
+broken pack, unsupported tree or identity mismatch stops the run. Range seeding
+does not adopt a warm checkout or combine with Actions hydration, Git overlay,
+ready pools, directory sync, or fresh-PR mode. Use a separate full-history local
+seed when offline parent and tag queries below the public base are required.
+
+Working-file exclusions do **not** redact the selected commits: deleted or
+excluded blobs in that range can be present in Git objects. Select only a range
+you intend to send to that runner. Local object and transfer size limits still apply.
+
 ### Opt-in local Git metadata
 
 Use `sync.gitSeedSource: local`, `CRABBOX_SYNC_GIT_SEED_SOURCE=local`, or
@@ -568,6 +605,15 @@ file transfer and deletion rules then apply the accepted working files, includin
 dirty, staged, untracked, renamed, executable, and symlink paths. Local staging
 state is not copied: remote modifications are compared against the selected HEAD.
 Edits made after snapshot acceptance wait for the next sync.
+
+Before streaming the bundle, the CLI asks the receiver to replace the workspace `.git`
+with a verified copy of the import-time cache entry for the same repository,
+remote user, canonical workspace path, and complete bundle digest. This is automatic
+within local mode; it adds no configuration and never reuses another workspace's
+metadata. The private cache lives in `/var/tmp/crabbox-<uid>/git-seeds` and keeps
+the three most recently used entries across that user's workspaces.
+Any miss or error falls back to the full transfer. See
+[performance](../performance.md#reusing-the-local-git-bundle).
 
 Snapshot file copying and content fingerprinting honor cancellation between
 reads and writes. Cancellation stops preparation and cleans owned staging; it
@@ -641,8 +687,9 @@ Shallow markers alone do not prevent seeding when the complete selected history
 is available locally.
 The combined full file payload and uncompressed Git objects count against ordinary
 sync size guardrails, even when the dirty delta is small. The existing allow-large
-override affects those soft limits only. Separate hard bounds limit each of the
-uncompressed object total and bundle to 512 MiB and selected objects to one million.
+override affects those soft limits only. Crabbox uses Git delta compression for similar
+revisions. Separate hard limits allow up to 4 GiB of uncompressed history, 512 MiB per object, 512 MiB per
+finished bundle, and one million selected objects.
 Object enumeration is streamed as exact object IDs followed by newlines, with at
 most one million records including duplicates and at most 41 million bytes for
 SHA-1 or 65 million bytes for SHA-256. Other control output, tag listings, and

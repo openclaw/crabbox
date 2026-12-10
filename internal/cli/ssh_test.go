@@ -3463,7 +3463,10 @@ func TestRemotePruneSyncManifestFailsClosedWhenInterpreterFails(t *testing.T) {
 		mustWriteTestCommandWrapper(t, toolDir, name)
 	}
 	mustWriteTestBashNoProfileWrapper(t, toolDir)
-	mustWriteTestFailingCommand(t, toolDir, "python3", 23)
+	writeExecutable(t, filepath.Join(toolDir, "python3"), "#!/bin/sh\n"+
+		"if [ \"$1\" = -c ] && [ \"$2\" = pass ]; then exit 0; fi\nexit 23\n")
+	perlMarker := filepath.Join(t.TempDir(), "perl-invoked")
+	mustWriteTestCommandWrapperWithMarker(t, toolDir, "perl", perlMarker)
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -3475,6 +3478,9 @@ func TestRemotePruneSyncManifestFailsClosedWhenInterpreterFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workdir, "stale.txt")); err != nil {
 		t.Fatalf("stale.txt should survive interpreter failure: %v", err)
+	}
+	if _, err := os.Stat(perlMarker); !os.IsNotExist(err) {
+		t.Fatalf("manifest failure must not fall back to Perl: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(workdir, ".crabbox", "sync-prune.*"))
 	if err != nil || len(files) != 0 {
@@ -6052,14 +6058,24 @@ func TestRemoteGitHydrateStatusUsesMarkerAndRemoteBase(t *testing.T) {
 
 func TestRemoteWriteSyncManifestsNew(t *testing.T) {
 	const finalizeToken = "0123456789abcdef0123456789abcdef"
-	workdir := t.TempDir()
+	parent := filepath.Join(t.TempDir(), "lease")
+	workdir := filepath.Join(parent, "repo")
 	manifest := "keep.txt\x00binary\xff\x00"
 	deleted := "old.txt\x00gone\xfe\x00"
 	input := syncManifestInputForTarget(SSHTarget{TargetOS: targetLinux}, []byte(manifest), []byte(deleted))
-	cmd := exec.Command("bash", "-lc", remoteWriteSyncManifestsNew(workdir, finalizeToken))
+	cmd := exec.Command("bash", "-c", "umask 002; "+remoteWriteSyncManifestsNew(workdir, finalizeToken))
 	cmd.Stdin = strings.NewReader(input)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("write manifests failed: %v\n%s", err, out)
+	}
+	for _, dir := range []string{parent, workdir} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("%s mode = %04o, want 0700", dir, got)
+		}
 	}
 	metaDir := filepath.Join(workdir, ".crabbox")
 	gotManifest, err := os.ReadFile(filepath.Join(metaDir, remoteSyncPendingManifestName(finalizeToken)))

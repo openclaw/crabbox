@@ -50,10 +50,12 @@ export type GitHubMembershipEnv = Pick<
   | "CRABBOX_GITHUB_ALLOWED_TEAMS"
   | "CRABBOX_GITHUB_REVOKED_USERS"
   | "CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS"
+  | "CRABBOX_SESSION_SECRET"
 >;
 
 const membershipCache = new Map<string, number>();
-const membershipLoads = new Map<string, Promise<void>>();
+const membershipRetryAt = new Map<string, number>();
+const membershipLoads = new Map<string, () => Promise<void>>();
 
 export async function requireGitHubLoginMembership(
   accessToken: string,
@@ -81,29 +83,127 @@ export async function requireCurrentGitHubMembership(
   env: GitHubMembershipEnv,
 ): Promise<void> {
   const policy = githubMembershipPolicy(identity, env);
-  const key = membershipCacheKey(identity, policy);
+  const ttlSeconds = membershipCacheSeconds(env);
+  const key = JSON.stringify([membershipCacheKey(identity, policy), ttlSeconds]);
   const now = Date.now();
   const cachedUntil = membershipCache.get(key) ?? 0;
   if (cachedUntil > now) {
     return;
   }
   membershipCache.delete(key);
-  const loading = membershipLoads.get(key);
-  if (loading) {
-    return loading;
-  }
-  const load = requireFreshGitHubMembership(identity, env, policy)
-    .then(() => {
-      const ttlSeconds = membershipCacheSeconds(env);
-      if (ttlSeconds > 0) {
-        membershipCache.set(key, Date.now() + ttlSeconds * 1000);
-        trimMembershipCache();
+  const join = membershipLoads.get(key);
+  if (join) return join();
+  let recoverable = false;
+  const load = async (recovery?: GitHubRequestDeadline) => {
+    const shared = ttlSeconds > 0 ? await sharedMembershipCache(key, env) : undefined;
+    const sharedExpiry =
+      shared && !recovery ? await sharedMembershipExpiry(shared, ttlSeconds) : undefined;
+    if (sharedExpiry !== undefined) {
+      membershipCache.set(key, sharedExpiry);
+      trimMembershipCache();
+      return;
+    }
+    if (recovery) await verifyMembership(identity, policy, recovery);
+    else
+      await withGitHubRequestDeadline(async (deadline) => {
+        try {
+          await verifyMembership(identity, policy, deadline);
+        } catch (error) {
+          recoverable =
+            deadline.canRecover(error) &&
+            (membershipRetryAt.get(identity.tokenID) ?? 0) <= Date.now();
+          throw error;
+        }
+      });
+    if (ttlSeconds > 0) {
+      const expiresAt = Date.now() + ttlSeconds * 1000;
+      membershipCache.set(key, expiresAt);
+      trimMembershipCache();
+      if (shared) {
+        try {
+          await shared.cache.put(
+            shared.request,
+            new Response(String(expiresAt), {
+              headers: { "Cache-Control": `max-age=${ttlSeconds}` },
+            }),
+          );
+        } catch {
+          // Cache availability must not change a successful GitHub check.
+        }
       }
-      return undefined;
-    })
-    .finally(() => membershipLoads.delete(key));
-  membershipLoads.set(key, load);
-  return load;
+    }
+  };
+  let joined: Promise<void> | undefined;
+  const first = load().finally(() => {
+    if (!joined) membershipLoads.delete(key);
+  });
+  // One waiter owns recovery and starts its clock when joining, not when the leader fails.
+  const recover = (deadline: GitHubRequestDeadline) =>
+    first
+      .catch((error: unknown) => {
+        if (!recoverable) throw error;
+        return deadline.wait(() => load(deadline));
+      })
+      .finally(() => membershipLoads.delete(key));
+  membershipLoads.set(key, () => (joined ??= withGitHubRequestDeadline(recover)));
+  return first;
+}
+
+interface SharedMembershipCache {
+  cache: Cache;
+  request: Request;
+}
+
+async function sharedMembershipCache(
+  key: string,
+  env: GitHubMembershipEnv,
+): Promise<SharedMembershipCache | undefined> {
+  // Node has no Cache API; its existing isolate-local behavior is unchanged.
+  if (typeof caches === "undefined" || !env.CRABBOX_SESSION_SECRET) return undefined;
+  try {
+    const encoder = new TextEncoder();
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(env.CRABBOX_SESSION_SECRET),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const signature = await crypto.subtle.sign(
+      "HMAC",
+      hmacKey,
+      encoder.encode(`crabbox:github-membership:v1:${key}`),
+    );
+    const digest = [...new Uint8Array(signature)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    return {
+      cache: caches.default,
+      request: new Request(`https://crabbox.internal/github-membership/v1/${digest}`),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function sharedMembershipExpiry(
+  shared: SharedMembershipCache,
+  ttlSeconds: number,
+): Promise<number | undefined> {
+  try {
+    const response = await shared.cache.match(shared.request);
+    if (!response?.ok) return undefined;
+    const expiresAt = Number(await response.text());
+    const now = Date.now();
+    // Preserve the original deadline when promoting a regional hit into L1.
+    return Number.isSafeInteger(expiresAt) &&
+      expiresAt > now &&
+      expiresAt <= now + ttlSeconds * 1000
+      ? expiresAt
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function requireFreshGitHubMembership(
@@ -112,10 +212,32 @@ export async function requireFreshGitHubMembership(
   normalizedPolicy?: GitHubMembershipPolicy,
 ): Promise<void> {
   const policy = normalizedPolicy ?? githubMembershipPolicy(identity, env);
-  await withGitHubRequestDeadline(async (deadline) => {
+  await withGitHubRequestDeadline((deadline) => verifyMembership(identity, policy, deadline));
+}
+
+async function verifyMembership(
+  identity: GitHubMembershipIdentity,
+  policy: GitHubMembershipPolicy,
+  deadline: GitHubRequestDeadline,
+): Promise<void> {
+  if ((membershipRetryAt.get(identity.tokenID) ?? 0) > Date.now()) {
+    throw new GitHubTransientError(
+      "GitHub requested a delay before verifying this credential again.",
+    );
+  }
+  try {
     await requireExactGitHubAccount(identity.accessToken, identity.owner, identity.login, deadline);
     await requireExactGitHubMembership(identity.accessToken, identity.login, policy, deadline);
-  });
+  } catch (error) {
+    if (error instanceof GitHubRateLimitError && error.retryAt > Date.now()) {
+      membershipRetryAt.set(
+        identity.tokenID,
+        Math.max(membershipRetryAt.get(identity.tokenID) ?? 0, error.retryAt),
+      );
+      trimMembershipCache(membershipRetryAt);
+    }
+    throw error;
+  }
 }
 
 export function githubMembershipPolicy(
@@ -347,15 +469,15 @@ function membershipCacheSeconds(
   return Math.min(maxMembershipCacheSeconds, Math.trunc(value));
 }
 
-function trimMembershipCache(): void {
+function trimMembershipCache(cache = membershipCache): void {
   const now = Date.now();
-  for (const [key, expiresAt] of membershipCache) {
-    if (expiresAt <= now) membershipCache.delete(key);
+  for (const [key, expiresAt] of cache) {
+    if (expiresAt <= now) cache.delete(key);
   }
-  while (membershipCache.size > membershipCacheMaxEntries) {
-    const oldest = membershipCache.keys().next().value;
+  while (cache.size > membershipCacheMaxEntries) {
+    const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
-    membershipCache.delete(oldest);
+    cache.delete(oldest);
   }
 }
 
@@ -370,12 +492,29 @@ function teamKey(org: string, slug: string): string {
   return `${org.toLowerCase()}/${slug.toLowerCase()}`;
 }
 
+class GitHubRateLimitError extends GitHubTransientError {
+  readonly retryAt: number;
+
+  constructor(message: string, response: Response) {
+    super(message);
+    const value = response.headers.get("retry-after") ?? "";
+    const now = Date.now();
+    const until = /^[0-9]+$/.test(value)
+      ? now + Number(value) * 1000
+      : /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[, ]/.test(value)
+        ? Date.parse(value)
+        : 0;
+    this.retryAt = Math.min(until, now + maxMembershipCacheSeconds * 1000);
+  }
+}
+
 async function githubResponseError(
   response: Response,
   message: string,
   deadline: GitHubRequestDeadline,
 ): Promise<Error> {
-  if (response.status === 429 || response.status >= 500) {
+  if (response.status === 429) return new GitHubRateLimitError(message, response);
+  if (response.status >= 500) {
     return new GitHubTransientError(message);
   }
   if (response.status === 401) return new GitHubCredentialError(message);
@@ -385,9 +524,16 @@ async function githubResponseError(
   if (/^required(?:;|$)/.test(sso)) return new GitHubCredentialError(message);
 
   const details = await githubErrorDetails(response, deadline);
-  return github403RequiresReauthentication(details)
-    ? new GitHubCredentialError(message)
-    : new GitHubAuthorizationError(message);
+  if (github403RequiresReauthentication(details)) return new GitHubCredentialError(message);
+  if (
+    response.headers.get("x-ratelimit-remaining") === "0" ||
+    response.headers.has("retry-after") ||
+    details.message.includes("secondary rate limit")
+  ) {
+    deadline.observeBackoff(response, true);
+    return new GitHubRateLimitError(message, response);
+  }
+  return new GitHubAuthorizationError(message);
 }
 
 async function githubErrorDetails(
@@ -395,17 +541,20 @@ async function githubErrorDetails(
   deadline: GitHubRequestDeadline,
 ): Promise<{ message: string; documentationURL: string }> {
   try {
-    const body = await deadline.json<{ message?: unknown; documentation_url?: unknown }>(response);
+    const body = await deadline.json<{ message?: unknown; documentation_url?: unknown } | null>(
+      response,
+    );
     return {
-      message: typeof body.message === "string" ? body.message.trim().toLowerCase() : "",
+      message: typeof body?.message === "string" ? body.message.trim().toLowerCase() : "",
       documentationURL:
-        typeof body.documentation_url === "string"
+        typeof body?.documentation_url === "string"
           ? body.documentation_url.trim().toLowerCase()
           : "",
     };
   } catch (error) {
+    if (error instanceof SyntaxError) return { message: "", documentationURL: "" };
     if (error instanceof GitHubTransientError) throw error;
-    return { message: "", documentationURL: "" };
+    throw new GitHubTransientError("Could not read GitHub's response.", { cause: error });
   }
 }
 

@@ -29,6 +29,16 @@ keeps coordinator-backed leases heartbeating and marks direct-provider leases
 running/ready where supported. Pass `--reclaim` when you are intentionally
 taking over a lease that is claimed by another repo checkout.
 
+## SSH key-exchange policy
+
+Use the same [explicit KEX policy](ssh.md#ssh-key-exchange-policy) as `crabbox ssh`.
+The default remains `provider-default`. The initial explicit-policy route is a
+direct static Linux SSH target with existing strict host trust.
+`hybrid-required` offers only `mlkem768x25519-sha256`; `classical-only` offers
+only `curve25519-sha256`. Unsupported routes or failed host/authentication/KEX
+checks stop before the interactive session. Crabbox never silently retries with
+a weaker policy or replays interactive input on another endpoint.
+
 ## Network selection
 
 The `--network` flag controls which path to the box the SSH session targets:
@@ -70,6 +80,7 @@ few providers resolve access lazily or wrap the connection:
 --local-container-runtime <path-or-name>
                               Local container CLI override (provider=local-container).
 --network auto|tailscale|public
+--ssh-kex-policy provider-default|hybrid-required|classical-only
 --reclaim                   Claim this lease for the current repo before touching it.
 ```
 

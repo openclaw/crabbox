@@ -1,8 +1,9 @@
 # ssh
 
 `crabbox ssh` resolves a lease and prints a ready-to-run `ssh` command for it.
-It does not open a connection itself — it prints the command so you can copy it,
-pipe it, or wrap it in your own tooling.
+It does not open an interactive session; resolution can make bounded SSH
+readiness probes. It prints the command so you can copy it, pipe it, or wrap it
+in your own tooling.
 
 Use [`crabbox connect`](connect.md) when you want Crabbox to open the
 interactive SSH session directly.
@@ -31,6 +32,11 @@ Cancellation by the caller stops the command without printing a successful
 result. Pass `--reclaim` when you are intentionally taking over a lease that is
 claimed by another repo checkout.
 
+For Islo leases, this refresh preserves the acquisition-time sandbox binding and
+creator attribution. Printing an SSH command during a non-kept run does not
+transfer cleanup ownership; the run still releases its own sandbox. Later stop
+operations still compare creator attribution with the original claim.
+
 For coordinator-managed leases, the local claim records the idle timeout
 reported by the coordinator. Printing an SSH command preserves that policy;
 it does not replace it with the local configuration's default.
@@ -41,6 +47,35 @@ IDs. Missing identity fields remain unknown for compatibility with older claims;
 they do not establish ownership. When discarding a resolver-created alias,
 Crabbox removes its stored key only after validating and removing its unchanged
 claim. A key directory without an accompanying claim is retained.
+
+## SSH key-exchange policy
+
+`--ssh-kex-policy` is an explicit login policy. Omitting it or selecting
+`provider-default` preserves the provider's existing negotiation and host-trust
+behavior. `hybrid-required` permits only `mlkem768x25519-sha256`;
+`classical-only` permits only `curve25519-sha256`. Neither choice changes the
+selected resource provider or authentication key.
+
+Explicit policies currently support direct static `provider=ssh` Linux targets
+in normal mode, without power hooks, SSH config routing, proxy commands, or
+jump hosts. The existing selected `known_hosts` file must be a regular local
+file not writable by group or others. Crabbox uses strict host-key checking and
+will not add, replace, or discover a trusted host key. Verify the host through
+your existing trusted process before using the policy.
+
+Crabbox checks the selected OpenSSH executable's local KEX capabilities, binds
+that executable to the request, disables ambient SSH routing and connection
+multiplexing, and verifies the selected endpoint before returning. The printed
+command includes the exact executable and KEX option. An unsupported client,
+provider, peer, authentication identity, or host key fails the invocation.
+There is no automatic hybrid-to-classical retry. After investigating a failure,
+you can deliberately start a new `classical-only` invocation against the same
+lease and trust store. This option addresses key exchange; it does not migrate
+SSH authentication or host-signing keys.
+
+```sh
+crabbox ssh --provider ssh --target linux --static-host builder.example.com --ssh-kex-policy hybrid-required
+```
 
 ## Network selection
 
@@ -91,6 +126,7 @@ providers resolve access lazily or wrap the connection:
 --local-container-runtime <path-or-name>
                               Local container CLI override (provider=local-container).
 --network auto|tailscale|public
+--ssh-kex-policy provider-default|hybrid-required|classical-only
 --reclaim                   Claim this lease for the current repo before touching it.
 --show-secret               Print secret auth material for token-based SSH providers.
 ```

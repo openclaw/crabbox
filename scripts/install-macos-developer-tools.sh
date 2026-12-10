@@ -2,13 +2,13 @@
 set -euo pipefail
 
 brew_update="${CRABBOX_MACOS_BREW_UPDATE:-1}"
-pnpm_version="${CRABBOX_MACOS_PNPM_VERSION:-11.1.0}"
+pnpm_version="${CRABBOX_MACOS_PNPM_VERSION:-11.29.0}"
 node_formula="${CRABBOX_MACOS_NODE_FORMULA:-node@24}"
 python_formula="${CRABBOX_MACOS_PYTHON_FORMULA:-python@3.13}"
 require_xcode="${CRABBOX_MACOS_REQUIRE_XCODE:-0}"
 xcode_developer_dir="${CRABBOX_MACOS_XCODE_DEVELOPER_DIR:-}"
 force_links="${CRABBOX_MACOS_FORCE_LINKS:-0}"
-trufflehog_version="3.99.4"
+trufflehog_version="3.100.1"
 trufflehog_bin_dir="${CRABBOX_MACOS_TRUFFLEHOG_BIN_DIR:-/usr/local/bin}"
 homebrew_install_commit="280cbc9adffcbdef15dd1c9d991ef2d1dd7cfc9c"
 homebrew_install_sha256="f3e91784ffeda32bc397de7acc1154724cc47522a459c9ac656cca176eeba457"
@@ -305,8 +305,8 @@ trufflehog_arch() {
 
 trufflehog_sha256_for_arch() {
   case "$1" in
-    amd64) printf '%s\n' "c10e3ec17550e24081b9e045396cf78e494a86616736f0472024519b7416aa37" ;;
-    arm64) printf '%s\n' "dc942daecb4a7795fd0a7421c66281bd4cc2ba29a265f3f6c63ecb684a6db291" ;;
+    amd64) printf '%s\n' "928cb350c72861077e1e05cca1570513418c54ad22a4fd61141f9fc97634c62f" ;;
+    arm64) printf '%s\n' "baf7600403c029adcaabbc7efd262c5e26b7c654fb88d7334eb56682aaa2f000" ;;
     *)
       log "unsupported TruffleHog architecture: $1"
       return 1

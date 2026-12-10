@@ -23,6 +23,30 @@ hydration, sync, result collection, rendering, and timing consistent across
 providers. A provider describes what it can do and returns a backend object. It
 does not fork the command surface.
 
+## Explicit SSH login KEX policy
+
+`SSHLoginBackend` remains source-compatible. An adapter that can account for
+every SSH connection during login may also implement:
+
+```go
+type SSHLoginPolicyBackend interface {
+    ValidateSSHLoginPolicy(context.Context, ResolveRequest, SSHKEXPolicy) error
+}
+```
+
+Core invokes this optional hook before `Resolve` for a non-default
+`ResolveRequest.SSHKEXPolicy`. A missing hook rejects the request. The hook must
+perform a non-executing route check; it cannot acquire a replacement provider,
+create trust, or weaken the request. Core then validates the resolved route,
+binds the capability-checked OpenSSH executable, and retains the same policy
+through endpoint selection and connection construction. `FeatureSSH` alone is
+not evidence of a particular KEX algorithm.
+
+The initial implementation is the static SSH adapter's direct Linux/normal
+login without lifecycle hooks, opaque routing, or jump hosts. Other adapters
+retain their default behavior until their complete route and hop owners are
+qualified. This is a login request, not a lease schema or acquisition setting.
+
 ## Choose the backend shape
 
 Start by picking the execution model. A provider's `Configure` returns a
@@ -266,7 +290,7 @@ type IdempotentLeaseIDBackend interface {
 ```
 
 The ASCII Box, AWS, Azure, DigitalOcean, Daytona, GitHub Codespaces, Incus, Linode, Machine0, local-container, Parallels,
-Proxmox, RunPod, and Tenki direct backends implement this capability; coordinator-backed
+Proxmox, RunPod, Sprites, and Tenki direct backends implement this capability; coordinator-backed
 leases support it through the coordinator wrapper. External
 backends support it only when their configured protocol explicitly advertises
 idempotent lease IDs. `crabbox warmup --lease-id` rejects other backends before
@@ -567,6 +591,7 @@ internal/providers/proxmox              # Proxmox VE SSH lease backend
 internal/providers/parallels            # Parallels macOS VM host SSH lease backend
 internal/providers/localcontainer       # local Docker container SSH backend
 internal/providers/multipass            # Canonical Multipass local Ubuntu VM SSH backend
+internal/providers/utm                  # Local UTM Linux template and existing pinned-key macOS lease backend
 internal/providers/ssh                  # static / BYO SSH backend
 internal/providers/daytona              # Daytona SSH lease + delegated SDK backend
 internal/providers/kubevirt             # generic KubeVirt SSH backend
@@ -837,6 +862,11 @@ Acquisition and resolution share mechanics with provider-neutral contracts:
   and reuses stored-key rebinding for ordinary resolution. Release-only resolution
   skips stored-key lookup while preserving the configured endpoint. Adapters retain
   ownership of region selection, host selection, and resource validation.
+  Live release targets must retain the adapter-selected SSH endpoint without
+  requiring key preparation. Hostless absent-resource recovery targets remain
+  hostless. The release caller rebinds stored credentials only for optional guest
+  cleanup, after the provider's ownership gate; preparation failures warn and do
+  not prevent provider release.
 - `shared.ClaimBinding`, `shared.ValidateClaimBinding`,
   `shared.ResolveProviderClaimStrict`, and `shared.ErrStrictClaimMismatch`
   validate structural identity and exact provider/scope-bound claim lookup;

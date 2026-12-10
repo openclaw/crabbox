@@ -54,8 +54,10 @@ func (a App) status(ctx context.Context, args []string) error {
 	cancel := func() {}
 	if *wait {
 		statusCtx, cancel = context.WithTimeout(ctx, *waitTimeout)
+		statusCtx = withCoordinatorPollReads(statusCtx)
 	}
 	defer cancel()
+	fallbackPrinted := false
 	for {
 		var state statusView
 		var err error
@@ -94,6 +96,10 @@ func (a App) status(ctx context.Context, args []string) error {
 			}
 			return err
 		}
+		if state.NetworkFallbackReason != "" && !fallbackPrinted {
+			fmt.Fprintf(a.Stderr, "network fallback %s\n", state.NetworkFallbackReason)
+			fallbackPrinted = true
+		}
 		addStatusLifetime(&state, cfg)
 		if *jsonOut {
 			if !*wait || statusWaitDone(state) {
@@ -119,6 +125,7 @@ func (a App) status(ctx context.Context, args []string) error {
 			}
 			telemetry += lifetimePolicySummary(state.LifetimePolicy)
 			printStatusLifetime(a.Stdout, state)
+			printStatusCleanup(a.Stdout, state)
 			fmt.Fprintf(a.Stdout, "%s slug=%s provider=%s target=%s windows_mode=%s state=%s type=%s host=%s pond=%s network=%s%s ready=%t has_host=%t idle_for=%s idle_timeout=%s expires=%s%s\n", state.ID, blank(state.Slug, "-"), state.Provider, state.TargetOS, blank(state.WindowsMode, "-"), state.State, state.ServerType, state.Host, blank(state.Pond, "-"), state.Network, tailscale, state.Ready, state.HasHost, blank(state.IdleFor, "-"), blank(state.IdleTimeout, "-"), blank(state.ExpiresAt, "-"), telemetry)
 		}
 		if *wait {
@@ -242,7 +249,7 @@ func statusViewFromLeaseTarget(ctx context.Context, cfg Config, lease LeaseTarge
 	}
 	target = resolved.Target
 	state := blank(server.Labels["state"], server.Status)
-	ready := hasHost && leaseStatusStateCanBeReady(lease, state) && ProbeSSHReady(ctx, &target, statusSSHReadinessTimeout(target))
+	ready := strings.TrimSpace(target.Host) != "" && leaseStatusStateCanBeReady(lease, state) && ProbeSSHReady(ctx, &target, statusSSHReadinessTimeout(target))
 	meta := serverTailscaleMetadata(server)
 	var tailscale *TailscaleMetadata
 	if meta.Enabled {
@@ -254,35 +261,36 @@ func statusViewFromLeaseTarget(ctx context.Context, cfg Config, lease LeaseTarge
 		serverID = server.DisplayID()
 	}
 	return statusView{
-		LifetimePolicy:   server.LifetimePolicy,
-		ID:               lease.LeaseID,
-		Slug:             ServerSlug(server),
-		Provider:         provider,
-		TargetOS:         blank(server.Labels["target"], cfg.TargetOS),
-		WorkRoot:         statusWorkRoot(cfg, server, target),
-		WindowsMode:      blank(server.Labels["windows_mode"], cfg.WindowsMode),
-		State:            state,
-		ServerID:         serverID,
-		ServerType:       server.ServerType.Name,
-		Host:             server.PublicNet.IPv4.IP,
-		Pond:             blank(server.Labels[pondLabelKey], cfg.Pond),
-		Network:          resolved.Network,
-		Tailscale:        tailscale,
-		SSHHost:          target.Host,
-		SSHHostKey:       target.SSHHostKey,
-		SSHUser:          redactedSSHUser(cfg, server, target),
-		SSHPort:          target.Port,
-		SSHFallbackPorts: target.FallbackPorts,
-		SSHKey:           target.Key,
-		LastTouchedAt:    blank(LeaseLabelTimeDisplay(server.Labels["last_touched_at"]), server.Labels["last_touched_at"]),
-		IdleFor:          idleForString(server.Labels["last_touched_at"], time.Now()),
-		IdleTimeout:      LeaseLabelDurationDisplay(server.Labels["idle_timeout_secs"], server.Labels["idle_timeout"]),
-		ExpiresAt:        blank(LeaseLabelTimeDisplay(server.Labels["expires_at"]), server.Labels["expires_at"]),
-		Labels:           server.Labels,
-		ProviderMetadata: inspectProviderMetadata(provider, server.ProviderMetadata),
-		ImageEvidence:    CloneImageEvidence(server.ImageEvidence),
-		HasHost:          hasHost,
-		Ready:            ready,
+		LifetimePolicy:        server.LifetimePolicy,
+		ID:                    lease.LeaseID,
+		Slug:                  ServerSlug(server),
+		Provider:              provider,
+		TargetOS:              blank(server.Labels["target"], cfg.TargetOS),
+		WorkRoot:              statusWorkRoot(cfg, server, target),
+		WindowsMode:           blank(server.Labels["windows_mode"], cfg.WindowsMode),
+		State:                 state,
+		ServerID:              serverID,
+		ServerType:            server.ServerType.Name,
+		Host:                  server.PublicNet.IPv4.IP,
+		Pond:                  blank(server.Labels[pondLabelKey], cfg.Pond),
+		Network:               resolved.Network,
+		NetworkFallbackReason: resolved.FallbackReason,
+		Tailscale:             tailscale,
+		SSHHost:               target.Host,
+		SSHHostKey:            target.SSHHostKey,
+		SSHUser:               redactedSSHUser(cfg, server, target),
+		SSHPort:               target.Port,
+		SSHFallbackPorts:      target.FallbackPorts,
+		SSHKey:                target.Key,
+		LastTouchedAt:         blank(LeaseLabelTimeDisplay(server.Labels["last_touched_at"]), server.Labels["last_touched_at"]),
+		IdleFor:               idleForString(server.Labels["last_touched_at"], time.Now()),
+		IdleTimeout:           LeaseLabelDurationDisplay(server.Labels["idle_timeout_secs"], server.Labels["idle_timeout"]),
+		ExpiresAt:             blank(LeaseLabelTimeDisplay(server.Labels["expires_at"]), server.Labels["expires_at"]),
+		Labels:                server.Labels,
+		ProviderMetadata:      inspectProviderMetadata(provider, server.ProviderMetadata),
+		ImageEvidence:         CloneImageEvidence(server.ImageEvidence),
+		HasHost:               hasHost,
+		Ready:                 ready,
 	}, nil
 }
 
@@ -310,58 +318,62 @@ func leaseStatusStateCanBeReady(lease LeaseTarget, state string) bool {
 }
 
 type StatusView struct {
-	Retention         *SessionDiskRetentionView `json:"retention,omitempty"`
-	LeasePolicy       *CoordinatorLeasePolicy   `json:"leasePolicy,omitempty"`
-	RemainingLifetime string                    `json:"remainingLifetime,omitempty"`
-	MaxLifetime       string                    `json:"maxLifetime,omitempty"`
-	LifetimePolicy    *LeaseLifetimePolicy      `json:"lifetimePolicy,omitempty"`
-	ID                string                    `json:"id"`
-	Slug              string                    `json:"slug,omitempty"`
-	Provider          string                    `json:"provider"`
-	TargetOS          string                    `json:"target"`
-	WorkRoot          string                    `json:"workroot,omitempty"`
-	WindowsMode       string                    `json:"windowsMode,omitempty"`
-	State             string                    `json:"state"`
-	ServerID          string                    `json:"serverId"`
-	ServerType        string                    `json:"serverType"`
-	ImageEvidence     *ImageEvidence            `json:"imageEvidence,omitempty"`
+	NetworkFallbackReason string                    `json:"-"`
+	Retention             *SessionDiskRetentionView `json:"retention,omitempty"`
+	LeasePolicy           *CoordinatorLeasePolicy   `json:"leasePolicy,omitempty"`
+	RemainingLifetime     string                    `json:"remainingLifetime,omitempty"`
+	MaxLifetime           string                    `json:"maxLifetime,omitempty"`
+	LifetimePolicy        *LeaseLifetimePolicy      `json:"lifetimePolicy,omitempty"`
+	ID                    string                    `json:"id"`
+	Slug                  string                    `json:"slug,omitempty"`
+	Provider              string                    `json:"provider"`
+	TargetOS              string                    `json:"target"`
+	WorkRoot              string                    `json:"workroot,omitempty"`
+	WindowsMode           string                    `json:"windowsMode,omitempty"`
+	State                 string                    `json:"state"`
+	ServerID              string                    `json:"serverId"`
+	ServerType            string                    `json:"serverType"`
+	ImageEvidence         *ImageEvidence            `json:"imageEvidence,omitempty"`
 	// ProviderResourceID optionally exposes an immutable provider resource ID.
 	// ServerID keeps each provider's existing identity semantics; for Islo it
 	// is the sandbox name rather than the immutable sandbox ID.
-	ProviderResourceID           string                   `json:"providerResourceId,omitempty"`
-	Host                         string                   `json:"host"`
-	Pond                         string                   `json:"pond,omitempty"`
-	Network                      NetworkMode              `json:"network"`
-	NetworkDiagnostics           *LeaseNetworkDiagnostics `json:"networkDiagnostics,omitempty"`
-	Tailscale                    *TailscaleMetadata       `json:"tailscale,omitempty"`
-	SSHHost                      string                   `json:"sshHost"`
-	SSHHostKey                   string                   `json:"sshHostKey,omitempty"`
-	ProviderAccessExpiresAt      string                   `json:"providerAccessExpiresAt,omitempty"`
-	SSHUser                      string                   `json:"sshUser"`
-	SSHPort                      string                   `json:"sshPort"`
-	SSHFallbackPorts             []string                 `json:"sshFallbackPorts,omitempty"`
-	SSHKey                       string                   `json:"sshKey"`
-	LastTouchedAt                string                   `json:"lastTouchedAt,omitempty"`
-	IdleFor                      string                   `json:"idleFor,omitempty"`
-	IdleTimeout                  string                   `json:"idleTimeout,omitempty"`
-	ExpiresAt                    string                   `json:"expiresAt,omitempty"`
-	CleanupStatus                string                   `json:"cleanupStatus,omitempty"`
-	ProviderCleanup              *ProviderCleanupEvidence `json:"providerCleanup,omitempty"`
-	CleanupStartedAt             string                   `json:"cleanupStartedAt,omitempty"`
-	CleanupCompletedAt           string                   `json:"cleanupCompletedAt,omitempty"`
-	CleanupError                 string                   `json:"cleanupError,omitempty"`
-	CleanupRetryAt               string                   `json:"cleanupRetryAt,omitempty"`
-	ReleaseDeletesServer         *bool                    `json:"releaseDeletesServer,omitempty"`
-	FailureError                 string                   `json:"failureError,omitempty"`
-	ProvisioningPhase            string                   `json:"provisioningPhase,omitempty"`
-	ProvisioningResourceMayExist *bool                    `json:"provisioningResourceMayExist,omitempty"`
-	ProvisioningFailureRetryable *bool                    `json:"provisioningFailureRetryable,omitempty"`
-	Labels                       map[string]string        `json:"labels,omitempty"`
-	ProviderMetadata             map[string]any           `json:"providerMetadata,omitempty"`
-	HasHost                      bool                     `json:"hasHost"`
-	Ready                        bool                     `json:"ready"`
-	Telemetry                    *LeaseTelemetry          `json:"telemetry,omitempty"`
-	TelemetryHistory             []*LeaseTelemetry        `json:"telemetryHistory,omitempty"`
+	ProviderResourceID           string                             `json:"providerResourceId,omitempty"`
+	Host                         string                             `json:"host"`
+	Pond                         string                             `json:"pond,omitempty"`
+	Network                      NetworkMode                        `json:"network"`
+	NetworkDiagnostics           *LeaseNetworkDiagnostics           `json:"networkDiagnostics,omitempty"`
+	Tailscale                    *TailscaleMetadata                 `json:"tailscale,omitempty"`
+	SSHHost                      string                             `json:"sshHost"`
+	SSHHostKey                   string                             `json:"sshHostKey,omitempty"`
+	ProviderAccessExpiresAt      string                             `json:"providerAccessExpiresAt,omitempty"`
+	SSHUser                      string                             `json:"sshUser"`
+	SSHPort                      string                             `json:"sshPort"`
+	SSHFallbackPorts             []string                           `json:"sshFallbackPorts,omitempty"`
+	SSHKey                       string                             `json:"sshKey"`
+	LastTouchedAt                string                             `json:"lastTouchedAt,omitempty"`
+	IdleFor                      string                             `json:"idleFor,omitempty"`
+	IdleTimeout                  string                             `json:"idleTimeout,omitempty"`
+	ExpiresAt                    string                             `json:"expiresAt,omitempty"`
+	CleanupStatus                string                             `json:"cleanupStatus,omitempty"`
+	ProviderCleanup              *ProviderCleanupEvidence           `json:"providerCleanup,omitempty"`
+	CleanupStartedAt             string                             `json:"cleanupStartedAt,omitempty"`
+	CleanupCompletedAt           string                             `json:"cleanupCompletedAt,omitempty"`
+	CleanupError                 string                             `json:"cleanupError,omitempty"`
+	CleanupRetryAt               string                             `json:"cleanupRetryAt,omitempty"`
+	CleanupRefusedSince          string                             `json:"cleanupRefusedSince,omitempty"`
+	CleanupBlockedAt             string                             `json:"cleanupBlockedAt,omitempty"`
+	DeferredCleanupBlocked       *CoordinatorDeferredCleanupBlocked `json:"deferredCleanupBlocked,omitempty"`
+	ReleaseDeletesServer         *bool                              `json:"releaseDeletesServer,omitempty"`
+	FailureError                 string                             `json:"failureError,omitempty"`
+	ProvisioningPhase            string                             `json:"provisioningPhase,omitempty"`
+	ProvisioningResourceMayExist *bool                              `json:"provisioningResourceMayExist,omitempty"`
+	ProvisioningFailureRetryable *bool                              `json:"provisioningFailureRetryable,omitempty"`
+	Labels                       map[string]string                  `json:"labels,omitempty"`
+	ProviderMetadata             map[string]any                     `json:"providerMetadata,omitempty"`
+	HasHost                      bool                               `json:"hasHost"`
+	Ready                        bool                               `json:"ready"`
+	Telemetry                    *LeaseTelemetry                    `json:"telemetry,omitempty"`
+	TelemetryHistory             []*LeaseTelemetry                  `json:"telemetryHistory,omitempty"`
 }
 
 type statusView = StatusView
@@ -446,6 +458,18 @@ func (a App) resolveSSHLeaseWithRequestConfig(ctx context.Context, cfg *Config, 
 	}
 	req.Options = leaseOptionsFromConfig(*cfg)
 	req.Options.ProviderScope = providerClaimScope(backend.Spec().Name, *cfg)
+	if req.SSHKEXPolicy != SSHKEXProviderDefault {
+		if _, err := req.SSHKEXPolicy.algorithm(); err != nil {
+			return LeaseTarget{}, err
+		}
+		policyBackend, ok := backend.(SSHLoginPolicyBackend)
+		if !allowLoginOnly || !ok {
+			return LeaseTarget{}, &SSHKEXPolicyError{Policy: req.SSHKEXPolicy, Implementation: "provider=" + backend.Spec().Name, Reason: "explicit login policy is unsupported"}
+		}
+		if err := policyBackend.ValidateSSHLoginPolicy(ctx, req, req.SSHKEXPolicy); err != nil {
+			return LeaseTarget{}, err
+		}
+	}
 	var lease LeaseTarget
 	if req.NoLocalStateMutations {
 		lease, err = sshBackend.Resolve(ctx, req)
@@ -462,6 +486,9 @@ func (a App) resolveSSHLeaseWithRequestConfig(ctx context.Context, cfg *Config, 
 		return LeaseTarget{}, err
 	}
 	applyResolvedLeaseConfig(cfg, lease.Server, &lease.SSH)
+	if err := bindSSHLoginPolicy(ctx, &lease.SSH, req.SSHKEXPolicy); err != nil {
+		return LeaseTarget{}, err
+	}
 	return lease, nil
 }
 
@@ -708,4 +735,26 @@ func printStatusLifetime(out io.Writer, state StatusView) {
 		}
 		fmt.Fprintln(out)
 	}
+}
+
+func printStatusCleanup(out io.Writer, state StatusView) {
+	if state.CleanupStatus == "pending" || state.CleanupStartedAt != "" {
+		return
+	}
+	if state.CleanupStatus != "blocked" && cleanupBlockedSummary(state.CleanupBlockedAt, state.CleanupError, state.DeferredCleanupBlocked) == "" {
+		return
+	}
+	if state.CleanupError != "" && state.DeferredCleanupBlocked == nil {
+		fmt.Fprintf(out, "cleanup=blocked; automatic retries stopped; coordinator reported: %s\n", state.CleanupError)
+		return
+	}
+	resource := blank(state.ServerID, state.ID)
+	if state.DeferredCleanupBlocked != nil {
+		resource = state.DeferredCleanupBlocked.Name
+	}
+	summary := cleanupBlockedSummary(state.CleanupBlockedAt, state.CleanupError, state.DeferredCleanupBlocked)
+	if summary == "" {
+		summary = "blocked"
+	}
+	fmt.Fprintf(out, "cleanup=%s; automatic retries stopped; inspect resource %s, delete or restore it, then run crabbox stop --provider %s --id %s again\n", summary, resource, state.Provider, state.ID)
 }

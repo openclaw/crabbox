@@ -30,8 +30,8 @@ func (a App) adminLeases(ctx context.Context, args []string) error {
 		return json.NewEncoder(a.Stdout).Encode(nonNullJSONCollection(leases))
 	}
 	for _, lease := range leases {
-		fmt.Fprintf(a.Stdout, "%-16s %-16s %-8s %-10s %-14s %-24s owner=%s org=%s idle=%s expires=%s%s\n",
-			lease.ID, blank(lease.Slug, "-"), lease.Provider, lease.State, lease.ServerType, lease.Host, lease.Owner, lease.Org, formatSecondsDuration(lease.IdleTimeoutSeconds), blank(lease.ExpiresAt, "-"), lifetimePolicySummary(lease.LifetimePolicy))
+		fmt.Fprintf(a.Stdout, "%-16s %-16s %-8s %-10s %-14s %-24s owner=%s org=%s idle=%s expires=%s%s%s\n",
+			lease.ID, blank(lease.Slug, "-"), lease.Provider, lease.State, lease.ServerType, lease.Host, lease.Owner, lease.Org, formatSecondsDuration(lease.IdleTimeoutSeconds), blank(lease.ExpiresAt, "-"), lifetimePolicySummary(lease.LifetimePolicy), leaseCleanupSummary(lease))
 	}
 	return nil
 }
@@ -76,7 +76,36 @@ func (a App) adminLeaseAudit(ctx context.Context, args []string) error {
 	return nil
 }
 
+func cleanupBlockedSummary(at, message string, deferred *CoordinatorDeferredCleanupBlocked) string {
+	if at == "" && deferred != nil && deferred.RetryingAt == "" {
+		at, message = deferred.BlockedAt, deferred.Error
+	}
+	if at == "" {
+		return ""
+	}
+	return fmt.Sprintf("blocked since=%s error=%s", at, message)
+}
+
+func leaseCleanupSummary(lease CoordinatorLease) string {
+	if lease.CleanupStartedAt != "" || lease.CleanupStatus == "pending" {
+		return ""
+	}
+	if summary := cleanupBlockedSummary(lease.CleanupBlockedAt, lease.CleanupError, lease.DeferredCleanupBlocked); summary != "" {
+		return " cleanup=" + summary
+	}
+	if lease.CleanupStatus == "blocked" {
+		return " cleanup=blocked error=" + lease.CleanupError
+	}
+	if lease.CleanupStatus == "failed" || lease.CleanupError != "" {
+		return " cleanup=failed error=" + lease.CleanupError
+	}
+	return ""
+}
+
 func leaseAuditCleanupSummary(audit CoordinatorLeaseCloudAudit) string {
+	if summary := cleanupBlockedSummary(audit.CleanupBlockedAt, audit.CleanupError, audit.DeferredCleanupBlocked); summary != "" {
+		return summary
+	}
 	if audit.CleanupAttempts == 0 && audit.CleanupError == "" {
 		return "-"
 	}
@@ -148,6 +177,7 @@ const awsProviderPolicyJSON = `{
         "ec2:DescribeImages",
         "ec2:DescribeInstances",
         "ec2:DescribeInstanceTypes",
+        "ec2:DescribeSpotPriceHistory",
         "ec2:DescribeKeyPairs",
         "ec2:DescribeSecurityGroups",
         "ec2:DescribeFastSnapshotRestores",
@@ -183,6 +213,21 @@ const awsProviderPolicyJSON = `{
       "Action": "ec2:DescribeVolumes",
       "Resource": "*",
       "Condition": {"StringEquals": {"aws:RequestedRegion": "<aws-region>"}}
+    },
+    {
+      "Sid": "DeleteOwnedRootVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:<aws-region>:<aws-resource-account>:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "<aws-region>",
+          "aws:ResourceAccount": "<aws-account>",
+          "ec2:ResourceTag/crabbox": "true",
+          "ec2:ResourceTag/created_by": "crabbox"
+        },
+        "StringLike": {"ec2:ResourceTag/lease": "cbx_????????????"}
+      }
     },
     {
       "Sid": "StopAndTerminateOwnedInstances",
@@ -798,11 +843,7 @@ func configuredAdminCoordinator() (*CoordinatorClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.CoordAdminToken != "" {
-		cfg.CoordToken = cfg.CoordAdminToken
-		cfg.CoordTokenCommand = nil
-	}
-	coord, ok, err := newCoordinatorClient(cfg)
+	coord, ok, err := newCoordinatorClient(adminCoordinatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}

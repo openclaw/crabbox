@@ -33,7 +33,7 @@ import {
   type LeaseConfig,
 } from "../src/config";
 import { appendCreationSteps, withCreationSteps } from "../src/creation-events";
-import type { LeaseRecord } from "../src/types";
+import type { LeaseRecord, ProviderMachine } from "../src/types";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1395,6 +1395,8 @@ describe("aws provider", () => {
         status: "running",
         serverType: "m7i.large",
         labels: {},
+        awsRootVolumeID: "vol-0123456789abcdef0",
+        awsRootDeviceName: "/dev/sda1",
       });
 
     const resultPromise = client.waitForServerIP("i-1");
@@ -1402,6 +1404,199 @@ describe("aws provider", () => {
     await expect(resultPromise).resolves.toMatchObject({ host: "203.0.113.10" });
     expect(findServer).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { privateAddress: false, missing: "awsRootVolumeID" },
+    { privateAddress: false, missing: "awsRootDeviceName" },
+    { privateAddress: true, missing: "awsRootVolumeID" },
+    { privateAddress: true, missing: "awsRootDeviceName" },
+  ] as const)(
+    "waits for $missing before handing off an addressed instance (private=$privateAddress)",
+    async ({ privateAddress, missing }) => {
+      vi.useFakeTimers();
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+        "us-east-1",
+      );
+      const ready: ProviderMachine = {
+        id: "i-0123456789abcdef0",
+        cloudID: "i-0123456789abcdef0",
+        name: "blue-lobster",
+        provider: "aws",
+        host: privateAddress ? "" : "203.0.113.10",
+        privateHost: "10.0.2.15",
+        status: "running",
+        serverType: "m7i.large",
+        labels: {},
+        awsRootVolumeID: "vol-0123456789abcdef0",
+        awsRootDeviceName: "/dev/sda1",
+      };
+      const pending = { ...ready };
+      delete pending[missing];
+      const findServer = vi
+        .spyOn(client, "findServer")
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(ready);
+      const resolved = vi.fn<(value: ProviderMachine) => void>();
+      const result = client.waitForServerIP(ready.cloudID, privateAddress);
+      void result.then(resolved);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolved).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(result).resolves.toMatchObject({
+        host: privateAddress ? ready.privateHost : ready.host,
+        awsRootVolumeID: ready.awsRootVolumeID,
+        awsRootDeviceName: ready.awsRootDeviceName,
+      });
+      expect(findServer).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([false, true])(
+    "acquires after 60 seconds without a root mapping (private=%s)",
+    async (privateAddress) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+        "us-east-1",
+      );
+      const reads: number[] = [];
+      vi.spyOn(client, "findServer").mockImplementation(async () => {
+        reads.push(Date.now());
+        return {
+          id: "i-0123456789abcdef0",
+          cloudID: "i-0123456789abcdef0",
+          name: "blue-lobster",
+          provider: "aws",
+          host: privateAddress ? "" : "203.0.113.10",
+          privateHost: "10.0.2.15",
+          status: "running",
+          serverType: "m7i.large",
+          labels: {},
+        };
+      });
+      const resolved = vi.fn<(value: ProviderMachine) => void>();
+      const result = client.waitForServerIP("i-0123456789abcdef0", privateAddress);
+      void result.then(resolved);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(resolved).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({
+        host: privateAddress ? "10.0.2.15" : "203.0.113.10",
+      });
+      expect((await result).awsRootVolumeID).toBeUndefined();
+      expect(reads).toEqual([
+        0, 250, 750, 1750, 3750, 7750, 12750, 17750, 22750, 27750, 32750, 37750, 42750, 47750,
+        52750, 57750,
+      ]);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "aws acquisition instance=i-0123456789abcdef0: original root disk mapping unavailable after bounded wait; continuing without original root identity",
+      );
+    },
+  );
+
+  it("records a root mapping delayed until near the end of the extra window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "us-east-1",
+    );
+    vi.spyOn(client, "findServer").mockImplementation(async () => ({
+      id: "i-test",
+      cloudID: "i-test",
+      name: "test",
+      provider: "aws",
+      host: "203.0.113.10",
+      status: "running",
+      serverType: "m7i.large",
+      labels: {},
+      ...(Date.now() >= 55_000
+        ? { awsRootVolumeID: "vol-0123456789abcdef0", awsRootDeviceName: "/dev/sda1" }
+        : {}),
+    }));
+    const result = client.waitForServerIP("i-test");
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({
+      awsRootVolumeID: "vol-0123456789abcdef0",
+      awsRootDeviceName: "/dev/sda1",
+    });
+    expect(Date.now()).toBe(57_750);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("caps the root window at the existing deadline without failing acquisition", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "us-east-1",
+    );
+    const reads: number[] = [];
+    vi.spyOn(client, "findServer").mockImplementation(async () => {
+      reads.push(Date.now());
+      return {
+        id: "i-test",
+        cloudID: "i-test",
+        name: "test",
+        provider: "aws",
+        host: Date.now() >= 590_000 ? "203.0.113.10" : "",
+        status: "running",
+        serverType: "m7i.large",
+        labels: {},
+      };
+    });
+    const result = client.waitForServerIP("i-test");
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({ host: "203.0.113.10" });
+    expect(Date.now()).toBe(600_000);
+    expect(reads.at(-1)).toBe(597_750);
+  });
+
+  it.each(["cancelled", "authority lost", "terminal", "cancelled at handoff"])(
+    "preserves %s checks during the root window",
+    async (failure) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+        "us-east-1",
+      );
+      vi.spyOn(client, "findServer").mockImplementation(async () => ({
+        id: "i-test",
+        cloudID: "i-test",
+        name: "test",
+        provider: "aws",
+        host: "203.0.113.10",
+        status: failure === "terminal" && Date.now() >= 250 ? "terminated" : "running",
+        serverType: "m7i.large",
+        labels: {},
+      }));
+      const checkReadiness = async () => {
+        if (
+          failure !== "terminal" &&
+          Date.now() >= (failure === "cancelled at handoff" ? 60_000 : 250)
+        ) {
+          throw new Error(failure);
+        }
+      };
+      const result = client
+        .waitForServerIP("i-test", false, checkReadiness)
+        .catch((error: Error) => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toBeInstanceOf(Error);
+      expect(((await result) as Error).message).toContain(
+        failure === "terminal" ? "terminated" : failure,
+      );
+      expect(warning).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps empty visibility reads bounded and fails closed", async () => {
     const delays: number[] = [];
@@ -2384,6 +2579,54 @@ describe("aws provider", () => {
     },
   );
 
+  it("keeps invalid types out of constrained beast metadata batches", async () => {
+    const { client, attempted } = awsMarketFallbackHarness(
+      "InsufficientInstanceCapacity",
+      "on-demand",
+      [],
+      { "c7a.48xlarge": 192, "c7i.48xlarge": 192, "t3.small": 2 },
+      { "c7a.48xlarge": 393216, "c7i.48xlarge": 393216, "t3.small": 2048 },
+    );
+    const providerFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const params = new URLSearchParams(await request.clone().text());
+      // AWS's type contract has c7i.48xlarge, not c7i.32xlarge (checked 2026-12-08):
+      // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html
+      // Model a rejected batch; this is not a receipt of a live AWS error code.
+      if (
+        params.get("Action") === "DescribeInstanceTypes" &&
+        [...params].some(
+          ([key, value]) => key.startsWith("InstanceType.") && value === "c7i.32xlarge",
+        )
+      ) {
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>InvalidParameterValue</Code><Message>unsupported instance type</Message></Error></Errors></Response>",
+          400,
+        );
+      }
+      return providerFetch(input, init);
+    });
+    const config = leaseConfig({
+      provider: "aws",
+      target: "linux",
+      class: "beast",
+      awsRootGB: 400,
+      sshPublicKey: "ssh-ed25519 test",
+      providerKey: "test-key",
+      capacity: { market: "on-demand", minVCPUs: 8, minMemoryMiB: 32768 },
+    });
+    await expect(
+      client.createServerWithFallback(
+        config,
+        "cbx_abcdef123456",
+        "capacity-test",
+        "alice@example.com",
+      ),
+    ).resolves.toMatchObject({ serverType: "c7i.48xlarge", market: "on-demand" });
+    expect(attempted).toEqual(["on-demand:c7a.48xlarge", "on-demand:c7i.48xlarge"]);
+  });
+
   it.each([
     { name: "missing", cpu: {}, memory: {}, minimum: { minVCPUs: 4 }, succeeds: false },
     { name: "denied", cpu: "denied", memory: {}, minimum: { minVCPUs: 4 }, succeeds: false },
@@ -2757,6 +3000,15 @@ describe("aws provider", () => {
       expect(atob(userData).length).toBeLessThan(16 * 1024);
       const decoded = await gunzipBase64(userData);
       expect(decoded).toContain("crabbox-configure-desktop-theme");
+      expect(decoded).toContain("/etc/profile.d/crabbox-workload-tmp.sh");
+      const sandbox = decoded.indexOf("--unshare-user --unshare-net --ro-bind / / -- /bin/true");
+      const install = decoded.indexOf("crabbox_install_packages bubblewrap");
+      expect(install >= 0 || sandbox >= 0).toBe(aptOverride);
+      expect(
+        install >= 0 &&
+          sandbox > install &&
+          decoded.indexOf("touch /var/lib/crabbox/bootstrapped") > sandbox,
+      ).toBe(aptOverride);
       expect(decoded.includes("\napt:\n")).toBe(aptOverride);
       expect(
         decoded.includes(
@@ -3820,8 +4072,8 @@ describe("aws provider", () => {
     expect(calls).toEqual([
       "ensure-key",
       "register-snapshot",
-      "wait:ami-transient",
       "security-group",
+      "wait:ami-transient",
       "DescribeInstanceTypes:",
       "RunInstances:ami-transient",
       "DeregisterImage:ami-transient",
@@ -3851,6 +4103,9 @@ describe("aws provider", () => {
       calls.push(`wait:${imageID}`);
       throw new Error("timed out waiting");
     };
+    client.ensureSecurityGroup = async () => "sg-123";
+    (client as unknown as { appliedServiceQuota: () => Promise<number> }).appliedServiceQuota =
+      async () => 999;
     client.ec2 = async (action, params) => {
       calls.push(`${action}:${params?.ImageId ?? ""}`);
       return {};

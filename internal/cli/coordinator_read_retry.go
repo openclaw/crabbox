@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -21,10 +22,30 @@ const (
 	coordinatorReadBackoffCap = 8 * time.Second
 )
 
+type coordinatorPollReadsKey struct{}
+
+// Only GETs inherit this policy. The wait owner supplies the deadline;
+// mutations reached through the same context retain their replay contracts.
+func withCoordinatorPollReads(ctx context.Context) context.Context {
+	if _, bounded := ctx.Deadline(); !bounded {
+		return ctx
+	}
+	return context.WithValue(ctx, coordinatorPollReadsKey{}, true)
+}
+
+func coordinatorPollReads(ctx context.Context) bool {
+	poll, _ := ctx.Value(coordinatorPollReadsKey{}).(bool)
+	return poll
+}
+
 // Opt in only read-only operations; mutations retain their own replay contracts.
 func (c *CoordinatorClient) doRead(ctx context.Context, path string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, coordinatorReadBudget)
-	defer cancel()
+	poll := coordinatorPollReads(ctx)
+	if !poll {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, coordinatorReadBudget)
+		defer cancel()
+	}
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -36,22 +57,29 @@ func (c *CoordinatorClient) doRead(ctx context.Context, path string, out any) er
 			}
 		}
 		attemptCtx, stopAttempt := context.WithTimeout(ctx, coordinatorControlTimeout)
-		err := c.do(attemptCtx, http.MethodGet, path, nil, out)
+		err := c.doWithHeaders(attemptCtx, http.MethodGet, path, nil, out, nil)
 		stopAttempt()
 		if ctx.Err() != nil {
 			return errors.Join(ctx.Err(), err)
 		}
 		reason := coordinatorReadRetryReason(err)
-		if err == nil || reason == "" || attempt == coordinatorReadAttempts {
+		if err == nil || reason == "" || !poll && attempt == coordinatorReadAttempts {
 			return err
 		}
 		delay := coordinatorReadBackoff(attempt, err)
+		if poll {
+			delay = coordinatorReadDelay(attempt, err)
+		}
 		if attempt == 1 {
 			writer := c.readRetryWriter
 			if writer == nil {
 				writer = os.Stderr
 			}
-			fmt.Fprintf(writer, "coordinator read retry %d/%d reason=%s\n", attempt, coordinatorReadAttempts-1, reason)
+			if poll {
+				fmt.Fprintf(writer, "coordinator polling read retry reason=%s\n", reason)
+			} else {
+				fmt.Fprintf(writer, "coordinator read retry %d/%d reason=%s\n", attempt, coordinatorReadAttempts-1, reason)
+			}
 		}
 		if err := sleepContext(ctx, delay); err != nil {
 			return err
@@ -105,23 +133,37 @@ func coordinatorTransientUnavailableReason(err error) string {
 }
 
 func coordinatorReadBackoff(attempt int, err error) time.Duration {
-	delay := min(time.Second<<(attempt-1), coordinatorReadBackoffCap)
+	return min(coordinatorReadDelay(attempt, err), coordinatorReadBackoffCap)
+}
+
+// Keep the server's minimum wait separate from the ordinary read policy's cap.
+// Recovery must not probe an overloaded coordinator before its Retry-After.
+func coordinatorReadDelay(attempt int, err error) time.Duration {
+	delay := time.Second << min(attempt-1, 3)
 	// Positive jitter avoids synchronized retries without shortening Retry-After.
 	delay = min(delay+time.Duration(rand.Int64N(int64(delay/4))), coordinatorReadBackoffCap)
+	return max(delay, coordinatorRetryAfter(err))
+}
+
+func coordinatorRetryAfter(err error) time.Duration {
 	var response CoordinatorHTTPError
 	if errors.As(err, &response) {
-		delay = max(delay, response.retryAfter)
+		return response.retryAfter
 	}
-	return min(delay, coordinatorReadBackoffCap)
+	return 0
 }
 
 func coordinatorReadRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
-		return time.Duration(min(max(seconds, 0), int64(coordinatorReadBackoffCap/time.Second))) * time.Second
+	// HTTP delay-seconds has no sign. Parse in the signed duration domain
+	// and saturate before multiplying, even for an out-of-range header.
+	if len(value) > 0 && value[0] >= '0' && value[0] <= '9' {
+		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+			return time.Duration(min(seconds, int64(math.MaxInt64/time.Second))) * time.Second
+		}
 	}
 	if date, err := http.ParseTime(value); err == nil {
-		return min(max(date.Sub(now), 0), coordinatorReadBackoffCap)
+		return max(date.Sub(now), 0)
 	}
 	return 0
 }

@@ -11,16 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type windowsFullFileID struct {
-	Volume uint64
-	ID     [16]byte
-}
-
-type windowsSnapshotInfo struct {
-	os.FileInfo
-	identity windowsFullFileID
-}
-
 func fileSnapshotHandleInfo(file *os.File) (os.FileInfo, error) {
 	info, err := file.Stat()
 	if err != nil {
@@ -52,12 +42,4 @@ func fileSnapshotPathInfo(path string) (_ os.FileInfo, resultErr error) {
 	file := os.NewFile(uintptr(handle), path)
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
 	return fileSnapshotHandleInfo(file)
-}
-
-func sameFileSnapshotIdentity(left, right os.FileInfo) bool {
-	a, aOK := left.(windowsSnapshotInfo)
-	b, bOK := right.(windowsSnapshotInfo)
-	// ReFS requires the full 128-bit FileIdInfo identity. Mixing Go directory
-	// enumeration IDs with legacy handle IDs can reject the same file.
-	return aOK && bOK && a.identity == b.identity
 }

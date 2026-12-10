@@ -355,7 +355,8 @@ successful upload alone is not the Stage A convergence receipt.
 
 Git owns coordinator defaults and deployment settings in `worker/wrangler.jsonc`.
 The existing runtime binding `CRABBOX_LEASE_POLICY_OVERRIDES` owns operator-managed
-owner/org exceptions. Keep individual memberships and exceptions outside source
+owner/org exceptions, including owner-only `maxActiveLeases` concurrent-lease caps.
+Keep individual memberships and exceptions outside source
 control; do not add this binding to Wrangler source or enable `keep_vars`.
 Ordinary owners retain the global defaults (30-minute TTL and idle timeout,
 4-hour maximum) unless runtime policy gives them an exception.
@@ -483,7 +484,7 @@ npm run check:node --prefix worker
 npm test --prefix worker
 npm run build:node --prefix worker
 
-DATABASE_URL='postgresql://crabbox:password@db.example.com/crabbox?sslmode=verify-full&sslrootcert=/run/secrets/postgres-ca.pem' \
+DATABASE_URL='<your PostgreSQL connection URL>' \
 CRABBOX_PUBLIC_URL=https://broker.example.com \
 npm run start:node --prefix worker
 ```
@@ -580,11 +581,13 @@ provider. Shared-token automation needs `CRABBOX_SHARED_TOKEN` and
 `CRABBOX_SHARED_OWNER`; browser login needs the GitHub OAuth settings below.
 Provider choices are `HETZNER_TOKEN`, AWS credentials from the default chain or
 an existing static credential contract, an Azure service principal, a GCP
-service account, or `DAYTONA_CRABBOX_KEY`. Node additionally requires
+service account, `DAYTONA_CRABBOX_KEY`, or OVHcloud application credentials
+with `CRABBOX_OVH_PROJECT_ID` and `CRABBOX_OVH_REGION`. Node additionally requires
 `DATABASE_URL`.
 
 GitHub OAuth start routes remain unauthenticated so a new user can bootstrap login.
 GitHub membership verification shares a 15-second deadline across account, organization, and team-page requests, including response bodies. A stalled check fails closed and releases its shared in-flight entry so later requests can retry; it never extends an expired success-cache entry.
+Requests already waiting on an incomplete check can share one fresh verification within the first waiter's original deadline. The failed request is not replayed; a denial, timeout, or outstanding rate limit does not trigger recovery.
 OAuth uses the same deadline owner: code exchange gets its own 15-second budget,
 and each post-exchange attempt shares 15 seconds across identity, verified-email,
 and membership lookups. Code exchange is never automatically retried; a timeout
@@ -614,6 +617,7 @@ CRABBOX_SERVE_ALLOWED_OWNERS      comma-separated owner IDs (e.g. github:12345);
 CRABBOX_ADMIN_TOKEN               required for admin routes and image promotion
 CRABBOX_WORKSPACE_SSH_PUBLIC_KEY  required for SSH-based /v1/workspaces provisioning; unused by private AWS mode
 CRABBOX_WORKSPACE_SSH_PRIVATE_KEY required for SSH-based terminal attachment; unused by private AWS mode
+CRABBOX_WORKSPACE_SSH_KEX_POLICY optional provider-default|hybrid-required|classical-only for SSH terminal/native-VNC
 CRABBOX_WORKSPACE_PROVIDER        optional workspace provider; hetzner, aws, azure, or gcp
 CRABBOX_WORKSPACE_CLASS           optional workspace machine class; default standard
 CRABBOX_WORKSPACE_PREWARM_COUNT   optional ready spares per active organization; default 0, maximum 4
@@ -622,7 +626,11 @@ CRABBOX_RUNTIME_ADAPTER_OWNER     stable service owner for route-scoped access
 CRABBOX_RUNTIME_ADAPTER_ORG       stable organization for route-scoped access
 DAYTONA_CRABBOX_KEY               required for brokered Daytona leases
 CRABBOX_DAYTONA_*                 optional Daytona API, snapshot, target, user, work-root, and SSH-token settings
-CRABBOX_RUN_RETENTION_DAYS        terminal run history retention; default 30 days, minimum 1
+OVH_APPLICATION_KEY               required for coordinator-provisioned OVHcloud leases, with OVH_APPLICATION_SECRET and OVH_CONSUMER_KEY
+CRABBOX_OVH_PROJECT_ID            required OVHcloud project for coordinator-provisioned leases
+CRABBOX_OVH_REGION                required default OVHcloud region
+CRABBOX_RUN_RETENTION_DAYS        maximum terminal log retention; default 30 days, minimum 1
+CRABBOX_RUN_LOG_BUDGET_BYTES      aggregate stored log budget; default 536870912 (512 MiB), positive integer bytes
 CRABBOX_GITHUB_CLIENT_ID          required for browser login
 CRABBOX_GITHUB_CLIENT_SECRET      required for browser login
 CRABBOX_SESSION_SECRET            required for browser login; must differ from CRABBOX_SHARED_TOKEN
@@ -669,6 +677,24 @@ CRABBOX_AZURE_ORPHAN_SWEEP_INTERVAL_SECONDS optional; default 3600
 CRABBOX_AZURE_ORPHAN_SWEEP_GRACE_SECONDS    optional; default 900
 ```
 
+Run-log retention is a maximum, not a guarantee: storage pressure evicts the oldest
+terminal log payloads first. Run records, results, receipts, events, and lease
+records remain; running logs are never evicted. The 512 MiB default leaves ample
+headroom below Cloudflare SQLite's 10 GB database limit. Keep this budget well
+below that limit to allow for metadata, events, and temporary writes; it bounds
+log payload bytes, not the total database size. Both Worker and Node runtimes
+honor it. `/v1/capacity/run-logs` returns `storedBytes`, `budgetBytes`,
+`accountingComplete`, and `pressure`; structured
+`coordinator.run_log_storage_pressure` warnings begin at 80% utilization.
+
+Existing payloads are accounted from run metadata in pages of 128 during
+maintenance. Until accounting completes, new terminal payloads are omitted with
+an explicit eviction marker, while run completion remains available. Maintenance
+continues once per second while migration or over-budget eviction is pending.
+Age pruning visits up to 128 records and removes up to 16 MiB of terminal log
+payloads per pass (one final log may cross that byte bound).
+
+
 Normal SSH-based AWS workspace bridges use a dedicated `crabbox-workspaces`
 security group, separate from ordinary runner ingress. Workers TCP egress has
 no published allowlist, so that group accepts key-only SSH from `0.0.0.0/0`;
@@ -688,6 +714,15 @@ also receives a coordinator-generated SSH host identity whose fingerprint is
 persisted before provisioning, so first attachment does not rely on TOFU.
 The versioned workspace `attachUrl` is a bearer-authenticated server-to-server
 endpoint for control planes such as Crabfleet, not a browser portal URL.
+
+The workspace SSH KEX policy defaults to `provider-default`, preserving the
+locked `ssh2` provider's existing algorithm lists. `classical-only` restricts
+KEX to `curve25519-sha256`. `hybrid-required` is rejected before creating an SSH
+client because this provider has no qualified hybrid KEX. Terminal and
+native-VNC availability report the same error; keys are not transferred to a
+subprocess provider. Private AWS workspace transport is separate. A recovery
+choice must be a deliberate new configuration/request using the same lease,
+generation, and pinned host identity.
 
 Private AWS workspaces intentionally omit terminal attachment. Their client
 contract is the dedicated service URL, `CRABBOX_RUNTIME_ADAPTER_TOKEN`, and
@@ -812,6 +847,7 @@ defaults. Creation and use reject excess work transactionally with
 HTTP 429 `checkpoint_limit_exceeded` or `checkpoint_claim_limit_exceeded`.
 Checkpoint events retain only the most recent 256 transitions, so operators
 must not interpret the event endpoint as complete checkpoint lifetime history.
+
 
 ## Routes And Access
 

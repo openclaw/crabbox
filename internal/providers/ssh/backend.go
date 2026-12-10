@@ -125,10 +125,39 @@ func (b *staticLeaseBackend) acquire(ctx context.Context, req core.AcquireReques
 	return lease, nil
 }
 
+func (b *staticLeaseBackend) ValidateSSHLoginPolicy(ctx context.Context, req core.ResolveRequest, policy core.SSHKEXPolicy) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if policy == core.SSHKEXProviderDefault {
+		return nil
+	}
+	lease, err := b.resolveOffline(req)
+	if err != nil {
+		return err
+	}
+	return b.validateSSHLoginPolicyLease(req, policy, lease)
+}
+
+func (b *staticLeaseBackend) validateSSHLoginPolicyLease(req core.ResolveRequest, policy core.SSHKEXPolicy, lease core.LeaseTarget) error {
+	if req.Prepare || b.hasPowerHooks() {
+		return &core.SSHKEXPolicyError{Policy: policy, Implementation: "provider=ssh", Reason: "powered or prepared lease resolution is unsupported"}
+	}
+	if lease.Server.Labels["static_power_token"] != "" {
+		return &core.SSHKEXPolicyError{Policy: policy, Implementation: "provider=ssh", Reason: "the lease retains power custody"}
+	}
+	return core.ValidateSSHLoginPolicyTarget(lease.SSH, policy)
+}
+
 func (b *staticLeaseBackend) Resolve(ctx context.Context, req core.ResolveRequest) (core.LeaseTarget, error) {
 	lease, err := b.resolveOffline(req)
 	if err != nil {
 		return core.LeaseTarget{}, err
+	}
+	if req.SSHKEXPolicy != core.SSHKEXProviderDefault {
+		if err := b.validateSSHLoginPolicyLease(req, req.SSHKEXPolicy, lease); err != nil {
+			return core.LeaseTarget{}, err
+		}
 	}
 	if req.Prepare && (b.hasPowerHooks() || lease.Server.Labels["static_power_token"] != "") {
 		return core.LeaseTarget{}, core.Exit(4, "powered static lease %s cannot be reused concurrently; stop it first and acquire a distinct static.id for each run", lease.LeaseID)

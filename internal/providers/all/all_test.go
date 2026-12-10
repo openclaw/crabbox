@@ -121,7 +121,7 @@ func TestManualBatchBCodespacesGenericTypeInput(t *testing.T) {
 }
 
 func TestProviderActionsRunnerRestrictions(t *testing.T) {
-	restricted := map[string]bool{"local-container": true, "apple-container": true, "multipass": true, "serve": true, "ssh-host": true}
+	restricted := map[string]bool{"local-container": true, "apple-container": true, "multipass": true, "serve": true, "utm": true, "ssh-host": true}
 	for _, name := range core.RegisteredProviderNames() {
 		provider, err := core.ProviderFor(name)
 		if err != nil {
@@ -1153,7 +1153,7 @@ func TestDirectTailscaleFeatureRequiresMetadataBackend(t *testing.T) {
 	for _, name := range allBuiltInProviderNames() {
 		provider := mustProvider(t, name)
 		spec := provider.Spec()
-		if !spec.Features.Has(core.FeatureTailscale) || spec.Kind != core.ProviderKindSSHLease || spec.Coordinator != core.CoordinatorNever {
+		if !spec.Features.Has(core.FeatureTailscale) || spec.Kind != core.ProviderKindSSHLease {
 			continue
 		}
 		cfg, ok := offlineConformanceConfig(name)
@@ -1587,6 +1587,7 @@ func allBuiltInProviderNames() []string {
 		"tensorlake",
 		"unikraft-cloud",
 		"upstash-box",
+		"utm",
 		"vast",
 		"vercel-sandbox",
 		"vultr",

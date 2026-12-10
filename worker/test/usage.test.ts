@@ -21,6 +21,7 @@ import {
   createCostLimitUsage,
   enforceCostLimitUsage,
   leaseCost,
+  leaseExtensionReservationUSD,
   usageSummary,
   type CostLimits,
 } from "../src/usage";
@@ -764,6 +765,46 @@ describe("usage accounting", () => {
     },
   );
 
+  it("applies exact owner caps without granting shared exemptions or changing other owners", () => {
+    const limits = costLimits({
+      CRABBOX_MAX_ACTIVE_LEASES: "50",
+      CRABBOX_MAX_ACTIVE_LEASES_PER_ORG: "50",
+      CRABBOX_MAX_ACTIVE_LEASES_PER_OWNER: "10",
+      CRABBOX_CAPACITY_ADMIN_OWNERS: "github:1002",
+      CRABBOX_MAX_ACTIVE_LEASES_PER_CAPACITY_ADMIN: "50",
+      CRABBOX_LEASE_POLICY_OVERRIDES: JSON.stringify({
+        owners: {
+          "github:1001": { maxActiveLeases: 20, maxTTLSeconds: 43200 },
+          "github:1002": { maxActiveLeases: 5 },
+        },
+      }),
+    } as Env);
+    expect(activeLeaseLimitsForOwner(limits, "github:1001")).toEqual({
+      fleet: 50,
+      owner: 20,
+      org: 50,
+    });
+    expect(activeLeaseLimitsForOwner(limits, "github:1002").owner).toBe(5);
+    expect(activeLeaseLimitsForOwner(limits, "github:1003").owner).toBe(10);
+    expect(activeLeaseLimitsForOwner(limits, "toString").owner).toBe(10);
+    const now = new Date("2026-05-01T02:00:00Z");
+    const candidate = testLease({ owner: "github:1001", org: "example-org" });
+    const usage = { ...createCostLimitUsage(candidate, now), ownerActiveLeases: 19 };
+    expect(enforceCostLimitUsage(usage, candidate, limits)).toBe("");
+    expect(enforceCostLimitUsage({ ...usage, ownerActiveLeases: 20 }, candidate, limits)).toContain(
+      "21/20",
+    );
+    expect(enforceCostLimitUsage({ ...usage, activeLeases: 50 }, candidate, limits)).toContain(
+      "fleet active lease limit exceeded",
+    );
+    expect(enforceCostLimitUsage({ ...usage, orgActiveLeases: 50 }, candidate, limits)).toContain(
+      "active lease limit for org exceeded",
+    );
+    expect(
+      enforceCostLimitUsage(usage, candidate, { ...limits, maxMonthlyUSDPerOwner: 1 }),
+    ).not.toBe("");
+  });
+
   it("allows configured capacity admins to use the admin owner active cap", () => {
     const now = new Date("2026-05-01T02:00:00Z");
     const activeLeases = Array.from({ length: 4 }, (_, index) =>
@@ -868,6 +909,61 @@ describe("usage accounting", () => {
     });
   });
 
+  it.each([
+    [0.0112, 60, 0.01],
+    [0.75, 60, 0.02],
+    [0.75, 3600, 0.75],
+    [0.07, 3600, 0.07],
+    [1.1, 3600, 1.1],
+    [0.070001, 3600, 0.08],
+    [0.07000000000000002, 3600, 0.08],
+    [Number.MIN_VALUE, 60, 0.01],
+    [100_000_000_000_000, 3600, 100_000_000_000_000],
+  ])("reserves upward to cents at $%s/hour for %s seconds", (hourlyUSD, ttl, expected) => {
+    expect(leaseCost({}, "aws", "test", ttl, hourlyUSD).maxUSD).toBe(expected);
+    expect(
+      leaseExtensionReservationUSD({ estimatedHourlyUSD: hourlyUSD, maxEstimatedUSD: 0 }, ttl),
+    ).toBe(expected);
+  });
+
+  it.each([0.07, 1.1])("admits an exact-cent reservation at its $%s budget", (hourlyUSD) => {
+    const now = new Date("2026-05-01T00:00:00Z");
+    const cost = leaseCost({}, "aws", "test", 3600, hourlyUSD);
+    const candidate = testLease({ estimatedHourlyUSD: hourlyUSD, maxEstimatedUSD: cost.maxUSD });
+    const limits = { ...costLimits({}), maxMonthlyUSD: hourlyUSD };
+    expect(enforceCostLimits([], candidate, limits, now)).toBe("");
+    candidate.maxEstimatedUSD = leaseExtensionReservationUSD(
+      { estimatedHourlyUSD: hourlyUSD, maxEstimatedUSD: 0.01 },
+      3600,
+    );
+    expect(enforceCostLimits([], candidate, limits, now)).toBe("");
+  });
+
+  it.each(["maxMonthlyUSD", "maxMonthlyUSDPerOwner", "maxMonthlyUSDPerOrg"] as const)(
+    "exhausts %s with repeated short lease reservations",
+    (limit) => {
+      const now = new Date("2026-05-01T00:00:00Z");
+      const cost = leaseCost({}, "aws", "test", 60, 0.0112);
+      const candidate = testLease({
+        ttlSeconds: 60,
+        estimatedHourlyUSD: cost.hourlyUSD,
+        maxEstimatedUSD: cost.maxUSD,
+      });
+      const limits = { ...costLimits({}), [limit]: 0.02 };
+      const leases: LeaseRecord[] = [];
+      for (let i = 0; i < 2; i++) {
+        expect(enforceCostLimits(leases, candidate, limits, now)).toBe("");
+        leases.push({ ...candidate, id: `short-lease-${i}` });
+      }
+      expect(enforceCostLimits(leases, candidate, limits, now)).toContain("monthly budget");
+      expect(usageSummary(leases, { scope: "all", month: "2026-05" }, now)).toMatchObject({
+        estimatedUSD: 0,
+        reservedUSD: 0.02,
+        committedUSD: 0.02,
+      });
+    },
+  );
+
   it("supports cost rate overrides", () => {
     const cost = leaseCost(
       { CRABBOX_COST_RATES_JSON: '{"aws:c7a.48xlarge":12}' },
@@ -927,3 +1023,65 @@ function testLease(overrides: Partial<LeaseRecord>): LeaseRecord {
     ...overrides,
   };
 }
+
+describe("failed quote budget guard", () => {
+  const now = new Date("2026-11-13T12:00:00Z");
+  const fallback = {
+    reason: "permission_denied" as const,
+    message: "provider pricing permission denied",
+  };
+  it.each([
+    "CRABBOX_MAX_MONTHLY_USD",
+    "CRABBOX_MAX_MONTHLY_USD_PER_OWNER",
+    "CRABBOX_MAX_MONTHLY_USD_PER_ORG",
+  ] as const)("rejects uncertain candidate and committed cost for %s", (limit) => {
+    const candidate = testLease({
+      createdAt: now.toISOString(),
+      owner: "alice@example.com",
+      org: "example-org",
+      maxEstimatedUSD: 0.1,
+    });
+    const limits = costLimits({ [limit]: "100" } as Env);
+    expect(
+      enforceCostLimits([], { ...candidate, pricingFallback: fallback }, limits, now),
+    ).toContain("monthly budget cannot be verified");
+    const existing = { ...candidate, id: "cbx_111111111111", pricingFallback: fallback };
+    expect(enforceCostLimits([existing], candidate, limits, now)).toContain(
+      "existing committed cost uses a fallback",
+    );
+    expect(
+      enforceCostLimits(
+        [],
+        { ...candidate, pricingFallback: fallback },
+        costLimits({} as Env),
+        now,
+      ),
+    ).toBe("");
+    expect(enforceCostLimits([], candidate, limits, now)).toBe("");
+  });
+  it("does not block unrelated owner and org budgets", () => {
+    const candidate = testLease({
+      createdAt: now.toISOString(),
+      owner: "alice@example.com",
+      org: "example-org",
+      maxEstimatedUSD: 0.1,
+    });
+    const existing = {
+      ...candidate,
+      owner: "bob@example.com",
+      org: "other-org",
+      pricingFallback: fallback,
+    };
+    expect(
+      enforceCostLimits(
+        [existing],
+        candidate,
+        costLimits({
+          CRABBOX_MAX_MONTHLY_USD_PER_OWNER: "100",
+          CRABBOX_MAX_MONTHLY_USD_PER_ORG: "100",
+        } as Env),
+        now,
+      ),
+    ).toBe("");
+  });
+});

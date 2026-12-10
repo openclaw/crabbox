@@ -32,6 +32,17 @@ Guest shutdown hooks still run before the release request.
 
 ## Repeating a stop
 
+For coordinator cleanup marked `blocked`, automatic retries have stopped after
+a two-hour window of verified provider refusals. Inspect the named resource and
+its ownership and identity, delete it manually or restore the expected state,
+then run the same `crabbox stop` again. Stop requests one more attempt without
+resetting the refusal window; a continued refusal immediately blocks again.
+Verified absence completes cleanup and allows removal of local recovery files.
+A deferred candidate cleanup may also be blocked on an otherwise healthy lease;
+stop re-arms that candidate's cleanup alongside the normal lease release.
+Timeouts, HTTP 503 responses, authentication or inventory unavailability, and
+unknown errors remain retryable without this bound.
+
 An exact failed Azure lease can instead be retained with [hold](hold.md).
 Held claims refuse ordinary and forced stop, reuse, and automatic cleanup;
 the retained disk and companions require a separate salvage decision. After
@@ -288,7 +299,13 @@ For SSH leases, shared connection cleanup makes best-effort attempts to signal
 [Actions hydration](../features/actions-hydration.md) shutdown, stop local
 mediated-egress daemon state and supported remote egress clients, and log out
 remote Tailscale when stored lease metadata marks it enabled. Providers can
-gate remote cleanup behind their ownership checks. The ordered remote cleanup
+gate remote cleanup behind their ownership checks. Guest cleanup
+uses the adapter's live endpoint and stored lease SSH key. Direct release-only
+resolution still skips local key preparation; stop prepares guest access
+separately so a missing or invalid local key cannot block provider deletion.
+Preparation failures warn and skip guest cleanup. Claim-only recovery for an
+absent resource does not contact a stored, potentially stale endpoint.
+The ordered remote cleanup
 chain has a 35-second budget, including coordinator guest network selection and
 reserving five-second windows for later egress
 and Tailscale cleanup. Responsive hydrated jobs keep their normal 20-second

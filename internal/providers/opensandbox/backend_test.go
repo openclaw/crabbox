@@ -2460,8 +2460,12 @@ func TestSDKClientRunCommandBoundsStreamingRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const timeout = 20 * time.Millisecond
+				// net/http maxPostCloseReadTime: how long the transport may drain a
+				// small body closed before EOF before it closes the connection.
+				const transportDrainGrace = 50 * time.Millisecond
 				var interrupted []string
 				streamCanceled := make(chan struct{})
+				var streamCanceledAt time.Time
 				var server *httptest.Server
 				server = testutil.NewPipeHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
@@ -2473,6 +2477,7 @@ func TestSDKClientRunCommandBoundsStreamingRequest(t *testing.T) {
 						_, _ = io.WriteString(w, "data: {\"type\":\"init\",\"text\":\"cmd-stalled\"}\n\n")
 						w.(http.Flusher).Flush()
 						<-r.Context().Done()
+						streamCanceledAt = time.Now()
 						close(streamCanceled)
 					case r.Method == http.MethodDelete && r.URL.Path == "/command":
 						interrupted = append(interrupted, r.URL.Query().Get("id"))
@@ -2510,12 +2515,19 @@ func TestSDKClientRunCommandBoundsStreamingRequest(t *testing.T) {
 				if elapsed := time.Since(start); elapsed != timeout {
 					t.Fatalf("streaming timeout took %s, want %s", elapsed, timeout)
 				}
-				synctest.Wait()
+				// At expiry the request context and the client's early body close
+				// race inside the transport. If the close wins, net/http drains the
+				// stalled stream before closing the connection, so the server sees
+				// the cancel only after fake time advances; synctest.Wait does not.
 				select {
 				case <-streamCanceled:
-				default:
+				case <-time.After(time.Second):
 					t.Fatal("HTTP transport did not cancel the streaming request")
 				}
+				if got := streamCanceledAt.Sub(start); got < timeout || got > timeout+transportDrainGrace {
+					t.Fatalf("server saw stream cancellation after %s, want %s plus at most %s transport drain", got, timeout, transportDrainGrace)
+				}
+				synctest.Wait()
 				if beforeInit {
 					if !heldInit {
 						t.Fatal("did not hold flushed init bytes until request expiry")

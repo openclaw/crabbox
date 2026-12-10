@@ -81,9 +81,10 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     this.pingInterval.unref();
   }
 
-  async start(alarmHandler: () => Promise<void>): Promise<void> {
+  async start(alarmHandler: () => Promise<void>, afterStorageReady?: () => void): Promise<void> {
     this.alarmHandler = alarmHandler;
     await this.storage.initialize();
+    afterStorageReady?.();
     await this.scanProvisioning();
     this.provisioningScanner = setInterval(() => {
       void this.scanProvisioning();
@@ -233,9 +234,9 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
         console.error("coordinator websocket close handler failed", error);
       });
     });
-    nodeSocket.on("error", () => {
+    nodeSocket.on("error", (socketError) => {
       void this.runSocketOperation(nodeSocket, attachment, async () => {
-        handlers.error();
+        handlers.error(socketError);
       }).catch((error) => {
         console.error("coordinator websocket error handler failed", error);
       });

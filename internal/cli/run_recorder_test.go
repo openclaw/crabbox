@@ -1061,6 +1061,8 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 		stallPhase      string
 		receiptStatus   int
 		receiptDelay    time.Duration
+		finishAfter     string
+		receiptAfter    string
 		wantFinish      int
 		wantReceipt     int
 		wantElapsed     time.Duration
@@ -1088,6 +1090,16 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 			wantDiagnostics: []string{"finish unavailable", "receipt unavailable"},
 		},
 		{
+			name: "overload cooldown on finish and readback", finishStatus: 503, receiptStatus: 503,
+			finishAfter: "2", receiptAfter: "5", wantFinish: 3, wantReceipt: 3, wantElapsed: 10 * time.Second,
+			wantDiagnostics: []string{"finish unavailable", "receipt unavailable"},
+		},
+		{
+			name: "run finish keeps ordinary cooldown cap", finishStatus: 503, receiptStatus: 503,
+			finishAfter: "60", receiptAfter: "60", wantFinish: 3, wantReceipt: 3, wantElapsed: 16 * time.Second,
+			wantDiagnostics: []string{"finish unavailable", "receipt unavailable"},
+		},
+		{
 			name: "transport failure and missing receipt", finishError: true, receiptStatus: 404,
 			wantFinish: 3, wantReceipt: 3, wantElapsed: 2 * runRecorderFinishRetry,
 			wantDiagnostics: []string{"finish connection lost", "receipt unavailable"},
@@ -1109,7 +1121,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 						if !ok || !deadline.Equal(start.Add(runRecorderFinishTimeout)) {
 							t.Fatalf("request deadline=%v, want original finish deadline", deadline)
 						}
-						phase, code := "finish", test.finishStatus
+						phase, code, after := "finish", test.finishStatus, test.finishAfter
 						switch {
 						case req.Method == http.MethodPost && req.URL.Path == "/v1/runs/run_123/finish":
 							finishRequests++
@@ -1118,7 +1130,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 							}
 						case req.Method == http.MethodGet && req.URL.Path == "/v1/runs/run_123/receipt":
 							receiptRequests++
-							phase, code = "receipt", test.receiptStatus
+							phase, code, after = "receipt", test.receiptStatus, test.receiptAfter
 							time.Sleep(test.receiptDelay)
 						default:
 							t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
@@ -1129,7 +1141,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 						}
 						return &http.Response{
 							StatusCode: code, Body: io.NopCloser(strings.NewReader(phase + " unavailable")),
-							Header: make(http.Header), Request: req,
+							Header: http.Header{"Retry-After": {after}}, Request: req,
 						}, nil
 					})},
 				}

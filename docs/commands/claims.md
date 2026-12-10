@@ -64,6 +64,10 @@ entries are emitted; the final
 `problems_truncated` entry reports when additional files were omitted. Problems
 are sorted by file reference and code.
 
+On Windows, the inventory uses full file identities on both NTFS and ReFS to
+detect replacements, so an unchanged regular claim is not rejected because its
+directory entry reports a different legacy file index.
+
 ## Exit codes
 
 - `0`: the snapshot is missing, empty, or contains only valid claims.

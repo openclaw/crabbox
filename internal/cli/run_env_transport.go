@@ -169,14 +169,16 @@ func isSSHCommandEnvFile(path string) bool {
 }
 
 // Keep workload status primary when environment cleanup also fails.
-func (e sshCommandEnv) closeAfter(err *error) {
-	if cleanupErr := e.close(); cleanupErr != nil {
+func (e sshCommandEnv) closeAfter(err *error) error {
+	cleanupErr := e.close()
+	if cleanupErr != nil {
 		if *err == nil {
 			*err = cleanupErr
-			return
+		} else {
+			// Only the primary error participates in classification and exit-code
+			// lookup; cleanup adds its already-redacted diagnostic.
+			*err = fmt.Errorf("%w\n%v", *err, cleanupErr)
 		}
-		// Only the primary error participates in classification and exit-code
-		// lookup; cleanup adds its already-redacted diagnostic.
-		*err = fmt.Errorf("%w\n%v", *err, cleanupErr)
 	}
+	return cleanupErr
 }

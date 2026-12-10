@@ -61,6 +61,14 @@ Event sequence numbers remain monotonic, but this is a bounded recent audit
 suffix, not full-history retention: creation and older fork/use events can age
 out on long-lived, high-churn checkpoints.
 
+For coordinator-managed AWS checkpoints, `ready` means the provider resource has
+been recorded; its image state can still be `pending` while AWS finishes the
+snapshot or AMI. Maintenance refreshes pending image states once per minute in
+batches of at most 32. Scheduled maintenance also enrolls older checkpoints in
+this reconciliation. Terminal image states stop background polling. Provider read
+failures retain the last known state and retry on a later pass. Explicit image verification
+also updates the stored state shown by `crabbox checkpoint list`.
+
 ## Two kinds
 
 Each checkpoint has a `kind`. Crabbox picks one automatically (`--mode auto`,
@@ -112,6 +120,7 @@ Native checkpoints use one of two provider primitives, selected with
 | Azure Linux or native Windows (`windows.mode=normal`) | `azure-os-disk-snapshot` |
 | GCP | `gcp-disk-snapshot` |
 | Hetzner Linux (direct only) | `hetzner-snapshot` |
+| OVHcloud Linux (direct only) | `ovh-snapshot` |
 | Parallels | `parallels-snapshot` |
 | Incus Linux containers (direct, root disk only) | `incus-image` (private image published from a stateless disk snapshot) |
 | Cloudflare containers | `cloudflare-container-snapshot` (full container filesystem, captured while running) |
@@ -145,6 +154,13 @@ labels and exact local lease claim, resets cloud-init, and binds the snapshot to
 the checkpoint, lease, source server, location, and architecture. Brokered
 Hetzner leases continue to use workspace archives; the coordinator does not
 create Hetzner snapshots.
+
+**OVHcloud notes.** Direct OVH Linux leases support `--mode native` and create a
+Public Cloud instance snapshot named `crabbox-<checkpoint-id>`. `--strategy
+image` and source retirement are not supported. OVH snapshots have no labels, so
+the local record (checkpoint, lease, source instance, project, region) plus the
+exact name is the ownership proof; a snapshot without its record is never
+deleted. See [OVHcloud](../providers/ovh.md#native-checkpoints-and-prebaked-images).
 
 **`docker-commit`** — the `local-container` provider's native primitive (opt in
 with `--mode native`; `auto` keeps the workspace-archive default). `crabbox
@@ -334,6 +350,24 @@ The same message appears in the receipt, bounded to 1024 bytes on a UTF-8 rune
 boundary. Invalid modes fail before lease resolution and emit no receipt. See the
 [checkpoint command reference](../commands/checkpoint.md#create) for both exact
 receipt shapes; neither an absent receipt nor error text proves non-submission.
+
+### Source-only recovery (`abandon`)
+
+Machine0 can abandon the exact source of an ordinary unresolved native capture.
+Direct AWS also supports recovery of an existing retirement stuck in `submitting`
+without an image identity, using `--pre-submit-error-file`. This is not a general
+unlock for ordinary AWS blank-image records. The CLI requires the original
+bounded preparation diagnostic and exact source claim, repository, checkpoint
+binding, account/region, and provider ownership validation; see the
+[abandon command reference](../commands/checkpoint.md#abandon) for admission and
+replay requirements.
+
+The retained SHA-256 hashes operator-supplied evidence; it is **not cryptographic
+proof that image submission never happened**. Verified source release leaves the
+original image obligation durably unresolved. Preserve the checkpoint and source
+receipts for reconciliation: do not blindly retry image creation, delete an
+uncertain image, fork it, or remove the local record. This recovery does not add a
+general client-crash recovery guarantee.
 
 ### list and inspect
 

@@ -5,7 +5,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +30,7 @@ func TestLinuxNativeNoSyncRoundTrips(t *testing.T) {
 	source := `package main
 import (
  "context"
+ "io"
  "os"
  "os/signal"
  "syscall"
@@ -40,7 +40,21 @@ func main() {
  if len(os.Args) < 2 || os.Args[1] != remoteruntime.Command { os.Exit(74) }
  ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
  go func() { <-ctx.Done(); stop() }()
- code := remoteruntime.RunCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+ input := os.Stdin
+ if len(os.Args) == 3 && os.Args[2] == "conversation" {
+  capture, err := os.OpenFile(os.Getenv("NATIVE_REQUESTS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+  if err != nil { panic(err) }
+  reader, writer, err := os.Pipe()
+  if err != nil { panic(err) }
+  if _, err := io.WriteString(capture, "CONVERSATION\n"); err != nil { panic(err) }
+  input = reader
+  go func() {
+   _, _ = io.Copy(io.MultiWriter(capture, writer), os.Stdin)
+   _ = writer.Close()
+   _ = capture.Close()
+  }()
+ }
+ code := remoteruntime.RunCLI(ctx, os.Args[2:], input, os.Stdout, os.Stderr)
  stop()
  os.Exit(code)
 }
@@ -95,19 +109,19 @@ func main() {
 	b.lease.SSH.Host = "127.0.0.1"
 	b.lease.SSH.Port = startTCPReadinessFixture(t)
 	log := filepath.Join(dir, "calls")
+	requests := filepath.Join(dir, "requests")
 	t.Setenv("NATIVE_CALLS", log)
-	t.Setenv("NATIVE_CACHE_ROOT", filepath.Join(dir, "runtime-cache"))
+	t.Setenv("NATIVE_REQUESTS", requests)
 	writeExecutable(t, filepath.Join(dir, "ssh"), `#!/bin/sh
 printf 'CALL %s\n' "$*" >> "$NATIVE_CALLS"
 for arg; do remote=$arg; done
 case "$remote" in *'/usr/local/bin/crabbox-ready'*) exit 0;; esac
-remote=$(printf %s "$remote" | sed "s#/tmp/crabbox-runtime-cache-#$NATIVE_CACHE_ROOT-#g")
 exec /bin/sh -c "$remote"
 `)
 	counts := make([]int, 4)
 	for run := range counts {
 		if run == 2 {
-			cached := filepath.Join(dir, fmt.Sprintf("runtime-cache-%d", os.Geteuid()), "artifact")
+			cached := filepath.Join(os.Getenv("HOME"), ".crabbox-runtime-cache", "artifact")
 			if err := os.Remove(cached); err != nil {
 				t.Fatal(err)
 			}
@@ -116,6 +130,9 @@ exec /bin/sh -c "$remote"
 			}
 		}
 		if err := os.WriteFile(log, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(requests, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 		script := "true\n"
@@ -142,7 +159,14 @@ exec /bin/sh -c "$remote"
 		if uploaded := strings.Contains(string(calls), "upload.part"); uploaded != (run == 0 || run == 2) {
 			t.Errorf("run %d runtime upload = %v", run+1, uploaded)
 		}
-		nonces := regexp.MustCompile(`CBX-REMOTE-1[^\n]*?([a-f0-9]{32})`).FindAllSubmatch(calls, -1)
+		frames, err := os.ReadFile(requests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := bytes.Count(frames, []byte("CONVERSATION\n")); count != 1 {
+			t.Fatalf("run used %d native lifecycle conversations; want one", count)
+		}
+		nonces := regexp.MustCompile(`CBX-REMOTE-1[^\n]*?([a-f0-9]{32})`).FindAllSubmatch(frames, -1)
 		if len(nonces) == 0 {
 			t.Fatal("run did not use the native supervisor")
 		}

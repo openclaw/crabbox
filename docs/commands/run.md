@@ -5,6 +5,12 @@ streams the output back, and exits with the remote command's exit code. It is
 the core verb: lease (or reuse) a machine, ship your code, run something, get
 the result.
 
+Concurrent `run --id <lease> --keep=true` commands can share an existing managed
+lease by its canonical ID. Claim admission uses the current local claim, so another
+run's activity update does not invalidate admission. Repository ownership,
+provider identity, and checkpoint reservations still apply; workspace execution
+and sync retain their own ownership checks.
+
 On Unix, an early-closing stdout or stderr consumer (for example,
 `crabbox run -- <command> | head`) cancels the current operation and lets normal
 lease cleanup finish before Crabbox exits with status **141** (`128 + SIGPIPE`).
@@ -97,6 +103,12 @@ is absent. Internal supervision uses the native runtime; argv execution uses
 `/bin/sh` when Bash is unavailable. When Bash is present, including on macOS,
 Crabbox retains the Bash login environment and literal argv behavior. Explicit
 `--shell` and Bash scripts still require Bash.
+
+Native runtime setup uses the target's SSH readiness connection allowance
+(five seconds on Linux, including fresh connections to reused leases). Existing
+setup and transfer deadlines still bound the operation. Failed setup reports
+bounded, redacted SSH diagnostics; commands are not replayed after an ambiguous
+transport failure.
 
 Newly generated Linux `crabbox-ready` scripts use `/bin/sh`, so Bash absence
 alone does not prevent managed readiness with the complete runtime pack.
@@ -305,6 +317,10 @@ newly acquired one-shot lease is released after the command and an existing
 command. If a resolved SSH lease remains after an early failure, ownership
 refusal, interrupted cleanup, or retention policy, a final `lease recovery`
 line prints the same provider-scoped `stop_command` and a one-line reason.
+When the coordinator accepts deletion and cleanup is still in progress, `run`
+prints `lease release pending` instead. No second stop is needed to start
+cleanup. To wait for confirmation and clear preserved local claim and SSH
+files, use the printed `stop_command`.
 With `--timing-json`, the final JSON record includes `stopCommand` and
 `leaseRetainedReason` too. Ambiguous ownership still refuses automatic cleanup;
 the recovery command does not bypass the ownership checks in `stop`.
@@ -434,8 +450,11 @@ states alongside transport errors. Unrecognized response text is omitted.
 Release errors also retain recognized denial states, including `CHILD`.
 Owner-call errors identify canceled or expired call contexts without printing
 caller-provided cancellation causes; the original transport error is preserved.
-Workspace-owner protocol calls disable SSH connection multiplexing. Sync and
-command transport keep their existing connection policy.
+Workspace-owner protocol calls use a connection independent of sync and command
+transport. Ordinary managed POSIX leases reuse a lease-owned control connection;
+other direct routes retain an invocation-owned foreground connection. See the
+[owner transport policy](../features/ssh-transport.md#workspace-owner-setup-failures)
+for authentication and platform exclusions.
 A renewal transport failure with no protocol response or exactly `RENEWED` is
 retried at most twice, after 250 ms and 500 ms backoffs, while a complete retry
 call still fits before the last acknowledged ownership expires. The window is
@@ -606,7 +625,7 @@ for PowerShell expressions rather than nesting another `powershell -Command`.
 
 ### Native Windows background processes
 
-Managed native Windows leases install Node 24.22.1 and npm when either runtime
+Managed native Windows leases install Node 24.22.3 and npm when either runtime
 is missing or broken. The checksum-pinned x64 or ARM64 runtime lives in
 `C:\Program Files\nodejs` on the machine PATH; working existing installations
 are retained. Readiness requires both version commands to succeed.
@@ -1046,6 +1065,52 @@ and archive/read failures do not trigger fallback, and explicit stdout/stderr
 capture paths never move. See [local capture storage](../observability.md#capturing-run-output-locally)
 for the state path and retention details.
 
+## Temporary non-admin Windows tests
+
+On an elevated, disposable standalone Windows lease, dot-source
+`scripts/windows-non-admin.ps1` from this repository and run a self-contained
+PowerShell test script:
+
+```powershell
+. .\scripts\windows-non-admin.ps1
+$result = Invoke-CrabboxNonAdminTest -ScriptPath .\test.ps1
+[Console]::Out.Write($result.StdOut)
+[Console]::Error.Write($result.StdErr)
+exit $result.ExitCode
+```
+
+The helper copies the script into private staging and runs it with a writable,
+empty working directory as a new standard local user. Stage any test inputs in
+that script; it does not change permissions on the synced repository or forward
+administrator credentials. Node must already be installed and readable by the
+standard user. Before the workload, actual PowerShell and Node children must
+prove their identity, stdout, stderr and known nonzero exit codes. The default
+workload limit is 600 seconds (`-TimeoutSeconds`); startup and preflight are
+bounded separately to 30 seconds. Task Scheduler control runs in an owned local
+process so a blocked scheduler call cannot stop the caller from enforcing those
+deadlines. Task cleanup has its own five-second controller allowance.
+
+Effective `SeDenyBatchLogonRight` assignments for the user and its groups are
+checked first. A matching deny or an unreadable policy fails closed. Only the
+disposable SID receives `SeBatchLogonRight`, using Windows LSA APIs, followed by
+an actual batch-logon check. Domain-joined machines are refused rather than
+changing domain policy. No administrator membership, deny policy, global group
+right or machine environment setting is changed. The host's `TMPDIR`, `TMP` and
+`TEMP` are preserved; children use the temporary account's environment.
+
+The demand-only Password/LeastPrivilege task has no triggers. Registration is
+not execution proof. Failures include native logon errors or task results and
+available Task Scheduler events. The helper stops owned processes and removes
+its task, batch right, user and scratch on success, failure or timeout,
+verifying absence before returning captured output. Windows can retain the
+deleted account's profile files while system handles remain open; the lease owner
+must destroy the VM after the command to remove that OS-managed state. Do not
+reuse the machine or run this helper on a permanent host. This is a trusted-test
+fixture, not a sandbox for hostile code. Forced host termination cannot run its
+`finally` block: always release the disposable lease with `--stop-after always`
+and verify provider cleanup. It does not replace the same-identity detached
+launcher or qualify a different Windows client build.
+
 ## Test results
 
 Add `--junit <path>` (comma-separated) or configure `results.junit` to attach
@@ -1120,7 +1185,11 @@ stop command, artifacts, and Actions run URL when available. `runnerTotalMs`
 measures local wall time through route cleanup. `runnerPhases` provides a
 bounded, timing-only breakdown; accepted phases never exceed the total, and
 unclassified remainder is reported as `unattributed` or, for delegated
-providers, an opaque delegated phase. Provider-supplied coordinator phases are
+providers, an opaque delegated phase. Preparation outside the sync and command
+timers appears as `workspace.seed_cleanup`, `workspace.invalidate`, `actions.hydrate`, and
+`runtime.prepare` when measured, including work that ends in failure. These
+phases do not change the legacy sync or command durations.
+Provider-supplied coordinator phases are
 limited to `request`, `network_ready`, `bootstrap`, and `unattributed`.
 Malformed vectors are discarded and valid legacy startup scalars remain the
 fallback. Failed runs also
@@ -1129,6 +1198,8 @@ include `blockedStage`, `resourceExhaustion`, and `retryLikely` when classifiabl
 For `run --id <lease> --no-sync`, the final `runnerTotalMs` also includes local
 preparation and terminal history confirmation. Its named phases partition wall
 time, including waits for concurrent telemetry, without double counting.
+For framed Linux runs, `runtime.prepare` measures helper preparation and owner
+acquisition, including failures before workload admission.
 `commandMs` measures command execution rather than its preceding preparation.
 Coordinator-backed runs first emit a checked snapshot with
 `terminalPending: true`, then emit the final timing snapshot after terminal
@@ -1163,6 +1234,12 @@ cleanup error: it can accompany `leaseStopped=true` when the remote resource is
 gone but local finalization failed. An existing workload failure keeps its exit
 code. Accepted pending or retained cleanup does not itself turn a successful
 workload into a command failure.
+For brokered SSH runs, history and the portal distinguish an observed command
+exit from a later cleanup failure. The terminal run record identifies the failed
+cleanup operation and, when known, a safe cause such as permission denied or a
+coordinator HTTP status. It does not upload the client's error text. These
+fields are not part of the signed receipt or the retained command output;
+older records do not acquire a reason retroactively.
 The `lease.released` event carries the same outcome in its message: phase `cleanup`
 means the lease is retained or cleanup is unconfirmed; phase `released` means
 lease recovery has ended. The event type alone does not prove deletion.
@@ -1254,6 +1331,7 @@ lease-acting commands):
 --market spot|on-demand
 --min-vcpus <count>                minimum vCPUs for new AWS Linux leases; 0 disables
 --min-memory-mib <MiB>             minimum memory for new AWS Linux leases; 0 disables
+--aws-nested-virtualization        AWS Linux: expose /dev/kvm on a supported Intel family
 --slug <slug>                Only when creating a fresh lease.
 --pond <name>
 --expose <port>              Repeatable; SSH-mesh TCP port; creation-only for managed leases.
@@ -1308,6 +1386,7 @@ Run-specific flags:
 --reclaim
 --keep
 --keep-on-failure
+--git-seed-range <full-public-base>..<full-unpublished-head>
 --stop-after success|always|failure|never
 --lease-output <file>        Write a retained run-session handle when supported.
 --no-sync                    Skip local file transfer; unsupported by Blacksmith Testbox.

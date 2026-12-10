@@ -86,7 +86,9 @@ Three cost figures are reported per lease:
   or last observation for legacy terminal rows. Late release and cleanup preserve
   that boundary. Confirmed never-allocated leases have zero compute runtime.
 - **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
-  before provisioning. This historical worst-case figure stays unchanged after the lease finishes.
+  before provisioning and rounded up to the next cent. Any positive cost reserves at least
+  $0.01, including short leases. Extensions use the same rounding. This historical
+  worst-case figure stays unchanged after the lease finishes.
 - **`committedUSD`** — the amount used by monthly budget enforcement: the full
   reservation while a lease is active, provisioning, or retained with compute still
   running; once finished, elapsed billable runtime multiplied by its recorded
@@ -94,6 +96,10 @@ Three cost figures are reported per lease:
   provisioned a resource contributes zero. Recorded compute intervals account for
   retained machines that stop and resume; otherwise runtime uses the existing
   creation and end/release timestamps.
+
+Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
+reservations remain unchanged; the upward rounding applies to new reservations
+and extensions.
 
 The read-only lease audit cannot reconstruct an earlier deletion time that was not
 persisted. Confirmed stop/resume intervals remain authoritative.
@@ -122,7 +128,12 @@ Pricing precedence (highest first):
 `CRABBOX_COST_RATES_JSON` is a JSON object mapping `"<provider>:<serverType>"` to an
 hourly USD number; non-positive or non-numeric entries are ignored. Hetzner live prices
 are quoted in EUR and converted to USD by multiplying with `CRABBOX_EUR_TO_USD`
-(default `1.08`).
+(default `1.08`). OVHcloud requires an explicit total hourly rate when any monthly
+limit is enabled. Configure `CRABBOX_COST_RATES_JSON` with `ovh:<flavor-name>` keys,
+including compute, attached storage, and public IPv4 charges. OVH's compute-only
+catalog price omits separately billed resources and is not used for admission.
+Without a monthly limit or explicit rate, the ordinary advisory fallback estimate
+applies and carries a `pricingFallback` warning.
 
 Successful quotes are cached in coordinator memory by provider, server type, region
 or location, and market; Hetzner also includes the EUR/USD setting. Each coordinator
@@ -134,6 +145,72 @@ credentials, identity checks, qualification RPCs, and response-body reads. Timeo
 uses the existing fallback rates; admission, activation, and recovery retain their
 own lifecycle rules. The quote aborts its HTTP requests; already-running credential
 resolution or authority RPCs remain with their existing owners.
+
+AWS Spot pricing requires `ec2:DescribeSpotPriceHistory` in the coordinator's IAM
+policy. Reprint `crabbox admin providers policy --provider aws` to update an older
+policy. If a quote fails, the coordinator logs `pricing_fallback` with a safe
+reason (`permission_denied`, `timeout`, `quote_unavailable`, or `quote_error`)
+and the fallback hourly rate. The lease includes `pricingFallback`, and
+`crabbox usage` prints a warning for affected leases. Its JSON output includes
+`usage.pricingFallbacks`, grouped by provider, server type, and reason. Raw
+provider error bodies are not exposed. Successful explicit rate overrides take
+precedence and do not carry a fallback warning.
+
+With monthly spend limits disabled, a quote failure does not prevent a run.
+With a monthly limit enabled, admission or extension rejects a decision that
+depends on a failed quote, including recorded fallback cost already committed
+in that budget scope. A static fallback cannot prove that the limit is safe.
+Restore provider pricing or configure a verified `CRABBOX_COST_RATES_JSON` rate
+before retrying a failed candidate quote. Changing IAM or rate configuration
+does not reprice existing records; recorded fallbacks contributing committed
+cost require an explicit admin accounting resolution before approving additional spend in that scope.
+Intentional static estimates for providers or markets without
+a live quote retain their existing behavior. Historical leases created before
+fallback diagnostics were recorded are not relabeled or repriced automatically.
+
+## Resolving recorded pricing fallbacks
+
+A coordinator admin can resolve a lease's recorded uncertainty without changing
+its original rates, reservation, fallback diagnostics, or lifecycle timestamps:
+
+```sh
+crabbox usage resolve cbx_0123456789ab --cost 12.34 --reason "Verified provider invoice line"
+crabbox usage resolve cbx_0123456789ab --accept-estimate --reason "Reviewed and accepted the recorded estimate"
+```
+
+Use exactly one of `--cost` (a finite, non-negative USD amount, including zero) or
+`--accept-estimate`, and a non-empty reason of at most 2000 characters. The command
+uses the existing coordinator admin authorization; ordinary user and shared-token
+credentials cannot resolve accounting. It only accepts leases with a recorded
+`pricingFallback`.
+
+Resolutions require final cost: the lease and any provider-access reservation must
+have ended and no longer own compute. A running lease returns `409 lease_still_live`;
+stop it or wait for it to end, then resolve its final cost. `--cost` records the
+verified total budget amount. `--accept-estimate` explicitly accepts the final
+recorded committed estimate, based on the completed lease's runtime. Stored
+resolutions do not override reservations while a lease still owns compute.
+
+The latest resolution replaces that lease's `committedUSD` in usage summaries and
+fleet, owner, and org budget checks. Estimated and reserved columns retain their
+original meaning. Resolved leases no longer produce an unresolved-fallback warning
+or block new admissions on pricing uncertainty. Dollar limits and unresolved
+fallbacks on other leases remain enforced. A new candidate with a failed quote
+still needs restored pricing or an explicit rate before admission.
+
+Each resolution appends its kind, amount, reason, authenticated actor, and server
+timestamp to the lease's `accountingResolutions` audit history. A later correction
+supersedes the earlier amount while preserving all prior entries. `--json` returns
+the complete history; admins can also read it without changing accounting via
+`GET /v1/admin/leases/<lease-id>/usage-resolution`. Records without this additive
+field retain their existing accounting behavior; no migration or backfill is needed.
+The POST endpoint at the same path accepts `kind` (`verified-cost` or
+`accept-estimate`), `reason`, and `amountUSD` only for `verified-cost`; actor and
+timestamp always come from the coordinator.
+
+Budget uncertainty errors identify up to five blocking lease IDs in the affected
+scope, report how many remain, and show the exact resolution command. Resolve those
+leases and retry to discover any remaining blockers.
 
 ## Budget guardrails
 
@@ -148,6 +225,24 @@ The deployed and preview coordinator configuration sets the fleet-wide, per-org,
 and capacity-admin active-lease caps to 50. The ordinary per-owner cap is 10.
 Monthly committed-USD budgets are $100,000 fleet-wide, $50,000 per owner, and
 $100,000 per org.
+
+Individual owners can have an exact concurrent-lease cap in the runtime-owned
+`CRABBOX_LEASE_POLICY_OVERRIDES` document:
+
+```json
+{"owners":{"github:1000000001":{"maxActiveLeases":20}}}
+```
+
+Use the authenticated immutable owner ID, not a GitHub login. `maxActiveLeases`
+must be an integer from 1 to 2147483647 and is supported only under `owners`.
+It replaces that owner's ordinary or capacity-admin cap, including when lower.
+It does not grant capacity-admin membership, bypass fleet/org caps, or change
+monthly budgets. Omitting the field restores the owner's normal tier. Existing
+lifetime fields in the same document remain unchanged. Keep individual policy
+exceptions out of source control and use the reviewed policy-replacement workflow
+in [Operations](../operations.md#deployment), preserving all unrelated fields.
+Deploy support for this field before adding it to live policy; older validators
+reject it, so remove it with the guarded workflow before rolling back to one.
 
 Active-lease checks run in fleet → owner → org order, before monthly budgets.
 The capacity response's `admissible` and `blockedBy` use that same order, with

@@ -25,9 +25,9 @@ import (
 func TestAzureLinuxCloudInitInstallsPinnedTruffleHog(t *testing.T) {
 	got := azureLinuxCloudInit(baseConfig(), "ssh-ed25519 test")
 	for _, want := range []string{
-		"trufflehog_version=3.99.4",
-		"5ae9b313342d1bfa96404064c0f59e77a2cbd1824d797ca7b11e6655aa8fd9d1",
-		"e6285aff62e692131255dca91ad300a62a479330e0b72e4eb1d60ae58908f8d5",
+		"trufflehog_version=3.100.1",
+		"b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69",
+		"017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452",
 		"trufflehog --no-update --version",
 		"sha256sum -c -",
 		"tar --no-same-owner",
@@ -1193,7 +1193,7 @@ func TestAzureWindowsBootstrapPowerShell(t *testing.T) {
 	got := azureWindowsBootstrapPowerShell(cfg, "ssh-rsa test")
 	for _, want := range []string{
 		"OpenSSH-Win64.zip",
-		"Git-2.56.0.3-64-bit.exe",
+		"Git-2.56.1.2-64-bit.exe",
 		"administrators_authorized_keys",
 		"Match Group administrators",
 		"$sshPorts = @('2222', '22')",

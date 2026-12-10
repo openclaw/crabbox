@@ -16,12 +16,10 @@ import { FleetCoordinator } from "../src/fleet";
 import { orgKeyForLabel } from "../src/org-identity";
 import { providerKeyForLease } from "../src/provider-key";
 import type { CreateAttemptRecord, Env, LeaseRecord } from "../src/types";
+import { postgresTestDatabase } from "./fixtures/postgres-test-database";
 import { withProviderHTTP } from "./fixtures/provider-http";
 
-// This job owns a fresh PostgreSQL service. Never use an ambient DATABASE_URL.
-const database = new URL("postgresql://127.0.0.1:55432/crabbox_recovery_test");
-database.username = "crabbox_test";
-database.password = "crabbox-test-only";
+const database = postgresTestDatabase();
 const owner = "alice@example.com";
 const org = orgKeyForLabel("example-org");
 const region = "eu-west-1";

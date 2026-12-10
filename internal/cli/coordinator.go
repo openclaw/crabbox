@@ -96,84 +96,88 @@ type CoordinatorLeasePolicy struct {
 }
 
 type CoordinatorLease struct {
-	LeasePolicy                  *CoordinatorLeasePolicy        `json:"leasePolicy,omitempty"`
-	PolicyNotice                 string                         `json:"policyNotice,omitempty"`
-	ImageEvidence                *ImageEvidence                 `json:"imageEvidence,omitempty"`
-	LifetimePolicy               *LeaseLifetimePolicy           `json:"lifetimePolicy,omitempty"`
-	CreationEvents               []CreationEvent                `json:"creationEvents,omitempty"`
-	ID                           string                         `json:"id"`
-	Slug                         string                         `json:"slug,omitempty"`
-	Provider                     string                         `json:"provider"`
-	Lifecycle                    string                         `json:"lifecycle,omitempty"`
-	RuntimeAdapterID             string                         `json:"runtimeAdapterID,omitempty"`
-	RuntimeWorkspaceID           string                         `json:"runtimeAdapterWorkspaceID,omitempty"`
-	RuntimeRegistrationID        string                         `json:"runtimeAdapterRegistrationID,omitempty"`
-	TargetOS                     string                         `json:"target,omitempty"`
-	Architecture                 string                         `json:"architecture,omitempty"`
-	WindowsMode                  string                         `json:"windowsMode,omitempty"`
-	Desktop                      bool                           `json:"desktop,omitempty"`
-	DesktopEnv                   string                         `json:"desktopEnv,omitempty"`
-	Browser                      bool                           `json:"browser,omitempty"`
-	Code                         bool                           `json:"code,omitempty"`
-	Network                      *LeaseNetworkDiagnostics       `json:"network,omitempty"`
-	Tailscale                    *TailscaleMetadata             `json:"tailscale,omitempty"`
-	Region                       string                         `json:"region,omitempty"`
-	ProviderProject              string                         `json:"providerProject,omitempty"`
-	Owner                        string                         `json:"owner"`
-	Org                          string                         `json:"org"`
-	Share                        *CoordinatorShare              `json:"share,omitempty"`
-	Profile                      string                         `json:"profile"`
-	Class                        string                         `json:"class"`
-	Pond                         string                         `json:"pond,omitempty"`
-	ExposedPorts                 []string                       `json:"exposedPorts,omitempty"`
-	ServerType                   string                         `json:"serverType"`
-	RequestedServerType          string                         `json:"requestedServerType,omitempty"`
-	HostID                       string                         `json:"hostId,omitempty"`
-	HostIDCompat                 string                         `json:"hostID,omitempty"`
-	Market                       string                         `json:"market,omitempty"`
-	ProvisioningAttempts         []ProvisioningAttempt          `json:"provisioningAttempts,omitempty"`
-	Image                        *CoordinatorLeaseImage         `json:"image,omitempty"`
-	ProvisioningTiming           *CoordinatorProvisioningTiming `json:"provisioningTiming,omitempty"`
-	CapacityHints                []CapacityHint                 `json:"capacityHints,omitempty"`
-	ServerID                     int64                          `json:"serverID"`
-	CloudID                      string                         `json:"cloudID"`
-	ServerName                   string                         `json:"serverName"`
-	Host                         string                         `json:"host"`
-	SSHUser                      string                         `json:"sshUser"`
-	SSHPort                      string                         `json:"sshPort"`
-	SSHJump                      *SSHJump                       `json:"sshJump,omitempty"`
-	SSHHostKey                   string                         `json:"sshHostKey,omitempty"`
-	ProviderAccessExpiresAt      string                         `json:"providerAccessExpiresAt,omitempty"`
-	SSHFallbackPorts             []string                       `json:"sshFallbackPorts,omitempty"`
-	WorkRoot                     string                         `json:"workRoot"`
-	Keep                         bool                           `json:"keep"`
-	State                        string                         `json:"state"`
-	TTLSeconds                   int                            `json:"ttlSeconds,omitempty"`
-	IdleTimeoutSeconds           int                            `json:"idleTimeoutSeconds,omitempty"`
-	CreatedAt                    string                         `json:"createdAt,omitempty"`
-	UpdatedAt                    string                         `json:"updatedAt,omitempty"`
-	LastTouchedAt                string                         `json:"lastTouchedAt,omitempty"`
-	ExpiresAt                    string                         `json:"expiresAt"`
-	Telemetry                    *LeaseTelemetry                `json:"telemetry,omitempty"`
-	TelemetryHistory             []*LeaseTelemetry              `json:"telemetryHistory,omitempty"`
-	CleanupAttempts              int                            `json:"cleanupAttempts,omitempty"`
-	CleanupStatus                string                         `json:"cleanupStatus,omitempty"`
-	ProviderCleanup              *ProviderCleanupEvidence       `json:"providerCleanup,omitempty"`
-	CleanupStartedAt             string                         `json:"cleanupStartedAt,omitempty"`
-	CleanupClaimExpiresAt        string                         `json:"cleanupClaimExpiresAt,omitempty"`
-	CleanupFailedAt              string                         `json:"cleanupFailedAt,omitempty"`
-	CleanupCompletedAt           string                         `json:"cleanupCompletedAt,omitempty"`
-	CleanupError                 string                         `json:"cleanupError,omitempty"`
-	CleanupRetryAt               string                         `json:"cleanupRetryAt,omitempty"`
-	ProviderKeyCleanupPending    bool                           `json:"providerKeyCleanupPending,omitempty"`
-	ProviderKeyCleanupID         string                         `json:"providerKeyCleanupID,omitempty"`
-	ProvisioningRequestStartedAt string                         `json:"provisioningRequestStartedAt,omitempty"`
-	ReleaseDeletesServer         *bool                          `json:"releaseDeletesServer,omitempty"`
-	FailureError                 string                         `json:"failureError,omitempty"`
-	ProvisioningPhase            string                         `json:"provisioningPhase,omitempty"`
-	ProvisioningResourceMayExist *bool                          `json:"provisioningResourceMayExist,omitempty"`
-	ProvisioningFailureRetryable *bool                          `json:"provisioningFailureRetryable,omitempty"`
-	ProviderMetadata             map[string]any                 `json:"providerMetadata,omitempty"`
+	PricingFallback              *CoordinatorPriceFallback          `json:"pricingFallback,omitempty"`
+	LeasePolicy                  *CoordinatorLeasePolicy            `json:"leasePolicy,omitempty"`
+	PolicyNotice                 string                             `json:"policyNotice,omitempty"`
+	ImageEvidence                *ImageEvidence                     `json:"imageEvidence,omitempty"`
+	LifetimePolicy               *LeaseLifetimePolicy               `json:"lifetimePolicy,omitempty"`
+	CreationEvents               []CreationEvent                    `json:"creationEvents,omitempty"`
+	ID                           string                             `json:"id"`
+	Slug                         string                             `json:"slug,omitempty"`
+	Provider                     string                             `json:"provider"`
+	Lifecycle                    string                             `json:"lifecycle,omitempty"`
+	RuntimeAdapterID             string                             `json:"runtimeAdapterID,omitempty"`
+	RuntimeWorkspaceID           string                             `json:"runtimeAdapterWorkspaceID,omitempty"`
+	RuntimeRegistrationID        string                             `json:"runtimeAdapterRegistrationID,omitempty"`
+	TargetOS                     string                             `json:"target,omitempty"`
+	Architecture                 string                             `json:"architecture,omitempty"`
+	WindowsMode                  string                             `json:"windowsMode,omitempty"`
+	Desktop                      bool                               `json:"desktop,omitempty"`
+	DesktopEnv                   string                             `json:"desktopEnv,omitempty"`
+	Browser                      bool                               `json:"browser,omitempty"`
+	Code                         bool                               `json:"code,omitempty"`
+	Network                      *LeaseNetworkDiagnostics           `json:"network,omitempty"`
+	Tailscale                    *TailscaleMetadata                 `json:"tailscale,omitempty"`
+	Region                       string                             `json:"region,omitempty"`
+	ProviderProject              string                             `json:"providerProject,omitempty"`
+	Owner                        string                             `json:"owner"`
+	Org                          string                             `json:"org"`
+	Share                        *CoordinatorShare                  `json:"share,omitempty"`
+	Profile                      string                             `json:"profile"`
+	Class                        string                             `json:"class"`
+	Pond                         string                             `json:"pond,omitempty"`
+	ExposedPorts                 []string                           `json:"exposedPorts,omitempty"`
+	ServerType                   string                             `json:"serverType"`
+	RequestedServerType          string                             `json:"requestedServerType,omitempty"`
+	HostID                       string                             `json:"hostId,omitempty"`
+	HostIDCompat                 string                             `json:"hostID,omitempty"`
+	Market                       string                             `json:"market,omitempty"`
+	ProvisioningAttempts         []ProvisioningAttempt              `json:"provisioningAttempts,omitempty"`
+	Image                        *CoordinatorLeaseImage             `json:"image,omitempty"`
+	ProvisioningTiming           *CoordinatorProvisioningTiming     `json:"provisioningTiming,omitempty"`
+	CapacityHints                []CapacityHint                     `json:"capacityHints,omitempty"`
+	ServerID                     int64                              `json:"serverID"`
+	CloudID                      string                             `json:"cloudID"`
+	ServerName                   string                             `json:"serverName"`
+	Host                         string                             `json:"host"`
+	SSHUser                      string                             `json:"sshUser"`
+	SSHPort                      string                             `json:"sshPort"`
+	SSHJump                      *SSHJump                           `json:"sshJump,omitempty"`
+	SSHHostKey                   string                             `json:"sshHostKey,omitempty"`
+	ProviderAccessExpiresAt      string                             `json:"providerAccessExpiresAt,omitempty"`
+	SSHFallbackPorts             []string                           `json:"sshFallbackPorts,omitempty"`
+	WorkRoot                     string                             `json:"workRoot"`
+	Keep                         bool                               `json:"keep"`
+	State                        string                             `json:"state"`
+	TTLSeconds                   int                                `json:"ttlSeconds,omitempty"`
+	IdleTimeoutSeconds           int                                `json:"idleTimeoutSeconds,omitempty"`
+	CreatedAt                    string                             `json:"createdAt,omitempty"`
+	UpdatedAt                    string                             `json:"updatedAt,omitempty"`
+	LastTouchedAt                string                             `json:"lastTouchedAt,omitempty"`
+	ExpiresAt                    string                             `json:"expiresAt"`
+	Telemetry                    *LeaseTelemetry                    `json:"telemetry,omitempty"`
+	TelemetryHistory             []*LeaseTelemetry                  `json:"telemetryHistory,omitempty"`
+	CleanupAttempts              int                                `json:"cleanupAttempts,omitempty"`
+	CleanupStatus                string                             `json:"cleanupStatus,omitempty"`
+	ProviderCleanup              *ProviderCleanupEvidence           `json:"providerCleanup,omitempty"`
+	CleanupStartedAt             string                             `json:"cleanupStartedAt,omitempty"`
+	CleanupClaimExpiresAt        string                             `json:"cleanupClaimExpiresAt,omitempty"`
+	CleanupFailedAt              string                             `json:"cleanupFailedAt,omitempty"`
+	CleanupCompletedAt           string                             `json:"cleanupCompletedAt,omitempty"`
+	CleanupError                 string                             `json:"cleanupError,omitempty"`
+	CleanupRefusedSince          string                             `json:"cleanupRefusedSince,omitempty"`
+	CleanupBlockedAt             string                             `json:"cleanupBlockedAt,omitempty"`
+	DeferredCleanupBlocked       *CoordinatorDeferredCleanupBlocked `json:"deferredCleanupBlocked,omitempty"`
+	CleanupRetryAt               string                             `json:"cleanupRetryAt,omitempty"`
+	ProviderKeyCleanupPending    bool                               `json:"providerKeyCleanupPending,omitempty"`
+	ProviderKeyCleanupID         string                             `json:"providerKeyCleanupID,omitempty"`
+	ProvisioningRequestStartedAt string                             `json:"provisioningRequestStartedAt,omitempty"`
+	ReleaseDeletesServer         *bool                              `json:"releaseDeletesServer,omitempty"`
+	FailureError                 string                             `json:"failureError,omitempty"`
+	ProvisioningPhase            string                             `json:"provisioningPhase,omitempty"`
+	ProvisioningResourceMayExist *bool                              `json:"provisioningResourceMayExist,omitempty"`
+	ProvisioningFailureRetryable *bool                              `json:"provisioningFailureRetryable,omitempty"`
+	ProviderMetadata             map[string]any                     `json:"providerMetadata,omitempty"`
 }
 
 // LeaseNetworkDiagnostics retains broker records, not live ingress observations.
@@ -368,27 +372,57 @@ type CoordinatorMachine struct {
 	Labels     map[string]string `json:"labels"`
 }
 
+// CoordinatorDeferredCleanupBlocked is diagnostic evidence, never deletion authority.
+type CoordinatorDeferredCleanupBlocked struct {
+	Name      string `json:"name"`
+	Error     string `json:"error"`
+	BlockedAt string `json:"blockedAt"`
+	// RetryingAt means an explicit stop re-armed this candidate and retries continue.
+	RetryingAt string `json:"retryingAt,omitempty"`
+}
+
 type CoordinatorLeaseCloudAudit struct {
-	LeaseID         string `json:"leaseID"`
-	Slug            string `json:"slug,omitempty"`
-	Provider        string `json:"provider"`
-	State           string `json:"state"`
-	TargetOS        string `json:"target,omitempty"`
-	Owner           string `json:"owner"`
-	Org             string `json:"org"`
-	Region          string `json:"region,omitempty"`
-	CloudID         string `json:"cloudID"`
-	Host            string `json:"host,omitempty"`
-	ServerType      string `json:"serverType,omitempty"`
-	ExpiresAt       string `json:"expiresAt,omitempty"`
-	CleanupAttempts int    `json:"cleanupAttempts,omitempty"`
-	CleanupError    string `json:"cleanupError,omitempty"`
-	CleanupRetryAt  string `json:"cleanupRetryAt,omitempty"`
-	CloudStatus     string `json:"cloudStatus"`
-	CloudState      string `json:"cloudState,omitempty"`
-	CloudHost       string `json:"cloudHost,omitempty"`
-	CloudServerType string `json:"cloudServerType,omitempty"`
-	Message         string `json:"message,omitempty"`
+	LeaseID                string                             `json:"leaseID"`
+	Slug                   string                             `json:"slug,omitempty"`
+	Provider               string                             `json:"provider"`
+	State                  string                             `json:"state"`
+	TargetOS               string                             `json:"target,omitempty"`
+	Owner                  string                             `json:"owner"`
+	Org                    string                             `json:"org"`
+	Region                 string                             `json:"region,omitempty"`
+	CloudID                string                             `json:"cloudID"`
+	Host                   string                             `json:"host,omitempty"`
+	ServerType             string                             `json:"serverType,omitempty"`
+	ExpiresAt              string                             `json:"expiresAt,omitempty"`
+	CleanupAttempts        int                                `json:"cleanupAttempts,omitempty"`
+	CleanupError           string                             `json:"cleanupError,omitempty"`
+	CleanupRetryAt         string                             `json:"cleanupRetryAt,omitempty"`
+	CleanupBlockedAt       string                             `json:"cleanupBlockedAt,omitempty"`
+	DeferredCleanupBlocked *CoordinatorDeferredCleanupBlocked `json:"deferredCleanupBlocked,omitempty"`
+	CloudStatus            string                             `json:"cloudStatus"`
+	CloudState             string                             `json:"cloudState,omitempty"`
+	CloudHost              string                             `json:"cloudHost,omitempty"`
+	CloudServerType        string                             `json:"cloudServerType,omitempty"`
+	Message                string                             `json:"message,omitempty"`
+}
+
+type CoordinatorUsageResolutionRequest struct {
+	Kind      string   `json:"kind"`
+	AmountUSD *float64 `json:"amountUSD,omitempty"`
+	Reason    string   `json:"reason"`
+}
+
+type CoordinatorUsageResolution struct {
+	Kind      string  `json:"kind"`
+	AmountUSD float64 `json:"amountUSD"`
+	Reason    string  `json:"reason"`
+	Actor     string  `json:"actor"`
+	Timestamp string  `json:"timestamp"`
+}
+
+type CoordinatorUsageResolutionResponse struct {
+	LeaseID     string                       `json:"leaseID"`
+	Resolutions []CoordinatorUsageResolution `json:"resolutions"`
 }
 
 type CoordinatorUsageResponse struct {
@@ -675,6 +709,7 @@ type CoordinatorRunLeaseOwner struct {
 }
 
 type CoordinatorRun struct {
+	LeaseBinding              bool                       `json:"leaseBinding,omitempty"`
 	EventAppendIdempotent     bool                       `json:"eventAppendIdempotent,omitempty"`
 	AdmissionFailedBeforeWork bool                       `json:"admissionFailedBeforeWork,omitempty"`
 	ID                        string                     `json:"id"`
@@ -699,6 +734,9 @@ type CoordinatorRun struct {
 	DurationMs                int64                      `json:"durationMs,omitempty"`
 	LogBytes                  int64                      `json:"logBytes"`
 	LogTruncated              bool                       `json:"logTruncated"`
+	LogEvicted                string                     `json:"logEvicted,omitempty"`
+	CommandStatus             *int                       `json:"commandStatus,omitempty"`
+	CleanupFailure            string                     `json:"cleanupFailure,omitempty"`
 	BlockedStage              string                     `json:"blockedStage,omitempty"`
 	RetryLikely               string                     `json:"retryLikely,omitempty"`
 	Results                   *TestResultSummary         `json:"results,omitempty"`
@@ -941,21 +979,34 @@ type TestFailure struct {
 }
 
 type CoordinatorUsageSummary struct {
-	Month          string                  `json:"month"`
-	Scope          string                  `json:"scope"`
-	Owner          string                  `json:"owner,omitempty"`
-	Org            string                  `json:"org,omitempty"`
-	Leases         int                     `json:"leases"`
-	ActiveLeases   int                     `json:"activeLeases"`
-	RuntimeSeconds int64                   `json:"runtimeSeconds"`
-	EstimatedUSD   float64                 `json:"estimatedUSD"`
-	ReservedUSD    float64                 `json:"reservedUSD"`
-	CommittedUSD   *float64                `json:"committedUSD,omitempty"`
-	ByOwner        []CoordinatorUsageGroup `json:"byOwner"`
-	ByOrg          []CoordinatorUsageGroup `json:"byOrg"`
-	ByProvider     []CoordinatorUsageGroup `json:"byProvider"`
-	ByServerType   []CoordinatorUsageGroup `json:"byServerType"`
-	ByMachine      []CoordinatorUsageGroup `json:"byMachine"`
+	Month            string                       `json:"month"`
+	Scope            string                       `json:"scope"`
+	Owner            string                       `json:"owner,omitempty"`
+	Org              string                       `json:"org,omitempty"`
+	Leases           int                          `json:"leases"`
+	ActiveLeases     int                          `json:"activeLeases"`
+	RuntimeSeconds   int64                        `json:"runtimeSeconds"`
+	EstimatedUSD     float64                      `json:"estimatedUSD"`
+	ReservedUSD      float64                      `json:"reservedUSD"`
+	CommittedUSD     *float64                     `json:"committedUSD,omitempty"`
+	ByOwner          []CoordinatorUsageGroup      `json:"byOwner"`
+	ByOrg            []CoordinatorUsageGroup      `json:"byOrg"`
+	ByProvider       []CoordinatorUsageGroup      `json:"byProvider"`
+	ByServerType     []CoordinatorUsageGroup      `json:"byServerType"`
+	ByMachine        []CoordinatorUsageGroup      `json:"byMachine"`
+	PricingFallbacks []CoordinatorPricingFallback `json:"pricingFallbacks,omitempty"`
+}
+
+type CoordinatorPricingFallback struct {
+	CoordinatorPriceFallback
+	Provider   string `json:"provider"`
+	ServerType string `json:"serverType"`
+	Leases     int    `json:"leases"`
+}
+
+type CoordinatorPriceFallback struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 type CoordinatorUsageGroup struct {
@@ -1336,6 +1387,10 @@ func (c *CoordinatorClient) UpdateLeaseTailscale(ctx context.Context, id string,
 }
 
 func (c *CoordinatorClient) UpdateLeaseTailscaleForProvider(ctx context.Context, id, expectedProvider string, meta TailscaleMetadata) (CoordinatorLease, error) {
+	return c.updateLeaseTailscaleForGeneration(ctx, id, expectedProvider, "", meta)
+}
+
+func (c *CoordinatorClient) updateLeaseTailscaleForGeneration(ctx context.Context, id, expectedProvider, expectedCreatedAt string, meta TailscaleMetadata) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
 	}
@@ -1345,8 +1400,9 @@ func (c *CoordinatorClient) UpdateLeaseTailscaleForProvider(ctx context.Context,
 	}
 	body := struct {
 		TailscaleMetadata
-		ExpectedProvider string `json:"expectedProvider,omitempty"`
-	}{TailscaleMetadata: meta, ExpectedProvider: expectedProvider}
+		ExpectedProvider  string `json:"expectedProvider,omitempty"`
+		ExpectedCreatedAt string `json:"expectedCreatedAt,omitempty"`
+	}{TailscaleMetadata: meta, ExpectedProvider: expectedProvider, ExpectedCreatedAt: expectedCreatedAt}
 	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/tailscale", body, &res)
 	return res.Lease, err
 }
@@ -1798,6 +1854,12 @@ func (c *CoordinatorClient) Capacity(ctx context.Context) (CoordinatorCapacityRe
 		EffectiveLimit: *payload.EffectiveLimit, ObservedAt: payload.ObservedAt,
 		CoordinatorCapacityAdmission: payload.CoordinatorCapacityAdmission,
 	}, nil
+}
+
+func (c *CoordinatorClient) ResolveUsage(ctx context.Context, leaseID string, input CoordinatorUsageResolutionRequest) (CoordinatorUsageResolutionResponse, error) {
+	var res CoordinatorUsageResolutionResponse
+	err := c.do(ctx, http.MethodPost, "/v1/admin/leases/"+url.PathEscape(leaseID)+"/usage-resolution", input, &res)
+	return res, err
 }
 
 func (c *CoordinatorClient) Usage(ctx context.Context, scope, owner, org, month string) (CoordinatorUsageResponse, error) {
@@ -2434,13 +2496,14 @@ func imagePath(imageID, action string, refs ...CoordinatorImageRef) string {
 
 func runAdmissionBody(leaseID string, cfg Config, command []string, label string) map[string]any {
 	body := map[string]any{
-		"leaseID":     leaseID,
-		"provider":    cfg.Provider,
-		"target":      cfg.TargetOS,
-		"windowsMode": cfg.WindowsMode,
-		"class":       cfg.Class,
-		"serverType":  cfg.ServerType,
-		"command":     command,
+		"leaseBinding": true,
+		"leaseID":      leaseID,
+		"provider":     cfg.Provider,
+		"target":       cfg.TargetOS,
+		"windowsMode":  cfg.WindowsMode,
+		"class":        cfg.Class,
+		"serverType":   cfg.ServerType,
+		"command":      command,
 	}
 	if strings.TrimSpace(label) != "" {
 		body["label"] = strings.TrimSpace(label)
@@ -2483,6 +2546,9 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 			}
 			if res.Run.ID != runID || res.Run.State != "running" || res.Run.Phase != "starting" || !slices.Equal(res.Run.Command, command) {
 				return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched or already-started run admission for %s", runID)
+			}
+			if res.Run.LeaseBinding && (res.Run.LeaseID != leaseID || res.Run.EventCount != 1 || (leaseID != "" && !slices.Contains(res.Run.LeaseIDs, leaseID))) {
+				return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched lease admission for %s", runID)
 			}
 			return res.Run, nil
 		}
@@ -2557,6 +2623,12 @@ func encodeRunFinish(exitCode int, sync, command time.Duration, log string, trun
 	if telemetry != nil {
 		body["telemetry"] = telemetry
 	}
+	if classification.CleanupFailure != "" {
+		body["cleanupFailure"] = classification.CleanupFailure
+	}
+	if classification.CommandStatus != nil {
+		body["commandStatus"] = *classification.CommandStatus
+	}
 	if classification.BlockedStage != "" {
 		body["blockedStage"] = classification.BlockedStage
 	}
@@ -2581,6 +2653,17 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	err := c.do(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/telemetry", map[string]any{
 		"telemetry": telemetry,
 	}, &res)
+	return res.Run, err
+}
+
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string) (CoordinatorRun, error) {
+	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
+	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
+	var res CoordinatorRunResponse
+	err := retryRunWrite(ctx, runEventAppendAttempts, func(ctx context.Context) error {
+		res = CoordinatorRunResponse{}
+		return c.do(ctx, http.MethodPut, path, nil, &res)
+	})
 	return res.Run, err
 }
 
@@ -2692,12 +2775,18 @@ func (c *CoordinatorClient) Health(ctx context.Context) error {
 // Control requests share one deadline across authentication and HTTP response bodies.
 // Provisioning and image operations keep their budget.
 func (c *CoordinatorClient) doControl(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
 	defer cancel()
 	return c.do(ctx, method, path, body, out)
 }
 
 func (c *CoordinatorClient) do(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	return c.doWithHeaders(ctx, method, path, body, out, nil)
 }
 
@@ -2943,14 +3032,15 @@ func leaseToServerTarget(lease CoordinatorLease, cfg Config) (Server, SSHTarget,
 		provider = strings.TrimSpace(cfg.Provider)
 	}
 	server := Server{
-		LifetimePolicy: lease.LifetimePolicy,
-		ImageEvidence:  CloneImageEvidence(lease.ImageEvidence),
-		Provider:       provider,
-		CloudID:        lease.CloudID,
-		HostID:         hostID,
-		ID:             lease.ServerID,
-		Name:           lease.ServerName,
-		Status:         lease.State,
+		coordinatorCreatedAt: lease.CreatedAt,
+		LifetimePolicy:       lease.LifetimePolicy,
+		ImageEvidence:        CloneImageEvidence(lease.ImageEvidence),
+		Provider:             provider,
+		CloudID:              lease.CloudID,
+		HostID:               hostID,
+		ID:                   lease.ServerID,
+		Name:                 lease.ServerName,
+		Status:               lease.State,
 		Labels: map[string]string{
 			"lease":             lease.ID,
 			"slug":              lease.Slug,

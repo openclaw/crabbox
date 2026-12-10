@@ -4,9 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestNormalizePondName(t *testing.T) {
@@ -383,50 +386,104 @@ func TestApplyLeaseCreateFlagsKeepsBrokeredPondTailscaleTagsAllowlisted(t *testi
 	}
 }
 
-func TestCloudInitPondHostsBootstrapEmittedWhenPondAndTailscale(t *testing.T) {
-	cfg := baseConfig()
-	cfg.SSHUser = "runner"
-	cfg.Pond = "alpha"
-	cfg.Tailscale.Enabled = true
-	cfg.Tailscale.AuthKey = "tskey-secret"
-	cfg.Tailscale.Tags = []string{"tag:crabbox", "tag:cbx-pond-user-alpha"}
-	got := cloudInit(cfg, "ssh-ed25519 test")
-	for _, want := range []string{
-		"/etc/hosts.cbx",
-		"/usr/local/bin/crabbox-pond-hosts",
-		"/etc/systemd/system/crabbox-pond-hosts.service",
-		"/etc/systemd/system/crabbox-pond-hosts.timer",
-		"/etc/hosts",
-		"# crabbox pond hosts begin",
-		"# crabbox pond hosts end",
-		"OnUnitActiveSec=30s",
-		"ExecStart=/usr/local/bin/crabbox-pond-hosts",
-		"tag:cbx-pond-",
-		"tailscale status --json",
-		"systemctl enable --now crabbox-pond-hosts.timer",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("cloudInit(pond) missing %q", want)
+func TestCloudInitPondHostsBootstrap(t *testing.T) {
+	t.Setenv("CRABBOX_OWNER", "alice@example.test")
+	t.Setenv("CRABBOX_TAILSCALE_INSTALL_MODE", "")
+	t.Setenv("TS_CONTROL_URL", "")
+	providers := []struct {
+		name   string
+		render func(Config, string) string
+	}{
+		{"hetzner", cloudInit}, {"gcp", cloudInit},
+		{"aws", awsUserData}, {"azure", azureLinuxCloudInit},
+		{"digitalocean", CloudInitUserData}, {"lambda", CloudInitUserData},
+		{"linode", CloudInitUserData}, {"ovh", CloudInitUserData},
+		{"scaleway", CloudInitUserData}, {"tencentcloud", CloudInitUserData},
+	}
+	for _, provider := range providers {
+		for _, scenario := range []struct {
+			name      string
+			pond      string
+			tailscale bool
+		}{
+			{"pond-and-tailscale", "alpha", true},
+			{"tailscale-only", "", true},
+			{"pond-only", "alpha", false},
+		} {
+			t.Run(provider.name+"/"+scenario.name, func(t *testing.T) {
+				cfg := baseConfig()
+				cfg.Provider = provider.name
+				cfg.TargetOS = targetLinux
+				cfg.SSHUser = "runner"
+				cfg.Pond = scenario.pond
+				cfg.Tailscale.Enabled = scenario.tailscale
+				cfg.Tailscale.AuthKey = "tskey-fixture"
+				cfg.Tailscale.Tags = []string{"tag:crabbox"}
+				AppendDirectPondTailscaleTag(&cfg)
+				if provider.name == "aws" {
+					cfg.Architecture = ArchitectureAMD64
+					cfg.OSImage = "ubuntu:26.04"
+				}
+				checkCloudInitPondHostsBootstrap(t, provider.render(cfg, "ssh-ed25519 fixture"), scenario.pond != "" && scenario.tailscale)
+			})
 		}
 	}
 }
 
-func TestCloudInitPondHostsBootstrapAbsentWithoutPond(t *testing.T) {
-	cfg := baseConfig()
-	cfg.Tailscale.Enabled = true
-	cfg.Tailscale.AuthKey = "tskey-secret"
-	got := cloudInit(cfg, "ssh-ed25519 test")
-	if strings.Contains(got, "crabbox-pond-hosts") {
-		t.Fatalf("cloudInit without --pond must not install pond hosts service")
+func checkCloudInitPondHostsBootstrap(t *testing.T, userData string, wantPond bool) {
+	t.Helper()
+	var config struct {
+		WriteFiles []struct {
+			Path    string `yaml:"path"`
+			Content string `yaml:"content"`
+		} `yaml:"write_files"`
+		RunCmd []string `yaml:"runcmd"`
 	}
-}
-
-func TestCloudInitPondHostsBootstrapAbsentWithoutTailscale(t *testing.T) {
-	cfg := baseConfig()
-	cfg.Pond = "alpha"
-	got := cloudInit(cfg, "ssh-ed25519 test")
-	if strings.Contains(got, "crabbox-pond-hosts") {
-		t.Fatalf("cloudInit without --tailscale must not install pond hosts service even when --pond is set")
+	if !strings.HasPrefix(userData, "#cloud-config\n") {
+		t.Fatal("missing cloud-config header")
+	}
+	if err := yaml.Unmarshal([]byte(userData), &config); err != nil {
+		t.Fatalf("invalid cloud-config YAML: %v", err)
+	}
+	if len(config.WriteFiles) == 0 || len(config.RunCmd) != 1 {
+		t.Fatalf("expected write_files and one runcmd item, got %d files and %d commands", len(config.WriteFiles), len(config.RunCmd))
+	}
+	for _, file := range config.WriteFiles {
+		if file.Path == "" || file.Content == "" {
+			t.Fatal("write_files entry must have a path and content")
+		}
+	}
+	script, hasStart := strings.CutPrefix(config.RunCmd[0], "bash -euxo pipefail <<'BOOT'\n")
+	script, hasEnd := strings.CutSuffix(script, "\nBOOT\n")
+	if !hasStart || !hasEnd {
+		t.Fatal("runcmd must contain the complete BOOT heredoc")
+	}
+	if !wantPond {
+		if strings.Contains(userData, "crabbox-pond-hosts") {
+			t.Fatal("pond hosts installation requires both --pond and --tailscale")
+		}
+		return
+	}
+	for _, want := range []string{
+		"cat >/usr/local/bin/crabbox-pond-hosts <<'PONDHOSTS'\n#!/bin/sh\n",
+		"cat >/etc/systemd/system/crabbox-pond-hosts.service <<'PONDUNIT'\n[Unit]\n",
+		"cat >/etc/systemd/system/crabbox-pond-hosts.timer <<'PONDTIMER'\n[Unit]\n",
+		"\nPONDHOSTS\n", "\nPONDUNIT\n", "\nPONDTIMER\n",
+		"# crabbox pond hosts begin", "# crabbox pond hosts end", "tailscale status --json",
+		"ExecStart=/usr/local/bin/crabbox-pond-hosts tag:cbx-pond-alice-alpha /etc/hosts.cbx /etc/hosts",
+		"OnUnitActiveSec=30s",
+		"systemctl enable --now crabbox-pond-hosts.timer",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("decoded pond bootstrap missing %q", want)
+		}
+	}
+	if bash, err := exec.LookPath("bash"); err == nil {
+		cmd := exec.Command(bash, "--noprofile", "--norc", "-n")
+		cmd.Stdin = strings.NewReader(script + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("invalid decoded BOOT script: %v\n%s", err, out)
+		}
 	}
 }
 
@@ -588,6 +645,45 @@ func TestDoctorPondSummaryOKWhenACLPresent(t *testing.T) {
 	}
 	if details["mode"] != "auto-managed" {
 		t.Fatalf("expected mode=auto-managed when TS_API_KEY is set, got %#v", details)
+	}
+}
+
+func TestDoctorPondSummaryRestrictedSelfPeering(t *testing.T) {
+	withTempClaims(t, []leaseClaim{
+		{LeaseID: "cbx_hz1", Provider: "hetzner", Pond: "alpha", Slug: "web", RepoRoot: "/r"},
+	})
+	t.Setenv("TS_API_KEY", "tskey-api-stub")
+	tag := pondTailscaleTag(localCoordinatorOwner(), "alpha")
+	prev := doctorTailscaleACLClientFactory
+	t.Cleanup(func() { doctorTailscaleACLClientFactory = prev })
+	for _, tc := range []struct {
+		name, row string
+		complete  bool
+	}{
+		{"grant wildcard", `"grants":[{"src":["TAG"],"dst":["TAG"],"ip":["*"]}]`, true},
+		{"grant SSH only", `"grants":[{"src":["TAG"],"dst":["TAG"],"ip":["tcp:22"]}]`, false},
+		{"grant posture", `"grants":[{"src":["TAG"],"dst":["TAG"],"ip":["*"],"srcPosture":["posture:latest"]}]`, false},
+		{"ACL wildcard", `"acls":[{"action":"accept","src":["TAG"],"dst":["TAG:*"]}]`, true},
+		{"ACL UDP only", `"acls":[{"action":"accept","proto":"udp","src":["TAG"],"dst":["TAG:*"]}]`, false},
+		{"ACL posture", `"acls":[{"action":"accept","src":["TAG"],"dst":["TAG:*"],"srcPosture":["posture:latest"]}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := `{"tagOwners":{"` + tag + `":["autogroup:admin"]},` + strings.ReplaceAll(tc.row, "TAG", tag) + `}`
+			doctorTailscaleACLClientFactory = func(string) doctorTailscaleACLClient {
+				return stubDoctorTailscaleACLClient{policy: policy}
+			}
+			verdict, message, details := doctorPondSummary(context.Background(), Config{Provider: "hetzner", Pond: "alpha"})
+			want := "failed"
+			if tc.complete {
+				want = "ok"
+			}
+			if verdict != want {
+				t.Fatalf("verdict=%q, want %q: %s", verdict, want, message)
+			}
+			if !tc.complete && details["remedy"] != "see_docs_features_pond_md" {
+				t.Fatalf("restricted policy has no manual remedy: %#v", details)
+			}
+		})
 	}
 }
 

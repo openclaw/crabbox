@@ -41,7 +41,16 @@ type SSHJump struct {
 	Fingerprint  string             `json:"fingerprint,omitempty"`
 }
 
+type SSHReadinessErrorPattern struct {
+	Fragment string
+	Message  string
+}
+
 type SSHTarget struct {
+	KEXPolicy               SSHKEXPolicy `json:",omitempty"`
+	kexExecutable           string       // Absolute, capability-checked executable for explicit policy.
+	kexAdmittedPolicy       SSHKEXPolicy
+	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
 	relayCoordinator        *CoordinatorClient
 	SSHJump                 *SSHJump
@@ -64,7 +73,8 @@ type SSHTarget struct {
 	ReadinessStatus        string
 	AuthSecret             bool
 	NoControlMaster        bool
-	ownerControlPath       string // Private foreground master with an explicit local lifetime owner.
+	ownerControlPath       string // Control-only master, separate from workload channels.
+	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
 	SSHConfigProxy         bool
@@ -73,8 +83,9 @@ type SSHTarget struct {
 	ProxyCommand           string
 	ChildEnvDenylist       []string
 	// Transport-only overrides can contain credentials; never serialize them.
-	ChildEnv          map[string]string `json:"-"`
-	DiagnosticSecrets []string          `json:"-"` // Provider credentials echoed by local authentication hooks.
+	ChildEnv               map[string]string          `json:"-"`
+	DiagnosticSecrets      []string                   `json:"-"` // Provider credentials echoed by local authentication hooks.
+	ReadinessErrorPatterns []SSHReadinessErrorPattern `json:"-"` // Provider-owned sanitized terminal diagnostics.
 	// Refresh provider-owned credential files before a new transport starts.
 	PrepareConnection func(context.Context) error `json:"-"`
 }
@@ -128,7 +139,7 @@ func sshTargetForLeaseConnection(cfg Config, host, user, port, hostKey string, j
 		FallbackPorts:    cfg.SSHFallbackPorts,
 		TargetOS:         cfg.TargetOS,
 		WindowsMode:      cfg.WindowsMode,
-		ChildEnvDenylist: externalDesktopChildEnvDenylist(cfg, cfg.TargetOS),
+		ChildEnvDenylist: cfg.targetChildEnvDenylist(),
 	}
 	if jump != nil && jump.Relay {
 		relayCfg := cfg
@@ -205,14 +216,18 @@ func externalDesktopChildEnvDenylist(cfg Config, _ string) []string {
 	return appendUniqueStrings(nil, safe.externalDesktopEnvDenylist...)
 }
 
-// ApplyTargetChildEnvironmentBoundary prevents operator-owned desktop secrets
+func (cfg Config) targetChildEnvDenylist() []string {
+	return append(externalDesktopChildEnvDenylist(cfg, cfg.TargetOS), cfg.runEnvDenylist...)
+}
+
+// ApplyTargetChildEnvironmentBoundary prevents controller-only credentials
 // from reaching target-facing local child processes such as ssh, ProxyCommand,
 // rsync, scp, and viewer launchers.
 func ApplyTargetChildEnvironmentBoundary(cfg Config, target *SSHTarget) {
 	if target != nil {
 		target.ChildEnvDenylist = appendUniqueStrings(
 			target.ChildEnvDenylist,
-			externalDesktopChildEnvDenylist(cfg, target.TargetOS)...,
+			cfg.targetChildEnvDenylist()...,
 		)
 	}
 }
@@ -292,7 +307,7 @@ func directSSHExecutableForGOOS(goos string, getenv func(string) string, stat fu
 const sshCommandWaitDelay = 5 * time.Second
 
 func sshCommandContext(ctx context.Context, target SSHTarget, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, directSSHExecutable(), args...)
+	cmd := exec.CommandContext(ctx, sshExecutableForTarget(target), args...)
 	// Cmd.Start returns preparation errors before spawning an unowned listener.
 	if cmd.Err == nil {
 		cmd.Err = context.Cause(ctx)
@@ -313,6 +328,9 @@ func sshCommandContext(ctx context.Context, target SSHTarget, args ...string) *e
 }
 
 func prepareSSHConnection(ctx context.Context, target SSHTarget) error {
+	if err := validateBoundSSHKEXPolicy(target); err != nil {
+		return sshPreparationError{err}
+	}
 	if err := context.Cause(ctx); err != nil {
 		return sshPreparationError{err}
 	}
@@ -698,15 +716,8 @@ func ProbeSSHReady(ctx context.Context, target *SSHTarget, timeout time.Duration
 		probe := *target
 		probe.Port = port
 		probe.FallbackPorts = []string{}
-		dialer := net.Dialer{Timeout: minDuration(timeout, 2*time.Second)}
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(probe.Host, probe.Port))
-		if err != nil {
-			continue
-		}
-		_ = conn.Close()
-		if sshReadinessProbeContextError(ctx, "readiness") != nil {
-			return false
-		}
+		// The readiness command already proves transport and authentication.
+		// A separate TCP dial bypasses a warm master and adds a network RTT.
 		if runSSHQuietWithOptions(ctx, probe, sshReadyCommand(probe), profile.connectTimeout, profile.connectionAttempts) == nil {
 			target.recordPreparedEndpoint(probe.Port)
 			return true
@@ -778,13 +789,13 @@ func probeWSL2SSHReady(ctx context.Context, target *SSHTarget, profile sshReadin
 		if stopped := sshReadinessProbeContextError(ctx, "transport"); stopped != nil {
 			return stopped
 		}
-		var diagnostic sshReadinessDiagnostic
-		var diagnosticOutput io.Writer = &diagnostic
+		diagnostic := newSSHReadinessDiagnostic(probe)
+		var diagnosticOutput io.Writer = diagnostic
 		if stderr != nil {
-			diagnosticOutput = io.MultiWriter(&diagnostic, stderr)
+			diagnosticOutput = io.MultiWriter(diagnostic, stderr)
 		}
 		sftpErr := probeWSLSFTPSubsystem(ctx, probe, profile.connectTimeout, profile.connectionAttempts, diagnosticOutput)
-		if err := sshReadinessProbeError(ctx, sftpErr, diagnostic.hostKeyRejected()); err != nil {
+		if err := sshReadinessProbeError(ctx, sftpErr, diagnostic); err != nil {
 			if stopped := sshReadinessProbeContextError(ctx, "transport"); stopped != nil {
 				return stopped
 			}
@@ -1016,6 +1027,7 @@ type sshTransportPreparation struct {
 	stage                 *wslStageSpool
 	native                *remoteNativeRuntime
 	nativeNonce           string
+	nativeInputSize       int64
 	// replay borrows a finite input owner; its caller closes it after dispatch.
 	replay *replayableSSHInput
 }
@@ -1135,6 +1147,41 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
+		input, err := p.reset()
+		if err != nil {
+			return false, err
+		}
+		size := p.nativeInputSize
+		if p.direct != nil {
+			size, err = p.direct.Seek(0, io.SeekEnd)
+			if err == nil {
+				_, err = p.direct.Seek(0, io.SeekStart)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
+		p.dispatched, p.retirementUnconfirmed = true, true
+		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic)
+		if s.usable() {
+			p.retirementUnconfirmed = false
+		}
+		return false, finish(err)
+	}
+	defer func() {
+		// Keep the existing cause when cancellation follows a zero exit. Failed
+		// commands need canonical state only; caller causes can contain private details.
+		if err == nil {
+			err = context.Cause(ctx)
+		} else if state := ctx.Err(); state != nil {
+			err = errors.Join(err, state)
+		}
+		if ctx.Err() == nil {
+			err = sshKEXCommandError(target, err)
+		}
+	}()
 	args := sshArgsNoInputWithOptions(target, p.command, connectTimeout, connectionAttempts)
 	if p.direct != nil || p.replay != nil {
 		args = sshArgsWithOptions(target, p.command, connectTimeout, connectionAttempts)
@@ -1561,7 +1608,8 @@ func shouldRetrySSHPort(err error) bool {
 	if errors.As(err, &setupErr) {
 		return false
 	}
-	return exitCode(err) == 255
+	var policyErr *SSHKEXPolicyError
+	return !errors.As(err, &policyErr) && !errors.Is(err, errSSHHostKeyVerification) && exitCode(err) == 255
 }
 
 func sshArgsWithOptions(target SSHTarget, remote, connectTimeout, connectionAttempts string) []string {
@@ -1591,9 +1639,16 @@ func sshForwardingDenyArgs() []string {
 	}
 }
 
+func reusableLeaseSSHControl(target SSHTarget) bool {
+	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
+		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
+		!target.SSHConfigProxy && target.SSHConfigFile == "" && target.SSHConfigData == nil && target.ProxyCommand == ""
+}
+
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
 	connectTimeout = relaySSHConnectTimeout(connectTimeout, usesServeRelay(target))
-	args := append(sshForwardingDenyArgs(),
+	args := append(sshKEXArgs(target), sshForwardingDenyArgs()...)
+	args = append(args,
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout="+connectTimeout,
 		"-o", "ConnectionAttempts="+connectionAttempts,
@@ -1607,7 +1662,11 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 	}
 	args = append(args, sshHostKeyVerificationArgs(target)...)
 	if target.ownerControlPath != "" {
-		args = append(args, "-o", "ControlMaster=no", "-o", "ControlPersist=no", "-o", "ControlPath="+target.ownerControlPath)
+		master, persist := "no", "no"
+		if target.ownerControlPersist {
+			master, persist = "auto", "10m"
+		}
+		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
 	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
 		args = append(args,
 			"-o", "ControlMaster=no",
@@ -1651,14 +1710,14 @@ func sshHostKeyVerificationArgs(target SSHTarget) []string {
 		}
 	}
 	strictHostKeyChecking := "accept-new"
-	if target.HostKeyAlias != "" || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
+	if target.KEXPolicy != SSHKEXProviderDefault || target.HostKeyAlias != "" || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
 		strictHostKeyChecking = "yes"
 	}
 	args := []string{
 		"-o", "StrictHostKeyChecking=" + strictHostKeyChecking,
 		"-o", "UserKnownHostsFile=" + sshConfigFileValue(knownHostsFile(target)),
 	}
-	if strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
+	if target.KEXPolicy != SSHKEXProviderDefault || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
 		args = append(args,
 			"-o", "GlobalKnownHostsFile=none",
 			"-o", "KnownHostsCommand=none",
@@ -1723,6 +1782,9 @@ func sshControlPath(target SSHTarget) string {
 		strings.TrimSpace(target.SSHHostKey),
 		target.ProxyCommand,
 	}, "\x00")
+	if target.KEXPolicy != SSHKEXProviderDefault {
+		scope += "\x00" + sshKEXPolicyRevision + "\x00" + string(target.KEXPolicy) + "\x00" + target.kexExecutable
+	}
 	if leaseDir := sshControlLeaseDirectory(target); leaseDir != "" {
 		sum := sha256.Sum256([]byte(scope))
 		return filepath.Join(sshControlDirectory(leaseDir), base64.RawURLEncoding.EncodeToString(sum[:16])+"-%C")
@@ -1738,6 +1800,7 @@ type rsyncOptions struct {
 	Checksum          bool
 	FullResync        bool
 	UseFilesFrom      bool
+	HasSymlinks       bool
 	FilesFrom         []byte
 	NoTimes           bool
 	Timeout           time.Duration
@@ -1780,8 +1843,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	if opts.Checksum {
 		args = append(args, "--checksum")
 	}
+	var fileList io.Reader
 	if opts.UseFilesFrom {
-		args = append(args, "--files-from=-", "--from0")
+		args, fileList = rsyncFileList(args, opts.FilesFrom, opts.HasSymlinks)
 	}
 	owner := workspaceOwnerFromContext(ctx)
 	if isWindowsWSL2Target(target) {
@@ -1805,7 +1869,9 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		args = append(args, "--stats", "--itemize-changes", "--progress")
 	}
 	args = append(args, "--", ensureTrailingSlash(rsyncLocalPath(src)), session.host()+":"+dst+"/")
-	handle, err := resolvedRsyncCommand(ctx, target, args, wslExe, mountRoot)
+	transferCtx, cancelTransfer := context.WithCancelCause(ctx)
+	defer cancelTransfer(nil)
+	handle, err := resolvedRsyncCommand(transferCtx, target, args, wslExe, mountRoot)
 	if err != nil {
 		return err
 	}
@@ -1825,11 +1891,17 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 		guardStarted = true
 	}
 	start := time.Now()
-	if opts.UseFilesFrom {
-		cmd.Stdin = bytes.NewReader(opts.FilesFrom)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = fileList, stdout, stderr
+	if runtime.GOOS == "darwin" && opts.Timeout > 0 {
+		// The heartbeat and both process streams may share one output buffer.
+		output := &synchronizedFanoutWriter{writers: []io.Writer{stderr}}
+		if sameCommandStreamWriter(stdout, stderr) {
+			cmd.Stdout = output
+		}
+		stderr = output
+		watch := &openRsyncTimeoutWriter{cmd: cmd, cancel: cancelTransfer, tail: "\n"}
+		cmd.Stderr = io.MultiWriter(watch, output)
 	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	stopHeartbeat := startSyncHeartbeat(stderr, start, opts.HeartbeatInterval)
 	err = handle.Start()
 	if err == nil {
@@ -1838,7 +1910,7 @@ func rsync(ctx context.Context, target SSHTarget, src, dst string, excludes []st
 	stopHeartbeat()
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())
-	} else if opts.Timeout > 0 && exitCode(err) == 30 {
+	} else if opts.Timeout > 0 && (exitCode(err) == 30 || errors.Is(context.Cause(transferCtx), errOpenRsyncTimeout)) {
 		err = Exit(6, "rsync stalled with no I/O progress for %s; next_action=retry with --full-resync, then use a fresh lease if sync still stalls", opts.Timeout)
 	}
 	if guardStarted {
@@ -2450,12 +2522,13 @@ func ShellWords(words []string) []string {
 }
 
 func remoteMkdir(workdir string) string {
-	return "mkdir -p " + shellPathQuote(workdir)
+	// Keep new workspace directories private without changing the caller's umask.
+	return "(umask 077; mkdir -p " + shellPathQuote(workdir) + ")"
 }
 
 func remoteResetWorkdir(workdir string) string {
 	parent := filepath.ToSlash(filepath.Dir(workdir))
-	script := "set -eu\nmkdir -p " + shellPathQuote(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\nmkdir -p " + shellPathQuote(workdir)
+	script := "set -eu\n" + remoteMkdir(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\n" + remoteMkdir(workdir)
 	return remotePortableShellInvocation(script, nil)
 }
 
@@ -2549,7 +2622,7 @@ origin_git -C "$tmp" remote add origin "$expected_origin"
 	}
 	script := `set -e
 printf 'crabbox-git-seed phase=prerequisite\n' >&2
-command -v git >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
+git --version </dev/null >/dev/null 2>&1 || exit ` + strconv.Itoa(prerequisiteExitCode) + `
 printf 'crabbox-git-seed phase=prepare\n' >&2
 workdir=` + shellAbsolutePath(workdir) + `
 # Keep clone publication and cleanup anchored across directory changes.
@@ -2581,6 +2654,10 @@ require_empty_seed_destination() {
        { [ -e "$workdir/HEAD" ] && { [ -d "$workdir/objects" ] || [ -d "$workdir/refs" ]; }; }; then
       reject_seed_destination
     fi
+    if [ ! -L "$workdir/.crabbox" ] && [ ! -L "$workdir/.crabbox/runs" ] &&
+       [ ! -L "$workdir/.crabbox/runs/tmp" ]; then
+      rmdir -- "$workdir/.crabbox/runs/tmp" "$workdir/.crabbox/runs" "$workdir/.crabbox" 2>/dev/null || :
+    fi
     # The sentinel also detects entries whose names consist only of newlines.
     entries="$(ls -A -- "$workdir" && printf .)" || reject_seed_destination
     [ "$entries" = . ] || exit ` + strconv.Itoa(gitSeedRawWorkspaceExitCode) + `
@@ -2595,7 +2672,7 @@ if [ -d "$workdir" ]; then
   fi
 fi
 require_empty_seed_destination
-mkdir -p "$parent"
+(umask 077; mkdir -p "$parent")
 tmp="$(mktemp -d "$parent/.seed.XXXXXX")"
 transport_error="$tmp.transport-error"
 cleanup_seed() { rm -rf -- "$tmp"; rm -f -- "$transport_error"; }
@@ -2737,8 +2814,10 @@ func remoteSyncInterpreterCommand(python, perl, args string) string {
 	if args != "" && !strings.HasPrefix(args, " ") {
 		args = " " + args
 	}
-	return "if command -v python3 >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
-		"; elif command -v python >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
+	// A discoverable macOS Python may be a Command Line Tools install shim.
+	// Probe startup separately: failure while processing manifests stays fatal.
+	return "if command -v python3 >/dev/null 2>&1 && python3 -c pass </dev/null >/dev/null 2>&1; then python3 -c " + shellQuote(python) + args +
+		"; elif command -v python >/dev/null 2>&1 && python -c pass </dev/null >/dev/null 2>&1; then python -c " + shellQuote(python) + args +
 		"; elif command -v perl >/dev/null 2>&1; then perl -e " + shellQuote(perl) + args +
 		"; else echo " + shellQuote("missing required sync interpreter: need python3, python, or perl") + " >&2; exit 127; fi"
 }
@@ -2841,7 +2920,7 @@ func remoteWriteSyncManifestsNewWithMetadataMode(workdir, finalizeToken, metadat
 	if len(coldProbe) != 0 && coldProbe[0] {
 		probe = remoteColdSyncProbe(workdir)
 	}
-	script := "set -e\n" + probe + "mkdir -p " + shellPathQuote(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + `mkdir -p "$meta_dir"
+	script := "set -e\n" + probe + remoteMkdir(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + `mkdir -p "$meta_dir"
 ` + remoteSyncAbandonedMetadataCleanup() + `
 if ! IFS= read -r manifest_len; then
   echo "invalid sync manifest length" >&2
@@ -2974,7 +3053,7 @@ with open(sys.argv[2], "wb") as handle:
 		cleanup = remotePlainSyncAbandonedMetadataCleanup()
 		shellCommand = remoteHermeticPOSIXControlCommand
 	}
-	script := "set -e\n" + mkdir + shellPathQuote(workdir) + "\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + mkdir + "\"$meta_dir\"\n" +
+	script := "set -e\n(umask 077; " + mkdir + shellPathQuote(workdir) + ")\ncd " + shellPathQuote(workdir) + "\n" + metadataScript + mkdir + "\"$meta_dir\"\n" +
 		cleanup + "\n" +
 		pythonCommand + shellQuote(python) + " \"$meta_dir/" + manifestName + "\" \"$meta_dir/" + deletedName + "\"\n"
 	return shellCommand(script)
@@ -3460,7 +3539,7 @@ func exitCode(err error) int {
 			return status.ExitStatus()
 		}
 	}
-	return 1
+	return ExitCodeForError(err, 1)
 }
 
 func parseServerID(s string) (int64, bool) {

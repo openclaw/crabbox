@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +104,98 @@ func TestGCPCreateServerBootDiskType(t *testing.T) {
 			want := "zones/europe-west2-a/diskTypes/" + test.diskType
 			if len(inserted.Disks) != 1 || inserted.Disks[0].InitializeParams.DiskType != want {
 				t.Fatalf("inserted disks=%+v, want %s", inserted.Disks, want)
+			}
+		})
+	}
+}
+
+func TestGCPCreateServerTailscaleHostname(t *testing.T) {
+	for _, test := range []struct {
+		name, leaseID, slug, template, hostname, want string
+	}{
+		{name: "default blue", leaseID: "cbx_abcdef123456", slug: "blue-lobster", want: "crabbox-blue-lobster"},
+		{name: "default red", leaseID: "cbx_fedcba654321", slug: "red-crab", want: "crabbox-red-crab"},
+		{name: "all placeholders", leaseID: "cbx_abcdef123456", slug: "blue-lobster", template: "build-{id}-{slug}-{provider}", want: "build-cbx-abcdef123456-blue-lobster-gcp"},
+		{name: "literal template", leaseID: "cbx_abcdef123456", slug: "blue-lobster", template: "fixed-name", want: "fixed-name"},
+		{name: "preset hostname", leaseID: "cbx_abcdef123456", slug: "blue-lobster", hostname: "preset-name", want: "preset-name"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			type instanceRequest struct {
+				Name     string
+				Labels   map[string]string
+				Metadata struct{ Items []struct{ Key, Value string } }
+			}
+			var inserted atomic.Pointer[instanceRequest]
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/firewalls/"):
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"error":{"code":404}}`)
+				case (r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/firewalls")) ||
+					(r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/operations/firewall-op")):
+					_, _ = io.WriteString(w, `{"name":"firewall-op","status":"DONE"}`)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/instances"):
+					request := new(instanceRequest)
+					if err := json.NewDecoder(r.Body).Decode(request); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					inserted.Store(request)
+					_, _ = io.WriteString(w, `{"name":"insert-op","status":"DONE"}`)
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/operations/insert-op"):
+					_, _ = io.WriteString(w, `{"name":"insert-op","status":"DONE"}`)
+				case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/instances/") && inserted.Load() != nil:
+					request := inserted.Load()
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": request.Name, "status": "RUNNING", "labels": request.Labels})
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			cfg := baseConfig()
+			cfg.Provider = "gcp"
+			cfg.ServerType = "n2-standard-2"
+			cfg.ServerTypeExplicit = true
+			cfg.GCP = GCPConfig{Project: "project", Zone: "europe-west2-a", RootGB: 100}
+			cfg.Tailscale.Enabled = true
+			cfg.Tailscale.Tags = []string{"tag:ci"}
+			cfg.Tailscale.AuthKey = "tskey-auth-fake"
+			cfg.Tailscale.Hostname = test.hostname
+			if test.template != "" {
+				cfg.Tailscale.HostnameTemplate = test.template
+			}
+			client, err := newGCPClientWithOptions(t.Context(), cfg, option.WithoutAuthentication(), option.WithEndpoint(server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.instances.Close()
+			defer client.firewalls.Close()
+			lease, _, err := client.CreateServerWithFallback(t.Context(), cfg, "ssh-ed25519 test", test.leaseID, test.slug, false, t.Logf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := inserted.Load()
+			if request == nil {
+				t.Fatal("instance insert not observed")
+			}
+			if got := lease.Labels["tailscale_hostname"]; got != test.want {
+				t.Errorf("decoded tailscale_hostname label = %q, want %q", got, test.want)
+			}
+			var userData string
+			for _, item := range request.Metadata.Items {
+				if item.Key == "user-data" {
+					userData = item.Value
+					break
+				}
+			}
+			if wantArg := "--hostname=" + shellQuote(test.want); !strings.Contains(userData, wantArg) {
+				t.Errorf("cloud-init is missing %s", wantArg)
+			}
+			if got := tailscaleTargetHost(serverTailscaleMetadata(lease)); got != test.want {
+				t.Errorf("tailnet SSH hostname = %q, want %q", got, test.want)
 			}
 		})
 	}

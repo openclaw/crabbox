@@ -278,6 +278,7 @@ func coordinatorCaptureEstablished(image CoordinatorImage) bool {
 func waitForCheckpointImage(ctx context.Context, coord *CoordinatorClient, checkpointID, imageID string, timeout time.Duration, stderr io.Writer) (result CoordinatorImage, err error) {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	waitCtx = withCoordinatorPollReads(waitCtx)
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("waiting for checkpoint %s; inspect retained capture with crabbox checkpoint inspect %s --verify: %w", checkpointID, checkpointID, err)
@@ -717,10 +718,11 @@ func (record *checkpointRecord) applyNativeImage(image CoordinatorImage, noReboo
 
 func nativeCheckpointResourceRequest(record checkpointRecord) NativeCheckpointResourceRequest {
 	return NativeCheckpointResourceRequest{
-		LoadConfig:  loadConfig,
-		Config:      Config{Provider: record.nativeProvider()},
-		Runtime:     RuntimeForProviderOperation(io.Discard),
-		ArtifactDir: record.artifactDir,
+		CaptureEstablished: record.CaptureEstablished,
+		LoadConfig:         loadConfig,
+		Config:             Config{Provider: record.nativeProvider()},
+		Runtime:            RuntimeForProviderOperation(io.Discard),
+		ArtifactDir:        record.artifactDir,
 		Image: NativeCheckpointImage{
 			ID:               record.Native.ImageID,
 			Name:             record.Native.Name,
@@ -748,6 +750,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindGCPDisk
 	case checkpointKindHetzner:
 		return checkpointKindHetzner
+	case checkpointKindOVH:
+		return checkpointKindOVH
 	case checkpointKindMachine0:
 		return checkpointKindMachine0
 	case checkpointKindDockerCommit:
@@ -758,6 +762,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindDaytona
 	case checkpointKindCloudflare:
 		return checkpointKindCloudflare
+	case checkpointKindUTM:
+		return checkpointKindUTM
 	case checkpointKindHyperV:
 		return checkpointKindHyperV
 	}
@@ -768,6 +774,8 @@ func checkpointKindForProviderImage(image CoordinatorImage) string {
 		return checkpointKindGCP
 	case "hetzner":
 		return checkpointKindHetzner
+	case "ovh":
+		return checkpointKindOVH
 	case "machine0":
 		return checkpointKindMachine0
 	case "parallels":
@@ -783,7 +791,7 @@ func checkpointStrategyForKind(kind string) string {
 	switch kind {
 	case checkpointKindAWSAMI, checkpointKindAzure, checkpointKindGCP, checkpointKindMachine0, checkpointKindDockerCommit:
 		return checkpointStrategyImage
-	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV:
+	case checkpointKindAWSEBS, checkpointKindAzureOS, checkpointKindGCPDisk, checkpointKindHetzner, checkpointKindOVH, checkpointKindParallels, checkpointKindDaytona, checkpointKindIncus, checkpointKindCloudflare, checkpointKindHyperV, checkpointKindUTM:
 		return checkpointStrategyDiskSnapshot
 	default:
 		return ""

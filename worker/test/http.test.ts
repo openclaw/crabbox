@@ -8,6 +8,7 @@ import {
   adminGrantVersion,
   authenticateRequest,
   githubUserGrantIsCurrent,
+  issuePortalToken,
   issueUserToken,
   requestWithAuthContext,
   requestGitHubCredential,
@@ -55,6 +56,53 @@ describe("coordinator health", () => {
 });
 
 describe("coordinator auth", () => {
+  it.each(["/v1/admin/leases", "/v1/pool", "/v1/usage?scope=all"])(
+    "keeps %s bearer-only for signed-in portal admins",
+    async (path) => {
+      const env = {
+        CRABBOX_SESSION_SECRET: "session-secret",
+        CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345",
+      } as Env;
+      const identity = {
+        owner: "github:12345",
+        ownerSource: "github-verified-email" as const,
+        org: "example-org",
+        login: "example-admin",
+        githubAccessToken: "github-access-token",
+      };
+      const portalToken = await issuePortalToken(env, identity);
+      const apiToken = await issueUserToken(env, identity);
+      const cookie = `__Host-crabbox_session=${encodeURIComponent(portalToken)}`;
+      const portal = await prepareCoordinatorRequest(
+        new Request("https://example.test/portal", { headers: { cookie } }),
+        env,
+        allowGitHubMembership,
+      );
+      expect(portal.authenticated).toBe(true);
+      if ("response" in portal) throw new Error("portal admin session was rejected");
+      expect(portal.request.headers.get("x-crabbox-admin")).toBe("true");
+
+      const url = `https://example.test${path}`;
+      const browser = await prepareCoordinatorRequest(
+        new Request(url, { headers: { cookie } }),
+        env,
+        allowGitHubMembership,
+      );
+      expect(browser).toMatchObject({ authenticated: false, response: { status: 401 } });
+      if (!("response" in browser)) throw new Error("portal cookie authorized an API request");
+      expect(await browser.response.json()).toEqual({ error: "unauthorized" });
+
+      const api = await prepareCoordinatorRequest(
+        new Request(url, { headers: { authorization: `Bearer ${apiToken}` } }),
+        env,
+        allowGitHubMembership,
+      );
+      expect(api.authenticated).toBe(true);
+      if ("response" in api) throw new Error("admin API bearer was rejected");
+      expect(api.request.headers.get("x-crabbox-admin")).toBe("true");
+    },
+  );
+
   it("keeps colliding org labels distinct after coordinator authentication", async () => {
     const sharedEnv = {
       CRABBOX_SHARED_TOKEN: "shared",
@@ -392,7 +440,7 @@ describe("coordinator auth", () => {
       env,
       membershipUnavailable,
     );
-    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 401 } });
+    expect(normalMutation).toMatchObject({ authenticated: false, response: { status: 424 } });
   });
 
   it("fails closed when a live GitHub grant can no longer be decrypted", async () => {
@@ -1878,7 +1926,7 @@ describe("http responses", () => {
       "Authorization: 1custom digit-scheme-secret",
       "X-API-Key=header-secret",
       "client_secret=plain-secret",
-      '{"token":"json-secret\\\"escaped-tail-leak","clientSecret":"client-secret","x-api-key":"json-api-secret","accessToken":"access-json-value","refresh_token":"refresh-snake-value\\\"refresh-escaped-tail","refreshToken":"refresh-camel-value","refresh-token":"refresh-kebab-value","id_token":"id-snake-value","idToken":"id-camel-value","id-token":"id-kebab-value","secretAccessKey":"aws-camel-value","secret_access_key":"aws-snake-value","secret-access-key":"aws-kebab-value","apiSecret":"api-camel-value","api_secret":"api-snake-value","api-secret":"api-kebab-value","nextToken":"page-2","token_type":"Bearer"}',
+      '{"token":"json-secret\\"escaped-tail-leak","clientSecret":"client-secret","x-api-key":"json-api-secret","accessToken":"access-json-value","refresh_token":"refresh-snake-value\\"refresh-escaped-tail","refreshToken":"refresh-camel-value","refresh-token":"refresh-kebab-value","id_token":"id-snake-value","idToken":"id-camel-value","id-token":"id-kebab-value","secretAccessKey":"aws-camel-value","secret_access_key":"aws-snake-value","secret-access-key":"aws-kebab-value","apiSecret":"api-camel-value","api_secret":"api-snake-value","api-secret":"api-kebab-value","nextToken":"page-2","token_type":"Bearer"}',
       "https://alice:password@example.test/path?api_key=query-secret&refresh_token=query-refresh-token&id_token=query-id-token&secret_access_key=query-aws-secret&api_secret=query-api-secret&x-api-key=query-api-key&authorization=query-authorization&proxy-authorization=query-proxy-authorization&session_token=query-session-token&X-Amz-Signature=signed-secret&X-Goog-Credential=gcp-credential&X-Goog-Signature=gcp-signature&X-Goog-Security-Token=gcp-security-token&region=eu",
       "https://single-userinfo-token@other.example.test/path",
       "https://first-userinfo-value@second-userinfo-value@multi.example.test/path",

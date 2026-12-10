@@ -98,7 +98,7 @@ func (a App) egress(ctx context.Context, args []string) error {
 func (a App) printEgressHelp() {
 	fmt.Fprintln(a.Stdout, `Usage:
   crabbox egress start --id <lease-id-or-slug> --profile discord [--daemon]
-  crabbox egress run --id <lease-id-or-slug> --allow <hosts> [--script-stdin] -- <command...>
+  crabbox egress run --id <lease-id-or-slug> --allow <hosts> [--claim-env NAME=HTTPS_URL] [--script-stdin] -- <command...>
   crabbox egress host --id <lease-id-or-slug> --profile discord
   crabbox egress client --id <lease-id-or-slug> --listen 127.0.0.1:3128
   crabbox egress status --id <lease-id-or-slug>
@@ -160,6 +160,9 @@ func (a App) egressHost(ctx context.Context, args []string) error {
 }
 
 func (a App) egressClient(ctx context.Context, args []string) error {
+	if len(args) == 3 && args[0] == egressReticketArg {
+		return deliverRunClientTicket(ctx, args[1], args[2], a.input())
+	}
 	if len(args) == 1 && args[0] == egressIdentityArg {
 		return json.NewEncoder(a.Stdout).Encode(currentEgressRuntimeIdentity())
 	}
@@ -180,6 +183,10 @@ func (a App) egressClient(ctx context.Context, args []string) error {
 	bootstrap := len(args) > 0 && args[0] == egressTicketStdinArg
 	stdinTicket := bootstrap || (len(args) > 0 && args[0] == egressTicketChildArg)
 	if stdinTicket {
+		args = args[1:]
+	}
+	recoverRun := stdinTicket && len(args) > 0 && args[0] == egressRunClientArg
+	if recoverRun {
 		args = args[1:]
 	}
 	defaults := defaultConfig()
@@ -209,18 +216,13 @@ func (a App) egressClient(ctx context.Context, args []string) error {
 		return err
 	}
 	if bootstrap {
-		stopPath, unlock, err := lockEgressClientSession(ctx, *options.id, *options.sessionID)
+		unlock, err := admitEgressClientSession(ctx, *options.id, *options.sessionID)
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		if _, err := os.Stat(stopPath); err == nil {
-			return Exit(5, "egress client session was stopped")
-		} else if !os.IsNotExist(err) {
-			return Exit(5, "inspect egress client session admission: %v", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if recoverRun {
+			args = append([]string{egressRunClientArg}, args...)
 		}
 		return a.startEgressClientProcess(args, *options.ticket)
 	}
@@ -236,6 +238,9 @@ func (a App) egressClient(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(a.Stdout, "egress client: connected lease=%s session=%s listen=%s\n", leaseID, bridge.sessionID, *options.listen)
+	if recoverRun {
+		return a.serveRecoverableRunClient(ctx, coord, leaseID, *options.sessionID, *options.listen, bridge)
+	}
 	return egressServeError(bridge.serveClient(ctx, *options.listen))
 }
 
@@ -361,9 +366,10 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	allowPublic := fs.Bool("allow-public-destinations", false, "permit any public destination; private and reserved addresses remain blocked")
 	upstreamProxyEnv := fs.String("upstream-proxy-env", "", "local environment variable containing a trusted HTTP(S) CONNECT proxy URL")
 	listen := fs.String("listen", defaultEgressListen, "lease-local proxy listen address")
-	var coordinatorURL string
+	var coordinatorURL, claimEnv string
 	var daemon, scriptStdin, noSync, noHydrate bool
 	if runMode {
+		fs.StringVar(&claimEnv, "claim-env", "", "claim a bearer for the command environment: NAME=https://host/path (nonsecret locator)")
 		fs.BoolVar(&scriptStdin, "script-stdin", false, "upload and run a script from stdin, with command arguments after --")
 		fs.BoolVar(&noSync, "no-sync", false, "skip local file transfer")
 		fs.BoolVar(&noHydrate, "no-hydrate", false, "skip configured Actions hydration")
@@ -384,6 +390,18 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	}
 	if runMode && fs.NArg() == 0 && !scriptStdin {
 		return Exit(2, "egress run requires a command after -- or --script-stdin")
+	}
+	command := fs.Args()
+	if flagWasSet(fs, "claim-env") {
+		proxy, err := egressClaimProxy(*listen)
+		if err != nil {
+			return err
+		}
+		*listen = proxy.Host // bind and claim through the same literal loopback address
+		command, err = commandApp.prepareClaimCommand(claimEnv, *listen, command)
+		if err != nil {
+			return err
+		}
 	}
 	if scriptStdin {
 		script, err := loadRunScript("", true, a.input())
@@ -414,6 +432,9 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if err != nil {
 		return err
 	}
+	if runMode {
+		cfg.runEnvDenylist = commandApp.runEnvDenylist // protect SSH probes and helper installation before run starts
+	}
 	cfg, err = egressStartCoordinatorConfig(cfg, coordinatorURL)
 	if err != nil {
 		return err
@@ -426,7 +447,7 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if !useCoordinator || !coord.hasConfiguredAuth() {
 		return Exit(2, "%s requires a configured coordinator login; run crabbox login --url <broker-url> first", name)
 	}
-	server, target, leaseID, err := a.resolveNetworkLeaseTarget(ctx, cfg, *id, false)
+	server, target, leaseID, err := a.resolveNetworkLeaseTarget(ctx, cfg, *id, true)
 	if err != nil {
 		return err
 	}
@@ -477,7 +498,7 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if err != nil {
 		return err
 	}
-	remote := remoteEgressClientCommand(coord.BaseURL, leaseID, sessionID, *listen)
+	remote := remoteEgressClientCommand(coord.BaseURL, leaseID, sessionID, *listen, runMode)
 	if err := runSSHInputQuiet(ctx, target, remote, clientTicket.Ticket); err != nil {
 		return Exit(5, "start remote egress client: %v", err)
 	}
@@ -505,6 +526,9 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 		return a.startEgressHostDaemonLocked(leaseID, hostArgs, target.ChildEnvDenylist)
 	}
 	bridge, err := a.connectEgressHost(ctx, coord, leaseID, "", sessionID, *profile, allow)
+	if overload, ok := errors.AsType[egressHostUpgradeOverload](err); runMode && ok {
+		bridge, err = a.retryInitialEgressHost(ctx, coord, leaseID, sessionID, *profile, allow, overload.delay)
+	}
 	if err != nil {
 		return err
 	}
@@ -522,7 +546,10 @@ func (a App) egressStart(ctx context.Context, args []string, runMode bool) (err 
 	if noHydrate {
 		runArgs = append(runArgs, "--no-hydrate")
 	}
-	return commandApp.runWithEgress(ctx, bridge, allow, upstream, append(append(runArgs, "--"), fs.Args()...))
+	recoverHost := func(ctx context.Context) (*egressBridge, error) {
+		return a.reconnectRunEgress(ctx, coord, target, leaseID, sessionID, *profile, allow)
+	}
+	return commandApp.runWithEgress(ctx, bridge, allow, upstream, append(append(runArgs, "--"), command...), recoverHost)
 }
 
 func (a App) connectEgressHost(ctx context.Context, coord *CoordinatorClient, leaseID, ticket, sessionID, profile string, allow []string) (*egressBridge, error) {
@@ -537,6 +564,51 @@ func (a App) connectEgressHost(ctx context.Context, coord *CoordinatorClient, le
 	return bridge, nil
 }
 
+type egressHostUpgradeOverload struct {
+	error
+	delay time.Duration
+}
+
+func (a App) retryInitialEgressHost(ctx context.Context, coord *CoordinatorClient, leaseID, sessionID, profile string, allow []string, delay time.Duration) (*egressBridge, error) {
+	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
+	defer cancel()
+	ctx = withCoordinatorPollReads(ctx)
+	if err := sleepContext(ctx, delay); err != nil {
+		return nil, err
+	}
+	checkPeers := func(hostConnected bool) error {
+		status, err := coord.EgressStatus(ctx, leaseID)
+		if err != nil {
+			return err
+		}
+		if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID ||
+			status.ClientConnected == nil || !*status.ClientConnected || status.HostConnected == nil || *status.HostConnected != hostConnected {
+			return errors.New("egress session changed during host setup")
+		}
+		return ctx.Err()
+	}
+	if err := checkPeers(false); err != nil {
+		return nil, err
+	}
+	// The failed upgrade may have consumed its ticket. Keep the original guest.
+	ticket, err := coord.CreateEgressTicket(ctx, leaseID, "host", sessionID, profile, allow)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(ticket.Ticket) == "" || ticket.LeaseID != leaseID || ticket.SessionID != sessionID || ticket.Role != "host" {
+		return nil, errors.New("invalid egress host ticket for the existing session")
+	}
+	bridge, err := a.connectEgressHost(ctx, coord, leaseID, ticket.Ticket, sessionID, profile, allow)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPeers(true); err != nil {
+		bridge.close()
+		return nil, err
+	}
+	return bridge, nil
+}
+
 func egressServeError(err error) error {
 	if replacedEgressSessionClose(err) {
 		return Exit(egressDaemonFatalCode, "egress session replaced: %v", err)
@@ -544,14 +616,28 @@ func egressServeError(err error) error {
 	return err
 }
 
-func (a App) runWithEgress(ctx context.Context, bridge *egressBridge, allow []string, upstream *egressUpstreamProxy, args []string) error {
+func (a App) runWithEgress(ctx context.Context, bridge *egressBridge, allow []string, upstream *egressUpstreamProxy, args []string, reconnect func(context.Context) (*egressBridge, error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	finished := errors.New("egress command finished")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := bridge.serveHost(ctx, allow, upstream); ctx.Err() == nil {
+		for {
+			err := bridge.serveHost(ctx, allow, upstream)
+			if ctx.Err() != nil {
+				return
+			}
+			if reason := runDisconnectReason(err, "client"); reconnect != nil && reason != "" {
+				fmt.Fprintf(a.Stderr, "egress transport lost (%s); reconnecting existing session\n", reason)
+				retry, finish := context.WithTimeout(ctx, egressRunReconnectWait)
+				bridge, err = reconnect(retry)
+				finish()
+				if err == nil {
+					continue
+				}
+			}
 			cancel(fmt.Errorf("egress bridge ended: %w", egressServeError(err)))
+			return
 		}
 	}()
 	err := a.runCommand(ctx, args)
@@ -636,7 +722,7 @@ func (a App) egressStop(ctx context.Context, args []string) error {
 	var target SSHTarget
 	resolved := false
 	if cfgErr == nil {
-		if _, resolvedTarget, resolvedLeaseID, resolveErr := a.resolveNetworkLeaseTarget(ctx, cfg, *id, false); resolveErr == nil {
+		if _, resolvedTarget, resolvedLeaseID, resolveErr := a.resolveNetworkLeaseTarget(ctx, cfg, *id, true); resolveErr == nil {
 			target = resolvedTarget
 			leaseID = resolvedLeaseID
 			resolved = true
@@ -769,6 +855,10 @@ func connectEgressBridge(ctx context.Context, coord *CoordinatorClient, leaseID,
 		ws, _, err = websocket.Dial(ctx, egressAgentURL(coord.BaseURL, leaseID, role), &websocket.DialOptions{
 			HTTPHeader: bridgeTicketHeaders(coord, ticket),
 		})
+	} else if err != nil && role == "host" && resp != nil && resp.StatusCode == http.StatusServiceUnavailable &&
+		resp.Request != nil && resp.Request.Response == nil {
+		retryAfter := coordinatorReadRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, egressHostUpgradeOverload{err, coordinatorReadBackoff(1, CoordinatorHTTPError{retryAfter: retryAfter})}
 	}
 	if err != nil {
 		return nil, err
@@ -1004,6 +1094,8 @@ func publicEgressAddress(address netip.Addr) bool {
 
 func (b *egressBridge) serveClient(ctx context.Context, listen string) error {
 	defer b.close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := validateEgressListen(listen); err != nil {
 		return err
 	}
@@ -1062,6 +1154,9 @@ func (b *egressBridge) clientReadLoop(ctx context.Context) error {
 
 func (b *egressBridge) handleProxyConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	// Header reads precede bridge registration, so close them on transport loss too.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	reader := bufio.NewReader(conn)
 	req, err := http.ReadRequest(reader)
 	if err != nil {
@@ -1614,17 +1709,22 @@ func newLocalEgressConnID() string {
 	return "conn_" + strconv.FormatUint(localEgressConnSeq.Add(1), 36) + "_" + hex.EncodeToString(nonce[:])
 }
 
-func remoteEgressClientCommand(coordinatorURL, leaseID, sessionID, listen string) string {
+func remoteEgressClientCommand(coordinatorURL, leaseID, sessionID, listen string, recoverRun bool) string {
 	args := []string{
 		egressRemoteBinary,
 		"egress",
 		"client",
 		egressTicketStdinArg,
+	}
+	if recoverRun {
+		args = append(args, egressRunClientArg)
+	}
+	args = append(args,
 		"--coordinator", coordinatorURL,
 		"--id", leaseID,
 		"--session", sessionID,
 		"--listen", listen,
-	}
+	)
 	var b strings.Builder
 	b.WriteString(remoteStopEgressClientCommand() + "\n")
 	// Stay foreground until Go has consumed SSH input and handed it to the
@@ -1672,6 +1772,25 @@ func lockEgressClientSession(ctx context.Context, leaseID, sessionID string) (st
 	return fmt.Sprintf("%s.session-%x.stopped", pidPath, sha256.Sum256([]byte(sessionID))), unlock, err
 }
 
+func admitEgressClientSession(ctx context.Context, leaseID, sessionID string) (func(), error) {
+	stopPath, unlock, err := lockEgressClientSession(ctx, leaseID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(stopPath); err == nil {
+		unlock()
+		return nil, Exit(5, "egress client session was stopped")
+	} else if !os.IsNotExist(err) {
+		unlock()
+		return nil, Exit(5, "inspect egress client session admission: %v", err)
+	}
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
 func stopEgressClientSessionAdmission(stopPath string) error {
 	file, err := os.OpenFile(stopPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if os.IsExist(err) {
@@ -1687,8 +1806,14 @@ func egressClientSessionArgsMatch(args []string, leaseID, sessionID string) bool
 	if len(args) < 4 || args[1] != "egress" || args[2] != "client" || args[3] == egressStopSessionArg {
 		return false
 	}
+	if args[3] == egressReticketArg {
+		return len(args) == 6 && args[4] == leaseID && args[5] == sessionID
+	}
 	if args[3] == egressTicketChildArg || args[3] == egressTicketStdinArg {
 		args = args[4:]
+		if len(args) > 0 && args[0] == egressRunClientArg {
+			args = args[1:]
+		}
 	} else {
 		args = args[3:]
 	}

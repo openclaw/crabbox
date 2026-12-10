@@ -711,10 +711,12 @@ func TestWorkspaceOwnerNativeWindowsCommandLengthBaseline(t *testing.T) {
 	key := workspaceOwnerKey("cbx_windows_command_length")
 	token := strings.Repeat("a", 64)
 	req := workspaceOwnerRemoteRequest{Action: workspaceOwnerAcquire, Key: key, Token: token, TTL: time.Minute}
-	acquire := remoteWorkspaceOwnerCommand(SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}, req)
+	path := `C:\Users\Test User\.crabbox-owner-control-` + strings.Repeat("b", 32) + `\owner.ps1`
+	acquire := windowsOwnerControlCommand(path, req.Action)
 	name := key + ".witness." + token + "." + strings.Repeat("b", 32) + ".ps1"
 	commands := map[string]string{
 		"owner acquire":       acquire,
+		"owner upload":        windowsOwnerControlUploadCommand(path, int64(len(remoteWorkspaceOwnerWindows(req)))),
 		"large witness stage": remoteWorkspaceOwnerWindowsStageWitnessCommand(key, token, name, 20_000),
 		"maximum frame size":  remoteWorkspaceOwnerWindowsStageWitnessCommand(key, token, name, 1<<63-4),
 		"large witness run":   remoteWorkspaceOwnerWindowsRunWitnessCommand(name),
@@ -787,11 +789,28 @@ if [ "$command" != "exit 0" ] && [ "${CRABBOX_OWNER_SSH_DELIVERY_255:-}" = full 
 fi
 printf '%s' "${CRABBOX_OWNER_SSH_SUCCESS_STDERR:-}" >&2
 if [ -n "${CRABBOX_OWNER_SSH_SUCCESS_STDOUT:-}" ]; then printf '%s' "$CRABBOX_OWNER_SSH_SUCCESS_STDOUT"; exit 0; fi
+decoded=
+case "$command" in
+  *' -EncodedCommand '*) decoded=$(printf '%s' "${command##* -EncodedCommand }" | /usr/bin/base64 __DECODE__ | /usr/bin/tr -d '\000');;
+esac
+stage=$(printf '%s\n' "$decoded" | /usr/bin/awk '$1 == "$stagingDir" && $2 == "=" { gsub(/\047/, "", $5); print $5 }')
+if [ -n "$stage" ]; then printf 'C:\\Users\\fixture\\%s' "$stage"; exit 0; fi
+for action in acquire renew inspect release; do
+ if printf '%s' "$decoded" | /usr/bin/grep -Fq -- "-action '$action'"; then
+  case "$action" in acquire) printf ACQUIRED;; renew) printf RENEWED;; inspect) printf OWNED;; release) printf RELEASED;; esac
+  exit 0
+ fi
+done
 if /usr/bin/grep -Fq "\$action = 'acquire'" "$log_dir/$count.stdin"; then printf ACQUIRED; fi
 if /usr/bin/grep -Fq "\$action = 'renew'" "$log_dir/$count.stdin"; then printf RENEWED; fi
 if /usr/bin/grep -Fq "\$action = 'inspect'" "$log_dir/$count.stdin"; then printf OWNED; fi
 if /usr/bin/grep -Fq "\$action = 'release'" "$log_dir/$count.stdin"; then printf RELEASED; fi
 `
+	decode := "-d"
+	if runtime.GOOS == "darwin" {
+		decode = "-D"
+	}
+	script = strings.ReplaceAll(script, "__DECODE__", decode)
 	if err := os.WriteFile(sshPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -904,6 +923,15 @@ func TestSSHSingletonPortExecutesOnceWithoutProbe(t *testing.T) {
 	}
 }
 
+func workspaceOwnerProtocolTestTransport(target SSHTarget, req workspaceOwnerRemoteRequest) sshWorkspaceOwnerTransport {
+	transport := sshWorkspaceOwnerTransport{target: target}
+	if isWindowsNativeTarget(target) {
+		target.NoControlMaster = true
+		transport.native = &workspaceOwnerNativeControl{target: target, path: `C:\owner-control\owner.ps1`, request: req}
+	}
+	return transport
+}
+
 func TestWorkspaceOwnerSSHProtocolIgnoresSuccessfulWarnings(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -928,12 +956,13 @@ func TestWorkspaceOwnerSSHProtocolIgnoresSuccessfulWarnings(t *testing.T) {
 			t.Setenv("CRABBOX_OWNER_SSH_SUCCESS_STDOUT", "ACQUIRED")
 			t.Setenv("CRABBOX_OWNER_SSH_SUCCESS_STDERR", "** WARNING: connection is not using a post-quantum key exchange algorithm.\n")
 			test.target.User, test.target.Host, test.target.Port = "crabbox", "127.0.0.1", "22"
-			got, err := (sshWorkspaceOwnerTransport{target: test.target}).Do(context.Background(), workspaceOwnerRemoteRequest{
+			req := workspaceOwnerRemoteRequest{
 				Action: workspaceOwnerAcquire,
 				Key:    workspaceOwnerKey("cbx_warning_" + test.name),
 				Token:  strings.Repeat("a", 64),
 				TTL:    time.Minute,
-			})
+			}
+			got, err := workspaceOwnerProtocolTestTransport(test.target, req).Do(context.Background(), req)
 			if err != nil || got != "ACQUIRED" {
 				t.Fatalf("response=%q err=%v", got, err)
 			}
@@ -972,12 +1001,13 @@ func TestWorkspaceOwnerSSHProtocolFailurePreservesResponseAndSafeDiagnostic(t *t
 			t.Setenv("CRABBOX_OWNER_SSH_FAIL_STDOUT", "MISMATCH")
 			t.Setenv("CRABBOX_OWNER_SSH_FAIL_STDERR", strings.Repeat("x", 190)+" owner-token="+requestToken+" Authorization: Bearer "+secret+" "+strings.Repeat("z", 300)+"\n")
 			test.target.User, test.target.Host, test.target.Port = "crabbox", "127.0.0.1", "22"
-			got, err := (sshWorkspaceOwnerTransport{target: test.target}).Do(context.Background(), workspaceOwnerRemoteRequest{
+			req := workspaceOwnerRemoteRequest{
 				Action: workspaceOwnerRenew,
 				Key:    workspaceOwnerKey("cbx_failure_" + test.name),
 				Token:  requestToken,
 				TTL:    time.Minute,
-			})
+			}
+			got, err := workspaceOwnerProtocolTestTransport(test.target, req).Do(context.Background(), req)
 			if got != "MISMATCH" || err == nil || exitCode(err) != 23 {
 				t.Fatalf("response=%q err=%v exit=%d", got, err, exitCode(err))
 			}
@@ -1072,12 +1102,13 @@ func TestWorkspaceOwnerSSHProtocolResolvesFallbackBeforeSingleDelivery(t *testin
 					t.Setenv("CRABBOX_OWNER_SSH_SUCCESS_STDERR", "second port warning")
 					test.target.User, test.target.Host, test.target.Port = "crabbox", "127.0.0.1", "2222"
 					test.target.FallbackPorts = []string{"22"}
-					got, err := (sshWorkspaceOwnerTransport{target: test.target}).Do(context.Background(), workspaceOwnerRemoteRequest{
+					req := workspaceOwnerRemoteRequest{
 						Action: action.action,
 						Key:    workspaceOwnerKey("cbx_fallback_" + test.name),
 						Token:  strings.Repeat("c", 64),
 						TTL:    time.Minute,
-					})
+					}
+					got, err := workspaceOwnerProtocolTestTransport(test.target, req).Do(context.Background(), req)
 					if err != nil || got != action.want {
 						t.Fatalf("fallback response=%q err=%v", got, err)
 					}
@@ -1100,41 +1131,74 @@ func TestWorkspaceOwnerSSHProtocolResolvesFallbackBeforeSingleDelivery(t *testin
 	}
 }
 
-func TestWorkspaceOwnerNativeWindowsProtocolStreamsScriptsOverStdin(t *testing.T) {
+func TestWorkspaceOwnerWindowsReleaseSeparatesScriptCleanup(t *testing.T) {
+	for _, test := range []struct{ name, failCall, response, code, wantError, wantCalls string }{
+		{name: "released", wantCalls: "2"},
+		{name: "cleanup failed", failCall: "2", code: "23", wantError: "remove released Windows owner script", wantCalls: "2"},
+		{name: "release acknowledgement lost", failCall: "1", response: "RELEASED", code: "23", wantError: "ambiguous remote state", wantCalls: "1"},
+		{name: "child remains active", failCall: "1", response: "CHILD", code: "75", wantError: "remote phase is still active", wantCalls: "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := installWorkspaceOwnerRecordingSSH(t)
+			t.Setenv("CRABBOX_OWNER_SSH_SUCCESS_STDOUT", "RELEASED")
+			t.Setenv("CRABBOX_OWNER_SSH_FAIL_CALL", test.failCall)
+			t.Setenv("CRABBOX_OWNER_SSH_FAIL_STDOUT", test.response)
+			t.Setenv("CRABBOX_OWNER_SSH_FAIL_CODE", test.code)
+			target := SSHTarget{User: "crabbox", Host: "127.0.0.1", Port: "22", TargetOS: targetWindows, WindowsMode: windowsModeNormal}
+			req := workspaceOwnerRemoteRequest{Action: workspaceOwnerRelease, Key: workspaceOwnerKey("release-cleanup"), Token: strings.Repeat("d", 64), TTL: time.Minute}
+			done := make(chan struct{})
+			close(done)
+			owner := &workspaceOwner{target: target, transport: workspaceOwnerProtocolTestTransport(target, req), key: req.Key, token: req.Token, ttl: req.TTL, stop: make(chan struct{}), done: done}
+			err := owner.Close(t.Context())
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("error=%v, want %s", err, test.wantError)
+			}
+			if test.failCall == "2" && strings.Contains(err.Error(), "ambiguous remote state") {
+				t.Fatalf("cleanup lost acknowledged release: %v", err)
+			}
+			if count, err := os.ReadFile(filepath.Join(dir, "count")); err != nil || string(count) != test.wantCalls {
+				t.Fatalf("calls=%q err=%v, want %s", count, err, test.wantCalls)
+			}
+		})
+	}
+}
+
+func TestWorkspaceOwnerNativeWindowsProtocolStagesOnePrivateScript(t *testing.T) {
 	dir := installWorkspaceOwnerRecordingSSH(t)
 	target := SSHTarget{User: "crabbox", Host: "127.0.0.1", Port: "22", TargetOS: targetWindows, WindowsMode: windowsModeNormal}
-	transport := sshWorkspaceOwnerTransport{target: target}
-	key := workspaceOwnerKey("cbx_windows_protocol_transport")
-	token := strings.Repeat("c", 64)
-	actions := []struct {
+	transport := sshWorkspaceOwnerTransport{target: target, native: &workspaceOwnerNativeControl{}}
+	req := workspaceOwnerRemoteRequest{Key: workspaceOwnerKey("cbx_windows_protocol_transport"), Token: strings.Repeat("c", 64), TTL: time.Minute}
+	for i, test := range []struct {
 		action workspaceOwnerAction
 		want   string
-	}{
-		{workspaceOwnerAcquire, "ACQUIRED"},
-		{workspaceOwnerRenew, "RENEWED"},
-		{workspaceOwnerInspect, "OWNED"},
-		{workspaceOwnerRelease, "RELEASED"},
-	}
-	for i, test := range actions {
-		got, err := transport.Do(context.Background(), workspaceOwnerRemoteRequest{Action: test.action, Key: key, Token: token, TTL: time.Minute})
+	}{{workspaceOwnerAcquire, "ACQUIRED"}, {workspaceOwnerRenew, "RENEWED"}, {workspaceOwnerInspect, "OWNED"}, {workspaceOwnerRelease, "RELEASED"}} {
+		req.Action = test.action
+		got, err := transport.Do(t.Context(), req)
 		if err != nil || got != test.want {
 			t.Fatalf("%s response=%q err=%v", test.action, got, err)
 		}
-		command, input := readWorkspaceOwnerSSHCall(t, dir, i+1)
-		if command != windowsPowerShellStdinScriptCommand(len([]byte(input))) {
-			t.Fatalf("%s command=%q", test.action, command)
+		command, input := readWorkspaceOwnerSSHCall(t, dir, i+3)
+		if input != "" || command != windowsOwnerControlCommand(transport.native.path, test.action) {
+			t.Fatalf("command=%q stdin=%q", command, input)
 		}
-		if len(command) >= 8191 {
-			t.Fatalf("%s command length=%d exceeds cmd.exe limit", test.action, len(command))
+		if len(command) >= 8191 || strings.Contains(command, req.Key) || strings.Contains(command, req.Token) {
+			t.Fatalf("owner metadata exposed or command too long: %q", command)
 		}
-		for _, want := range []string{"$action = " + psQuote(string(test.action)), "$key = " + psQuote(key), "$token = " + psQuote(token)} {
-			if !strings.Contains(input, want) {
-				t.Fatalf("%s stdin script missing %q", test.action, want)
-			}
-		}
-		if strings.Contains(command, "$action") || strings.Contains(command, key) || strings.Contains(command, token) {
-			t.Fatalf("%s script leaked into SSH command argv", test.action)
-		}
+	}
+	command, input := readWorkspaceOwnerSSHCall(t, dir, 2)
+	if input != remoteWorkspaceOwnerWindows(req) || command != windowsOwnerControlUploadCommand(transport.native.path, int64(len(input))) {
+		t.Fatal("staged script differs from the immutable owner program")
+	}
+	req.Token = strings.Repeat("d", 64)
+	if _, err := transport.Do(t.Context(), req); err == nil {
+		t.Fatal("changed identity reused staged script")
+	}
+	if count, err := os.ReadFile(filepath.Join(dir, "count")); err != nil || string(count) != "6" {
+		t.Fatalf("changed identity dispatched: %q %v", count, err)
 	}
 }
 
@@ -1468,11 +1532,43 @@ func TestWaitWorkspaceOwnerNoChildBoundsInspectToDeadline(t *testing.T) {
 	}
 }
 
+func TestWorkspaceOwnerNativeWindowsUploadFailurePreventsDispatch(t *testing.T) {
+	dir := installWorkspaceOwnerRecordingSSH(t)
+	t.Setenv("CRABBOX_OWNER_SSH_FAIL_CALL", "2")
+	t.Setenv("CRABBOX_OWNER_SSH_FAIL_CODE", "255")
+	target := SSHTarget{User: "crabbox", Host: "127.0.0.1", Port: "22", TargetOS: targetWindows, WindowsMode: windowsModeNormal}
+	transport := sshWorkspaceOwnerTransport{target: target, native: &workspaceOwnerNativeControl{}}
+	req := workspaceOwnerRemoteRequest{Action: workspaceOwnerAcquire, Key: workspaceOwnerKey("upload-failure"), Token: strings.Repeat("c", 64), TTL: time.Minute}
+	if response, err := transport.Do(t.Context(), req); err == nil || response != "" || transport.native.path != "" {
+		t.Fatalf("unconfirmed upload accepted: response=%q path=%q err=%v", response, transport.native.path, err)
+	}
+	_, input := readWorkspaceOwnerSSHCall(t, dir, 2)
+	if input != remoteWorkspaceOwnerWindows(req) {
+		t.Fatal("failure did not occur during the program upload")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".command") {
+			continue
+		}
+		command, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(decodePowerShellCommand(t, string(command)), "-action ") {
+			t.Fatal("ownership action dispatched after an unconfirmed upload")
+		}
+	}
+}
+
 func TestWorkspaceOwnerNativeWindowsProtocolProbesBeforeSingleDelivery(t *testing.T) {
 	dir := installWorkspaceOwnerRecordingSSH(t)
 	t.Setenv("CRABBOX_OWNER_SSH_RETRY_CALL", "1")
 	target := SSHTarget{User: "crabbox", Host: "127.0.0.1", Port: "2222", FallbackPorts: []string{"22"}, TargetOS: targetWindows, WindowsMode: windowsModeNormal}
-	transport := sshWorkspaceOwnerTransport{target: target}
+	transport := sshWorkspaceOwnerTransport{target: target, native: &workspaceOwnerNativeControl{}}
 	key := workspaceOwnerKey("cbx_windows_protocol_fallback")
 	token := strings.Repeat("7", 64)
 	got, err := transport.Do(context.Background(), workspaceOwnerRemoteRequest{Action: workspaceOwnerAcquire, Key: key, Token: token, TTL: time.Minute})
@@ -1481,9 +1577,19 @@ func TestWorkspaceOwnerNativeWindowsProtocolProbesBeforeSingleDelivery(t *testin
 	}
 	requireWorkspaceOwnerSSHProbe(t, dir, 1, "2222")
 	requireWorkspaceOwnerSSHProbe(t, dir, 2, "22")
-	command, input := readWorkspaceOwnerSSHCall(t, dir, 3)
-	if command != windowsPowerShellStdinScriptCommand(len([]byte(input))) || !strings.Contains(input, "$action = 'acquire'") {
-		t.Fatalf("delivery command=%q", command)
+	command, input := readWorkspaceOwnerSSHCall(t, dir, 5)
+	if input != "" || command != windowsOwnerControlCommand(transport.native.path, workspaceOwnerAcquire) {
+		t.Fatalf("delivery command=%q stdin=%q", command, input)
+	}
+	if port, err := os.ReadFile(filepath.Join(dir, "4.port")); err != nil || string(port) != "22" {
+		t.Fatalf("copy endpoint=%q %v", port, err)
+	}
+	if count, err := os.ReadFile(filepath.Join(dir, "count")); err != nil || string(count) != "5" {
+		t.Fatalf("unexpected replay count=%q %v", count, err)
+	}
+	for index := 1; index <= 5; index++ {
+		requireWorkspaceOwnerSSHNoMux(t, dir, index)
+		requireWorkspaceOwnerSSHOptions(t, dir, index, "10", "3")
 	}
 }
 
@@ -2168,6 +2274,26 @@ func TestWorkspaceOwnerWindowsProtocolBehavior(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("native Windows protocol execution runs in Windows CI")
 	}
+	programs := make(map[workspaceOwnerRemoteRequest]string)
+	runOwner := func(req workspaceOwnerRemoteRequest) ([]byte, error) {
+		identity := req
+		identity.Action = ""
+		path := programs[identity]
+		if path == "" {
+			path = filepath.Join(t.TempDir(), "owner ' & %PATH%.ps1")
+			script := []byte(remoteWorkspaceOwnerWindows(req))
+			command := windowsPowerShellScriptCommand(t, decodePowerShellCommand(t, windowsOwnerControlUploadCommand(path, int64(len(script)))))
+			command.Stdin = bytes.NewReader(script)
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("stage Windows owner: %v: %s", err, out)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, append([]byte{0xef, 0xbb, 0xbf}, script...)) {
+				t.Fatalf("Windows owner bytes differ: %v", err)
+			}
+			programs[identity] = path
+		}
+		return runDecodedWindowsPowerShell(t, windowsOwnerControlCommand(path, req.Action))
+	}
 	key := workspaceOwnerKey("cbx_windows_protocol_" + strconv.FormatInt(time.Now().UnixNano(), 10))
 	token := strings.Repeat("c", 64)
 	prepare := `$root = Join-Path $HOME ".crabbox\workspace-owners"
@@ -2178,8 +2304,22 @@ Set-Content -LiteralPath (Join-Path $root (` + psQuote(key) + ` + ".gate")) -Val
 		t.Fatalf("prepare abandoned Windows gate out=%q err=%v", out, err)
 	}
 	req := workspaceOwnerRemoteRequest{Action: workspaceOwnerAcquire, Key: key, Token: token, TTL: 30 * time.Second}
-	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindows(req)); err != nil || !strings.Contains(string(out), "ACQUIRED") {
+	if out, err := runOwner(req); err != nil || !strings.Contains(string(out), "ACQUIRED") {
 		t.Fatalf("Windows acquire out=%q err=%v", out, err)
+	}
+	req.Action = workspaceOwnerRenew
+	if out, err := runOwner(req); err != nil || strings.TrimSpace(string(out)) != "RENEWED" {
+		t.Fatalf("Windows renew out=%q err=%v", out, err)
+	}
+	wrong := req
+	wrong.Token = strings.Repeat("d", 64)
+	if out, err := runOwner(wrong); err == nil || exitCode(err) != 75 || strings.TrimSpace(string(out)) != "MISMATCH" {
+		t.Fatalf("Windows token mismatch out=%q err=%v", out, err)
+	}
+	unknown := req
+	unknown.Action = "renew'; Write-Output 'unexpected"
+	if out, err := runOwner(unknown); err == nil || exitCode(err) != 74 || strings.TrimSpace(string(out)) != "AMBIGUOUS" {
+		t.Fatalf("Windows unknown action out=%q err=%v", out, err)
 	}
 	expire := `$root = Join-Path $HOME ".crabbox\workspace-owners"
 $state = Join-Path $root (` + psQuote(key) + ` + ".owner")
@@ -2189,11 +2329,11 @@ Set-Content -LiteralPath $state -Value @("v1", ` + psQuote(token) + `, "1") -Enc
 		t.Fatalf("expire Windows owner state out=%q err=%v", out, err)
 	}
 	req.Action = workspaceOwnerRenew
-	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindows(req)); err == nil || !strings.Contains(string(out), "EXPIRED") {
+	if out, err := runOwner(req); err == nil || !strings.Contains(string(out), "EXPIRED") {
 		t.Fatalf("late Windows renew out=%q err=%v", out, err)
 	}
 	req.Action = workspaceOwnerInspect
-	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindows(req)); err == nil || !strings.Contains(string(out), "EXPIRED") {
+	if out, err := runOwner(req); err == nil || !strings.Contains(string(out), "EXPIRED") {
 		t.Fatalf("late Windows inspect out=%q err=%v", out, err)
 	}
 	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindowsWitness(key, token, "Write-Output late-child", nil)); err == nil || strings.Contains(string(out), "late-child") {
@@ -2210,7 +2350,7 @@ if (Test-Path -LiteralPath $child) { throw "late witness published child" }
 		t.Fatalf("verify expired Windows generation out=%q err=%v", out, err)
 	}
 	req.Action = workspaceOwnerAcquire
-	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindows(req)); err != nil || !strings.Contains(string(out), "RECOVERED") {
+	if out, err := runOwner(req); err != nil || !strings.Contains(string(out), "RECOVERED") {
 		t.Fatalf("recover expired Windows generation out=%q err=%v", out, err)
 	}
 	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindowsWitness(key, token, "Write-Output child-ok", nil)); err != nil || !strings.Contains(string(out), "child-ok") {
@@ -2220,7 +2360,7 @@ if (Test-Path -LiteralPath $child) { throw "late witness published child" }
 		t.Fatalf("Windows nonzero witnessed child out=%q err=%v", out, err)
 	}
 	req.Action = workspaceOwnerRelease
-	if out, err := runWindowsPowerShellScript(t, remoteWorkspaceOwnerWindows(req)); err != nil || !strings.Contains(string(out), "RELEASED") {
+	if out, err := runOwner(req); err != nil || !strings.Contains(string(out), "RELEASED") {
 		t.Fatalf("Windows release out=%q err=%v", out, err)
 	}
 }

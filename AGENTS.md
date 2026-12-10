@@ -57,6 +57,8 @@ Name Go tests `*_test.go` beside the code they cover. Name Worker tests `*.test.
 
 ## Commit & Pull Request Guidelines
 
+Pull request authors must keep **Allow edits from maintainers** enabled so maintainers can help update the branch when needed.
+
 History uses Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `ci:`. Keep commits focused and mention user-visible behavior changes. Pull requests should include a clear summary, verification commands, config or secret implications, and screenshots only for generated docs or UI changes. Issue/PR references: always use full GitHub URLs, every time.
 
 Maintainers and agents add user-visible fixes and features to `CHANGELOG.md` as work lands, normally under `## Unreleased`; contributor PR authors leave changelog edits to maintainers. Use concise one-line bullets, full PR links, and contributor thanks by `@login`. Release preparation finalizes the accumulated section's version and date; do not defer changelog maintenance until release time.

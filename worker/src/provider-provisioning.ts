@@ -12,6 +12,7 @@ export type ProvisioningPhase =
   | "settling"
   | "cleanup"
   | "blocked"
+  | "cleanup-blocked"
   | "retained"
   | "terminal";
 
@@ -40,8 +41,11 @@ export interface ProvisioningStep {
   delivery?: number;
   coordinationKey?: string;
   publication?: ProvisioningPublication;
-  // Provider diagnostics must be static codes, never remote response text.
+  // Blocked reasons are static codes, never remote response text.
   blockedReason?: string;
+  blockedSince?: number;
+  // Sanitized cleanup refusal detail for operator diagnostics.
+  blockedDetail?: string;
 }
 
 export interface ProviderResumableProvisioning {
@@ -76,7 +80,7 @@ export interface ProviderResumableProvisioning {
 }
 
 export interface ProviderProvisioningCleanupClaim {
-  provider: Extract<Provider, "aws" | "azure" | "gcp" | "daytona">;
+  provider: Extract<Provider, "aws" | "azure" | "gcp" | "daytona" | "ovh">;
   cloudID: string;
   region?: string;
   providerProject?: string;
@@ -84,6 +88,12 @@ export interface ProviderProvisioningCleanupClaim {
   serverID?: number;
   providerResourceID?: string;
   awsOriginalRootDisk?: AWSRootDiskIdentity;
+}
+
+// The provider verified current resources and refuses to delete them; retrying
+// cannot succeed unless external state changes.
+export class ProviderCleanupRefusedError extends Error {
+  override name = "ProviderCleanupRefusedError";
 }
 
 // Unlike retryable cleanup failure, this requires identity or scope resolution before
@@ -175,6 +185,14 @@ export function validateProviderProvisioningCleanupClaim(
       // original allocation context grants managed cleanup authority.
       return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(claim.cloudID) &&
         /^daytona:context:v1:[a-f0-9]{64}$/.test(claim.providerScope ?? "")
+        ? claim
+        : undefined;
+    case "ovh":
+      // An instance is only addressable inside the project and region it was created in.
+      return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(claim.cloudID) &&
+        nonEmptyClaimValue(claim.region) &&
+        nonEmptyClaimValue(claim.providerResourceID) &&
+        /^ovh:project:[A-Za-z0-9_-]+$/.test(claim.providerScope ?? "")
         ? claim
         : undefined;
   }

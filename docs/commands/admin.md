@@ -83,6 +83,13 @@ Flags:
 
 The text output prints one line per lease with ID, slug, provider, state, server type, host, owner, org, idle timeout, and expiry. Enrolled leases append their lifetime mode, canary marker, effective stop and confirmed-stop deletion deadlines, retention, status, readiness and warnings. JSON retains the complete `lifetimePolicy`.
 
+Blocked or failed cleanup appends a summary, for example
+`cleanup=blocked since=2026-10-01T02:00:00Z error=resource identity changed`.
+Deferred cleanup can add this diagnostic to an active lease without changing its
+state. JSON includes `cleanupBlockedAt` and `deferredCleanupBlocked` when present.
+Inspect the named resource, delete or restore it, then run `crabbox stop` again;
+a continued refusal returns to blocked immediately.
+
 ## extend-lifetime
 
 Extend an enrolled lease's compute deadline before stopping or deletion starts.
@@ -122,6 +129,14 @@ crabbox admin lifetime-readback --id cbx_abcdef123456 --json
 deletion. The coordinator verifies recorded ownership and resource identity
 before reporting provider state. This operation is admin-only and read-only.
 
+If provisioning did not record an instance ID, readback searches by the exact
+lease tags in the recorded account and Region, including terminating and
+terminated instances. Ambiguous matches or mismatched ownership remain errors.
+No matching instance reports `instanceState: "not-found"` with empty instance
+and root-volume IDs and no `rootVolumePresent` field (the CLI shows `unknown`).
+This observation does not confirm cleanup or absence of an unrecorded root
+volume, and does not shorten interrupted-provisioning discovery waits.
+
 When the coordinator resolves the original root identity from a matching
 provider allocation event, JSON also contains `rootIdentityEvidence` with only
 the original `eventID` and `eventTime`. The field is omitted when no such evidence
@@ -132,7 +147,7 @@ records and verification.
 
 ## lease-audit
 
-Check coordinator lease records against the backing cloud provider. The audit currently reconciles AWS and Azure leases and reports, for each matching lease, whether its `cloudID` is still `found`, `missing`, or could not be checked (`error`). Each line also surfaces cleanup attempt counts and errors recorded by the broker's expiry sweep.
+Check coordinator lease records against the backing cloud provider. The audit currently reconciles AWS and Azure leases and reports, for each matching lease, whether its `cloudID` is still `found`, `missing`, or could not be checked (`error`). Each line also surfaces cleanup attempt counts, errors, and blocked timestamps recorded by the broker's cleanup schedulers.
 
 Flags:
 
@@ -182,7 +197,7 @@ Print the baseline brokered AWS IAM policy. With `--target macos` (or `--host-li
 --mac-hosts             legacy alias for --host-lifecycle
 ```
 
-The baseline AWS provider policy covers key pairs, instance launch, managed security groups, image creation/promotion, snapshot cleanup, instance/volume inspection, and Service Quotas reads. Stop and termination share an account-, region-, and ownership-tag-scoped statement (`crabbox=true`, `created_by=crabbox`). Supply `--region` for an installable policy; without it, replace the literal `<aws-region>` placeholder before installation. The account defaults to the IAM `${aws:PrincipalAccount}` policy variable; `--account` binds it to a specific 12-digit account. These are policy-generation options, not changes to coordinator configuration. If you set `CRABBOX_AWS_INSTANCE_PROFILE`, add a separate scoped `iam:PassRole` grant for that role with `iam:PassedToService=ec2.amazonaws.com`.
+The baseline AWS provider policy covers key pairs, instance launch, managed security groups, image creation/promotion, snapshot cleanup, instance/volume inspection, Spot price history (`ec2:DescribeSpotPriceHistory`), and Service Quotas reads. Stop and termination share an account-, region-, and ownership-tag-scoped statement (`crabbox=true`, `created_by=crabbox`). Supply `--region` for an installable policy; without it, replace the literal `<aws-region>` placeholder before installation. The account defaults to the IAM `${aws:PrincipalAccount}` policy variable; `--account` binds it to a specific 12-digit account. These are policy-generation options, not changes to coordinator configuration. If you set `CRABBOX_AWS_INSTANCE_PROFILE`, add a separate scoped `iam:PassRole` grant for that role with `iam:PassedToService=ec2.amazonaws.com`.
 
 ## hosts
 

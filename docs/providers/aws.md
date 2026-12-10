@@ -97,6 +97,14 @@ alongside active/provisioning leases. A released lease may still hold a kept
 instance; use the lease ID and `keep`/cleanup fields to distinguish it from a
 confirmed deletion. Listing is read-only.
 
+`inspect` and `status` validate active brokered leases against an exact AWS
+instance readback. Terminated, shutting-down, and verified missing instances
+report `failed`, with ordinary reads bounded to one observation per lease per
+ten seconds in each coordinator runtime. This availability projection leaves
+durable lifecycle and cleanup ownership unchanged; it does not declare retained
+volumes or Dedicated Hosts deleted. Account/Region, ownership, permission, and
+response-validation failures never establish absence. See [`inspect`](../commands/inspect.md).
+
 ### Retained lifetime rollout canary
 
 The coordinator's [maximum-age safety net](../features/lifecycle-cleanup.md#maximum-age-safety-net-for-retained-compute)
@@ -119,12 +127,32 @@ the retained root disk is permanently deleted when its separate deadline passes.
 
 ### Original root disk readback
 
-When AWS returns an explicit, unique EBS root mapping during acquisition, the
+After the instance address becomes ready, the coordinator waits up to 60 seconds
+for an explicit, unique EBS root mapping, within the existing ten-minute acquisition
+deadline. If the mapping remains unavailable, acquisition succeeds with a coordinator
+warning and without a recorded original root identity.
+
+When AWS returns that mapping during acquisition, the
 coordinator persists an exact lease, instance, root volume, root device, account,
 and Region binding before handing the ready machine to the caller. Missing or
 ambiguous root mappings do not establish an original identity. A later acquisition
 observation cannot replace that binding. This records identity only: it does not enroll a
 lease in retention, preserve a volume on termination, or change cleanup deadlines.
+
+For ordinary leases with this recorded identity, cleanup also verifies that the
+original root volume is absent after instance termination. If it remains
+detached and available, the coordinator deletes that exact lease-tagged volume
+under its existing account, Region, and cleanup-owner checks, then verifies
+absence. Attached, moved, mismatched, or inaccessible disks keep cleanup pending;
+delete acceptance alone is insufficient. Cleanup observes an accepted deletion
+for up to five minutes within its enclosing deadline, and resumes observation
+without another delete if the disk is already deleting. The coordinator needs scoped
+`ec2:DeleteVolume` permission, included in the generated admin provider policy
+and ECS template. An explicit blocking stop or `admin delete --id <lease-id>
+--force` rechecks the original disk even after an older cleanup-complete receipt.
+Historical leases without a recorded original identity retain their existing
+cleanup behavior; current tags or replacement mappings do not authorize guessing
+which disk to delete. Lifetime-retained disks retain their separate policy.
 
 `crabbox admin lifetime-readback --id <lease-id> --json` uses that recorded
 identity even after the instance disappears. A current instance mapping cannot
@@ -259,6 +287,52 @@ Windows and macOS targets use their own candidate lists (Windows WSL2 uses
 nested-virtualization families; macOS uses `mac*.metal` types). The default
 class is `beast`.
 
+### Nested virtualization (Linux KVM)
+
+Linux leases can expose `/dev/kvm` for nested guests such as Android emulators,
+Firecracker, or QEMU/KVM test VMs. Enable it per lease with
+`--aws-nested-virtualization`, in config with `aws.nestedVirtualization: true`,
+or with `CRABBOX_AWS_NESTED_VIRTUALIZATION=1`:
+
+```sh
+crabbox warmup --provider aws --class small --aws-nested-virtualization
+CRABBOX_AWS_NESTED_VIRTUALIZATION=1 crabbox warmup --provider aws --type c8i.2xlarge
+```
+
+The option launches with `CpuOptions.NestedVirtualization=enabled`, which AWS
+supports at no extra cost on the
+[Intel families listed in its documentation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html):
+C7i, C7i-flex, C8i, C8id, C8i-flex, M7i, M7i-flex, M8i, M8id, M8i-flex, R7i,
+R7iz, R8i, R8id, R8i-flex, X8i, I7i, and I7ie. Without it, these families still
+launch with nested virtualization disabled and no `/dev/kvm`.
+
+- Class selection uses only supported families, mirroring the Linux sizes:
+
+  | Class | First candidate | vCPUs |
+  | --- | --- | --- |
+  | `tiny` | `m8i.large` | 2 |
+  | `small` | `c8i.2xlarge` | 8 |
+  | `standard` | `c8i.8xlarge` | 32 |
+  | `fast` | `c8i.16xlarge` | 64 |
+  | `large` | `c8i.24xlarge` | 96 |
+  | `beast` (default) | `c8i.48xlarge` | 192 |
+
+  Capacity, quota, and Spot-to-On-Demand fallback stay inside these
+  candidates (C8i/C7i/M8i/M7i/R8i/R7i); the noncanonical-class fallback is
+  `m7i.large` instead of `t3.small`.
+- An exact `--type` must be a supported family or a bare-metal `*.metal*` size.
+  Bare-metal sizes already expose KVM, so Crabbox launches them without the CPU
+  option. Other types are rejected before leasing.
+- The option requires `provider=aws`, `target=linux`, and `architecture=amd64`.
+  Windows WSL2 always enables nested virtualization and accepts the option as a
+  no-op; native Windows and macOS reject it.
+- Ready-pool borrowing (`run --pool`) rejects this option: existing pool members
+  do not record KVM capability. Request a new lease instead.
+- Brokered leases send `awsNestedVirtualization: true` to the coordinator, which
+  applies the same validation and candidate selection. The coordinator must
+  include this change; an older coordinator ignores the field and launches
+  without nested virtualization.
+
 Use `--min-vcpus` and `--min-memory-mib` to filter Linux class candidates by an
 explicit workload requirement. Requests without these options keep the existing
 fallback behavior. See [optional resource minimums](../features/capacity-fallback.md#optional-aws-resource-minimums)
@@ -365,15 +439,147 @@ architecture: amd64
 class: beast
 market: spot
 aws:
+  sshTransport: direct    # direct (default) or ssm
   region: eu-west-1        # default eu-west-1
   ami: ""                  # override the auto-selected AMI
   securityGroupId: ""      # reuse an existing security group
   subnetId: ""             # pin a subnet (and its VPC)
   instanceProfile: ""      # IAM instance profile name to attach
   rootGB: 0                # automatic: class default, at least the AMI minimum
+  nestedVirtualization: false # Linux: expose /dev/kvm on supported Intel families
   sshCIDRs: []             # allowed SSH source ranges
   macHostId: ""            # pin an EC2 Mac Dedicated Host
 ```
+
+#### SSH over Session Manager (direct mode)
+
+Set `aws.sshTransport: ssm` to keep OpenSSH authentication, command channels,
+rsync, port forwarding, and exit-status handling while replacing the TCP
+connection with AWS's documented Session Manager proxy:
+
+```yaml
+provider: aws
+target: linux
+aws:
+  region: eu-west-1
+  sshTransport: ssm
+  subnetId: subnet-0123456789abcdef0
+  securityGroupId: sg-0123456789abcdef0
+  instanceProfile: existing-ssm-managed-instance-profile
+```
+
+The local machine must have an OpenSSH client, **AWS CLI v2 2.27.0 or later**,
+and **Session Manager plugin 1.2.764.0 or later**, both available in `PATH`.
+Session Manager SSH is not supported on Windows clients yet. New SSM acquisitions
+fail before provisioning, and SSH preparation is rejected. SDK-only stop and
+checkpoint cleanup remain available. POSIX clients
+resolve both executables to absolute paths and pin those paths for each SSH
+target, including the plugin search path used by AWS CLI. Shell startup PATH
+changes cannot substitute different executables. Crabbox checks their versions
+before acquisition and before each connection,
+with a five-second deadline and bounded output. These minimum versions ensure
+the AWS CLI passes the session response to the plugin through an environment
+variable: older combinations can expose the session token in process arguments.
+Missing, older, or unrecognized versions fail closed without starting a session;
+they do not prevent SDK-based release of an existing lease. Follow AWS's current
+plugin installation guidance. The worker
+image must have an SSH server and SSM Agent installed and running. AWS requires
+SSM Agent 2.3.672.0 or later for SSH sessions through Session Manager.
+
+The instance must register as a Systems Manager managed node through one of
+AWS's supported permission models:
+
+- attach an existing instance profile whose policy includes
+  `AmazonSSMManagedInstanceCore` or equivalent least-privilege managed-node
+  permissions; or
+- enable Default Host Management Configuration in the same account and Region.
+  That path requires IMDSv2 and SSM Agent 3.2.582.0 or later. If an instance
+  profile grants `ssm:UpdateInstanceInformation`, SSM Agent uses the instance
+  profile instead of Default Host Management Configuration.
+
+Crabbox does not create IAM roles or enable Default Host Management
+Configuration. The local AWS identity must be allowed to start the
+`AWS-StartSSHSession` document for the selected instance and open its own data
+channel. Scope `ssm:StartSession` to the intended EC2 instance ARNs (or to
+Crabbox ownership tags) and the AWS-owned `AWS-StartSSHSession` document; scope
+`ssmmessages:OpenDataChannel` to sessions owned by that principal, following
+AWS's Session Manager SSH policy example. Crabbox does not copy AWS credentials
+or put credentials on command lines. The AWS CLI inherits the same local
+environment/profile chain as Crabbox and receives the resolved region
+explicitly.
+
+With a configured subnet, SSM mode requests no public IP, does not reconcile
+inbound SSH rules, does not wait for a public address, and uses the EC2 instance
+ID as OpenSSH's host. The security group, subnet, DNS, and route configuration
+must already permit the managed node's outbound Systems Manager connectivity,
+either through the documented public service endpoints or interface VPC
+endpoints. In current Regions this includes the regional `ssm` and
+`ssmmessages` endpoints; consult AWS's Systems Manager VPC endpoint
+documentation for the selected Region and any older-region `ec2messages`
+requirement rather than treating that list as a universal minimum.
+Crabbox still provisions and uses its per-lease SSH key for end-to-end OpenSSH
+authentication; Session Manager only carries the bytes.
+
+SSM mode fails closed. A missing AWS CLI, missing Session Manager plugin,
+denied `StartSession`, or unavailable managed node fails the SSH readiness
+check. Crabbox does not retry that lease with direct SSH, discover a public
+client CIDR, or add inbound SSH rules.
+
+AWS Session Manager logging does not record the contents of SSH sessions,
+because SSH encrypts the data inside the Session Manager channel. Use host-side
+SSH auditing or another workload-level control when command-content recording
+is required.
+
+AWS references:
+
+- [Allow SSH connections through Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-getting-started-enable-ssh-connections.html)
+- [Install the Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
+- [Configure instance permissions](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html)
+- [Create VPC endpoints for Systems Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
+- [Session logging limitations](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-logging.html)
+
+This first direct-mode baseline starts one standard SSH/SSM transport per
+operation and disables OpenSSH connection sharing for that route. Local
+timeouts and process cleanup remain bounded by the existing SSH callers. It
+does not add a remote process supervisor or a cancellation receipt protocol:
+disconnecting or cancelling the local SSH process does not guarantee remote
+job termination. A child that ignores hangup or detaches may remain alive, so
+Crabbox safely retains the workspace ownership lock while that child might
+still be running; immediate workspace reuse is not guaranteed. This matches
+the direct-SSH baseline and is not specific to Session Manager. Do not delete
+the ownership fence or broadly kill remote processes to force reuse. If the
+job is being abandoned on a disposable worker, use the supported
+`crabbox stop <id-or-slug>` lifecycle command to stop that worker. Brokered AWS
+leases continue to use their existing transport.
+
+Destructive direct-mode teardown does not open a fresh guest SSH connection to
+write hydration markers, stop guest egress helpers, remove files, or log out of
+Tailscale on the disposable instance. Existing local process ownership still
+closes the SSH and ProxyCommand children of each Crabbox operation. Teardown
+then uses the AWS SDK to paginate active Session Manager sessions filtered by
+the exact EC2 instance and the exact canonical ARN returned by
+`sts:GetCallerIdentity`, terminates only matching sessions, and verifies that
+none remain before terminating the instance and deleting its temporary key.
+An assumed-role session ARN is matched in full, including its session name; it
+is never broadened to every session for the underlying role.
+
+The local identity therefore also needs `ssm:DescribeSessions`,
+`ssm:TerminateSession`, and `sts:GetCallerIdentity`. If session cleanup cannot
+prove its owner scope, terminate a matching session, or verify zero active
+matches, Crabbox still attempts exact instance termination and temporary-key
+deletion so a session API failure cannot leave a billable VM behind. The
+command returns the combined error and retains its local cleanup authority
+instead of recording a successful terminal receipt. Retrying is idempotent for
+already-ended sessions, absent exact instances, and already-deleted temporary
+keys. Direct SSH teardown keeps its existing best-effort guest cleanup.
+
+`ssm:DescribeSessions` is a list operation and requires `Resource: "*"`;
+Crabbox additionally filters and verifies the exact target and full caller ARN
+locally before termination. Scope `ssm:TerminateSession` to the caller's own
+sessions, as in AWS's Session Manager IAM policy examples. The EC2 caller also
+needs `iam:PassRole` for the selected instance profile. These permissions belong
+to the local caller, not to the worker's managed-node role. The normal direct-SSH
+path needs none of these additional Session Manager permissions.
 
 Root volumes default to 40 GB (`tiny`), 80 GB (`small`), 150 GB (`standard`
 and `fast`), 250 GB (`large`), or 400 GB (`beast`). An unset or zero `aws.rootGB`
@@ -446,6 +652,7 @@ AWS_REGION
 CRABBOX_AWS_REGION                  # overrides AWS_REGION / aws.region
 CRABBOX_AWS_AMI
 CRABBOX_AWS_STOCK_IMAGE             # aws.stockImage; brokered AWS, admin-only
+CRABBOX_AWS_NESTED_VIRTUALIZATION   # aws.nestedVirtualization; Linux /dev/kvm
 CRABBOX_AWS_SECURITY_GROUP_ID
 CRABBOX_AWS_SUBNET_ID
 CRABBOX_AWS_INSTANCE_PROFILE
@@ -506,13 +713,20 @@ readiness preflight, API, AWS-GO gate, and live canary are in
 
 | Target | Notes |
 | --- | --- |
-| Linux | Ubuntu bootstrap, SSH, rsync sync, optional desktop/browser/code, Tailscale, Actions hydration. |
+| Linux | Ubuntu bootstrap, SSH, rsync sync, optional desktop/browser/code, Tailscale, Actions hydration; optional `/dev/kvm` with `--aws-nested-virtualization`. |
 | Windows native | EC2Launch bootstrap, OpenSSH, Git for Windows, Node/npm baseline, archive sync; explicit `Start-CrabboxDetachedProcess.ps1` launcher for lease-lifetime daemons; optional desktop with `--desktop`. |
 | Windows WSL2 | `--windows-mode wsl2`; launches on nested-virtualization families (`c8i`/`m8i`/`m8i-flex`/`r8i`); POSIX sync and commands run inside WSL with the Linux image Node/npm baseline. |
 | macOS | Non-root SSH commands, portable workspace ownership, and Node/npm baseline. Requires an available EC2 Mac Dedicated Host in the region; On-Demand only. Admin-authenticated broker requests can pin any host with `CRABBOX_HOST_ID` / `aws.macHostId` (`CRABBOX_AWS_MAC_HOST_ID` is a legacy alias); normal broker users can pin a host with an exact coordinator allocation record for that host, their current org, and the requested region. See the host ownership rules below. |
 
+On newly provisioned AWS Linux SSH leases, Crabbox workload login shells inside
+the lease work root (normally `/work/crabbox`) use the current workspace's
+private `.crabbox/runs/tmp` directory when `TMPDIR` is not set. This puts tools
+such as `mktemp` on the workspace filesystem and keeps their files within the
+ready-pool workspace cleanup. An explicit `TMPDIR` still wins. Paths that
+explicitly use `/tmp` are still subject to that mount's limits.
+
 Managed macOS commands use the image's SSH user (normally `ec2-user`) and its
-writable work root. Bootstrap installs Node 24.22.1, matching the Linux developer
+writable work root. Bootstrap installs Node 24.22.3, matching the Linux developer
 recipe's LTS baseline, when Node or npm is missing. Both Intel and Apple Silicon
 use checksum-pinned official `nodejs.org` archives, with versioned installations
 under `/usr/local/lib/crabbox` and command links in `/usr/local/bin`; Homebrew is
@@ -534,7 +748,7 @@ workspace ownership share one identity. Root is used only for distro setup;
 the Windows SSH transport account is unchanged. Existing leases need
 reprovisioning to receive this setup.
 
-Managed native Windows bootstrap installs checksum-pinned Node 24.22.1 and npm
+Managed native Windows bootstrap installs checksum-pinned Node 24.22.3 and npm
 in `C:\Program Files\nodejs` on the machine PATH when either is missing or
 broken, retaining healthy installations. Bootstrap restarts OpenSSH after the
 machine PATH updates, and client-side completion waits for stable readiness on
@@ -550,7 +764,7 @@ logging, and lifetime. Lease destruction terminates detached processes.
 Managed WSL2 bootstrap runs the Node-only entrypoint of
 `scripts/install-linux-developer-tools.sh`, bundled in the CLI/coordinator rather
 than downloaded at boot. It uses the same Node major policy and, on the managed
-amd64 distro, the same checksum-pinned Node 24.22.1 archive as Linux developer
+amd64 distro, the same checksum-pinned Node 24.22.3 archive as Linux developer
 images. Node and npm are on the default command PATH and required by readiness.
 Re-bootstrap verifies the cached archive and reinstalls the owned version slot.
 The installer logs the Node step's elapsed seconds during warmup.
@@ -641,9 +855,18 @@ In brokered mode you can promote and warm AMIs:
 - `crabbox image promote` promotes a brokered AMI for a target/region.
 - `crabbox image fsr-status --provider aws` reports Fast Snapshot Restore state.
 
+Snapshot forks prepare the temporary AMI alongside ingress and quota discovery
+after SSH key validation. All preparation finishes before launch or temporary
+AMI cleanup. AMI availability is checked immediately, then after 250 ms, 500 ms,
+1 s, 2 s, 4 s, and at most 5 s between reads, within the existing ten-minute
+deadline. These steps reduce control-plane waiting; they do not initialize EBS
+data blocks. Both snapshot and AMI checkpoints can still incur cold first reads
+after the guest passes workspace readiness. An explicit `--strategy image`
+checkpoint avoids temporary AMI registration on each fork.
+
 ## Capabilities
 
-- SSH: yes.
+- SSH: yes; direct by default, or opt-in Session Manager for direct AWS leases.
 - Crabbox sync: yes.
 - Desktop / browser / code: yes, target-dependent.
 - Tailscale: Linux managed leases.

@@ -37,9 +37,9 @@ const (
 	legacyAzureJammyImage             = "Canonical:0001-com-ubuntu-server-jammy:22_04-lts-gen2:latest"
 	legacyAzureNobleGen2Image         = "Canonical:0001-com-ubuntu-server-noble:24_04-lts-gen2:latest"
 	defaultAzureWindowsImage          = "MicrosoftWindowsServer:windowsserver2022:2022-datacenter-smalldisk-g2:latest"
-	azureTruffleHogVersion            = "3.99.4"
-	azureTruffleHogAMD64SHA256        = "5ae9b313342d1bfa96404064c0f59e77a2cbd1824d797ca7b11e6655aa8fd9d1"
-	azureTruffleHogARM64SHA256        = "e6285aff62e692131255dca91ad300a62a479330e0b72e4eb1d60ae58908f8d5"
+	azureTruffleHogVersion            = "3.100.1"
+	azureTruffleHogAMD64SHA256        = "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69"
+	azureTruffleHogARM64SHA256        = "017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452"
 	azureDeleteRetryDelay             = 15 * time.Second
 	azureDeleteRetryAttempts          = 13
 	azureSnapshotQuarantineNSGSuffix  = "-q-nsg"
@@ -1199,7 +1199,7 @@ func (c *AzureClient) azureOSProfile(cfg Config, publicKey, name, leaseID string
 }
 
 func azureLinuxCloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", azureLinuxTruffleHogBootstrap())
+	return cloudInitWithExtras(cfg, publicKey, "", azureLinuxTruffleHogBootstrap(), "")
 }
 
 func azureLinuxTruffleHogBootstrap() string {

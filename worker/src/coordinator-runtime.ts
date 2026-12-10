@@ -121,6 +121,17 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   const method = request.method.toUpperCase();
   // These routes commit with storage transactions; subscriber authorization may use GitHub.
   if (coordinatorRequestPublishesRunEvents(request)) return "direct";
+  // History can scan retained runs/events. Attribution repair is transactional;
+  // these reads must not hold the global lifecycle mutex across that scan.
+  if (method === "GET" && path[0] === "v1" && path[1] === "runs") return "direct";
+  // Both writes commit transactionally without publishing an event or changing lease state.
+  if (
+    path.length === 4 &&
+    path[0] === "v1" &&
+    path[1] === "runs" &&
+    ((method === "POST" && path[3] === "telemetry") || (method === "PUT" && path[3] === "lease"))
+  )
+    return "direct";
   if (path[0] === "v1" && (path[1] === "serve" || path[1] === "ssh-hosts")) return "direct";
   if (method === "POST" && path.join("/") === "v1/admin/tailscale-preflight") {
     return "direct";
@@ -130,6 +141,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
     [
       "v1/whoami",
       "v1/capacity",
+      "v1/capacity/run-logs",
       "v1/leases",
       "v1/admin/leases",
       "v1/admin/retained-reconcile",
@@ -312,8 +324,8 @@ export async function bufferCoordinatorRequestBody(request: Request): Promise<Re
 
 export interface CoordinatorSocketHandlers {
   message(data: string | ArrayBuffer | Blob): Promise<void> | void;
-  close(code: number, reason: string): void;
-  error(): void;
+  close(code: number, reason: string, wasClean?: boolean): void;
+  error(error?: unknown): void;
 }
 
 export interface CoordinatorWebSocketUpgrade {
@@ -486,10 +498,10 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
       void handlers.message(event.data);
     });
     socket.addEventListener("close", (event) => {
-      handlers.close(event.code, event.reason);
+      handlers.close(event.code, event.reason, event.wasClean);
     });
-    socket.addEventListener("error", () => {
-      handlers.error();
+    socket.addEventListener("error", (event) => {
+      handlers.error(event.error);
     });
   }
 

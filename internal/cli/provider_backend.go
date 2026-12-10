@@ -333,6 +333,12 @@ type SSHLoginBackend interface {
 	Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error)
 }
 
+// SSHLoginPolicyBackend admits an explicit login KEX policy before Resolve.
+// Missing capability means unsupported; the default SSHLoginBackend contract is unchanged.
+type SSHLoginPolicyBackend interface {
+	ValidateSSHLoginPolicy(context.Context, ResolveRequest, SSHKEXPolicy) error
+}
+
 type LeaseTouchBackend interface {
 	Backend
 	Touch(ctx context.Context, req TouchRequest) (Server, error)
@@ -536,6 +542,10 @@ type ReleaseLeaseOutcome struct {
 	Terminal bool
 	// ForgottenLocally means verified absence removed only the local claim.
 	ForgottenLocally bool
+	// TeardownAccepted means the release owner accepted deletion of the leased
+	// resource and finishes it asynchronously. Guest files go with the resource,
+	// but the lease stays recoverable until teardown is confirmed.
+	TeardownAccepted bool
 }
 
 // ReleaseLeaseOutcomeBackend performs the same guarded operation as ReleaseLease
@@ -692,8 +702,10 @@ type NativeCheckpointCreateResult struct {
 	Metadata           map[string]string
 }
 
-// NativeCheckpointNotSubmittedError attests that this invocation never attempted
-// image submission. An empty result or a failed request cannot establish this.
+// NativeCheckpointNotSubmittedError attests that the provider did not accept an
+// image creation request. This includes failures before submission and definitive
+// provider rejection. Empty results, ambiguous failures, and unknown provider
+// responses cannot establish this.
 type NativeCheckpointNotSubmittedError struct{ Cause error }
 
 func (e NativeCheckpointNotSubmittedError) Error() string { return e.Cause.Error() }
@@ -708,6 +720,10 @@ type NativeCheckpointWorkdirRequest struct {
 }
 
 type NativeCheckpointResourceRequest struct {
+	// CaptureEstablished records the owner's completed capture attestation. A
+	// resource identity alone is sufficient for cleanup, never for restoration.
+	CaptureEstablished bool
+
 	// Persist records recovered identity before deletion; absent on read-only verification.
 	Persist func(NativeCheckpointCreateResult) error
 	// LoadConfig is required only when the provider needs current CLI settings.
@@ -718,6 +734,14 @@ type NativeCheckpointResourceRequest struct {
 	Image       NativeCheckpointImage
 	Metadata    map[string]string
 	Capture     *NativeCheckpointCapture
+}
+
+// NativeCheckpointAbandonScopeProvider attests provider cleanup coordinates for
+// retained pre-submit recovery. The shared owner fences the claim and journal;
+// providers interpret their own labels and scope. A nil claim is only allowed
+// for ordinary replay with previously attested coordinates.
+type NativeCheckpointAbandonScopeProvider interface {
+	NativeCheckpointAbandonScope(*LeaseClaim, NativeCheckpointCapture, NativeCheckpointImage) (NativeCheckpointImage, error)
 }
 
 // NativeCheckpointAbandonProvider binds positive source-cleanup evidence without
@@ -800,12 +824,15 @@ type NativeCheckpointForkLifecycleProvider interface {
 // NativeCheckpointRestoreRequest restores an existing lease in place from a
 // checkpoint record.
 type NativeCheckpointRestoreRequest struct {
-	Config  Config
-	Runtime Runtime
-	Record  NativeCheckpointForkRecord
-	LeaseID string
-	Repo    Repo
-	Reclaim bool
+	// Resource carries the capture attestation and exact native identity.
+	Resource NativeCheckpointResourceRequest
+	DryRun   bool
+	Config   Config
+	Runtime  Runtime
+	Record   NativeCheckpointForkRecord
+	LeaseID  string
+	Repo     Repo
+	Reclaim  bool
 }
 
 type NativeCheckpointRestoreResult struct {
@@ -1349,14 +1376,20 @@ type AcquireRequest struct {
 }
 
 type ResolveRequest struct {
+	// SSHKEXPolicy is login-only; it is never persisted or used for acquisition.
+	SSHKEXPolicy SSHKEXPolicy
+
 	Repo        Repo
 	Options     LeaseOptions
 	ID          string
 	Reclaim     bool
 	ReleaseOnly bool
-	StatusOnly  bool
-	ReadyProbe  bool
-	Prepare     bool
+	// CheckpointAccess requests access material for an already claim-bound
+	// capture, without admitting ordinary activity or mutating local state.
+	CheckpointAccess bool
+	StatusOnly       bool
+	ReadyProbe       bool
+	Prepare          bool
 	// IncludeDiagnostics opts explicit presentation callers into optional observations.
 	// It is not a provider protocol field or authority to modify lease state.
 	IncludeDiagnostics bool `json:"-"`
