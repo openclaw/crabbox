@@ -333,6 +333,12 @@ type SSHLoginBackend interface {
 	Resolve(ctx context.Context, req ResolveRequest) (LeaseTarget, error)
 }
 
+// SSHLoginPolicyBackend admits an explicit login KEX policy before Resolve.
+// Missing capability means unsupported; the default SSHLoginBackend contract is unchanged.
+type SSHLoginPolicyBackend interface {
+	ValidateSSHLoginPolicy(context.Context, ResolveRequest, SSHKEXPolicy) error
+}
+
 type LeaseTouchBackend interface {
 	Backend
 	Touch(ctx context.Context, req TouchRequest) (Server, error)
@@ -1370,6 +1376,9 @@ type AcquireRequest struct {
 }
 
 type ResolveRequest struct {
+	// SSHKEXPolicy is login-only; it is never persisted or used for acquisition.
+	SSHKEXPolicy SSHKEXPolicy
+
 	Repo        Repo
 	Options     LeaseOptions
 	ID          string

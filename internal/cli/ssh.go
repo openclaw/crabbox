@@ -47,6 +47,9 @@ type SSHReadinessErrorPattern struct {
 }
 
 type SSHTarget struct {
+	KEXPolicy               SSHKEXPolicy `json:",omitempty"`
+	kexExecutable           string       // Absolute, capability-checked executable for explicit policy.
+	kexAdmittedPolicy       SSHKEXPolicy
 	providerNetworkTarget   *SSHTarget // Original adapter route, before tailnet selection.
 	relayConfig             *Config
 	relayCoordinator        *CoordinatorClient
@@ -304,7 +307,7 @@ func directSSHExecutableForGOOS(goos string, getenv func(string) string, stat fu
 const sshCommandWaitDelay = 5 * time.Second
 
 func sshCommandContext(ctx context.Context, target SSHTarget, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, directSSHExecutable(), args...)
+	cmd := exec.CommandContext(ctx, sshExecutableForTarget(target), args...)
 	// Cmd.Start returns preparation errors before spawning an unowned listener.
 	if cmd.Err == nil {
 		cmd.Err = context.Cause(ctx)
@@ -325,6 +328,9 @@ func sshCommandContext(ctx context.Context, target SSHTarget, args ...string) *e
 }
 
 func prepareSSHConnection(ctx context.Context, target SSHTarget) error {
+	if err := validateBoundSSHKEXPolicy(target); err != nil {
+		return sshPreparationError{err}
+	}
 	if err := context.Cause(ctx); err != nil {
 		return sshPreparationError{err}
 	}
@@ -1172,6 +1178,9 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		} else if state := ctx.Err(); state != nil {
 			err = errors.Join(err, state)
 		}
+		if ctx.Err() == nil {
+			err = sshKEXCommandError(target, err)
+		}
 	}()
 	args := sshArgsNoInputWithOptions(target, p.command, connectTimeout, connectionAttempts)
 	if p.direct != nil || p.replay != nil {
@@ -1599,7 +1608,8 @@ func shouldRetrySSHPort(err error) bool {
 	if errors.As(err, &setupErr) {
 		return false
 	}
-	return exitCode(err) == 255
+	var policyErr *SSHKEXPolicyError
+	return !errors.As(err, &policyErr) && !errors.Is(err, errSSHHostKeyVerification) && exitCode(err) == 255
 }
 
 func sshArgsWithOptions(target SSHTarget, remote, connectTimeout, connectionAttempts string) []string {
@@ -1637,7 +1647,8 @@ func reusableLeaseSSHControl(target SSHTarget) bool {
 
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
 	connectTimeout = relaySSHConnectTimeout(connectTimeout, usesServeRelay(target))
-	args := append(sshForwardingDenyArgs(),
+	args := append(sshKEXArgs(target), sshForwardingDenyArgs()...)
+	args = append(args,
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout="+connectTimeout,
 		"-o", "ConnectionAttempts="+connectionAttempts,
@@ -1699,14 +1710,14 @@ func sshHostKeyVerificationArgs(target SSHTarget) []string {
 		}
 	}
 	strictHostKeyChecking := "accept-new"
-	if target.HostKeyAlias != "" || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
+	if target.KEXPolicy != SSHKEXProviderDefault || target.HostKeyAlias != "" || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
 		strictHostKeyChecking = "yes"
 	}
 	args := []string{
 		"-o", "StrictHostKeyChecking=" + strictHostKeyChecking,
 		"-o", "UserKnownHostsFile=" + sshConfigFileValue(knownHostsFile(target)),
 	}
-	if strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
+	if target.KEXPolicy != SSHKEXProviderDefault || strings.TrimSpace(target.SSHHostKey) != "" || target.AuthoritativeKnownHosts {
 		args = append(args,
 			"-o", "GlobalKnownHostsFile=none",
 			"-o", "KnownHostsCommand=none",
@@ -1771,6 +1782,9 @@ func sshControlPath(target SSHTarget) string {
 		strings.TrimSpace(target.SSHHostKey),
 		target.ProxyCommand,
 	}, "\x00")
+	if target.KEXPolicy != SSHKEXProviderDefault {
+		scope += "\x00" + sshKEXPolicyRevision + "\x00" + string(target.KEXPolicy) + "\x00" + target.kexExecutable
+	}
 	if leaseDir := sshControlLeaseDirectory(target); leaseDir != "" {
 		sum := sha256.Sum256([]byte(scope))
 		return filepath.Join(sshControlDirectory(leaseDir), base64.RawURLEncoding.EncodeToString(sum[:16])+"-%C")

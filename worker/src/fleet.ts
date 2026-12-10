@@ -1,4 +1,4 @@
-import ssh2, { type Client as SSHClient, type ClientChannel } from "ssh2";
+import type { Client as SSHClient, ClientChannel } from "ssh2";
 
 import { AsyncMutex, KeyedAsyncMutex } from "./async-mutex";
 import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
@@ -61,73 +61,13 @@ import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
+import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
 import { generateSSHHostKeyPair } from "./ssh-host-key";
 import { sshHostCloudProvider } from "./ssh-host-provider";
+import { connectWorkspaceSSH } from "./workspace-ssh";
 type ReadyPoolMode = boolean | "portable";
-import { AzureResumableProvisioning } from "./azure-provisioning";
-import {
-  clearHostReservations,
-  logClearedHostReservations,
-  publicHostReservation,
-  readHostReservations,
-  type HostScope,
-} from "./host-reservations";
-import {
-  leaseCleanupBlockedMessage,
-  leaseCleanupRefusalTerminalMs,
-  clearLeaseCleanupCompletion,
-  completeLeaseProviderCleanup,
-  leaseHasConfirmedNoProviderResource,
-  leaseProviderCleanupConfirmed,
-} from "./lease-cleanup";
-import {
-  leaseListCursorSecret,
-  leaseListPageSize,
-  leaseListPagination,
-  leaseListSummary,
-  openLeaseListCursor,
-  sealLeaseListCursor,
-} from "./lease-list";
-import {
-  leaseMaintenanceIndexReady,
-  maintainLeaseIndex,
-  maintainLeaseIndexes,
-  type LeaseMaintenanceState,
-} from "./lease-maintenance-index";
-import {
-  LeaseProvisioningController,
-  cancelProvisioningOperation,
-  provisioningOperationKey,
-  provisioningPlanKey,
-  provisioningOwnsLease,
-  putProvisioningOperation,
-  validateProvisioningRecord,
-  type LeaseProvisioningOperation,
-} from "./lease-provisioning";
-import {
-  deleteLeaseRecord,
-  leaseCurrentIndex,
-  leaseIndexes,
-  leaseIsListedCurrent,
-  leaseMaintenanceIndex,
-  putLeaseRecord,
-  type LeaseIndexDescriptor,
-} from "./lease-record-store";
-import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
-import type { ProviderResumableProvisioning } from "./provider-provisioning";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
-import {
-  provisioningMaterialConfigured,
-  provisioningMaterialKey,
-  sealProvisioningMaterial,
-} from "./provisioning-material";
-import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
-import { WayVNCRetirement } from "./wayvnc-retirement";
-
-const { Client: SSHClientConstructor } = ssh2;
-
 import { artifactUploadResponse, type ArtifactUploadRequest } from "./artifacts";
 import {
   adminGrantVersion as configuredAdminGrantVersion,
@@ -182,6 +122,7 @@ import {
   azureSnapshotNotFound,
   type AzureDeferredCleanupRequest,
 } from "./azure";
+import { AzureResumableProvisioning } from "./azure-provisioning";
 import {
   BridgeTickets,
   validBridgeTicket as validLeaseBridgeTicket,
@@ -324,6 +265,13 @@ import {
   hetznerKeyOnlyCleanupID,
 } from "./hetzner-cleanup";
 import {
+  clearHostReservations,
+  logClearedHostReservations,
+  publicHostReservation,
+  readHostReservations,
+  type HostScope,
+} from "./host-reservations";
+import {
   bearerToken,
   errorMessage,
   json,
@@ -341,6 +289,48 @@ import {
   normalizeImageCapabilities,
   normalizeImageVariantSelectors,
 } from "./image-capabilities";
+import {
+  leaseCleanupBlockedMessage,
+  leaseCleanupRefusalTerminalMs,
+  clearLeaseCleanupCompletion,
+  completeLeaseProviderCleanup,
+  leaseHasConfirmedNoProviderResource,
+  leaseProviderCleanupConfirmed,
+} from "./lease-cleanup";
+import {
+  leaseListCursorSecret,
+  leaseListPageSize,
+  leaseListPagination,
+  leaseListSummary,
+  openLeaseListCursor,
+  sealLeaseListCursor,
+} from "./lease-list";
+import {
+  leaseMaintenanceIndexReady,
+  maintainLeaseIndex,
+  maintainLeaseIndexes,
+  type LeaseMaintenanceState,
+} from "./lease-maintenance-index";
+import {
+  LeaseProvisioningController,
+  cancelProvisioningOperation,
+  provisioningOperationKey,
+  provisioningPlanKey,
+  provisioningOwnsLease,
+  putProvisioningOperation,
+  validateProvisioningRecord,
+  type LeaseProvisioningOperation,
+} from "./lease-provisioning";
+import {
+  deleteLeaseRecord,
+  leaseCurrentIndex,
+  leaseIndexes,
+  leaseIsListedCurrent,
+  leaseMaintenanceIndex,
+  putLeaseRecord,
+  type LeaseIndexDescriptor,
+} from "./lease-record-store";
+import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
 import {
   MarketplaceInputError,
   marketplaceQuote,
@@ -432,6 +422,7 @@ import {
   providerMachineOwnedByLease,
   workspacePrewarmProviderOwner,
 } from "./provider-labels";
+import type { ProviderResumableProvisioning } from "./provider-provisioning";
 import {
   ProviderProvisioningCleanupError,
   ProviderResourceUnresolvedError,
@@ -452,6 +443,12 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
+import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import {
+  provisioningMaterialConfigured,
+  provisioningMaterialKey,
+  sealProvisioningMaterial,
+} from "./provisioning-material";
 import { runEventAppendFailureResponse } from "./run-event-errors";
 import {
   cleanupFailureMessage,
@@ -482,6 +479,7 @@ import {
   requestedLeaseSlug,
   slugWithCollisionSuffix,
 } from "./slug";
+import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
 import {
   createTailscaleAuthKey,
   renderTailscaleHostname,
@@ -577,6 +575,7 @@ import {
   type CostLimitUsage,
   type OwnerCapacity,
 } from "./usage";
+import { WayVNCRetirement } from "./wayvnc-retirement";
 import { WebVNCCredentialHandoffs, type WebVNCCredentialHandoffResult } from "./webvnc-handoff";
 
 const fleetID = "default";
@@ -687,7 +686,6 @@ const workspaceTerminalMaxPerOwner = 16;
 const workspaceTerminalMaxGlobal = 64;
 const workspaceTerminalTransportMemoryBudgetBytes = 64 * 1024 * 1024;
 const workspaceCommandMaxBootstrapBytes = 3_000;
-const workspaceTerminalSSHReadyTimeoutMs = 2 * 60_000;
 const workspaceSSHHostPrivateKeyHeader = "x-crabbox-workspace-ssh-host-private-key";
 const workspaceSSHHostPublicKeyHeader = "x-crabbox-workspace-ssh-host-public-key";
 const privateAWSWorkspaceWorkRoot = "/work/crabbox";
@@ -7316,6 +7314,7 @@ export class FleetCoordinator {
 
     try {
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
+        kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
         connecting: (candidate) => {
           connectingClient = candidate;
@@ -7597,6 +7596,7 @@ export class FleetCoordinator {
 
     try {
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
+        kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
         connecting: (candidate) => {
           connectingClient = candidate;
@@ -25554,6 +25554,8 @@ function workspaceSSHError(
   if (!lease || !workspaceOwnsLease(workspace, lease)) return "workspace lease is unavailable";
   if (!lease.host?.trim()) return "workspace SSH host is unavailable";
   if (!workspace.sshHostKeySha256) return "workspace SSH host identity is unavailable";
+  const policyError = workspaceSSHKEXPolicyError(env.CRABBOX_WORKSPACE_SSH_KEX_POLICY);
+  if (policyError) return policyError;
   if (!env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?.trim()) {
     return "workspace terminal SSH access is not configured";
   }
@@ -25620,87 +25622,6 @@ async function workspaceTerminalMessage(
   if (typeof value === "string") return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   return new Uint8Array(await value.arrayBuffer());
-}
-
-async function connectWorkspaceSSH(
-  privateKey: string,
-  expectedHostKey: string,
-  lease: LeaseRecord,
-  options: {
-    shouldStop?: () => boolean;
-    connecting?: (client: SSHClient) => void;
-  } = {},
-): Promise<SSHClient> {
-  const readyDeadline = Date.now() + workspaceTerminalSSHReadyTimeoutMs;
-  const ports = uniqueNonEmpty([lease.sshPort, ...(lease.sshFallbackPorts ?? [])]);
-  let lastError: unknown = new Error("workspace SSH service is not ready");
-  let observedHostKey = "";
-  while (Date.now() < readyDeadline) {
-    for (const port of ports) {
-      if (options.shouldStop?.()) throw new Error("workspace connection closed");
-      const candidate = new SSHClientConstructor();
-      options.connecting?.(candidate);
-      try {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- SSH readiness retries are sequential.
-        await new Promise<void>((resolve, reject) => {
-          let settled = false;
-          const settle = (callback: () => void) => {
-            if (settled) return;
-            settled = true;
-            callback();
-          };
-          candidate
-            .once("ready", () => settle(resolve))
-            .once("error", (error) => settle(() => reject(error)))
-            .once("close", () =>
-              settle(() => reject(new Error("SSH connection closed before ready"))),
-            )
-            .connect({
-              host: lease.host,
-              port: Number.parseInt(port || "22", 10) || 22,
-              username: lease.sshUser || "root",
-              privateKey,
-              readyTimeout: 10_000,
-              keepaliveInterval: 15_000,
-              keepaliveCountMax: 3,
-              algorithms: {
-                serverHostKey: ["ssh-ed25519"],
-                cipher: ["aes128-ctr", "aes192-ctr", "aes256-ctr"],
-                hmac: [
-                  "hmac-sha2-256-etm@openssh.com",
-                  "hmac-sha2-512-etm@openssh.com",
-                  "hmac-sha2-256",
-                  "hmac-sha2-512",
-                ],
-              },
-              hostHash: "sha256",
-              hostVerifier: (fingerprint: string) => {
-                observedHostKey = fingerprint;
-                return expectedHostKey === fingerprint;
-              },
-            });
-        });
-        if (options.shouldStop?.()) {
-          candidate.end();
-          throw new Error("workspace connection closed");
-        }
-        return candidate;
-      } catch (error) {
-        lastError = error;
-        candidate.end();
-      }
-    }
-    if (!options.shouldStop?.() && Date.now() < readyDeadline) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- delay before the next SSH sweep.
-      await new Promise<void>((resolve) => setTimeout(resolve, 2_000));
-    }
-  }
-  if (observedHostKey && observedHostKey !== expectedHostKey) {
-    throw new Error(
-      `workspace SSH host key mismatch expected=${expectedHostKey.slice(0, 16)} observed=${observedHostKey.slice(0, 16)}`,
-    );
-  }
-  throw lastError;
 }
 
 async function readWorkspaceVNCPassword(client: SSHClient, lease: LeaseRecord): Promise<string> {

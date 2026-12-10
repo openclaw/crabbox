@@ -760,6 +760,17 @@ Hardening worth applying before first shared use:
 - Treat profiles that forward secrets as higher risk, and prefer ephemeral
   machines for them.
 
+Explicit SSH login KEX policy is opt-in. The direct static Linux route uses the
+existing selected `known_hosts` file with `StrictHostKeyChecking=yes`, no global
+trust file, no DNS/command trust fallback, and no host-key updates. It neither
+creates a host pin nor changes lease identity or credential custody. Required
+hybrid KEX offers only `mlkem768x25519-sha256`; deliberate classical compatibility
+offers only `curve25519-sha256`. Negotiation or identity failure never silently
+weakens the request. Existing default-mode trust and provider behavior remain
+unchanged. The coordinator's locked `ssh2` owner rejects required hybrid before
+using its workspace private key. These policies do not establish post-quantum
+host authentication, CA migration, fleet deployment, or strict CNSA compliance.
+
 ## Pond Networking
 
 [Ponds](features/pond.md) are a trusted-operator surface. A pond is a lease
