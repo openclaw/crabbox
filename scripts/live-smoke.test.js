@@ -1325,12 +1325,25 @@ esac
 });
 
 test("Tenki live smoke prefers luxor and falls back to the legacy tenki command", () => {
-  for (const installed of [["luxor", "tenki"], ["tenki"]]) {
+  for (const tc of [
+    { installed: ["luxor", "tenki"], ran: "luxor" },
+    { installed: ["tenki"], ran: "tenki" },
+    { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "luxor" }, ran: "tenki" },
+    { installed: ["tenki"], env: { TENKI_CLI: "luxor" }, ran: "tenki" },
+    { installed: ["tenki"], config: "luxor", ran: "tenki" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "tenki" }, ran: "tenki" },
+    { installed: [], missing: "luxor" },
+    { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "/opt/luxor/bin/luxor" }, missing: "/opt/luxor/bin/luxor" },
+  ]) {
+    const name = JSON.stringify(tc);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-live-tenki-cli-"));
     const bin = path.join(dir, "bin");
     const fakeCrabbox = path.join(bin, "crabbox");
     const cliLog = path.join(dir, "cli.log");
+    const config = path.join(dir, "crabbox.yaml");
     fs.mkdirSync(bin);
+    fs.writeFileSync(cliLog, "");
+    fs.writeFileSync(config, tc.config ? `tenki:\n  cliPath: ${tc.config}\n` : "{}\n");
     writeExecutable(path.join(bin, "rg"), "#!/usr/bin/env bash\nexit 0\n");
     writeExecutable(path.join(bin, "jq"), "#!/usr/bin/env bash\ncat >/dev/null\nexit 1\n");
     writeExecutable(
@@ -1342,11 +1355,11 @@ printf 'unexpected crabbox args: %s\\n' "$*" >&2
 exit 99
 `,
     );
-    for (const name of installed) {
+    for (const cli of tc.installed) {
       writeExecutable(
-        path.join(bin, name),
+        path.join(bin, cli),
         `#!/usr/bin/env bash
-printf '%s %s\\n' "${name}" "$*" >>"${cliLog}"
+printf '%s %s\\n' "${cli}" "$*" >>"${cliLog}"
 printf '{"status":"Logged out"}\\n'
 `,
       );
@@ -1356,6 +1369,7 @@ printf '{"status":"Logged out"}\\n'
       ...process.env,
       PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
       CRABBOX_BIN: fakeCrabbox,
+      CRABBOX_CONFIG: config,
       CRABBOX_LIVE: "1",
       CRABBOX_LIVE_COORDINATOR: "0",
       CRABBOX_LIVE_PROVIDERS: "tenki",
@@ -1363,10 +1377,16 @@ printf '{"status":"Logged out"}\\n'
     };
     delete env.TENKI_CLI;
     delete env.CRABBOX_TENKI_CLI;
+    Object.assign(env, tc.env);
     const result = spawnSync("bash", ["scripts/live-smoke.sh"], { cwd: repoRoot, env, encoding: "utf8" });
 
-    assert.equal(result.status, 2, result.stdout + result.stderr);
-    assert.equal(fs.readFileSync(cliLog, "utf8"), `${installed[0]} status --json\n`);
+    assert.equal(result.status, 2, name + result.stdout + result.stderr);
+    if (tc.missing) {
+      assert.match(result.stderr, new RegExp(`missing required tool: ${tc.missing}$`, "m"), name);
+      assert.equal(fs.readFileSync(cliLog, "utf8"), "", name);
+    } else {
+      assert.equal(fs.readFileSync(cliLog, "utf8"), `${tc.ran} status --json\n`, name);
+    }
   }
 });
 

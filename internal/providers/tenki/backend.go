@@ -1271,15 +1271,6 @@ func tenkiCLIPath(cfg core.Config) string {
 	return core.Blank(strings.TrimSpace(cfg.Tenki.CLIPath), core.TenkiConfigDefaultCLIPath)
 }
 
-// tenkiRouteCLIPath is the CLI identity bound into fixed-lease routes. The
-// luxor and tenki commands run the same CLI, so both keep pre-rebrand routes.
-func tenkiRouteCLIPath(cfg core.Config) string {
-	if cli := tenkiCLIPath(cfg); cli != core.TenkiConfigDefaultCLIPath {
-		return cli
-	}
-	return tenkiLegacyCLIPath
-}
-
 func cleanTenkiWorkRoot(workRoot string) error {
 	// Tenki workRoot is a remote Linux path even when Crabbox runs on another OS.
 	clean := posixpath.Clean(strings.TrimSpace(workRoot))
