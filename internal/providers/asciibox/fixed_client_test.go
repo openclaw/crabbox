@@ -32,7 +32,7 @@ func TestFixedBoxKeyedAPIWire(t *testing.T) {
 				if body["snapshots"] != false || body["visibility"] != "private" {
 					t.Errorf("privacy controls missing from native request: %v", body)
 				}
-				if body["from"] != "devbox-core" || body["environment"] != "core" {
+				if body["from"] != "my-app-base" || body["environment"] != "ci" {
 					t.Errorf("snapshot source missing from native request: %v", body)
 				}
 				if body["type"] != "large" {
@@ -46,7 +46,7 @@ func TestFixedBoxKeyedAPIWire(t *testing.T) {
 			}))
 			defer server.Close()
 			c := &client{apiURL: server.URL, apiKey: "synthetic-fixture", org: org, http: server.Client()}
-			box, err := c.CreateBox(t.Context(), createRequest{TTL: time.Hour, Type: "large", From: "devbox-core", Environment: "core", NoEnv: true, NoSnapshots: true, Visibility: "private", IdempotencyKey: "crabbox-fixture-key"})
+			box, err := c.CreateBox(t.Context(), createRequest{TTL: time.Hour, Type: "large", From: "my-app-base", Environment: "ci", NoEnv: true, NoSnapshots: true, Visibility: "private", IdempotencyKey: "crabbox-fixture-key"})
 			if err != nil || box.ID != "bx_native" || box.createdID != box.ID || calls != 1 {
 				t.Fatalf("create: %+v %v calls=%d", box, err, calls)
 			}
