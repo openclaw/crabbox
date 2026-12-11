@@ -38,7 +38,11 @@ import {
   lifetimeEnforced,
 } from "./lease-lifetime";
 import { ProviderRequestTimeoutError, withProviderOperationDeadline } from "./provider-deadline";
-import { cachedProviderPrice, ProviderPriceUnavailableError } from "./provider-pricing";
+import {
+  cachedProviderPrice,
+  pricingFallback,
+  ProviderPriceUnavailableError,
+} from "./provider-pricing";
 import {
   ReadyPoolAccess,
   portablePoolPrefix,
@@ -561,6 +565,7 @@ import {
   activeLeaseLimitsForOwner,
   addLeaseToActiveLimitUsage,
   addLeaseToCostLimitUsage,
+  PricingReviewRequired,
   costLimits,
   createCostLimitUsage,
   enforceCostLimitUsage,
@@ -3114,8 +3119,8 @@ export class FleetCoordinator {
       // Network membership checks run before queuing. Retry outside the lifecycle
       // lock if the grant ages out while this heartbeat waits for its turn.
       // oxlint-disable-next-line eslint/no-await-in-loop -- serialize each freshly authorized mutation attempt.
-      const result = await this.state.runExclusive<ControlHeartbeatResult | "retry" | undefined>(
-        async () => {
+      const result = await this.retryAdmission<ControlHeartbeatResult | "retry" | undefined>(
+        async (recover) => {
           if (
             socket.readyState !== WebSocket.OPEN ||
             !this.bridgeSocketIsCurrent(socket, attachment)
@@ -3166,7 +3171,7 @@ export class FleetCoordinator {
           if (heartbeatError) {
             return { leaseID: lease.id, ok: false, error: heartbeatError };
           }
-          const updated = await this.applyLeaseHeartbeatState(lease, heartbeat);
+          const updated = await this.applyLeaseHeartbeatState(lease, heartbeat, recover);
           return {
             leaseID: lease.id,
             ok: true,
@@ -4304,7 +4309,11 @@ export class FleetCoordinator {
         input.provider === "ssh-host"
           ? new SSHHostCoordinator(this.state, this.env)
           : new ServeCoordinator(this.state, this.env);
-      const result = await agent.create(request, input, fixedLeaseID, async (lease, storage) => {
+      const validate = async (
+        lease: LeaseRecord,
+        storage: CoordinatorStorageView,
+        recover: boolean,
+      ) => {
         admissionFence.assertActive();
         const admission = await this.mergedLeaseAdmissionState(
           lease,
@@ -4320,11 +4329,21 @@ export class FleetCoordinator {
           org,
           admission.accessLeases,
         );
-        const limit = enforceCostLimitUsage(admission.costUsage, lease, costLimits(this.env));
+        const limit = enforceCostLimitUsage(
+          admission.costUsage,
+          lease,
+          costLimits(this.env),
+          recover,
+        );
         if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
         admissionFence.beginCommit();
         return undefined;
-      });
+      };
+      const result = await this.withPricingRecovery((recover) =>
+        agent.create(request, input, fixedLeaseID, (lease, storage) =>
+          validate(lease, storage, recover),
+        ),
+      );
       if (result.ok)
         await this.state.runExclusive(() => this.armAlarmNoLaterThan(Date.now() + 15_000));
       return result;
@@ -4738,7 +4757,7 @@ export class FleetCoordinator {
         fixedCreate,
       );
     }
-    const reservation = await runAdmissionExclusive(async () => {
+    const reserve = async (recover: boolean) => {
       const reservedAttempt = await this.getCreateAttempt(leaseID);
       const currentAttempt = createAttempt
         ? await this.pendingCreateAttempt(leaseID, createAttempt.token, owner, org)
@@ -4904,7 +4923,7 @@ export class FleetCoordinator {
         };
       }
       const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env)),
+        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env), recover),
       );
       if (limitError) {
         return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
@@ -4920,6 +4939,17 @@ export class FleetCoordinator {
           (!workspaceID && (await storage.get(workspaceLeaseReservationKey(leaseID))))
         ) {
           throw new CheckpointError("lease_id_conflict", "lease identity changed during admission");
+        }
+        if (!recover) {
+          const checked = await this.mergedLeaseAdmissionState(
+            record,
+            now,
+            await this.readProviderAccessRecords(now.getTime(), storage),
+            undefined,
+            storage,
+          );
+          const limit = enforceCostLimitUsage(checked.costUsage, record, costLimits(this.env));
+          if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
         }
         admissionFence.beginCommit();
         if (currentAttempt) {
@@ -4974,7 +5004,10 @@ export class FleetCoordinator {
       );
       if (!this.state.provisioning) await this.scheduleAlarm();
       return committed;
-    });
+    };
+    const reservation = await this.withPricingRecovery((recover) =>
+      runAdmissionExclusive(() => reserve(recover)),
+    );
     if (reservation instanceof Response) {
       return reservation;
     }
@@ -5686,7 +5719,7 @@ export class FleetCoordinator {
     validateProvisioningRecord(prepared.plan);
     const sealed = await sealProvisioningMaterial(this.env, operation, prepared.material);
     validateProvisioningRecord(sealed);
-    const admission = await this.state.provisioning!.commitAndWake(async (transaction) => {
+    const admit = async (transaction: CoordinatorStorageView, recover: boolean) => {
       admissionFence.assertActive();
       const currentAttempt = await transaction.get<CreateAttemptRecord>(createAttemptKey(leaseID));
       const existing = await this.getLeaseFrom(transaction, leaseID);
@@ -5755,7 +5788,12 @@ export class FleetCoordinator {
           { status: 409 },
         );
       }
-      const limit = enforceCostLimitUsage(admissionState.costUsage, record, costLimits(this.env));
+      const limit = enforceCostLimitUsage(
+        admissionState.costUsage,
+        record,
+        costLimits(this.env),
+        recover,
+      );
       if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
       admissionFence.beginCommit();
       await clearHostReservations(transaction, clearedHostReservations);
@@ -5771,7 +5809,10 @@ export class FleetCoordinator {
       await transaction.put(provisioningMaterialKey(operationID), sealed);
       await putProvisioningOperation(transaction, operation);
       return { lease: record, replay: false, clearedHostReservations, hostScope: scope };
-    });
+    };
+    const admission = await this.withPricingRecovery((recover) =>
+      this.state.provisioning!.commitAndWake((transaction) => admit(transaction, recover)),
+    );
     if (admission instanceof Response) return admission;
     if (admission.hostScope && admission.clearedHostReservations)
       logClearedHostReservations(admission.hostScope, admission.clearedHostReservations);
@@ -8628,7 +8669,7 @@ export class FleetCoordinator {
       telemetry?: Partial<LeaseTelemetry>;
     }>(request);
     const requestCIDRs = requestSourceCIDRs(request);
-    const committed = await this.state.runExclusive(async () => {
+    const committed = await this.retryAdmission(async (recover) => {
       const admin = isAdminRequest(request);
       const lease = await this.resolveLease(leaseID, request, admin);
       if (!lease) {
@@ -8666,7 +8707,7 @@ export class FleetCoordinator {
           { status: 409 },
         );
       }
-      const updated = await this.applyLeaseHeartbeatState(lease, input);
+      const updated = await this.applyLeaseHeartbeatState(lease, input, recover);
       const providerID = managedLeaseProvider(updated);
       if (
         providerID &&
@@ -8789,6 +8830,7 @@ export class FleetCoordinator {
       idleTimeoutSeconds?: number;
       telemetry?: Partial<LeaseTelemetry>;
     },
+    recover: boolean,
   ): Promise<LeaseRecord> {
     const committed = await this.state.storage.transaction(async (storage) => {
       const lease = await this.getLeaseFrom(storage, snapshot.id);
@@ -8817,7 +8859,7 @@ export class FleetCoordinator {
           policy.maxTTLSeconds,
         );
         if (toTTL > leaseTTLSeconds(lease, policy.maxTTLSeconds))
-          budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+          budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now, recover);
       }
       mergeClientCreationEvents(lease, input.creationEvents, now.getTime());
       const requestedIdleTimeoutSeconds = input.idleTimeoutSeconds;
@@ -16108,6 +16150,65 @@ export class FleetCoordinator {
     return json({ error: "not_found" }, { status: 404 });
   }
 
+  private async recoverPricing(id: string): Promise<void> {
+    const lease = await this.state.storage.get<LeaseRecord>(leaseKey(id));
+    if (
+      !lease?.pricingFallback ||
+      lease.accountingResolutions?.length ||
+      leaseReservesBudget(lease) ||
+      !leaseProviderCleanupConfirmed(lease)
+    )
+      return;
+    const provider = managedLeaseProvider(lease);
+    if (!provider) return;
+    let amountUSD: number | undefined;
+    try {
+      amountUSD = await this.provider(
+        provider,
+        lease.region,
+        lease.providerProject,
+      ).historicalCostBound?.(lease);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: "pricing_recovery_failed",
+          leaseID: id,
+          ...pricingFallback(error),
+        }),
+      );
+      return;
+    }
+    if (amountUSD === undefined || !Number.isFinite(amountUSD) || amountUSD <= 0) return;
+    const resolution: LeaseAccountingResolution = {
+      kind: "provider-bound",
+      amountUSD,
+      actor: "coordinator",
+      reason: "Upper bound from historical provider pricing through cleanup",
+      timestamp: new Date().toISOString(),
+    };
+    await this.state.storage.transaction(async (storage) => {
+      const current = await storage.get<LeaseRecord>(leaseKey(id));
+      const access = await storage.get<LeaseRecord>(providerAccessKey(id));
+      if (!current || !sameLeaseRecord(current, lease) || (access && leaseReservesBudget(access)))
+        return;
+      await putLeaseRecord(storage, { ...current, accountingResolutions: [resolution] });
+    });
+  }
+
+  private retryAdmission<T>(attempt: (recover: boolean) => Promise<T>): Promise<T> {
+    return this.withPricingRecovery((recover) => this.state.runExclusive(() => attempt(recover)));
+  }
+
+  private async withPricingRecovery<T>(attempt: (recover: boolean) => Promise<T>): Promise<T> {
+    try {
+      return await attempt(true);
+    } catch (error) {
+      if (!(error instanceof PricingReviewRequired)) throw error;
+      await Promise.all(error.ids.map((id) => this.recoverPricing(id)));
+      return attempt(false);
+    }
+  }
+
   private async usageResolution(request: Request, leaseID: string): Promise<Response> {
     if (request.method === "GET") {
       const lease = await this.getLease(leaseID);
@@ -20630,6 +20731,7 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     ttlSeconds: number,
     now: Date,
+    recover: boolean,
   ): Promise<string> {
     const access = await this.readProviderAccessRecords(now.getTime(), storage);
     const reservation = access.find((record) => record.id === lease.id);
@@ -20652,6 +20754,7 @@ export class FleetCoordinator {
       candidate,
       costLimits(this.env),
       existingReservationUSD,
+      recover,
     );
     if (error) return error;
     lease.ttlSeconds = ttlSeconds;
@@ -20688,7 +20791,7 @@ export class FleetCoordinator {
         (typeof body.reason !== "string" || [...body.reason].length > 200))
     )
       return json({ error: "invalid_extension" }, { status: 400 });
-    return this.state.runExclusive(async () => {
+    return this.retryAdmission(async (recover) => {
       const admin = isAdminRequest(request);
       const resolved = await this.resolveLease(leaseID, request, admin);
       if (!resolved) return notFound();
@@ -20729,7 +20832,7 @@ export class FleetCoordinator {
         if (toTTL <= fromTTL)
           return json({ error: "lease_extension_not_advancing" }, { status: 409 });
         const now = new Date();
-        const budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+        const budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now, recover);
         if (budgetError)
           return json(
             { error: "lease_extension_budget_exceeded", message: budgetError },
@@ -30035,6 +30138,7 @@ export interface CloudProvider {
     availabilityZones?: string[],
   ): Promise<ProviderFastSnapshotRestore[]>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
+  historicalCostBound?(lease: LeaseRecord): Promise<number | undefined>;
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
@@ -34375,6 +34479,11 @@ export class AWSProvider implements CloudProvider {
 
   async deleteSSHKey(name: string, leaseID: string): Promise<void> {
     await this.client.deleteSSHKey(name, leaseID);
+  }
+
+  async historicalCostBound(lease: LeaseRecord): Promise<number | undefined> {
+    const account = awsProviderScopeAccount(lease.providerScope);
+    return account ? this.client.historicalSpotCost(lease, account) : undefined;
   }
 
   hourlyPriceUSD(

@@ -159,7 +159,7 @@ export function leaseCost(
   return leaseCostForHourlyRate(ttlSeconds, hourlyUSD);
 }
 
-function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+export function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
   const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
   const [rate, rateScale] = decimalRatio(hourlyUSD);
   // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
@@ -261,7 +261,11 @@ export function addLeaseToCostLimitUsage(
     return;
   }
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (lease.pricingFallback && !finalAccountingResolution(lease) && committedUSD > 0) {
+  if (
+    lease.pricingFallback &&
+    !finalAccountingResolution(lease) &&
+    (leaseReservesBudget(lease) || provisionedCompute(lease))
+  ) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
     const add = (scope: "fleet" | "owner" | "org") => {
@@ -301,6 +305,7 @@ export function enforceCostLimitUsage(
   usage: CostLimitUsage,
   candidate: LeaseRecord,
   limits: CostLimits,
+  recover = false,
 ): string {
   const activeLimits = activeLeaseLimitsForOwner(limits, candidate.owner);
   switch (activeLeaseLimitBlocker(usage, activeLimits)) {
@@ -312,7 +317,13 @@ export function enforceCostLimitUsage(
       return `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`;
   }
 
-  return enforceBudgetLimitUsage(usage, candidate, limits);
+  return enforceBudgetLimitUsage(usage, candidate, limits, undefined, recover);
+}
+
+export class PricingReviewRequired extends Error {
+  constructor(readonly ids: string[]) {
+    super("Historical pricing required before admission");
+  }
 }
 
 export function enforceBudgetLimitUsage(
@@ -320,6 +331,7 @@ export function enforceBudgetLimitUsage(
   candidate: Pick<LeaseRecord, "maxEstimatedUSD" | "pricingFallback">,
   limits: CostLimits,
   existingReservationUSD?: number,
+  recover = false,
 ): string {
   if (
     (limits.maxMonthlyUSD > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.fleet)) ||
@@ -337,6 +349,7 @@ export function enforceBudgetLimitUsage(
           ? "owner"
           : "org";
     const ids = usage.pricingFallbackLeaseIDs?.[scope] ?? [];
+    if (recover && ids.length) throw new PricingReviewRequired(ids);
     const remaining = (usage.pricingFallbacks?.[scope] ?? 0) - ids.length;
     const commands = ids
       .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
@@ -516,6 +529,12 @@ function finalAccountingResolution(lease: LeaseRecord) {
   return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
 }
 
+function provisionedCompute(lease: LeaseRecord): boolean {
+  return Boolean(
+    lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
+  );
+}
+
 export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const live = leaseIsLive(lease) || lifetimeOwnsCompute(lease);
   const created = parseTime(lease.createdAt, now);
@@ -538,14 +557,11 @@ export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const estimatedUSD = roundUSD((runtimeSeconds / 3600) * (lease.estimatedHourlyUSD || 0));
   const reservedUSD = roundUSD(lease.maxEstimatedUSD ?? estimatedUSD);
   // Failed admissions have timestamps and a reservation but no billable resource.
-  const provisioned = Boolean(
-    lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
-  );
   const committedUSD =
     finalAccountingResolution(lease)?.amountUSD ??
     (leaseReservesBudget(lease)
       ? reservedUSD
-      : provisioned
+      : provisionedCompute(lease)
         ? Math.min(reservedUSD, estimatedUSD)
         : 0);
   return {

@@ -157,13 +157,29 @@ provider error bodies are not exposed. Successful explicit rate overrides take
 precedence and do not carry a fallback warning.
 
 With monthly spend limits disabled, a quote failure does not prevent a run.
-With a monthly limit enabled, admission or extension rejects a decision that
-depends on a failed quote, including recorded fallback cost already committed
-in that budget scope. A static fallback cannot prove that the limit is safe.
-Restore provider pricing or configure a verified `CRABBOX_COST_RATES_JSON` rate
-before retrying a failed candidate quote. Changing IAM or rate configuration
-does not reprice existing records; recorded fallbacks contributing committed
-cost require an explicit admin accounting resolution before approving additional spend in that scope.
+With a monthly limit enabled, a failed quote on the requested lease still blocks
+that request. Restore pricing or configure a verified `CRABBOX_COST_RATES_JSON`
+rate before retrying. Neither today's quote nor a new override verifies past spend.
+
+If existing committed cost is uncertain, creation or extension tries once to recover
+up to five blocking leases in the first affected scope. For a cleaned-up Linux AWS
+Spot lease, the coordinator checks the terminated instance's account, lease tag,
+type, platform, and zone, then looks up the full interval from creation or earlier
+launch through cleanup. It charges the highest historical rate over that interval,
+rounding seconds and cents up and applying the minimum billing time. This compute
+bound can exceed the original reservation. It is not a provider invoice.
+
+The coordinator records a `provider-bound` resolution and checks all limits again.
+Missing instance details, incomplete or paginated history, lookup errors, other
+markets or providers, and leases still holding compute stay unresolved. An unresolved
+charge blocks everyone under a fleet limit, everyone in the same org under an org
+limit, or just the same owner under an owner limit. Retry after cleanup or pricing
+recovery, or ask an admin to resolve remaining charges below.
+
+AWS references (checked 2026-12-11): [instance visibility](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html),
+[Spot history](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html),
+[billing by state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html).
+
 Intentional static estimates for providers or markets without
 a live quote retain their existing behavior. Historical leases created before
 fallback diagnostics were recorded are not relabeled or repriced automatically.
@@ -198,7 +214,7 @@ or block new admissions on pricing uncertainty. Dollar limits and unresolved
 fallbacks on other leases remain enforced. A new candidate with a failed quote
 still needs restored pricing or an explicit rate before admission.
 
-Each resolution appends its kind, amount, reason, authenticated actor, and server
+Each resolution appends its kind, amount, reason, admin or coordinator actor, and server
 timestamp to the lease's `accountingResolutions` audit history. A later correction
 supersedes the earlier amount while preserving all prior entries. `--json` returns
 the complete history; admins can also read it without changing accounting via

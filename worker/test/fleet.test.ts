@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { Script, createContext } from "node:vm";
 
 import { AwsClient } from "aws4fetch";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   adminGrantVersion,
@@ -159,6 +159,8 @@ import {
   addLeaseToCostLimitUsage,
   createCostLimitUsage,
   leaseCost,
+  leaseUsage,
+  quotedLeaseCost,
   type UsageGroup,
 } from "../src/usage";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
@@ -65044,6 +65046,41 @@ describe("coordinator lease lifetime policy", () => {
       }
     },
   );
+  it("does not revive a lease that expires during historical pricing", async () => {
+    const { storage, lease } = fixture();
+    const ended = testLease({
+      id: "cbx_000000000bad",
+      org: lease.org,
+      state: "released",
+      host: "",
+      createdAt: new Date(Date.now() - 1000).toISOString(),
+      cleanupCompletedAt: lease.lastTouchedAt,
+      endedAt: lease.lastTouchedAt,
+      pricingFallback: { reason: "timeout", message: "timeout" },
+    });
+    storage.seed(`lease:${ended.id}`, ended);
+    const provider = {
+      ...fakeProvider(),
+      historicalCostBound: async () => {
+        storage.seed(`lease:${lease.id}`, { ...lease, expiresAt: new Date().toISOString() });
+        return 1;
+      },
+    };
+    const fleet = testFleet(
+      storage,
+      { hetzner: provider },
+      { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "100" },
+    );
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/heartbeat`, {
+        headers,
+        body: { extendWhileRunning: true },
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "lease_expired" });
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.ttlSeconds).toBe(lease.ttlSeconds);
+  });
   it("includes the budget notice in a control heartbeat response", async () => {
     const { fleet, lease } = fixture(
       { maxEstimatedUSD: 0.5 },
@@ -66243,6 +66280,142 @@ describe("bounded cleanup refusal", () => {
     },
   );
 });
+
+it.each([
+  ["complete", 201, 0.19],
+  ["missing start", 429, undefined],
+  ["paginated", 429, undefined],
+  ["admin correction", 429, 100],
+  ["live access", 429, undefined],
+  ["over budget", 429, 140],
+  ["minimum billing", 201, 0.07],
+  ["wrong account", 429, undefined],
+] as const)(
+  "checks another owner's one-dollar lease against %s Spot history",
+  async (history, status, amount) => {
+    const storage = new MemoryStorage();
+    let rotated = false;
+    const provider = fakeProvider();
+    provider.hourlyPriceUSD = async () => 1;
+    const fleet = testFleet(
+      storage,
+      { hetzner: provider },
+      {
+        awsCredentialProvider: async () => ({
+          accessKeyId: rotated ? "rotated" : "fixture",
+          secretAccessKey: "fixture",
+        }),
+        CRABBOX_MAX_MONTHLY_USD_PER_ORG: "100",
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    const end = new Date(Date.now() - 12_000).toISOString();
+    const start = new Date(
+      Date.parse(end) - (history === "minimum billing" ? 1000 : 168_000),
+    ).toISOString();
+    const cost = await quotedLeaseCost({}, "aws", "c7a.2xlarge", 3600, async () => {
+      throw new DOMException("timeout", "TimeoutError");
+    });
+    const lease = testLease({
+      id: "cbx_000000000bad",
+      owner: "bob@example.com",
+      org: "example-org",
+      provider: "aws",
+      region: "eu-west-1",
+      providerScope: "aws:account:123456789012",
+      cloudID: "i-0123456789abcdef0",
+      serverType: "c7a.2xlarge",
+      market: "spot",
+      target: "linux",
+      state: "released",
+      host: "",
+      createdAt: start,
+      endedAt: end,
+      cleanupCompletedAt: end,
+      estimatedHourlyUSD: cost.hourlyUSD,
+      maxEstimatedUSD: cost.maxUSD,
+      pricingFallback: cost.pricingFallback,
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    expect(leaseUsage(lease, new Date()).committedUSD).toBe(
+      history === "minimum billing" ? 0 : 0.14,
+    );
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const params = new URLSearchParams(await requestBodyForTest(input, init));
+      if (params.get("Action") === "GetCallerIdentity")
+        return awsIdentityResponse(history === "wrong account" ? "999999999999" : "123456789012");
+      if (
+        !(input instanceof Request ? input.headers : new Headers(init?.headers))
+          .get("authorization")
+          ?.includes("Credential=fixture/")
+      )
+        return new Response(null, { status: 403 });
+      rotated = true;
+      if (params.get("Action") === "DescribeInstances")
+        return ec2XMLResponse(`<DescribeInstancesResponse><requestId>fixture</requestId><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item>
+      <instanceId>${lease.cloudID}</instanceId><instanceType>c7a.2xlarge</instanceType><instanceLifecycle>spot</instanceLifecycle>
+      <instanceState><name>terminated</name></instanceState><platformDetails>Linux/UNIX</platformDetails><launchTime>${start}</launchTime>
+      <placement><availabilityZone>eu-west-1a</availabilityZone><tenancy>default</tenancy></placement>
+      <tagSet><item><key>lease</key><value>${lease.id}</value></item></tagSet>
+    </item></instancesSet></item></reservationSet></DescribeInstancesResponse>`);
+      if (
+        params.get("Action") !== "DescribeSpotPriceHistory" ||
+        params.get("AvailabilityZone") !== "eu-west-1a" ||
+        params.get("StartTime") !== start ||
+        params.get("EndTime") !== end
+      )
+        return new Response(null, { status: 400 });
+      if (history === "live access")
+        storage.seed(`provider-access:${lease.id}`, {
+          ...lease,
+          state: "active",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      if (history === "admin correction")
+        storage.seed(`lease:${lease.id}`, {
+          ...lease,
+          accountingResolutions: [
+            {
+              kind: "verified-cost",
+              amountUSD: 100,
+              actor: "admin@example.com",
+              timestamp: end,
+              reason: "invoice",
+            },
+          ],
+        });
+      const price = (
+        at: string,
+        rate: number,
+      ) => `<item><timestamp>${at}</timestamp><spotPrice>${rate}</spotPrice>
+      <availabilityZone>eu-west-1a</availabilityZone><instanceType>c7a.2xlarge</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
+      return ec2XMLResponse(`<DescribeSpotPriceHistoryResponse><requestId>fixture</requestId><spotPriceHistorySet>
+      ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 4)}
+    </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);
+    });
+    const response = await fleet.fetch(
+      request("POST", "/v1/leases", {
+        headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
+        body: { provider: "hetzner", ttlSeconds: 3600, sshPublicKey: "ssh-ed25519 test" },
+      }),
+    );
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject(
+      status === 201 ? { lease: { maxEstimatedUSD: 1 } } : { error: "cost_limit_exceeded" },
+    );
+    const prior = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(prior.pricingFallback).toEqual(cost.pricingFallback);
+    expect(prior.accountingResolutions?.map(({ kind, amountUSD }) => [kind, amountUSD])).toEqual(
+      amount === undefined
+        ? undefined
+        : [[history === "admin correction" ? "verified-cost" : "provider-bound", amount]],
+    );
+  },
+);
 
 describe("AWS quote failure diagnostics", () => {
   const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };

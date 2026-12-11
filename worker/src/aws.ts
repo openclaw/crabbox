@@ -74,6 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
+import { leaseCostForHourlyRate } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -2297,6 +2298,90 @@ export class EC2SpotClient {
     }
     /* oxlint-enable eslint/no-await-in-loop */
     throw new Error("pool SSM command completion uncertain");
+  }
+
+  async historicalSpotCost(lease: LeaseRecord, account: string): Promise<number | undefined> {
+    const start = Date.parse(lease.createdAt);
+    const end = Date.parse(lease.cleanupCompletedAt ?? "");
+    if (
+      lease.region !== this.region ||
+      lease.market !== "spot" ||
+      lease.target !== "linux" ||
+      !lease.cloudID ||
+      lease.lifetimePolicy?.compute ||
+      !(start < end && end <= Date.now())
+    )
+      return undefined;
+    return withPricingDeadline((signal) =>
+      this.withLeaseOperation(async ({ client, verifiedIdentity }) => {
+        if ((await verifiedIdentity()).account !== account) return undefined;
+        const { root, reservations } = await client.describeInstances({
+          "InstanceId.1": lease.cloudID,
+        });
+        const instances = items(record(reservations[0]?.["instancesSet"])["item"]);
+        const instance = record(instances[0]);
+        const placement = record(instance["placement"]);
+        const zone = asString(placement["availabilityZone"]);
+        const launch = Date.parse(asString(instance["launchTime"]));
+        if (
+          reservations.length !== 1 ||
+          instances.length !== 1 ||
+          (root["nextToken"] !== undefined && root["nextToken"] !== "") ||
+          reservations[0]?.["ownerId"] !== account ||
+          instance["instanceId"] !== lease.cloudID ||
+          tagMap(instance["tagSet"])["lease"] !== lease.id ||
+          record(instance["instanceState"])["name"] !== "terminated" ||
+          instance["instanceLifecycle"] !== "spot" ||
+          instance["instanceType"] !== lease.serverType ||
+          instance["platformDetails"] !== "Linux/UNIX" ||
+          placement["tenancy"] !== "default" ||
+          !zone.startsWith(this.region) ||
+          zone.length <= this.region.length ||
+          !(launch <= end)
+        )
+          return undefined;
+        // Include provisioning and cleanup, not just the user-visible elapsed time.
+        const from = Math.min(start, launch);
+        const history = await client.ec2(
+          "DescribeSpotPriceHistory",
+          {
+            "InstanceType.1": lease.serverType,
+            "ProductDescription.1": "Linux/UNIX",
+            AvailabilityZone: zone,
+            StartTime: new Date(from).toISOString(),
+            EndTime: new Date(end).toISOString(),
+            MaxResults: "1000",
+          },
+          { exactResponseEnvelope: true },
+        );
+        if (
+          !history["requestId"] ||
+          (history["nextToken"] !== undefined && history["nextToken"] !== "")
+        )
+          return undefined;
+        let peak = 0;
+        let coversStart = false;
+        for (const row of items(record(history["spotPriceHistorySet"])["item"])) {
+          const entry = record(row);
+          const time = Date.parse(asString(entry["timestamp"]));
+          const rate = Number(asString(entry["spotPrice"]));
+          if (
+            entry["instanceType"] !== lease.serverType ||
+            entry["availabilityZone"] !== zone ||
+            entry["productDescription"] !== "Linux/UNIX" ||
+            !(time <= end) ||
+            !Number.isFinite(rate) ||
+            rate <= 0
+          )
+            return undefined;
+          if (time <= from) coversStart = true;
+          peak = Math.max(peak, rate);
+        }
+        if (!coversStart) return undefined;
+        // Linux billing minimum: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html (2026-12-11).
+        return leaseCostForHourlyRate(Math.max(60, Math.ceil((end - from) / 1000)), peak).maxUSD;
+      }, signal),
+    );
   }
 
   async hourlySpotPriceUSD(instanceType: string): Promise<number | undefined> {
