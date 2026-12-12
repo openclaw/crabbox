@@ -1,3 +1,4 @@
+import { AdmissionHistory } from "./admission-history";
 import { AsyncMutex } from "./async-mutex";
 import { recordDurableObjectStorageFailure } from "./durable-object-errors";
 export interface CoordinatorStorageView {
@@ -35,7 +36,10 @@ async function storageOperation<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-function trackedStorageView<T extends CoordinatorStorageView>(storage: T): T {
+function trackedStorageView<T extends CoordinatorStorageView>(
+  storage: T,
+  history: AdmissionHistory,
+): T {
   const operations = new Set<PropertyKey>([
     "get",
     "put",
@@ -51,7 +55,10 @@ function trackedStorageView<T extends CoordinatorStorageView>(storage: T): T {
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
       if (operations.has(key)) {
-        return (...args: unknown[]) => storageOperation(() => Reflect.apply(value, target, args));
+        return (...args: unknown[]) => {
+          if (key === "put" || key === "delete" || key === "deleteAll") history.invalidate(args[0]);
+          return storageOperation(() => Reflect.apply(value, target, args));
+        };
       }
       return value.bind(target);
     },
@@ -338,6 +345,7 @@ export interface CoordinatorWebSocketUpgradeOptions {
 }
 
 export interface CoordinatorRuntime {
+  readonly admissionHistory?: AdmissionHistory;
   readonly storage: CoordinatorStorage;
   readonly ephemeralWebSocketMaxPayloadBytes: number;
   runExclusive<T>(callback: () => Promise<T>): Promise<T>;
@@ -372,6 +380,9 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
   readonly ephemeralWebSocketMaxPayloadBytes = 32 * 1024 * 1024;
   private readonly attachments = new WeakMap<WebSocket, unknown>();
   private readonly exclusive = new AsyncMutex();
+  readonly admissionHistory = new AdmissionHistory(
+    (storage) => storage === this.storage && this.pendingStorageWrites === 0,
+  );
   private storageRevision = 0;
   private pendingStorageWrites = 0;
 
@@ -383,7 +394,7 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
       "setAlarm",
       "deleteAlarm",
     ]);
-    this.storage = new Proxy(trackedStorageView(state.storage), {
+    this.storage = new Proxy(trackedStorageView(state.storage, this.admissionHistory), {
       get: (target, key) => {
         const value: unknown = Reflect.get(target, key, target);
         if (typeof value !== "function") return value;
@@ -393,6 +404,7 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
         }
         if (key === "transactionSync") {
           return (...args: unknown[]) => {
+            this.admissionHistory.invalidate();
             this.storageRevision++;
             try {
               return Reflect.apply(value, target, args);
@@ -417,7 +429,7 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
     try {
       return await this.state.storage.transaction(async (transaction) => {
         try {
-          return await callback(trackedStorageView(transaction));
+          return await callback(trackedStorageView(transaction, this.admissionHistory));
         } catch (error) {
           callbackFailures.add(error);
           throw error;

@@ -21102,17 +21102,33 @@ export class FleetCoordinator {
         accessLeases.push(lease);
       }
     };
-    for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
-      prefix: "lease:",
-      limit: storageRecordScanBatchSize,
-      noCache: true,
-    })) {
+    const visit = (lease: LeaseRecord) => {
       const access = providerAccessByID.get(lease.id);
       if (access) {
         // Access reservations own capacity; the canonical lease owns accounting audit history.
         access.accountingResolutions = lease.accountingResolutions ?? [];
       } else {
         addLease(lease);
+      }
+    };
+    if (this.state.admissionHistory) {
+      const overrides = new Set(providerAccessByID.keys());
+      if (excludedLeaseID) overrides.add(excludedLeaseID);
+      await this.state.admissionHistory.visit(
+        storage,
+        costUsage,
+        now,
+        overrides,
+        leaseOwnsAWSSSHAccess,
+        visit,
+      );
+    } else {
+      for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
+        prefix: "lease:",
+        limit: storageRecordScanBatchSize,
+        noCache: true,
+      })) {
+        visit(lease);
       }
     }
     for (const lease of providerAccessByID.values()) {

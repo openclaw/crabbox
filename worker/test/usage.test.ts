@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CloudflareCoordinatorRuntime,
+  type CoordinatorStorageView,
+} from "../src/coordinator-runtime";
+import { completeLeaseProviderCleanup } from "../src/lease-cleanup";
+import {
   InvalidOrgLabelError,
   MISSING_ORG_KEY,
   orgAuthLabelFromKey,
@@ -25,6 +30,7 @@ import {
   usageSummary,
   type CostLimits,
 } from "../src/usage";
+import { ProvisioningTestStorage } from "./provisioning-fixtures";
 
 function enforceCostLimits(
   leases: LeaseRecord[],
@@ -1105,5 +1111,187 @@ describe("failed quote budget guard", () => {
         now,
       ),
     ).toBe("");
+  });
+});
+
+describe("Durable Object admission history", () => {
+  const may = new Date("2026-05-12T00:00Z");
+  const settled = testLease({ state: "expired", endedAt: "2026-05-01T01:00Z" });
+  function fixture() {
+    const storage = new ProvisioningTestStorage();
+    const runtime = new CloudflareCoordinatorRuntime({ storage } as unknown as DurableObjectState);
+    const read = async (
+      now = may,
+      view: CoordinatorStorageView = runtime.storage,
+      overrides = new Set<string>(),
+    ) => {
+      const usage = createCostLimitUsage(settled, now);
+      await runtime.admissionHistory.visit(
+        view,
+        usage,
+        now,
+        overrides,
+        () => false,
+        (lease) => {
+          if (!overrides.has(lease.id)) addLeaseToCostLimitUsage(usage, lease, now);
+        },
+      );
+      return usage;
+    };
+    return { storage, runtime, read };
+  }
+
+  it("decodes only live and unresolved records after the first 10,008-row admission", async () => {
+    const { storage, read } = fixture();
+    for (let i = 0; i < 10008; i++) {
+      const id = `cbx_${i.toString(16).padStart(12, "0")}`;
+      const lease =
+        i < 10000
+          ? { ...settled, id, createdAt: i % 5 === 0 ? settled.createdAt : "2026-04-01T00:00Z" }
+          : testLease({
+              id,
+              createdAt: "2026-04-30T23:00Z",
+              ...(i === 10000
+                ? { state: "failed" as const, provisioningResourceMayExist: true }
+                : {}),
+            });
+      storage.values.set(`lease:${id}`, lease);
+    }
+    const cold = await read();
+    expect(cold).toMatchObject({ activeLeases: 7, committedUSD: 18108 });
+    expect(storage.listOptions).toHaveLength(79);
+    storage.listOptions.length = 0;
+    let reads = 0;
+    storage.beforeGet = async () => {
+      reads++;
+    };
+    expect(await read()).toEqual(cold);
+    expect(reads).toBe(8);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("rereads changed charges, respects exclusions, rollback, deletion and UTC month rollover", async () => {
+    const { runtime, read, storage } = fixture();
+    const key = `lease:${settled.id}`;
+    storage.values.set(key, settled);
+    expect((await read()).committedUSD).toBe(9);
+    expect((await read(may, runtime.storage, new Set([settled.id]))).committedUSD).toBe(0);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put(key, { ...settled, estimatedHourlyUSD: 2 });
+        expect((await read(may, tx)).committedUSD).toBe(2);
+        throw new Error("rollback");
+      }),
+    ).rejects.toThrow("rollback");
+    expect((await read()).committedUSD).toBe(9);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.put(key, { ...settled, estimatedHourlyUSD: 3 });
+    });
+    expect((await read()).committedUSD).toBe(3);
+    const june = new Date("2026-06-01T00:00Z");
+    expect((await read(june)).committedUSD).toBe(0);
+    await runtime.storage.put(key, { ...settled, provisioningResourceMayExist: true });
+    expect((await read(june)).committedUSD).toBe(13.5);
+    await runtime.storage.delete(key);
+    expect((await read(june)).committedUSD).toBe(0);
+  });
+
+  it("preserves per-row rounding order for a verified sub-cent cost", async () => {
+    const { storage, read, runtime } = fixture();
+    storage.values.set("lease:a", {
+      ...settled,
+      id: "a",
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "verified-cost", amountUSD: 0.005 }],
+    });
+    storage.values.set("lease:b", { ...settled, id: "b", estimatedHourlyUSD: 0.03 });
+    const cold = await read();
+    expect(cold.committedUSD).toBe(0.04);
+    await runtime.storage.put("lease:a", storage.values.get("lease:a"));
+    expect(await read()).toEqual(cold);
+  });
+
+  it("retires resolved pricing fallbacks and reads later corrections exactly once", async () => {
+    const { runtime, storage, read } = fixture();
+    const resolved = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "accept-estimate", amountUSD: 9 }],
+    };
+    for (let i = 0; i < 129; i++) storage.values.set(`lease:${i}`, { ...resolved, id: String(i) });
+    expect((await read()).committedUSD).toBe(1161);
+    storage.listOptions.length = 0;
+    const reads: string[] = [];
+    storage.beforeGet = async (key) => {
+      reads.push(key);
+    };
+    expect((await read()).committedUSD).toBe(1161);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(reads).toHaveLength(0);
+    await runtime.storage.put("lease:1", {
+      ...resolved,
+      id: "1",
+      accountingResolutions: [
+        ...resolved.accountingResolutions,
+        { kind: "verified-cost", amountUSD: 3 },
+      ],
+    });
+    expect((await read()).committedUSD).toBe(1155);
+    expect((await read()).committedUSD).toBe(1155);
+    expect(reads).toEqual(["lease:1"]);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("keeps charging capped Spot through delayed cleanup without a lease write", async () => {
+    const { runtime, storage, read } = fixture();
+    const capped: LeaseRecord = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote", maxHourlyUSD: 1 },
+    };
+    const key = `lease:${settled.id}`;
+    storage.values.set(key, capped);
+    expect((await read()).committedUSD).toBe(264);
+    const later = new Date("2026-05-12T02:00Z");
+    const growing = await read(later);
+    expect(growing.committedUSD).toBe(266);
+    expect(growing.pricingFallbacks).toBeUndefined();
+    completeLeaseProviderCleanup(capped, later.toISOString());
+    await runtime.storage.put(key, capped);
+    const tomorrow = new Date("2026-05-13T00:00Z");
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    storage.listOptions.length = 0;
+    storage.beforeGet = async () => {
+      throw new Error("confirmed cleanup should not need a reread");
+    };
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set("lease:a", testLease({ id: "a" }));
+    storage.values.set("lease:b", testLease({ id: "b" }));
+    expect((await read()).activeLeases).toBe(2);
+    await runtime.storage.delete("lease:a");
+    await runtime.storage.put("lease:b", { ...settled, id: "b" });
+    expect((await read()).committedUSD).toBe(9);
+    storage.beforeGet = async () => {
+      throw new Error("unexpected reread");
+    };
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("discards partial warm results when a new reservation arrives during hydration", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set(`lease:${settled.id}`, settled);
+    storage.values.set("lease:live", testLease({ id: "live" }));
+    expect((await read()).committedUSD).toBe(22.5);
+    storage.beforeGet = async () => {
+      storage.beforeGet = async () => {};
+      await runtime.storage.put("lease:new", testLease({ id: "new" }));
+    };
+    expect((await read()).committedUSD).toBe(36);
   });
 });

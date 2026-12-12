@@ -273,6 +273,14 @@ function fallbackLimit(fallback: PricingFallback | undefined): number | undefine
   return rate !== undefined && Number.isFinite(rate) && rate > 0 ? rate : undefined;
 }
 
+export function hasUnboundedPricingFallback(lease: LeaseRecord): boolean {
+  return Boolean(
+    lease.pricingFallback &&
+    !fallbackLimit(lease.pricingFallback) &&
+    !finalAccountingResolution(lease),
+  );
+}
+
 export function addLeaseToCostLimitUsage(
   usage: CostLimitUsage,
   lease: LeaseRecord,
@@ -287,12 +295,7 @@ export function addLeaseToCostLimitUsage(
   const reserved = leaseReservesBudget(lease);
   if (!reserved && monthKey(new Date(lease.createdAt)) !== usage.month) return;
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (
-    lease.pricingFallback &&
-    !fallbackLimit(lease.pricingFallback) &&
-    !finalAccountingResolution(lease) &&
-    (reserved || committedUSD > 0)
-  ) {
+  if (hasUnboundedPricingFallback(lease) && (reserved || committedUSD > 0)) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
     const add = (scope: "fleet" | "owner" | "org") => {
@@ -303,6 +306,14 @@ export function addLeaseToCostLimitUsage(
     if (lease.owner === usage.owner) add("owner");
     if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
   }
+  addCommittedCost(usage, lease, committedUSD);
+}
+
+export function addCommittedCost(
+  usage: CostLimitUsage,
+  lease: Pick<LeaseRecord, "owner" | "org">,
+  committedUSD: number,
+): void {
   usage.committedUSD = roundUSD(usage.committedUSD + committedUSD);
   if (lease.owner === usage.owner) {
     usage.ownerCommittedUSD = roundUSD(usage.ownerCommittedUSD + committedUSD);
