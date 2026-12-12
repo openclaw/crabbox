@@ -59948,6 +59948,7 @@ function awsIngressTestFleet(
   const activeID = "cbx_abcdef123456";
   const creatingID = "cbx_abcdef123457";
   const createAttemptID = "cat_00000000000000000000000000000179";
+  let launchedType = "t3.small";
   const requests: Array<{
     action: string;
     authorization: string;
@@ -59994,13 +59995,14 @@ function awsIngressTestFleet(
         );
       }
       if (action === "RunInstances") {
+        launchedType = params.get("InstanceType")!;
         return ec2XMLResponse(
-          "<Response><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><instanceState><name>pending</name></instanceState></item></instancesSet></Response>",
+          `<Response><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>${launchedType}</instanceType><instanceState><name>pending</name></instanceState></item></instancesSet></Response>`,
         );
       }
       if (action === "DescribeInstances") {
         return ec2XMLResponse(
-          "<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
+          `<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>${launchedType}</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
         );
       }
       if (
@@ -66246,17 +66248,58 @@ describe("bounded cleanup refusal", () => {
 });
 
 it.each([
-  ["complete", 201, 0.19],
+  ["c7a.2xlarge", "4.50", 201, [["3", 3, 3]]],
+  ["c7a.2xlarge", "4.49", 429, []],
+  ["t3.small", "100", 429, []],
+] as const)(
+  "limits a failed Spot quote before launching %s under a $%s cap",
+  async (serverType, limit, status, expected) => {
+    const launches: [string | null, number, number][] = [];
+    const fixture = awsIngressTestFleet(
+      async (action, params) => {
+        if (action === "DescribeSpotPriceHistory")
+          throw new DOMException("timeout", "TimeoutError");
+        if (action === "RunInstances") {
+          const reserved = (prefix: string) =>
+            fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!.maxEstimatedUSD;
+          launches.push([
+            params.get("InstanceMarketOptions.SpotOptions.MaxPrice"),
+            reserved("lease"),
+            reserved("provider-access"),
+          ]);
+        }
+        return undefined;
+      },
+      { CRABBOX_MAX_MONTHLY_USD: limit },
+    );
+    const response = await fixture.create({
+      serverType,
+      ttlSeconds: 3600,
+      capacity: { market: "spot", fallback: "on-demand" },
+    });
+    expect(response.status).toBe(status);
+    expect(launches).toEqual(expected);
+    expect(await response.json()).toMatchObject(
+      status === 201
+        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3 } }
+        : { error: "cost_limit_exceeded" },
+    );
+  },
+);
+
+it.each([
+  ["complete", 201, 0.1],
   ["already cleaned", 429, undefined],
-  ["unavailable", 429, undefined],
-  ["missing start", 429, undefined],
+  ["unavailable", 201, undefined],
+  ["missing start", 201, undefined],
   ["paginated", 429, undefined],
+  ["delayed cleanup", 429, undefined],
   ["admin correction", 429, 100],
   ["live access", 429, undefined],
   ["over budget", 429, 140],
-  ["minimum billing", 201, 0.07],
+  ["minimum billing", 201, 0.04],
   ["burstable", 429, undefined],
-  ["wrong account", 429, undefined],
+  ["wrong account", 201, undefined],
 ] as const)(
   "resolves fallback pricing only at cleanup with %s Spot history",
   async (history, status, amount) => {
@@ -66265,6 +66308,7 @@ it.each([
     const provider = fakeProvider();
     provider.hourlyPriceUSD = async () => 1;
     const release = vi.spyOn(AWSProvider.prototype, "releaseLease").mockResolvedValue(undefined);
+    const limit = history === "complete" ? "1.10" : history === "paginated" ? "3.99" : "4";
     const fleet = testCoordinator(
       storage,
       { hetzner: provider },
@@ -66273,7 +66317,7 @@ it.each([
           accessKeyId: rotated ? "rotated" : "fixture",
           secretAccessKey: "fixture",
         }),
-        CRABBOX_MAX_MONTHLY_USD_PER_ORG: "100",
+        CRABBOX_MAX_MONTHLY_USD_PER_ORG: limit,
       },
     );
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -66284,11 +66328,15 @@ it.each([
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
     const end = new Date().toISOString();
     const short = history === "minimum billing" || history === "missing start";
-    const start = new Date(Date.parse(end) - (short ? 1000 : 168_000)).toISOString();
+    const duration = short ? 1000 : history === "delayed cleanup" ? 7_200_000 : 168_000;
+    const start = new Date(Date.parse(end) - duration).toISOString();
     const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
     const cost = await quotedLeaseCost({}, "aws", serverType, 3600, async () => {
       throw new DOMException("timeout", "TimeoutError");
     });
+    // Older leases and burstable machines have no provider-enforced ceiling.
+    if (!["already cleaned", "burstable", "over budget", "live access"].includes(history))
+      cost.pricingFallback!.maxHourlyUSD = cost.hourlyUSD;
     const lease = testLease({
       id: "cbx_000000000bad",
       owner: "bob@example.com",
@@ -66335,7 +66383,8 @@ it.each([
         params.get("EndTime") !== end
       )
         return new Response(null, { status: 400 });
-      if (history === "unavailable") throw new DOMException("timeout", "TimeoutError");
+      if (history === "unavailable" || history === "delayed cleanup")
+        throw new DOMException("timeout", "TimeoutError");
       if (history === "live access")
         storage.seed(`provider-access:${lease.id}`, {
           ...lease,
@@ -66361,7 +66410,7 @@ it.each([
       ) => `<item><timestamp>${at}</timestamp><spotPrice>${rate}</spotPrice>
       <availabilityZone>eu-west-1a</availabilityZone><instanceType>${serverType}</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
       return ec2XMLResponse(`<DescribeSpotPriceHistoryResponse><requestId>fixture</requestId><spotPriceHistorySet>
-      ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 4)}
+      ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 2)}
     </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);
     });
     if (history === "complete") {

@@ -800,6 +800,38 @@ const sshIngressRangeFamilies = [
   },
 ] as const;
 
+function supportsSpotPriceLimit(
+  target: string | undefined,
+  market: string | undefined,
+  type: string,
+) {
+  // Spot history omits surplus CPU credit charges on burstable T instances.
+  return target === "linux" && market === "spot" && !/^t\d/i.test(type);
+}
+
+function spotCostBound(seconds: number, hourlyUSD: number): number {
+  // Linux billing minimum: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html (2026-12-11).
+  return leaseCostForHourlyRate(Math.max(60, seconds), hourlyUSD).maxUSD;
+}
+
+export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
+  if (
+    !supportsSpotPriceLimit(config.target, config.capacityMarket, config.serverType) ||
+    !awsLaunchCandidates(config).includes(config.serverType)
+  )
+    return undefined;
+  // Keep this authorization on the selected Spot offer. Other markets cannot honor the bid.
+  return {
+    config: {
+      ...config,
+      awsSpotMaxPriceUSD: hourlyUSD,
+      awsInstanceTypes: [config.serverType],
+      capacityFallback: "none",
+    },
+    maxUSD: spotCostBound(config.ttlSeconds, hourlyUSD),
+  };
+}
+
 export class EC2SpotClient {
   private readonly aws: AWSFetchClient;
   private readonly serviceQuotas: AWSFetchClient;
@@ -2305,10 +2337,7 @@ export class EC2SpotClient {
     const end = Date.parse(lease.cleanupCompletedAt ?? "");
     if (
       lease.region !== this.region ||
-      lease.market !== "spot" ||
-      // Spot history omits surplus CPU credit charges on burstable T instances.
-      /^t\d/i.test(lease.serverType) ||
-      lease.target !== "linux" ||
+      !supportsSpotPriceLimit(lease.target, lease.market, lease.serverType) ||
       !lease.cloudID ||
       lease.lifetimePolicy?.compute ||
       !(start < end && end <= Date.now())
@@ -2380,8 +2409,7 @@ export class EC2SpotClient {
           peak = Math.max(peak, rate);
         }
         if (!coversStart) return undefined;
-        // Linux billing minimum: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html (2026-12-11).
-        return leaseCostForHourlyRate(Math.max(60, Math.ceil((end - from) / 1000)), peak).maxUSD;
+        return spotCostBound(Math.ceil((end - from) / 1000), peak);
       }, signal),
     );
   }
@@ -4599,6 +4627,8 @@ export async function awsRunInstancesParams(input: {
   }
   if (config.capacityMarket !== "on-demand") {
     params["InstanceMarketOptions.MarketType"] = "spot";
+    if (config.awsSpotMaxPriceUSD !== undefined)
+      params["InstanceMarketOptions.SpotOptions.MaxPrice"] = String(config.awsSpotMaxPriceUSD);
     params["InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior"] = "terminate";
     params["InstanceMarketOptions.SpotOptions.SpotInstanceType"] = "one-time";
   }

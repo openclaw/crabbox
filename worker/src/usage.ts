@@ -246,6 +246,11 @@ export function addLeaseToActiveLimitUsage(usage: CostLimitUsage, lease: LeaseRe
   }
 }
 
+function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
+  const rate = fallback?.maxHourlyUSD;
+  return rate !== undefined && Number.isFinite(rate) && rate > 0 ? rate : undefined;
+}
+
 export function addLeaseToCostLimitUsage(
   usage: CostLimitUsage,
   lease: LeaseRecord,
@@ -263,6 +268,7 @@ export function addLeaseToCostLimitUsage(
   const committedUSD = leaseUsage(lease, now).committedUSD;
   if (
     lease.pricingFallback &&
+    !fallbackLimit(lease.pricingFallback) &&
     !finalAccountingResolution(lease) &&
     (leaseReservesBudget(lease) || provisionedCompute(lease))
   ) {
@@ -325,14 +331,16 @@ export function enforceBudgetLimitUsage(
   limits: CostLimits,
   existingReservationUSD?: number,
 ): string {
+  const unbounded = fallbackLimit(candidate.pricingFallback)
+    ? undefined
+    : candidate.pricingFallback;
   if (
-    (limits.maxMonthlyUSD > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.fleet)) ||
-    (limits.maxMonthlyUSDPerOwner > 0 &&
-      (candidate.pricingFallback || usage.pricingFallbacks?.owner)) ||
-    (limits.maxMonthlyUSDPerOrg > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.org))
+    (limits.maxMonthlyUSD > 0 && (unbounded || usage.pricingFallbacks?.fleet)) ||
+    (limits.maxMonthlyUSDPerOwner > 0 && (unbounded || usage.pricingFallbacks?.owner)) ||
+    (limits.maxMonthlyUSDPerOrg > 0 && (unbounded || usage.pricingFallbacks?.org))
   ) {
-    if (candidate.pricingFallback) {
-      return `monthly budget cannot be verified: ${candidate.pricingFallback.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
+    if (unbounded) {
+      return `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
     }
     const scope =
       limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
@@ -390,7 +398,8 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
     if (lease.pricingFallback && !finalAccountingResolution(lease)) {
       const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
       const entry = pricingFallbacks.get(key) ?? {
-        ...lease.pricingFallback,
+        reason: lease.pricingFallback.reason,
+        message: lease.pricingFallback.message,
         provider: lease.provider,
         serverType: lease.serverType,
         leases: 0,
@@ -548,13 +557,23 @@ export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const estimatedUSD = roundUSD((runtimeSeconds / 3600) * (lease.estimatedHourlyUSD || 0));
   const reservedUSD = roundUSD(lease.maxEstimatedUSD ?? estimatedUSD);
   // Failed admissions have timestamps and a reservation but no billable resource.
-  const committedUSD =
-    finalAccountingResolution(lease)?.amountUSD ??
-    (leaseReservesBudget(lease)
-      ? reservedUSD
-      : provisionedCompute(lease)
-        ? Math.min(reservedUSD, estimatedUSD)
-        : 0);
+  let committedUSD = finalAccountingResolution(lease)?.amountUSD;
+  if (committedUSD === undefined) {
+    const reserved = leaseReservesBudget(lease);
+    const cap = fallbackLimit(lease.pricingFallback);
+    if (cap && (reserved || provisionedCompute(lease))) {
+      // A delayed cleanup can outlast the reserved term. Charge through confirmation.
+      const through = parseTime(lease.cleanupCompletedAt ?? "", now);
+      const seconds = Math.ceil((through.getTime() - created.getTime()) / 1000);
+      committedUSD = Math.max(reservedUSD, leaseCostForHourlyRate(seconds, cap).maxUSD);
+    } else {
+      committedUSD = reserved
+        ? reservedUSD
+        : provisionedCompute(lease)
+          ? Math.min(reservedUSD, estimatedUSD)
+          : 0;
+    }
+  }
   return {
     leases: 1,
     activeLeases: live ? 1 : 0,
@@ -657,7 +676,7 @@ function parseTime(value: string, fallback: Date): Date {
   return Number.isFinite(parsed) ? new Date(parsed) : fallback;
 }
 
-export function monthKey(date: Date): string {
+function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
 }
 

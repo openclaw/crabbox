@@ -281,23 +281,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("restarts durable admission when preparation crosses a UTC month", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-31T23:59:59Z"));
-  const january = new Date("2027-01-01T00:00:01Z");
-  const storage = new ProvisioningTestStorage();
-  const azure = new AzureFixture();
-  const fetch = azure.fetch;
-  vi.spyOn(azure, "fetch").mockImplementationOnce((...args) => {
-    vi.setSystemTime(january);
-    return fetch(...args);
-  });
-  const { coordinator } = fleet(storage, azure, { CRABBOX_MAX_MONTHLY_USD: "100" });
-  const response = await coordinator.fetch(request("POST", "/v1/leases", input()));
-  expect(response.status).toBe(202);
-  expect((await storage.get<LeaseRecord>(`lease:${id}`))?.createdAt).toBe(january.toISOString());
-});
-
 it("bounds durable admission history reads while preserving monthly cost accounting", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-05-20T02:00:00Z"));
