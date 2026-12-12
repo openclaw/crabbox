@@ -14080,6 +14080,33 @@ describe("fleet lease identity and idle", () => {
     ).toBeUndefined();
   });
 
+  it("keeps the workspace provisioning claim across pricing recovery", async () => {
+    const storage = new MemoryStorage();
+    const prior = testLease({
+      id: "cbx_000000000bad",
+      state: "released",
+      host: "",
+      createdAt: new Date().toISOString(),
+      cleanupCompletedAt: new Date().toISOString(),
+      pricingFallback: { reason: "timeout", message: "timeout" },
+    });
+    storage.seed(`lease:${prior.id}`, prior);
+    const fleet = testFleet(
+      storage,
+      { hetzner: { ...fakeProvider(), historicalCostBound: async () => 1 } },
+      {
+        CRABBOX_WORKSPACE_SSH_PUBLIC_KEY: "ssh-ed25519 workspace-test",
+        CRABBOX_MAX_MONTHLY_USD: "100",
+      },
+    );
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const body = { id: "pricing-retry", runtime: "crabbox", capabilities: { desktop: false } };
+    await fleet.fetch(request("POST", "/v1/workspaces", { headers, body }));
+    await fleet.alarm();
+    const response = await fleet.fetch(request("GET", "/v1/workspaces/pricing-retry", { headers }));
+    expect(await response.json()).toMatchObject({ status: "ready" });
+  });
+
   it("fails deterministic workspace provisioning errors without waiting for the lease TTL", async () => {
     const storage = new MemoryStorage();
     let providerLookups = 0;
@@ -65753,6 +65780,45 @@ describe("control credential continuation", () => {
       expect(f.socket.sentJSON()).toEqual(before);
     },
   );
+
+  it("keeps a heartbeat but does not retry a slow unresolved quote after grant revalidation", async () => {
+    const f = await fixture("github");
+    f.env.CRABBOX_MAX_MONTHLY_USD = "100";
+    const now = Date.now();
+    const lease = testLease({
+      id: f.lease.id,
+      owner: f.lease.owner,
+      org: f.lease.org,
+      ttlSeconds: 300,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 300_000).toISOString(),
+    });
+    f.storage.seed(`lease:${lease.id}`, lease);
+    f.storage.seed(
+      "lease:cbx_000000000bad",
+      testLease({
+        id: "cbx_000000000bad",
+        provider: "aws",
+        state: "released",
+        host: "",
+        createdAt: lease.createdAt,
+        cleanupCompletedAt: lease.createdAt,
+        pricingFallback: { reason: "timeout", message: "timeout" },
+      }),
+    );
+    vi.spyOn(AWSProvider.prototype, "historicalCostBound")
+      .mockImplementationOnce(async () => {
+        vi.spyOn(Date, "now").mockReturnValue(now + 1_100);
+        return undefined;
+      })
+      .mockResolvedValue(1);
+    await f.send("heartbeat", { leaseID: lease.id, extendWhileRunning: true });
+    expect(f.socket.sentJSON().at(-1)).toMatchObject({
+      ok: true,
+      policyNotice: expect.stringContaining("budget exhausted"),
+    });
+    expect(f.storage.value<LeaseRecord>(`lease:${lease.id}`)?.ttlSeconds).toBe(300);
+  });
 
   it("revalidates a queued GitHub heartbeat outside the lock after its cached check expires", async () => {
     const f = await fixture("github");
