@@ -69,6 +69,7 @@ export interface LeaseConfig {
   image: string;
   selectedImage?: LeaseImageIdentity;
   awsRegion: string;
+  awsSpotMaxPriceUSD?: number;
   awsAMI: string;
   awsUseStockImage?: boolean;
   /** AWS Linux: launch with CpuOptions.NestedVirtualization so the guest has /dev/kvm. */
