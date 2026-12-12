@@ -31748,7 +31748,7 @@ describe("fleet lease identity and idle", () => {
       const stockRegions: string[] = [];
       const fixture = awsIngressTestFleet(
         async (action, params, region) => {
-          if (action === "DescribeImages") {
+          if (action === "DescribeImages" && params.has("Filter.1.Name")) {
             stockRegions.push(region);
             return ec2XMLResponse(
               `<DescribeImagesResponse><imagesSet><item><imageId>ami-stock-${region}</imageId><creationDate>2026-10-01</creationDate></item></imagesSet></DescribeImagesResponse>`,
@@ -31816,7 +31816,7 @@ describe("fleet lease identity and idle", () => {
       const launched: Array<{ region: string; image: string; source: string }> = [];
       const stockLookups: Array<{ architecture: string | null; name: string | null }> = [];
       const fixture = awsIngressTestFleet(async (action, params, region) => {
-        if (action === "DescribeImages") {
+        if (action === "DescribeImages" && params.has("Filter.1.Name")) {
           stockLookups.push({
             architecture: params.get("Filter.1.Value.1"),
             name: params.get("Filter.2.Value.1"),
@@ -31910,9 +31910,11 @@ describe("fleet lease identity and idle", () => {
     "uses a stock image when an automatic AWS promotion disappeared during %s",
     async (missingAt) => {
       const images: string[] = [];
+      const exactLookups: string[] = [];
       const fixture = awsIngressTestFleet(
         async (action, params) => {
           const image = params.get(action === "RunInstances" ? "ImageId" : "ImageId.1");
+          if (action === "DescribeImages" && image) exactLookups.push(image);
           if (
             (action === missingAt ||
               (action === "DescribeImages" && missingAt === "empty DescribeImages")) &&
@@ -31928,9 +31930,9 @@ describe("fleet lease identity and idle", () => {
               400,
             );
           }
-          if (action === "DescribeImages") {
+          if (action === "DescribeImages" && params.has("Filter.1.Name")) {
             return ec2XMLResponse(
-              "<DescribeImagesResponse><imagesSet><item><imageId>ami-stock</imageId><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>",
+              "<DescribeImagesResponse><imagesSet><item><imageId>ami-stock</imageId></item></imagesSet></DescribeImagesResponse>",
             );
           }
           if (action === "RunInstances") images.push(image!);
@@ -31950,6 +31952,7 @@ describe("fleet lease identity and idle", () => {
       const response = await fixture.create({ awsAMI: "" });
       const body = (await response.json()) as { lease: LeaseRecord };
       expect(response.status).toBe(201);
+      expect(exactLookups).toEqual(["ami-gone", "ami-stock"]);
       expect(images).toEqual(
         missingAt === "RunInstances" ? ["ami-gone", "ami-stock"] : ["ami-stock"],
       );
@@ -31962,8 +31965,8 @@ describe("fleet lease identity and idle", () => {
     async (source) => {
       let stockLookups = 0;
       const fixture = awsIngressTestFleet(
-        async (action) => {
-          if (action === "DescribeImages") stockLookups++;
+        async (action, params) => {
+          if (action === "DescribeImages" && params.has("Filter.1.Name")) stockLookups++;
           if (action !== "RunInstances") return undefined;
           const code =
             source === "permission error" ? "UnauthorizedOperation" : "InvalidAMIID.NotFound";
@@ -59973,6 +59976,11 @@ function awsIngressTestFleet(
       });
       const response = await onRequest(action, params, region, fetchRequest);
       if (response) return response;
+      if (action === "DescribeImages" && params.get("ImageId.1")) {
+        return ec2XMLResponse(
+          `<DescribeImagesResponse><imagesSet><item><imageId>${params.get("ImageId.1")}</imageId><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>`,
+        );
+      }
       if (action === "GetCallerIdentity") {
         return awsIdentityResponse("123456789012");
       }

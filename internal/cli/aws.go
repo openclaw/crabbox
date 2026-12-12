@@ -704,25 +704,30 @@ func (c *AWSClient) createServer(ctx context.Context, cfg Config, publicKey, lea
 		return Server{}, err
 	}
 	rootGB := cfg.AWSRootGB
-	rootDevice := "/dev/sda1"
+	// An explicit size still overrides the AMI root, not a hardcoded device.
+	image, err := c.ec2.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{imageID}})
+	const imageHint = "select an accessible EBS-backed AMI; no instance was launched"
+	if err != nil {
+		hint := "ask your AWS operator to verify or grant ec2:DescribeImages; no instance was launched"
+		if awsAPIErrorCode(err) == "InvalidAMIID.NotFound" {
+			hint = imageHint
+		}
+		return Server{}, fmt.Errorf("resolve AWS root disk for AMI %s: %w; %s", imageID, err, hint)
+	}
+	if len(image.Images) != 1 {
+		return Server{}, fmt.Errorf("resolve AWS root disk: expected one AMI %s; %s", imageID, imageHint)
+	}
+	rootDevice := aws.ToString(image.Images[0].RootDeviceName)
+	var minimum int32
+	for _, mapping := range image.Images[0].BlockDeviceMappings {
+		if aws.ToString(mapping.DeviceName) == rootDevice && mapping.Ebs != nil {
+			minimum = aws.ToInt32(mapping.Ebs.VolumeSize)
+		}
+	}
+	if rootDevice == "" || minimum <= 0 {
+		return Server{}, fmt.Errorf("resolve AWS root disk: AMI %s has no root EBS volume size; %s", imageID, imageHint)
+	}
 	if rootGB <= 0 {
-		image, err := c.ec2.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{imageID}})
-		if err != nil {
-			return Server{}, fmt.Errorf("resolve AWS root disk minimum: %w", err)
-		}
-		if len(image.Images) != 1 {
-			return Server{}, fmt.Errorf("resolve AWS root disk minimum: expected one AMI %s", imageID)
-		}
-		rootDevice = aws.ToString(image.Images[0].RootDeviceName)
-		var minimum int32
-		for _, mapping := range image.Images[0].BlockDeviceMappings {
-			if aws.ToString(mapping.DeviceName) == rootDevice && mapping.Ebs != nil {
-				minimum = aws.ToInt32(mapping.Ebs.VolumeSize)
-			}
-		}
-		if rootDevice == "" || minimum <= 0 {
-			return Server{}, fmt.Errorf("resolve AWS root disk minimum: AMI %s has no root EBS volume size", imageID)
-		}
 		rootGB = max(int32(rootdisk.DefaultGB(cfg.Class)), minimum)
 	}
 	one := int32(1)

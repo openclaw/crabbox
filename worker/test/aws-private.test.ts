@@ -427,6 +427,7 @@ describe("private AWS workspaces", () => {
       imageID: "ami-0123456789abcdef0",
       securityGroupID: "sg-workspace123",
       rootGB: 20,
+      rootDevice: "/dev/xvda",
       instanceProfile: "crabbox-private-workspace",
       subnetID: "subnet-private123",
       labels: {
@@ -584,6 +585,11 @@ describe("private AWS workspaces", () => {
             </item>
           </securityGroupInfo></DescribeSecurityGroupsResponse>`);
         }
+        if (action === "DescribeImages" && params.get("ImageId.1") === config.awsAMI) {
+          return ec2XMLResponse(
+            `<DescribeImagesResponse><imagesSet><item><imageId>${config.awsAMI}</imageId><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>`,
+          );
+        }
         if (action === "RunInstances") {
           runInstances = params;
           return dryRunResponse(action);
@@ -603,6 +609,7 @@ describe("private AWS workspaces", () => {
       "DescribeSubnets",
       "DescribeRouteTables",
       "DescribeSecurityGroups",
+      "DescribeImages",
       "RunInstances",
     ]);
     expect(instanceTypes?.get("InstanceType.1")).toBe("t3a.small");
@@ -613,6 +620,7 @@ describe("private AWS workspaces", () => {
     expect(runInstances?.get("InstanceType")).toBe("t3a.small");
     expect(runInstances?.get("KeyName")).toBeNull();
     expect(runInstances?.get("NetworkInterface.1.AssociatePublicIpAddress")).toBe("false");
+    expect(runInstances?.get("BlockDeviceMapping.1.DeviceName")).toBe("/dev/xvda");
     expect(runInstances?.get("BlockDeviceMapping.1.Ebs.VolumeSize")).toBe("20");
   });
 
