@@ -443,7 +443,7 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, ProvisioningAttemptsError } from "./provisioning-attempts";
 import {
   provisioningMaterialConfigured,
   provisioningMaterialKey,
@@ -32978,7 +32978,10 @@ export class AWSProvider implements CloudProvider {
         }
         let regionError = error;
         let message = error instanceof Error ? error.message : String(error);
-        const retryableRegionFailure = isRetryableAWSRegionProvisioningError(message);
+        const retryableRegionFailure =
+          isRetryableAWSRegionProvisioningError(message) ||
+          (error instanceof ProvisioningAttemptsError &&
+            error.attempts.at(-1)?.category === "budget");
         if (retryableRegionFailure && cleanupRegionalKey) {
           try {
             // Region-scoped key pairs must not survive a failed attempt when fallback advances.

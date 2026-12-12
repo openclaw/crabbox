@@ -1647,7 +1647,15 @@ export class EC2SpotClient {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
-        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig))) return;
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig))) {
+          const { serverType, capacityMarket: market } = candidateConfig;
+          const message = "candidate exceeds the available budget";
+          history.record(
+            { region: this.region, serverType, market, category: "budget", message },
+            `${market} ${serverType}: ${message}`,
+          );
+          return;
+        }
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
