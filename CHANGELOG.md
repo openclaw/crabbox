@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Coordinator: reduce repeated run history and lease admission scans on Cloudflare while preserving access checks and monthly budgets.
+- Coordinator: reduce repeated run history and lease admission scans on Cloudflare while preserving access checks and monthly budgets. [PR 3364](https://github.com/openclaw/crabbox/pull/3364).
 - CLI: keep confirming an already granted lease during coordinator overload when the retry fits the remaining deadline. [PR 3357](https://github.com/openclaw/crabbox/pull/3357). Thanks @daniel-lxs.
 - Boat: keep Crabbox's API key separate from your personal Boat CLI login. [PR 3346](https://github.com/openclaw/crabbox/pull/3346). Thanks @hschne.
 - Coordinator: avoid repeatedly reading settled lease history during admission and capacity fallback while retaining monthly budget checks. [PR 3355](https://github.com/openclaw/crabbox/pull/3355).
