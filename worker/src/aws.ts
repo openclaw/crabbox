@@ -59,7 +59,7 @@ import {
 } from "./provider-key";
 import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -769,7 +769,8 @@ export type AWSIngressConfig = Pick<
 >;
 
 interface AWSIngressOptions {
-  reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>;
+  canAffordAny?: (candidates: LeaseConfig[]) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
@@ -1569,21 +1570,24 @@ export class EC2SpotClient {
           ? new Map<string, number>()
           : await diagnostics.measure("instance_types", () => this.instanceTypeVCPUs(candidates)));
       const allowCapacityHandoff = !config.awsPrivate && config.target !== "macos";
-      const hasQuotaEligibleCandidate = (
+      const preflightFor = (
+        type: string,
+        market: LeaseConfig["capacityMarket"],
+        quota: number | undefined,
+      ) => awsQuotaPreflightAttempt(type, market, this.region, quota, vcpus.get(type));
+      const initialPreflight = (type: string) =>
+        preflightFor(type, config.capacityMarket, initialQuota.value);
+      const hasEligibleCandidate = async (
         serverTypes: string[],
         market: LeaseConfig["capacityMarket"],
         quota: number | undefined,
-      ) =>
-        serverTypes.some(
-          (serverType) =>
-            !awsQuotaPreflightAttempt(
-              serverType,
-              market,
-              this.region,
-              quota,
-              vcpus.get(serverType),
-            ),
+      ) => {
+        const eligible = serverTypes.filter((type) => !preflightFor(type, market, quota));
+        if (!eligible.length || !options.canAffordAny) return eligible.length > 0;
+        return options.canAffordAny(
+          eligible.map((serverType) => ({ ...config, serverType, capacityMarket: market })),
         );
+      };
       const history = new ProvisioningAttemptHistory();
       const imageCache = new Map<string, string>();
       const missingPromotedImages = new Set<string>();
@@ -1647,15 +1651,10 @@ export class EC2SpotClient {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
-        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig))) {
-          const { serverType, capacityMarket: market } = candidateConfig;
-          const message = "candidate exceeds the available budget";
-          history.record(
-            { region: this.region, serverType, market, category: "budget", message },
-            `${market} ${serverType}: ${message}`,
-          );
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig, history)))
           return;
-        }
+        // Consult alternatives only on a capacity rejection, once per candidate's retry sequence.
+        let handoff: Promise<boolean> | undefined;
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
@@ -1665,7 +1664,7 @@ export class EC2SpotClient {
               owner,
               imageID,
               securityGroupID,
-              capacityHandoff,
+              capacityHandoff ? () => (handoff ??= capacityHandoff()) : undefined,
             ),
           );
         let server: ProviderMachine;
@@ -1705,13 +1704,7 @@ export class EC2SpotClient {
         return { server, imageID };
       };
       for (const [candidateIndex, serverType] of candidates.entries()) {
-        const preflight = awsQuotaPreflightAttempt(
-          serverType,
-          config.capacityMarket,
-          this.region,
-          initialQuota.value,
-          vcpus.get(serverType),
-        );
+        const preflight = initialPreflight(serverType);
         if (preflight) {
           history.record(preflight, `${serverType}: ${preflight.message}`);
           if (config.capacityMarket === "spot") {
@@ -1720,24 +1713,32 @@ export class EC2SpotClient {
           continue;
         }
         const laterCandidates = candidates.slice(candidateIndex + 1);
-        const canHandoffWithinMarket =
-          allowCapacityHandoff &&
-          !config.serverTypeExplicit &&
-          hasQuotaEligibleCandidate(laterCandidates, config.capacityMarket, initialQuota.value);
+        const canHandoffWithinMarket = !config.serverTypeExplicit && laterCandidates.length > 0;
         const canCheckFallbackMarket =
-          allowCapacityHandoff &&
-          config.capacityMarket === "spot" &&
-          config.capacityFallback.startsWith("on-demand");
+          config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand");
         const capacityHandoff =
-          canHandoffWithinMarket || canCheckFallbackMarket
+          allowCapacityHandoff && (canHandoffWithinMarket || canCheckFallbackMarket)
             ? async () => {
-                if (canHandoffWithinMarket) return true;
-                // Extra-market quota I/O belongs only to an actual capacity rejection.
+                if (
+                  canHandoffWithinMarket &&
+                  (await hasEligibleCandidate(
+                    laterCandidates,
+                    config.capacityMarket,
+                    initialQuota.value,
+                  ))
+                )
+                  return true;
+                if (!canCheckFallbackMarket) return false;
+                // Only quota-blocked later types join the market fallback without a Spot attempt.
                 const quota = await quotaForMarket("on-demand");
-                return hasQuotaEligibleCandidate(
+                return hasEligibleCandidate(
                   config.serverTypeExplicit
                     ? [serverType]
-                    : [...marketFallbackCandidates, serverType, ...laterCandidates],
+                    : [
+                        ...marketFallbackCandidates,
+                        serverType,
+                        ...laterCandidates.filter(initialPreflight),
+                      ],
                   "on-demand",
                   quota,
                 );
@@ -1783,13 +1784,7 @@ export class EC2SpotClient {
         for (const [candidateIndex, serverType] of marketFallbackCandidates.entries()) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback follows its admitted candidate order.
           const quota = await quotaForMarket("on-demand");
-          const preflight = awsQuotaPreflightAttempt(
-            serverType,
-            "on-demand",
-            this.region,
-            quota,
-            vcpus.get(serverType),
-          );
+          const preflight = preflightFor(serverType, "on-demand", quota);
           if (preflight) {
             history.record(preflight, `on-demand ${serverType}: ${preflight.message}`);
             continue;
@@ -1800,12 +1795,13 @@ export class EC2SpotClient {
               { ...config, capacityMarket: "on-demand", serverType },
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
-                hasQuotaEligibleCandidate(
-                  marketFallbackCandidates.slice(candidateIndex + 1),
-                  "on-demand",
-                  quota,
-                )
-                ? async () => true
+                candidateIndex + 1 < marketFallbackCandidates.length
+                ? () =>
+                    hasEligibleCandidate(
+                      marketFallbackCandidates.slice(candidateIndex + 1),
+                      "on-demand",
+                      quota,
+                    )
                 : undefined,
             );
             if (!created) continue;

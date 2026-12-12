@@ -443,7 +443,11 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
-import { ProvisioningAttemptHistory, ProvisioningAttemptsError } from "./provisioning-attempts";
+import {
+  ProvisioningAttemptHistory,
+  ProvisioningAttemptsError,
+  type ReserveCandidate,
+} from "./provisioning-attempts";
 import {
   provisioningMaterialConfigured,
   provisioningMaterialKey,
@@ -5203,11 +5207,27 @@ export class FleetCoordinator {
       limits.maxMonthlyUSDPerOwner > 0 ||
       limits.maxMonthlyUSDPerOrg > 0;
     let reserved = config;
-    let budgetError = "";
     const provisioning: ProviderProvisioningContext = {
       ...targetProvisioning,
-      reserveCandidate: async (candidate) => {
-        budgetError = "";
+      canAffordAny: async (candidates) => {
+        if (!budgeted) return true;
+        // Retry probes can outlive the transport deadline. Only dispatch may move the reservation.
+        const { costUsage } = await this.state.runExclusive(async () => {
+          const now = new Date();
+          const access = await this.readProviderAccessRecords(now.getTime());
+          return this.mergedLeaseAdmissionState(dispatched, now, access, leaseID);
+        });
+        for (const candidate of candidates) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
+          const price = await quote(candidate);
+          if (
+            !enforceBudgetLimitUsage(costUsage, { ...price, maxEstimatedUSD: price.maxUSD }, limits)
+          )
+            return true;
+        }
+        return false;
+      },
+      reserveCandidate: async (candidate, history) => {
         if (
           !budgeted ||
           (candidate.serverType === reserved.serverType &&
@@ -5217,7 +5237,7 @@ export class FleetCoordinator {
           return true;
         // Quote outside the transaction. Only a committed replacement authorizes dispatch.
         const price = await quote(candidate);
-        budgetError = await this.state.runExclusive(() =>
+        const budgetError = await this.state.runExclusive(() =>
           this.state.storage.transaction(async (storage) => {
             const current = await this.getLeaseFrom(storage, leaseID);
             const attempt = createAttempt
@@ -5249,7 +5269,20 @@ export class FleetCoordinator {
             return "";
           }),
         );
-        if (budgetError) return false;
+        if (budgetError) {
+          const region = providerRegionForConfig(candidate);
+          history.record(
+            {
+              ...(region ? { region } : {}),
+              serverType: candidate.serverType,
+              market: candidate.capacityMarket,
+              category: "budget",
+              message: budgetError,
+            },
+            `${candidate.serverType}: ${budgetError}`,
+          );
+          return false;
+        }
         reserved = candidate;
         return true;
       },
@@ -5399,8 +5432,10 @@ export class FleetCoordinator {
         });
         if (error instanceof CreateAttemptCanceledError) return createCanceledResponse();
         if (resourceDefinitelyAbsent) {
-          if (budgetError)
-            return json({ error: "cost_limit_exceeded", message: budgetError }, { status: 429 });
+          const last =
+            error instanceof ProvisioningAttemptsError ? error.attempts.at(-1) : undefined;
+          if (last?.category === "budget")
+            return json({ error: "cost_limit_exceeded", message: last.message }, { status: 429 });
           return json(
             { error: "provisioning_failed", message: coordinatorErrorMessage(this.env, error) },
             { status: 422 },
@@ -30159,7 +30194,8 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
-  reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>;
+  canAffordAny?: (candidates: LeaseConfig[]) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   providerScope?: string;
   sshIngressReconcile?: "authoritative" | "additive";
   allowEmptySSHIngress?: boolean;
@@ -32761,6 +32797,7 @@ export class AWSProvider implements CloudProvider {
               owner,
               {
                 ...ingressOptions,
+                ...(provisioning.canAffordAny ? { canAffordAny: provisioning.canAffordAny } : {}),
                 ...(provisioning.reserveCandidate
                   ? { reserveCandidate: provisioning.reserveCandidate }
                   : {}),

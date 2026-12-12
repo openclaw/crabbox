@@ -1,4 +1,10 @@
+import type { LeaseConfig } from "./config";
 import type { ProvisioningAttempt } from "./types";
+
+export type ReserveCandidate = (
+  candidate: LeaseConfig,
+  history: ProvisioningAttemptHistory,
+) => Promise<boolean>;
 
 // Ordinary exhaustion carries evidence across region boundaries, never allocation authority.
 export class ProvisioningAttemptsError extends Error {

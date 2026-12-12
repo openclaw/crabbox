@@ -30,7 +30,7 @@ import {
   providerProvisioningCleanupClaim,
   type ProviderProvisioningCleanupClaim,
 } from "./provider-provisioning";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -501,7 +501,7 @@ export class GCPClient {
     slug: string,
     owner: string,
     provisioning?: {
-      reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>;
+      reserveCandidate?: ReserveCandidate;
       onTargetAttempt?: (target: { region?: string }) => Promise<void>;
       onResourceCreated?: (claim: ProviderProvisioningCleanupClaim) => Promise<boolean>;
     },
@@ -539,9 +539,9 @@ export class GCPClient {
               serverType: machineType,
               capacityMarket: market,
             };
+            const reserve = provisioning?.reserveCandidate;
             // oxlint-disable-next-line eslint/no-await-in-loop -- reserve one candidate at a time.
-            if (provisioning?.reserveCandidate && !(await provisioning.reserveCandidate(candidate)))
-              continue;
+            if (reserve && !(await reserve(candidate, history))) continue;
             // oxlint-disable-next-line eslint/no-await-in-loop -- fallback must preserve capacity order.
             const server = await client.createServer(candidate, leaseID, slug, owner, provisioning);
             return {

@@ -31557,6 +31557,8 @@ describe("fleet lease identity and idle", () => {
     { alternative: "market", committed: 99, status: 429, fallback: [] },
     { alternative: "market", committed: 97, status: 201, fallback: [["eu-west-1", 3, 3]] },
     { alternative: "region", committed: 99, status: 201, fallback: [["us-east-1", 1, 1]] },
+    { alternative: "region error", committed: 99, status: 422, fallback: [] },
+    { alternative: "retry", committed: 99, status: 201, fallback: [["eu-west-1", 1, 1]] },
   ])(
     "reserves AWS fallback before dispatch ($alternative, $committed)",
     async ({ alternative, committed, status, fallback }) => {
@@ -31570,10 +31572,21 @@ describe("fleet lease identity and idle", () => {
               `<Response><spotPriceHistorySet><item><spotPrice>${price}</spotPrice></item></spotPriceHistorySet></Response>`,
             );
           }
+          if (
+            action === "DescribeKeyPairs" &&
+            region === "us-east-1" &&
+            alternative === "region error"
+          )
+            return ec2XMLResponse("<Response><keySet /></Response>");
           if (action !== "RunInstances") return undefined;
           const reserved = (prefix: string) =>
             fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!.maxEstimatedUSD;
           launches.push([region, reserved("lease"), reserved("provider-access")]);
+          if (launches.length === 1 && alternative === "retry")
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
           if (launches.length === 1)
             return ec2XMLResponse(
               "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
@@ -31587,11 +31600,14 @@ describe("fleet lease identity and idle", () => {
       const response = await fixture.create({
         ttlSeconds: 3600,
         serverTypeExplicit: alternative === "market",
-        awsInstanceTypes: alternative === "type" ? ["t3.small", "t3.medium"] : ["t3.small"],
+        awsInstanceTypes:
+          alternative === "type" || alternative === "retry"
+            ? ["t3.small", "t3.medium"]
+            : ["t3.small"],
         capacity: {
           market: "spot",
           fallback: alternative === "market" ? "on-demand" : "none",
-          regions: alternative === "region" ? ["eu-central-1", "us-east-1"] : [],
+          regions: alternative.startsWith("region") ? ["eu-central-1", "us-east-1"] : [],
         },
       });
       expect(launches).toEqual([["eu-west-1", 1, 1], ...fallback]);
@@ -31599,12 +31615,17 @@ describe("fleet lease identity and idle", () => {
       expect(await response.json()).toMatchObject(
         status === 429
           ? { error: "cost_limit_exceeded" }
-          : {
-              lease: {
-                market: alternative === "region" ? "spot" : "on-demand",
-                maxEstimatedUSD: 100 - committed,
+          : status === 422
+            ? {
+                error: "provisioning_failed",
+                message: expect.stringContaining("could not be read"),
+              }
+            : {
+                lease: {
+                  market: alternative === "market" ? "on-demand" : "spot",
+                  maxEstimatedUSD: 100 - committed,
+                },
               },
-            },
       );
     },
   );

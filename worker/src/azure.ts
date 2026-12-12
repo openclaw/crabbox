@@ -31,7 +31,11 @@ import {
   ProviderCleanupRefusedError,
   providerProvisioningCleanupClaim,
 } from "./provider-provisioning";
-import { ProvisioningAttemptHistory, ProvisioningAttemptsError } from "./provisioning-attempts";
+import {
+  ProvisioningAttemptHistory,
+  ProvisioningAttemptsError,
+  type ReserveCandidate,
+} from "./provisioning-attempts";
 import { leaseProviderName } from "./slug";
 import type {
   Env,
@@ -796,7 +800,7 @@ export class AzureClient {
     leaseID: string,
     slug: string,
     owner: string,
-    reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>,
+    reserveCandidate?: ReserveCandidate,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -898,7 +902,7 @@ export class AzureClient {
     slug: string,
     owner: string,
     multiRegion: boolean,
-    reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>,
+    reserveCandidate?: ReserveCandidate,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -958,8 +962,9 @@ export class AzureClient {
         try {
           if (availability.get(vmSize.toLowerCase()) === false)
             throw new Error(`NotAvailableForSubscription: ${vmSize} is restricted in ${location}`);
+          const candidate = { ...nextConfig, azureLocation: location };
           // oxlint-disable-next-line eslint/no-await-in-loop -- reserve only the next eligible size.
-          if (reserveCandidate && !(await reserveCandidate(nextConfig))) continue;
+          if (reserveCandidate && !(await reserveCandidate(candidate, history))) continue;
           if (!infra) {
             // oxlint-disable-next-line eslint/no-await-in-loop -- shared infra is created once after validation.
             infra = await this.ensureSharedInfra(location, config);

@@ -348,15 +348,15 @@ export function enforceBudgetLimitUsage(
       ? ""
       : `; remaining headroom ${formatUSD(Math.max(0, limit - used - existingReservationUSD))}`;
 
-  if (overBudget(usage.committedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
+  if (overBudget(usage.committedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
     return `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`;
   }
   if (
-    overBudget(usage.ownerCommittedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
+    overBudget(usage.ownerCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
   ) {
     return `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`;
   }
-  if (overBudget(usage.orgCommittedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
+  if (overBudget(usage.orgCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
     return `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`;
   }
   return "";
@@ -641,8 +641,14 @@ export function activeLeaseLimitsForOwner(limits: CostLimits, owner: string) {
   };
 }
 
-function overBudget(value: number, limit: number): boolean {
-  return limit > 0 && value > limit;
+function overBudget(committed: number, reservation: number, limit: number): boolean {
+  if (!(limit > 0) || !Number.isFinite(limit)) return false;
+  if (!Number.isFinite(committed) || !Number.isFinite(reservation)) return true;
+  // Compare the decimal amounts without rounding a fractional cap or adding binary floats.
+  const [used, usedScale] = decimalRatio(committed);
+  const [cost, costScale] = decimalRatio(reservation);
+  const [cap, capScale] = decimalRatio(limit);
+  return (used * costScale + cost * usedScale) * capScale > cap * usedScale * costScale;
 }
 
 function parseTime(value: string, fallback: Date): Date {
