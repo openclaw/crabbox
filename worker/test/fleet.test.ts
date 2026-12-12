@@ -157,6 +157,7 @@ import type {
 } from "../src/types";
 import {
   addLeaseToCostLimitUsage,
+  cappedReservationUSD,
   createCostLimitUsage,
   leaseCost,
   type UsageGroup,
@@ -64933,19 +64934,26 @@ describe("coordinator lease lifetime policy", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: "lease_extension_denied" });
   });
-  it("preserves cleanup time in a capped lease extension", async () => {
+  it("reserves both cleanup attempts once when extending a capped lease", async () => {
     const { fleet, lease } = fixture(
       {
         estimatedHourlyUSD: 3,
-        maxEstimatedUSD: 1.75,
+        maxEstimatedUSD: 3.25,
+        ttlSeconds: 3600,
         pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
       },
-      { CRABBOX_MAX_MONTHLY_USD: "3" },
+      { CRABBOX_MAX_MONTHLY_USD: "6.35" },
     );
-    const response = await fleet.fetch(
-      request("POST", `/v1/leases/${lease.id}/extend`, { headers, body: { ttlSeconds: 3600 } }),
-    );
-    expect(await response.json()).toMatchObject({ error: "lease_extension_budget_exceeded" });
+    const extend = (ttlSeconds: number) =>
+      fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/extend`, { headers, body: { ttlSeconds } }),
+      );
+    expect(await (await extend(7200)).json()).toMatchObject({
+      lease: { ttlSeconds: 7200, maxEstimatedUSD: 6.35 },
+    });
+    expect(await (await extend(7201)).json()).toMatchObject({
+      error: "lease_extension_budget_exceeded",
+    });
   });
 
   it("reserves the create-time cost at the recorded rate, charging only the increase", async () => {
@@ -66337,6 +66345,7 @@ it.each(["activation", "workspace recovery"])(
     }
     quote.mockResolvedValue(1);
     expect((await create("bob@example.com", "cbx_abcdef123457")).status).toBe(201);
+    expect(quote).toHaveBeenCalledTimes(phase === "activation" ? 2 : 1);
     expect(storage.value<LeaseRecord>(`lease:${id}`)).toMatchObject({
       state: "active",
       maxEstimatedUSD: 1,
@@ -66402,9 +66411,66 @@ it("keeps capped compute on its expiry schedule when asked to retain it", async 
   expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.cleanupCompletedAt).toBe(lease.expiresAt);
 });
 
+it("keeps the org under budget through a failed cleanup and one successful retry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-12T10:10:00Z"));
+  const storage = new MemoryStorage();
+  const lease = testLease({
+    provider: "aws",
+    org: "example-org",
+    ttlSeconds: 3600,
+    estimatedHourlyUSD: 3,
+    maxEstimatedUSD: cappedReservationUSD(3600, 3),
+    pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+    expiresAt: "2026-12-12T11:00:00.000Z",
+  });
+  storage.seed(`lease:${lease.id}`, lease);
+  const aws = fakeProvider(undefined, {
+    provider: "aws",
+    onReleaseLease(current) {
+      if (!current.cleanupAttempts) {
+        vi.setSystemTime(Date.now() + 60_000);
+        throw new Error("cleanup timed out");
+      }
+      vi.setSystemTime(Date.now() + 1000);
+    },
+  });
+  const fleet = testCoordinator(
+    storage,
+    { aws, hetzner: { ...fakeProvider(), hourlyPriceUSD: async () => 0.75 } },
+    { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "4" },
+  );
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  const second = await fleet.fetch(
+    request("POST", "/v1/leases", {
+      headers,
+      body: {
+        provider: "hetzner",
+        ttlSeconds: 3600,
+        idleTimeoutSeconds: 3600,
+        sshPublicKey: "ssh-ed25519 test",
+      },
+    }),
+  );
+  vi.setSystemTime(Date.parse(lease.expiresAt));
+  await fleet.alarm();
+  const read = () => storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+  vi.setSystemTime(Date.parse(read().cleanupRetryAt!));
+  await fleet.alarm();
+  expect(read().cleanupCompletedAt).toBe("2026-12-12T11:06:01.000Z");
+  const report = await fleet.fetch(
+    request("GET", "/v1/usage?scope=org", { headers: { ...headers, "x-crabbox-admin": "true" } }),
+  );
+  expect(await report.json()).toMatchObject({ usage: { committedUSD: 3.35 } });
+  expect(second.status).toBe(429);
+});
+
 it.each([
-  ["c7a.2xlarge", "4.75", 201, [["3", 3.25, 3.25]]],
-  ["c7a.2xlarge", "4.74", 429, []],
+  ["c7a.2xlarge", "4.85", 201, [["3", 3.35, 3.35]]],
+  ["c7a.2xlarge", "4.84", 429, []],
   ["t3.small", "100", 429, []],
 ] as const)(
   "limits a failed Spot quote before launching %s under a $%s cap",
@@ -66436,7 +66502,7 @@ it.each([
     expect(launches).toEqual(expected);
     expect(await response.json()).toMatchObject(
       status === 201
-        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.25 } }
+        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.35 } }
         : { error: "cost_limit_exceeded" },
     );
   },
@@ -66464,7 +66530,7 @@ it.each([
     const provider = fakeProvider();
     provider.hourlyPriceUSD = async () => 1;
     const release = vi.spyOn(AWSProvider.prototype, "releaseLease").mockResolvedValue(undefined);
-    const limit = history === "complete" ? "1.10" : history === "paginated" ? "4" : "4.25";
+    const limit = history === "complete" ? "1.10" : history === "paginated" ? "4" : "4.35";
     const fleet = testCoordinator(
       storage,
       { hetzner: provider },
@@ -66494,7 +66560,7 @@ it.each([
     // Older leases and burstable machines have no provider-enforced ceiling.
     if (!["already cleaned", "burstable", "over budget", "live access"].includes(history)) {
       cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
-      cost.maxUSD = 3.25;
+      cost.maxUSD = 3.35;
     }
     const launch = peak ? new Date(Date.parse(start) + 1000).toISOString() : start;
     const lease = testLease({

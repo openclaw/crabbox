@@ -577,6 +577,8 @@ import {
   leaseUsage,
   monthKey,
   quotedLeaseCost,
+  quotedLeaseRate,
+  leaseReservationUSD,
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
@@ -5422,17 +5424,13 @@ export class FleetCoordinator {
       config = finalized.config;
       record = finalized.lease;
     }
-    const finalCost = await quotedLeaseCost(
-      this.env,
-      config.provider,
-      serverType,
-      config.ttlSeconds,
-      () => provider.hourlyPriceUSD(serverType, config),
-    );
-    record.estimatedHourlyUSD = finalCost.hourlyUSD;
-    record.maxEstimatedUSD = finalCost.maxUSD;
-    if (finalCost.pricingFallback) record.pricingFallback = finalCost.pricingFallback;
-    else delete record.pricingFallback;
+    // Keep the authorized price for the same offer. A different machine still needs pricing.
+    const finalRate =
+      dispatched.market === record.market && keepAuthorizedPrice(dispatched, record, this.env)
+        ? undefined
+        : await quotedLeaseRate(this.env, config.provider, serverType, () =>
+            provider.hourlyPriceUSD(serverType, config),
+          );
     const finalization = await this.state.runExclusive(async () => {
       type Publication = { committed: false } | { committed: true; record: LeaseRecord };
       let published: LeaseRecord | undefined;
@@ -5454,15 +5452,15 @@ export class FleetCoordinator {
             return { committed: false };
           }
           const committedRecord = applyLeaseRecordChanges(latest, finalizationBase, record);
-          // A later quote cannot replace the price that authorized this machine.
-          if (
-            dispatched.market === record.market &&
-            keepAuthorizedPrice(dispatched, record, this.env)
-          ) {
-            if (latest.pricingFallback) committedRecord.pricingFallback = latest.pricingFallback;
+          if (finalRate) {
+            committedRecord.estimatedHourlyUSD = finalRate.hourlyUSD;
+            committedRecord.maxEstimatedUSD = leaseReservationUSD(
+              committedRecord.ttlSeconds,
+              finalRate.hourlyUSD,
+            );
+            if (finalRate.pricingFallback)
+              committedRecord.pricingFallback = finalRate.pricingFallback;
             else delete committedRecord.pricingFallback;
-            committedRecord.estimatedHourlyUSD = latest.estimatedHourlyUSD;
-            committedRecord.maxEstimatedUSD = latest.maxEstimatedUSD;
           }
           startLeaseIdleClock(
             committedRecord,
@@ -6873,14 +6871,10 @@ export class FleetCoordinator {
         }
         return failed;
       }
-      const recoveredCost = keepAuthorizedPrice(lease, recoveredServer, this.env)
+      const recoveredRate = keepAuthorizedPrice(lease, recoveredServer, this.env)
         ? undefined
-        : await quotedLeaseCost(
-            this.env,
-            workspace.provider,
-            recoveredServer.serverType,
-            lease.ttlSeconds,
-            () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
+        : await quotedLeaseRate(this.env, workspace.provider, recoveredServer.serverType, () =>
+            provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
           );
       const recovered = await this.state.runExclusive(async () => {
         const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(
@@ -6907,11 +6901,14 @@ export class FleetCoordinator {
         if (current.state !== "provisioning" && current.state !== "failed") {
           return current;
         }
-        if (recoveredCost && !keepAuthorizedPrice(current, recoveredServer, this.env)) {
-          current.estimatedHourlyUSD = recoveredCost.hourlyUSD;
-          current.maxEstimatedUSD = recoveredCost.maxUSD;
-          if (recoveredCost.pricingFallback)
-            current.pricingFallback = recoveredCost.pricingFallback;
+        if (recoveredRate && !keepAuthorizedPrice(current, recoveredServer, this.env)) {
+          current.estimatedHourlyUSD = recoveredRate.hourlyUSD;
+          current.maxEstimatedUSD = leaseReservationUSD(
+            current.ttlSeconds,
+            recoveredRate.hourlyUSD,
+          );
+          if (recoveredRate.pricingFallback)
+            current.pricingFallback = recoveredRate.pricingFallback;
           else delete current.pricingFallback;
         }
         applyRecoveredServerIdentity(current, recoveredServer);

@@ -3,15 +3,19 @@ import { leaseCleanupRetryDelayMs, leaseProviderCleanupConfirmed } from "./lease
 import { lifetimeOwnsCompute, lifetimeRuntimeMs } from "./lease-lifetime";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
+import { providerRequestTimeoutMs } from "./provider-deadline";
 import { pricingFallback, type PricingFallback } from "./provider-pricing";
 import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
 
-export interface LeaseCost {
+export interface LeaseRate {
   hourlyUSD: number;
-  maxUSD: number;
   pricingFallback?: PricingFallback;
+}
+
+export interface LeaseCost extends LeaseRate {
+  maxUSD: number;
 }
 
 export async function quotedLeaseCost(
@@ -21,6 +25,16 @@ export async function quotedLeaseCost(
   ttlSeconds: number,
   quote: () => Promise<number | undefined>,
 ): Promise<LeaseCost> {
+  const rate = await quotedLeaseRate(env, provider, serverType, quote);
+  return { ...rate, maxUSD: leaseReservationUSD(ttlSeconds, rate.hourlyUSD) };
+}
+
+export async function quotedLeaseRate(
+  env: Pick<Env, "CRABBOX_COST_RATES_JSON">,
+  provider: Provider,
+  serverType: string,
+  quote: () => Promise<number | undefined>,
+): Promise<LeaseRate> {
   let failure: PricingFallback | undefined;
   let hourlyUSD: number | undefined;
   try {
@@ -28,20 +42,20 @@ export async function quotedLeaseCost(
   } catch (error) {
     failure = pricingFallback(error);
   }
-  const cost = leaseCost(env, provider, serverType, ttlSeconds, hourlyUSD);
+  const rate: LeaseRate = { hourlyUSD: hourlyRateUSD(env, provider, serverType, hourlyUSD) };
   if (failure && rateOverrides(env)[`${provider}:${serverType}`] === undefined) {
-    cost.pricingFallback = failure;
+    rate.pricingFallback = failure;
     console.warn(
       JSON.stringify({
         event: "pricing_fallback",
         provider,
         serverType,
-        hourlyUSD: cost.hourlyUSD,
+        hourlyUSD: rate.hourlyUSD,
         ...failure,
       }),
     );
   }
-  return cost;
+  return rate;
 }
 
 export interface CostLimits {
@@ -157,19 +171,16 @@ export function leaseCost(
   providerHourlyUSD?: number,
 ): LeaseCost {
   const hourlyUSD = hourlyRateUSD(env, provider, serverType, providerHourlyUSD);
-  return leaseCostForHourlyRate(ttlSeconds, hourlyUSD);
+  return { hourlyUSD, maxUSD: leaseReservationUSD(ttlSeconds, hourlyUSD) };
 }
 
-export function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+export function leaseReservationUSD(ttlSeconds: number, hourlyUSD: number): number {
   const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
   const [rate, rateScale] = decimalRatio(hourlyUSD);
   // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
   const divisor = secondsScale * rateScale * 36n;
   const cents = (seconds * rate + divisor - 1n) / divisor;
-  return {
-    hourlyUSD,
-    maxUSD: Number(`${cents}e-2`),
-  };
+  return Number(`${cents}e-2`);
 }
 
 function decimalRatio(value: number): [bigint, bigint] {
@@ -181,8 +192,10 @@ function decimalRatio(value: number): [bigint, bigint] {
 }
 
 export function cappedReservationUSD(ttlSeconds: number, hourlyUSD: number): number {
-  // Include one cleanup retry in the reservation, never in the granted lifetime.
-  return leaseCostForHourlyRate(ttlSeconds + leaseCleanupRetryDelayMs / 1000, hourlyUSD).maxUSD;
+  // Allow one request window for each attempt as well as the delay between them.
+  // Cleanup can span multiple requests, so keep accounting through confirmation.
+  const cleanupSeconds = (2 * providerRequestTimeoutMs + leaseCleanupRetryDelayMs) / 1000;
+  return leaseReservationUSD(ttlSeconds + cleanupSeconds, hourlyUSD);
 }
 
 export function leaseExtensionReservationUSD(
@@ -192,7 +205,7 @@ export function leaseExtensionReservationUSD(
   const cap = fallbackLimit(lease.pricingFallback);
   const cost = cap
     ? cappedReservationUSD(ttlSeconds, cap)
-    : leaseCostForHourlyRate(ttlSeconds, lease.estimatedHourlyUSD).maxUSD;
+    : leaseReservationUSD(ttlSeconds, lease.estimatedHourlyUSD);
   // Policy tightening must not release an existing reservation during extension.
   return Math.max(lease.maxEstimatedUSD, cost);
 }
@@ -587,7 +600,7 @@ export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
       // A delayed cleanup can outlast the reserved term. Charge through confirmation.
       const through = parseTime(lease.cleanupCompletedAt ?? "", now);
       const seconds = Math.ceil((through.getTime() - created.getTime()) / 1000);
-      committedUSD = Math.max(reservedUSD, leaseCostForHourlyRate(seconds, cap).maxUSD);
+      committedUSD = Math.max(reservedUSD, leaseReservationUSD(seconds, cap));
     } else {
       committedUSD = reserved
         ? reservedUSD

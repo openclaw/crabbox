@@ -168,22 +168,25 @@ options intact, including any On-Demand fallback.
 With a fleet, owner or organization monthly limit, the coordinator can use the
 fallback rate for a failed Linux Spot quote as an
 [EC2 maximum hourly price](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotMarketOptions.html)
-(AWS, checked 2026-12-11). It reserves that rate for the full lease term,
-plus one cleanup retry interval before launch. Extensions reserve the same
-extra time once. The request is limited to the selected instance type, region
+(AWS, checked 2026-12-11). Before launch, the coordinator reserves that rate
+for the full lease term plus seven minutes for cleanup. It allows one minute
+for each of two attempts and five minutes between them. An extension uses
+the new total term and includes the cleanup allowance only once.
+The request is limited to the selected instance type, region
 and Spot market. EC2 can interrupt the instance if the price rises above the bid.
 
 The lease records the enforced rate in `pricingFallback.maxHourlyUSD`. Other
 requests can use the remaining budget. For example, at a $3 hourly bid, a
-one-hour lease reserves $3.25 including the five-minute retry interval. That
-leaves $0.75 under a $4 limit. The extra time does not extend the lease.
+one-hour lease reserves $3.35 and leaves $0.65 under a $4 limit. Extending
+to two hours reserves $6.35 in total. The extra time does not extend the lease.
 A request to retain a capped machine after release returns HTTP 409 and
 leaves the lease scheduled to expire. Delete the machine or let the lease expire.
 
 The reservation stays in place until the provider confirms cleanup. An admin
 cannot settle the cost while deletion is pending. If cleanup takes longer than
 the reserved interval, accounting continues to count elapsed time at the bid.
-Repeated cleanup failures can therefore exceed the reservation.
+Each attempt can make several requests. Slow or repeated cleanup attempts
+can therefore exceed the reservation.
 
 When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
 quote, it tries to verify the final compute cost while AWS can still identify

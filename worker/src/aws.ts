@@ -74,7 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
-import { cappedReservationUSD, fallbackLimit, leaseCostForHourlyRate } from "./usage";
+import { cappedReservationUSD, fallbackLimit, leaseReservationUSD } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -811,7 +811,7 @@ function supportsSpotPriceLimit(
 
 function spotCostBound(seconds: number, hourlyUSD: number): number {
   // Linux billing minimum: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html (2026-12-11).
-  return leaseCostForHourlyRate(Math.max(60, seconds), hourlyUSD).maxUSD;
+  return leaseReservationUSD(Math.max(60, seconds), hourlyUSD);
 }
 
 export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
