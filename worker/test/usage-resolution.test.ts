@@ -251,6 +251,20 @@ describe("usage accounting resolution", () => {
     });
   });
 
+  it("blocks a completed uncapped fallback only when its committed cost rounds above zero", () => {
+    const completed = (endedAt: string) =>
+      lease({
+        provider: "hetzner",
+        serverType: "cx53",
+        cloudID: "123",
+        estimatedHourlyUSD: 0.08,
+        endedAt,
+        cleanupCompletedAt: endedAt,
+      });
+    expect(admission([completed("2026-12-01T00:02:00Z")]).error).toBe("");
+    expect(admission([completed("2026-12-01T00:04:00Z")]).error).toContain("cannot be verified");
+  });
+
   it("keeps old unresolved records fail-closed with bounded, scope-specific recovery commands", () => {
     const records = Array.from({ length: 12 }, (_, index) =>
       lease({ id: `cbx_${index.toString(16).padStart(12, "0")}` }),

@@ -206,14 +206,15 @@ can cost extra beyond the Spot rate (AWS, checked 2026-12-11). Missing instance
 details, incomplete or paginated history, provider errors, and other providers
 or markets also leave the charge unresolved.
 
-If verification fails, the full reservation stays committed. Creating or
-extending a lease never retries historical pricing. An admin can resolve the
-charge using the commands below.
+A capped Spot lease keeps its full reservation if verification fails. Creating
+or extending a lease never retries historical pricing. An admin can resolve
+the charge using the commands below.
 
 Without an enforceable maximum, a failed quote still blocks the request under
-a monthly limit. This includes burstable instances. Older unresolved charges
-without a recorded ceiling still require verified history or admin resolution.
-Changing today's rate cannot establish a past maximum.
+a monthly limit. This includes burstable instances. An older uncapped fallback
+blocks requests in the affected budget while it holds a reservation or has
+a positive unresolved charge. A completed lease whose committed cost rounds
+to $0.00 still reports the failed quote without blocking other requests.
 
 AWS references (checked 2026-12-11): [instance visibility](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html),
 [Spot history](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html),

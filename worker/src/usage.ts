@@ -284,15 +284,14 @@ export function addLeaseToCostLimitUsage(
   addLeaseToActiveLimitUsage(usage, lease);
   // A live lease still reserves provider spend in the active budget window,
   // even when its creation month has rolled over.
-  if (!leaseReservesBudget(lease) && monthKey(new Date(lease.createdAt)) !== usage.month) {
-    return;
-  }
+  const reserved = leaseReservesBudget(lease);
+  if (!reserved && monthKey(new Date(lease.createdAt)) !== usage.month) return;
   const committedUSD = leaseUsage(lease, now).committedUSD;
   if (
     lease.pricingFallback &&
     !fallbackLimit(lease.pricingFallback) &&
     !finalAccountingResolution(lease) &&
-    (leaseReservesBudget(lease) || provisionedCompute(lease))
+    (reserved || committedUSD > 0)
   ) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
