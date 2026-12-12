@@ -574,11 +574,13 @@ import {
   leaseUsage,
   monthKey,
   quotedLeaseCost,
+  quotedLeaseRate,
+  leaseReservationUSD,
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
   type CostLimitUsage,
-  type LeaseCost,
+  type LeaseRate,
   type OwnerCapacity,
 } from "./usage";
 import { WayVNCRetirement } from "./wayvnc-retirement";
@@ -4699,15 +4701,12 @@ export class FleetCoordinator {
         withSSHHostKey(config, `crabbox-${leaseID}`),
       );
     }
-    const quote = (candidate: LeaseConfig, signal?: AbortSignal) =>
-      quotedLeaseCost(
-        this.env,
-        candidate.provider,
-        candidate.serverType,
-        candidate.ttlSeconds,
-        () => provider.hourlyPriceUSD(candidate.serverType, candidate, signal),
+    const quoteRate = (candidate: LeaseConfig, signal?: AbortSignal) =>
+      quotedLeaseRate(this.env, candidate.provider, candidate.serverType, () =>
+        provider.hourlyPriceUSD(candidate.serverType, candidate, signal),
       );
-    const cost = await measureCreationStep("admission.pricing", () => quote(config));
+    const rate = await measureCreationStep("admission.pricing", () => quoteRate(config));
+    const cost = { ...rate, maxUSD: leaseReservationUSD(config.ttlSeconds, rate.hourlyUSD) };
     admissionFence.assertActive();
     if (
       createAttempt &&
@@ -5221,10 +5220,19 @@ export class FleetCoordinator {
         for (const candidate of candidates) {
           if (signal.aborted) return false;
           // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
-          const price = await quote(candidate, signal);
+          const price = await quoteRate(candidate, signal);
+          if (signal.aborted) return false;
+          // A heartbeat may have extended the lease while the quote was in flight.
+          // oxlint-disable-next-line eslint/no-await-in-loop -- use the duration at each retry decision.
+          const current = await this.getLease(leaseID, { noCache: true });
           if (
-            !enforceBudgetLimitUsage(costUsage, { ...price, maxEstimatedUSD: price.maxUSD }, limits)
+            !current ||
+            current.state !== "provisioning" ||
+            !sameLeaseReleaseIdentity(current, dispatched)
           )
+            return false;
+          const maxEstimatedUSD = leaseReservationUSD(current.ttlSeconds, price.hourlyUSD);
+          if (!enforceBudgetLimitUsage(costUsage, { ...price, maxEstimatedUSD }, limits))
             return true;
         }
         return false;
@@ -5238,7 +5246,7 @@ export class FleetCoordinator {
         )
           return true;
         // Quote outside the transaction. Only a committed replacement authorizes dispatch.
-        const price = await quote(candidate);
+        const price = await quoteRate(candidate);
         const budgetError = await this.state.runExclusive(() =>
           this.state.storage.transaction(async (storage) => {
             const current = await this.getLeaseFrom(storage, leaseID);
@@ -5504,13 +5512,7 @@ export class FleetCoordinator {
       record = finalized.lease;
     }
     // Keep the quote that authorized dispatch, even if the price cache expired during setup.
-    if (!budgeted) {
-      const finalCost = await quote({ ...config, serverType });
-      record.estimatedHourlyUSD = finalCost.hourlyUSD;
-      record.maxEstimatedUSD = finalCost.maxUSD;
-      if (finalCost.pricingFallback) record.pricingFallback = finalCost.pricingFallback;
-      else delete record.pricingFallback;
-    }
+    const finalRate = budgeted ? undefined : await quoteRate({ ...config, serverType });
     const finalization = await this.state.runExclusive(async () => {
       type Publication = { committed: false } | { committed: true; record: LeaseRecord };
       let published: LeaseRecord | undefined;
@@ -5532,6 +5534,16 @@ export class FleetCoordinator {
             return { committed: false };
           }
           const committedRecord = applyLeaseRecordChanges(latest, finalizationBase, record);
+          if (finalRate) {
+            committedRecord.estimatedHourlyUSD = finalRate.hourlyUSD;
+            committedRecord.maxEstimatedUSD = leaseReservationUSD(
+              committedRecord.ttlSeconds,
+              finalRate.hourlyUSD,
+            );
+            if (finalRate.pricingFallback)
+              committedRecord.pricingFallback = finalRate.pricingFallback;
+            else delete committedRecord.pricingFallback;
+          }
           startLeaseIdleClock(
             committedRecord,
             new Date(),
@@ -20748,7 +20760,7 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     ttlSeconds: number,
     now: Date,
-    price?: LeaseCost,
+    price?: LeaseRate,
   ): Promise<string> {
     const access = await this.readProviderAccessRecords(now.getTime(), storage);
     const reservation = access.find((record) => record.id === lease.id);
@@ -20759,12 +20771,12 @@ export class FleetCoordinator {
     const replacement = {
       ttlSeconds,
       estimatedHourlyUSD: price?.hourlyUSD ?? lease.estimatedHourlyUSD,
-      maxEstimatedUSD:
-        price?.maxUSD ??
-        leaseExtensionReservationUSD(
-          { ...lease, maxEstimatedUSD: existingReservationUSD },
-          ttlSeconds,
-        ),
+      maxEstimatedUSD: price
+        ? leaseReservationUSD(ttlSeconds, price.hourlyUSD)
+        : leaseExtensionReservationUSD(
+            { ...lease, maxEstimatedUSD: existingReservationUSD },
+            ttlSeconds,
+          ),
     };
     // Replace this lease's reservation in admission rather than charging it twice.
     const admission = await this.mergedLeaseAdmissionState(lease, now, access, lease.id, storage);

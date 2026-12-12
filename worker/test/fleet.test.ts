@@ -31560,13 +31560,36 @@ describe("fleet lease identity and idle", () => {
     { alternative: "region", committed: 99, status: 201, fallback: [["us-east-1", 1, 1]] },
     { alternative: "region error", committed: 99, status: 422, fallback: [] },
     { alternative: "retry", committed: 99, status: 201, fallback: [["eu-west-1", 1, 1]] },
+    { alternative: "market", committed: 99, extend: true, status: 429, fallback: [] },
+    {
+      alternative: "market",
+      committed: 98,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 1.8, 1.8]],
+    },
+    {
+      alternative: "retry",
+      committed: 99,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 0.6, 0.6]],
+    },
   ])(
-    "reserves AWS fallback before dispatch ($alternative, $committed)",
-    async ({ alternative, committed, status, fallback }) => {
+    "reserves AWS fallback before dispatch ($alternative, $committed, extend=$extend)",
+    async ({ alternative, committed, extend, status, fallback }) => {
       const launches: [string, number, number][] = [];
       const fixture = awsIngressTestFleet(
         async (action, params, region) => {
+          const heartbeat = () =>
+            fixture.fleet.fetch(
+              request("POST", `/v1/leases/${fixture.creatingID}/heartbeat`, {
+                headers: fixture.headers,
+                body: { extendWhileRunning: true, idleTimeoutSeconds: 2160 },
+              }),
+            );
           if (action === "DescribeSpotPriceHistory") {
+            if (extend && params.get("InstanceType.1") === "t3.medium") await heartbeat();
             const price =
               region === "eu-central-1" || params.get("InstanceType.1") === "t3.medium" ? 3 : 1;
             return ec2XMLResponse(
@@ -31588,6 +31611,7 @@ describe("fleet lease identity and idle", () => {
               "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
               503,
             );
+          if (extend && launches.length === 1) await heartbeat();
           if (launches.length === 1)
             return ec2XMLResponse(
               "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
@@ -31599,7 +31623,7 @@ describe("fleet lease identity and idle", () => {
       );
       fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = committed;
       const response = await fixture.create({
-        ttlSeconds: 3600,
+        ttlSeconds: extend ? 360 : 3600,
         serverTypeExplicit: alternative === "market",
         awsInstanceTypes:
           alternative === "type" || alternative === "retry"
@@ -31615,7 +31639,11 @@ describe("fleet lease identity and idle", () => {
         error: "provisioning_failed",
         message: expect.stringContaining("could not be read"),
       };
-      expect(launches).toEqual([["eu-west-1", 1, 1], ...fallback]);
+      const initial = extend ? 0.1 : 1;
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!.ttlSeconds).toBe(
+        extend ? 2160 : 3600,
+      );
+      expect(launches).toEqual([["eu-west-1", initial, initial], ...fallback]);
       expect(response.status).toBe(status);
       expect(await response.json()).toMatchObject(
         status === 429
@@ -31625,7 +31653,7 @@ describe("fleet lease identity and idle", () => {
             : {
                 lease: {
                   market: alternative === "market" ? "on-demand" : "spot",
-                  maxEstimatedUSD: 100 - committed,
+                  maxEstimatedUSD: fallback[0]![1],
                 },
               },
       );
