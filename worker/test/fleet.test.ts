@@ -33875,6 +33875,7 @@ describe("fleet lease identity and idle", () => {
       providers,
       env,
     );
+    await reopened.alarm();
     const usage = await reopened.fetch(request("GET", "/v1/usage", { headers }));
     await expect(usage.json()).resolves.toMatchObject({
       usage: { activeLeases: 0, reservedUSD: 10, committedUSD: 1 },
