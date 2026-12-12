@@ -206,6 +206,19 @@ for path resolution.
 
 ## Leasing model
 
+Use `crabbox run --fail-fast -- make test` for a new coordinator lease when
+the caller decides whether to try again. A refused run admission or lease
+creation (HTTP 409, 429 or 503) or failed provisioning ends the run with a
+nonzero exit. Crabbox cancels an uncertain create or releases a failed
+acquisition instead of asking for a replacement. Without `--fail-fast`, the
+usual recovery and replacement behavior applies.
+
+The coordinator can still select another region or machine type within one
+request. Admission timeouts and lease reads keep their own retry budgets.
+If the lease check fails after those retries during startup, the run stops.
+Warnings about writing events, telemetry or heartbeats are not refusals.
+This mode does not apply to `--id`, `--pool`, `--sync-only` or direct providers.
+
 If `--id` is omitted, Crabbox creates a fresh, non-kept lease and releases it
 when the command exits. With `--id` it reuses an existing lease; `--id` accepts
 either the stable `cbx_...` ID or the active friendly slug (see

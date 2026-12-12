@@ -18,6 +18,12 @@ import (
 
 var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
 
+type runFailFastKey struct{}
+
+func runFailFast(ctx context.Context) bool {
+	return ctx.Value(runFailFastKey{}) == true
+}
+
 func canPrepareNoSyncWithCommand(target SSHTarget, owner *workspaceOwner, script *RunScriptSpec, cfg Config, preflight, doctor bool, env runEnvSelection, artifactChanges []string) bool {
 	for name := range env.Inline {
 		if !IsRunExecutionMetadataEnvName(name) {
@@ -466,6 +472,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	defaults := defaultConfig()
 	fs := newFlagSet("run", a.Stderr)
 	runFlags := registerRunFlags(fs, defaults, ordinaryLeaseCreateFlagRegistrationOptions())
+	failFast := fs.Bool("fail-fast", false, "stop on the first coordinator refusal without retrying or replacing the lease")
 	gitSeedRange := fs.String("git-seed-range", "", "import only BASE..HEAD above an anonymously fetchable HTTPS base (full commit IDs)")
 	gitSeedSource := fs.String("git-seed-source", "", "Git metadata source: origin or explicit offline local objects")
 	var requiredArtifactChanges stringListFlag
@@ -1095,6 +1102,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	backend, err := loadBackend(cfg, backendRuntime)
 	if err != nil {
 		return err
+	}
+	if *failFast {
+		if backendCoordinator(backend) == nil || *readyPool != "" || *leaseIDFlag != "" || *syncOnly {
+			return Exit(2, "--fail-fast requires a new coordinator lease and a command; omit --pool, --id and --sync-only")
+		}
+		ctx = context.WithValue(ctx, runFailFastKey{}, true)
 	}
 	if rangeRequested && backend.Spec().Kind != ProviderKindSSHLease {
 		return Exit(2, "--git-seed-range requires an SSH-backed provider")
@@ -2352,7 +2365,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	beforeCommandLeaseReplacementAttempted := false
 	replaceLeaseAfterBeforeCommandSSHFailure := func(waitErr error) (bool, error) {
-		if beforeCommandLeaseReplacementAttempted ||
+		if *failFast || beforeCommandLeaseReplacementAttempted ||
 			!shouldReplaceLeaseAfterBeforeCommandSSHFailure(waitErr, acquired, useCoordinator, *leaseIDFlag != "", *keep, *keepOnFailure, *noSync, *syncOnly, *stopAfter, requestedSlug) {
 			return false, nil
 		}
@@ -5429,6 +5442,10 @@ func coordinatorLeaseStillActive(ctx context.Context, coord *CoordinatorClient, 
 			return false
 		}
 		if ctx.Err() == nil {
+			if runFailFast(ctx) {
+				cancel(fmt.Errorf("check lease %s while waiting for SSH: %w", leaseID, err))
+				return false
+			}
 			fmt.Fprintf(stderr, "warning: lease watch failed for %s: %v\n", leaseID, err)
 		}
 		return true

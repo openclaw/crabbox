@@ -237,6 +237,9 @@ func (b *coordinatorLeaseBackend) Acquire(ctx context.Context, req AcquireReques
 		}
 		return acquired, nil
 	}
+	if runFailFast(ctx) {
+		return b.acquireOnce(ctx, req.Keep, req.RequestedSlug)
+	}
 	lease, err := acquireAttemptsRetry(b.rt, req.Keep, func() (LeaseTarget, error) {
 		return b.acquireOnce(ctx, req.Keep, req.RequestedSlug)
 	})
@@ -373,10 +376,17 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 	}
 	defer stopHeartbeat()
 	stopLeaseWatch := startCoordinatorLeaseWatch(waitCtx, b.coord, leaseID, cancelWait, b.rt.Stderr)
-	defer stopLeaseWatch()
 	target = bootstrapNetworkTarget(cfg, server, target)
 	initialTarget = bootstrapNetworkTarget(cfg, server, initialTarget)
-	if err := bootstrapPreparedManagedWindowsDesktop(waitCtx, cfg, &target, initialTarget, publicKey, b.rt.Stderr); err != nil {
+	err = bootstrapPreparedManagedWindowsDesktop(waitCtx, cfg, &target, initialTarget, publicKey, b.rt.Stderr)
+	if err == nil && runFailFast(ctx) {
+		// Join the watch before accepting SSH success racing a failed lease check.
+		stopLeaseWatch()
+		err = context.Cause(waitCtx)
+	} else {
+		defer stopLeaseWatch()
+	}
+	if err != nil {
 		if requestedLeaseID == "" {
 			released, releaseErr := releaseCoordinatorLeaseResult(context.Background(), b.coord, leaseID, cfg.Provider)
 			reportCoordinatorAcquisitionRollback(b.rt.Stderr, leaseID, "bootstrap error", released, releaseErr)
@@ -660,7 +670,7 @@ func (b *coordinatorLeaseBackend) createCoordinatorLeaseWithProgressMode(ctx con
 		}
 		cancelOnError = coordinatorCreateLeaseErrorMayHaveCommitted(err) ||
 			(isCoordinatorStaleInstanceError(err) && !isCoordinatorStaleInstanceCleanedSignal(err))
-		if coordinatorCreateLeaseErrorCanReplay(err) && createCtx.Err() == nil {
+		if !runAdmissionRefused(ctx, err) && coordinatorCreateLeaseErrorCanReplay(err) && createCtx.Err() == nil {
 			lease, err = b.recoverCoordinatorLeaseAfterCreateError(createCtx, leaseID, fixed, create, err)
 			rebound = err == nil
 		}
@@ -876,7 +886,7 @@ func (b *coordinatorLeaseBackend) recoverCoordinatorLeaseAfterCreateError(
 		if err == nil {
 			return lease, nil
 		}
-		if !coordinatorCreateLeaseErrorCanReplay(err) {
+		if runAdmissionRefused(ctx, err) || !coordinatorCreateLeaseErrorCanReplay(err) {
 			return CoordinatorLease{}, err
 		}
 		select {

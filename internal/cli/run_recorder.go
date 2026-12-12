@@ -125,7 +125,7 @@ func (r *runRecorder) createRun(ctx context.Context, leaseID string, cfg Config)
 		r.historyUnavailable = true
 		r.createErr = err
 		var refusal ExitError
-		r.createPending = !AsExitError(err, &refusal) && runRecorderFinishRetryable(err)
+		r.createPending = !AsExitError(err, &refusal) && retryRunAdmission(ctx, err)
 		return err
 	}
 	r.createErr = nil
