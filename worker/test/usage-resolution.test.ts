@@ -109,6 +109,11 @@ describe("usage accounting resolution", () => {
   const liveStates: Partial<LeaseRecord>[] = [
     { state: "active" },
     { state: "provisioning" },
+    {
+      pricingFallback: { ...fallback, maxHourlyUSD: 4 },
+      releaseDeletesServer: true,
+      cleanupStartedAt: now.toISOString(),
+    },
     { releaseDeletesServer: false },
     { state: "failed", provisioningResourceMayExist: true },
     {

@@ -87,15 +87,17 @@ Three cost figures are reported per lease:
   that boundary. Confirmed never-allocated leases have zero compute runtime.
 - **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
   before provisioning and rounded up to the next cent. Any positive cost reserves at least
-  $0.01, including short leases. Extensions use the same rounding. This historical
-  worst-case figure stays unchanged after the lease finishes.
+  $0.01, including short leases. Extensions use the same rounding. Capped Spot
+  bids also reserve time for a cleanup retry. This figure stays unchanged after
+  the lease finishes.
 - **`committedUSD`** — the amount used by monthly budget enforcement: the full
   reservation while a lease is active, provisioning, or retained with compute still
   running; once finished, elapsed billable runtime multiplied by its recorded
   `estimatedHourlyUSD`, capped at `reservedUSD`. A finished lease that never
   provisioned a resource contributes zero. Recorded compute intervals account for
   retained machines that stop and resume; otherwise runtime uses the existing
-  creation and end/release timestamps.
+  creation and end/release timestamps. A capped fallback keeps its reservation
+  until the cost is resolved, as described below.
 
 Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
 reservations remain unchanged; the upward rounding applies to new reservations
@@ -156,14 +158,67 @@ and the fallback hourly rate. The lease includes `pricingFallback`, and
 provider error bodies are not exposed. Successful explicit rate overrides take
 precedence and do not carry a fallback warning.
 
-With monthly spend limits disabled, a quote failure does not prevent a run.
-With a monthly limit enabled, admission or extension rejects a decision that
-depends on a failed quote, including recorded fallback cost already committed
-in that budget scope. A static fallback cannot prove that the limit is safe.
-Restore provider pricing or configure a verified `CRABBOX_COST_RATES_JSON` rate
-before retrying a failed candidate quote. Changing IAM or rate configuration
-does not reprice existing records; recorded fallbacks contributing committed
-cost require an explicit admin accounting resolution before approving additional spend in that scope.
+For budgeted requests, activation and workspace recovery keep the authorized
+price for the same machine. A later quote failure cannot replace that price
+with an unverified estimate.
+
+With no monthly spend limit, a failed quote leaves the configured launch
+options intact, including any On-Demand fallback.
+
+With a fleet, owner or organization monthly limit, the coordinator can use the
+fallback rate for a failed Linux Spot quote as an
+[EC2 maximum hourly price](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotMarketOptions.html)
+(AWS, checked 2026-12-11). Before launch, the coordinator reserves that rate
+for the full lease term plus seven minutes for cleanup. It allows one minute
+for each of two attempts and five minutes between them. An extension uses
+the new total term and includes the cleanup allowance only once.
+The request is limited to the selected instance type, region
+and Spot market. EC2 can interrupt the instance if the price rises above the bid.
+
+The lease records the enforced rate in `pricingFallback.maxHourlyUSD`. Other
+requests can use the remaining budget. For example, at a $3 hourly bid, a
+one-hour lease reserves $3.35 and leaves $0.65 under a $4 limit. Extending
+to two hours reserves $6.35 in total. The extra time does not extend the lease.
+A request to retain a capped machine after release returns HTTP 409 and
+leaves the lease scheduled to expire. Delete the machine or let the lease expire.
+
+The reservation stays in place until the provider confirms cleanup. An admin
+cannot settle the cost while deletion is pending. If cleanup takes longer than
+the reserved interval, accounting continues to count elapsed time at the bid.
+Each attempt can make several requests. Slow or repeated cleanup attempts
+can therefore exceed the reservation.
+
+When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
+quote, it tries to verify the final compute cost while AWS can still identify
+the terminated instance. It checks the account, lease tag, instance type,
+platform and zone. It requires complete price history covering creation or
+launch, whichever came first, through cleanup. It uses the highest rate over
+that interval, limited to the enforced hourly bid when present. It applies
+the minimum billing time and rounds seconds and cents up.
+
+The coordinator records this upper bound as a `provider-bound` resolution in
+the same audit history as admin corrections. The amount can exceed the original
+reservation. An admin can supersede it with a verified cost.
+
+Burstable T-series instances require admin review because
+[surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
+can cost extra beyond the Spot rate (AWS, checked 2026-12-11). Missing instance
+details, incomplete or paginated history, provider errors, and other providers
+or markets also leave the charge unresolved.
+
+If verification fails, the full reservation stays committed. Creating or
+extending a lease never retries historical pricing. An admin can resolve the
+charge using the commands below.
+
+Without an enforceable maximum, a failed quote still blocks the request under
+a monthly limit. This includes burstable instances. Older unresolved charges
+without a recorded ceiling still require verified history or admin resolution.
+Changing today's rate cannot establish a past maximum.
+
+AWS references (checked 2026-12-11): [instance visibility](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html),
+[Spot history](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html),
+[billing by state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html).
+
 Intentional static estimates for providers or markets without
 a live quote retain their existing behavior. Historical leases created before
 fallback diagnostics were recorded are not relabeled or repriced automatically.
@@ -188,17 +243,17 @@ Resolutions require final cost: the lease and any provider-access reservation mu
 have ended and no longer own compute. A running lease returns `409 lease_still_live`;
 stop it or wait for it to end, then resolve its final cost. `--cost` records the
 verified total budget amount. `--accept-estimate` explicitly accepts the final
-recorded committed estimate, based on the completed lease's runtime. Stored
+committed estimate, including any held reservation for a capped fallback. Stored
 resolutions do not override reservations while a lease still owns compute.
 
 The latest resolution replaces that lease's `committedUSD` in usage summaries and
 fleet, owner, and org budget checks. Estimated and reserved columns retain their
 original meaning. Resolved leases no longer produce an unresolved-fallback warning
 or block new admissions on pricing uncertainty. Dollar limits and unresolved
-fallbacks on other leases remain enforced. A new candidate with a failed quote
-still needs restored pricing or an explicit rate before admission.
+fallbacks on other leases remain enforced. A request without an enforceable
+maximum needs restored pricing or an explicit rate before admission.
 
-Each resolution appends its kind, amount, reason, authenticated actor, and server
+Each resolution appends its kind, amount, reason, admin or coordinator actor, and server
 timestamp to the lease's `accountingResolutions` audit history. A later correction
 supersedes the earlier amount while preserving all prior entries. `--json` returns
 the complete history; admins can also read it without changing accounting via

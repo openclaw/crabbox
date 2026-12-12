@@ -74,6 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
+import { cappedReservationUSD, fallbackLimit, leaseReservationUSD } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -798,6 +799,38 @@ const sshIngressRangeFamilies = [
     rangesField: "ipv6Ranges",
   },
 ] as const;
+
+function supportsSpotPriceLimit(
+  target: string | undefined,
+  market: string | undefined,
+  type: string,
+) {
+  // Spot history omits surplus CPU credit charges on burstable T instances.
+  return target === "linux" && market === "spot" && !/^t\d/i.test(type);
+}
+
+function spotCostBound(seconds: number, hourlyUSD: number): number {
+  // Linux billing minimum: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html (2026-12-11).
+  return leaseReservationUSD(Math.max(60, seconds), hourlyUSD);
+}
+
+export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
+  if (
+    !supportsSpotPriceLimit(config.target, config.capacityMarket, config.serverType) ||
+    !awsLaunchCandidates(config).includes(config.serverType)
+  )
+    return undefined;
+  // Keep this authorization on the selected Spot offer. Other markets cannot honor the bid.
+  return {
+    config: {
+      ...config,
+      awsSpotMaxPriceUSD: hourlyUSD,
+      awsInstanceTypes: [config.serverType],
+      capacityFallback: "none",
+    },
+    maxUSD: cappedReservationUSD(config.ttlSeconds, hourlyUSD),
+  };
+}
 
 export class EC2SpotClient {
   private readonly aws: AWSFetchClient;
@@ -2297,6 +2330,89 @@ export class EC2SpotClient {
     }
     /* oxlint-enable eslint/no-await-in-loop */
     throw new Error("pool SSM command completion uncertain");
+  }
+
+  async historicalSpotCost(lease: LeaseRecord, account: string): Promise<number | undefined> {
+    const start = Date.parse(lease.createdAt);
+    const end = Date.parse(lease.cleanupCompletedAt ?? "");
+    if (
+      lease.region !== this.region ||
+      !supportsSpotPriceLimit(lease.target, lease.market, lease.serverType) ||
+      !lease.cloudID ||
+      lease.lifetimePolicy?.compute ||
+      !(start < end && end <= Date.now())
+    )
+      return undefined;
+    return withPricingDeadline((signal) =>
+      this.withLeaseOperation(async ({ client, verifiedIdentity }) => {
+        if ((await verifiedIdentity()).account !== account) return undefined;
+        const { root, reservations } = await client.describeInstances({
+          "InstanceId.1": lease.cloudID,
+        });
+        const instances = items(record(reservations[0]?.["instancesSet"])["item"]);
+        const instance = record(instances[0]);
+        const placement = record(instance["placement"]);
+        const zone = asString(placement["availabilityZone"]);
+        const launch = Date.parse(asString(instance["launchTime"]));
+        if (
+          reservations.length !== 1 ||
+          instances.length !== 1 ||
+          (root["nextToken"] !== undefined && root["nextToken"] !== "") ||
+          reservations[0]?.["ownerId"] !== account ||
+          instance["instanceId"] !== lease.cloudID ||
+          tagMap(instance["tagSet"])["lease"] !== lease.id ||
+          record(instance["instanceState"])["name"] !== "terminated" ||
+          instance["instanceLifecycle"] !== "spot" ||
+          instance["instanceType"] !== lease.serverType ||
+          instance["platformDetails"] !== "Linux/UNIX" ||
+          placement["tenancy"] !== "default" ||
+          !zone.startsWith(this.region) ||
+          zone.length <= this.region.length ||
+          !(launch <= end)
+        )
+          return undefined;
+        // Include provisioning and cleanup, not just the user-visible elapsed time.
+        const from = Math.min(start, launch);
+        const history = await client.ec2(
+          "DescribeSpotPriceHistory",
+          {
+            "InstanceType.1": lease.serverType,
+            "ProductDescription.1": "Linux/UNIX",
+            AvailabilityZone: zone,
+            StartTime: new Date(from).toISOString(),
+            EndTime: new Date(end).toISOString(),
+            MaxResults: "1000",
+          },
+          { exactResponseEnvelope: true },
+        );
+        if (
+          !history["requestId"] ||
+          (history["nextToken"] !== undefined && history["nextToken"] !== "")
+        )
+          return undefined;
+        let peak = 0;
+        let coversStart = false;
+        for (const row of items(record(history["spotPriceHistorySet"])["item"])) {
+          const entry = record(row);
+          const time = Date.parse(asString(entry["timestamp"]));
+          const rate = Number(asString(entry["spotPrice"]));
+          if (
+            entry["instanceType"] !== lease.serverType ||
+            entry["availabilityZone"] !== zone ||
+            entry["productDescription"] !== "Linux/UNIX" ||
+            !(time <= end) ||
+            !Number.isFinite(rate) ||
+            rate <= 0
+          )
+            return undefined;
+          if (time <= from) coversStart = true;
+          peak = Math.max(peak, rate);
+        }
+        if (!coversStart) return undefined;
+        const rate = Math.min(peak, fallbackLimit(lease.pricingFallback) ?? peak);
+        return spotCostBound(Math.ceil((end - from) / 1000), rate);
+      }, signal),
+    );
   }
 
   async hourlySpotPriceUSD(instanceType: string): Promise<number | undefined> {
@@ -4512,6 +4628,8 @@ export async function awsRunInstancesParams(input: {
   }
   if (config.capacityMarket !== "on-demand") {
     params["InstanceMarketOptions.MarketType"] = "spot";
+    if (config.awsSpotMaxPriceUSD !== undefined)
+      params["InstanceMarketOptions.SpotOptions.MaxPrice"] = String(config.awsSpotMaxPriceUSD);
     params["InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior"] = "terminate";
     params["InstanceMarketOptions.SpotOptions.SpotInstanceType"] = "one-time";
   }
