@@ -66699,15 +66699,22 @@ it.each([
         }
         return undefined;
       },
-      { CRABBOX_MAX_MONTHLY_USD: limit },
+      {
+        CRABBOX_MAX_MONTHLY_USD: limit,
+        CRABBOX_LEASE_LIFETIME_MODE: "enforce",
+        CRABBOX_BATCH_MAX_AGE_SECONDS: "1800",
+      },
     );
     const response = await fixture.create({
       serverType,
       ttlSeconds: 3600,
+      idleTimeoutSeconds: 3600,
       capacity: { market: "spot", fallback: "on-demand" },
     });
     expect(response.status).toBe(status);
     expect(launches).toEqual(expected);
+    const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`);
+    expect(lease?.lifetimePolicy).toBeUndefined();
     expect(await response.json()).toMatchObject(
       status === 201
         ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.35 } }

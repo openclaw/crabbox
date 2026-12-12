@@ -85,19 +85,20 @@ Three cost figures are reported per lease:
   leases, runtime is measured to "now"; otherwise to the persisted end/release time
   or last observation for legacy terminal rows. Late release and cleanup preserve
   that boundary. Confirmed never-allocated leases have zero compute runtime.
-- **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
+- **`reservedUSD`** — cost reserved up front at `ttl_hours x hourlyUSD`, captured
   before provisioning and rounded up to the next cent. Any positive cost reserves at least
   $0.01, including short leases. Extensions use the same rounding. Capped Spot
   bids also reserve time for a cleanup retry. This figure stays unchanged after
   the lease finishes.
-- **`committedUSD`** — the amount used by monthly budget enforcement: the full
-  reservation while a lease is active, provisioning, or retained with compute still
-  running; once finished, elapsed billable runtime multiplied by its recorded
-  `estimatedHourlyUSD`, capped at `reservedUSD`. A finished lease that never
-  provisioned a resource contributes zero. Recorded compute intervals account for
-  retained machines that stop and resume; otherwise runtime uses the existing
-  creation and end/release timestamps. A capped fallback keeps its reservation
-  after cleanup unless an admin resolves the cost.
+- **`committedUSD`** — the amount counted against monthly limits. Active,
+  provisioning and retained running leases commit the full reservation. A
+  finished lease that never provisioned a resource contributes zero. Otherwise,
+  ordinary completed leases commit elapsed billable time at `estimatedHourlyUSD`,
+  up to `reservedUSD`. Recorded compute intervals account for stops and resumes.
+  Other leases use creation and end or release times.
+  A capped Spot fallback keeps the greater of `reservedUSD` and the cost at
+  the bid through confirmed cleanup. This can exceed `reservedUSD` if cleanup
+  outlasts the allowance. An admin can correct the final amount.
 
 Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
 reservations remain unchanged; the upward rounding applies to new reservations
@@ -179,8 +180,9 @@ The lease records the enforced rate in `pricingFallback.maxHourlyUSD`. Other
 requests can use the remaining budget. For example, at a $3 hourly bid, a
 one-hour lease reserves $3.35 and leaves $0.65 under a $4 limit. Extending
 to two hours reserves $6.35 in total. The extra time does not extend the lease.
-A request to retain a capped machine after release returns HTTP 409 and
-leaves the lease scheduled to expire. Delete the machine or let the lease expire.
+Capped leases stay on the ordinary expiry deletion schedule even when
+automatic stop-and-retain is enabled. A request to retain a capped machine
+after release returns HTTP 409. Delete the machine or let the lease expire.
 
 A capped lease keeps its full reservation after cleanup, even if it ends early.
 The coordinator does not reprice the lease from historical Spot prices. If

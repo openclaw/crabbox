@@ -4830,6 +4830,12 @@ export class FleetCoordinator {
       const providerRegion = ["aws", "azure", "gcp"].includes(config.provider)
         ? providerRegionForConfig(config)
         : undefined;
+      const lifetimePolicy = newLeaseLifetime(
+        this.env,
+        now,
+        Boolean(workspaceID || config.desktop || config.code),
+        config.lifetimePolicy,
+      );
       let record: LeaseRecord = {
         id: leaseID,
         ...(capacityRequirements ? { capacityRequirements } : {}),
@@ -4877,12 +4883,8 @@ export class FleetCoordinator {
         ...(injectsSSHHostKey ? { sshHostKey: sshPublicKeyIdentity(config.sshHostPublicKey) } : {}),
         workRoot: config.workRoot,
         keep: config.keep,
-        lifetimePolicy: newLeaseLifetime(
-          this.env,
-          now,
-          Boolean(workspaceID || config.desktop || config.code),
-          config.lifetimePolicy,
-        ),
+        // Capped offers require deletion at expiry and cannot enter stop-and-retain.
+        lifetimePolicy: cost.pricingFallback?.maxHourlyUSD ? undefined : lifetimePolicy,
         ...(config.policyNotice ? { policyNotice: config.policyNotice } : {}),
         ttlSeconds: config.ttlSeconds,
         idleTimeoutSeconds: config.idleTimeoutSeconds,
