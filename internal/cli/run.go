@@ -969,7 +969,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if (*scriptPath != "" || *scriptStdin) && *syncOnly {
 		return Exit(2, "--script cannot be combined with --sync-only")
 	}
-	envSelection, err := selectRunEnv(cfg.EnvAllow, envProfileFlags, len(allowEnvFlags) > 0)
+	explicitAllow := len(allowEnvFlags) > 0 || (cfg.envAllowOverriddenByEnv && len(cfg.EnvAllow) > 0)
+	envSelection, err := selectRunEnv(cfg.EnvAllow, envProfileFlags, explicitAllow)
 	if err != nil {
 		return err
 	}
