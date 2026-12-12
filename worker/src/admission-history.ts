@@ -10,7 +10,7 @@ import {
   monthKey,
 } from "./usage";
 
-const maxRereads = 512;
+const maxRereads = storageRecordScanBatchSize;
 const maxCharges = 16_384;
 
 type Charge = Pick<LeaseRecord, "owner" | "org"> & { committedUSD: number };
@@ -39,6 +39,22 @@ export class AdmissionHistory {
     this.revision++;
   }
 
+  private remember(
+    history: History,
+    lease: LeaseRecord,
+    now: Date,
+    ownsAccess: (lease: LeaseRecord) => boolean,
+  ): void {
+    if (leaseReservesBudget(lease) || ownsAccess(lease)) {
+      history.reread.add(lease.id);
+    } else if (!isRegisteredLease(lease) && monthKey(new Date(lease.createdAt)) === history.month) {
+      const { committedUSD } = leaseUsage(lease, now);
+      if (lease.pricingFallback && committedUSD > 0) history.reread.add(lease.id);
+      else if (committedUSD)
+        history.charges.set(lease.id, { owner: lease.owner, org: lease.org, committedUSD });
+    }
+  }
+
   async visit(
     storage: CoordinatorStorageView,
     usage: CostLimitUsage,
@@ -49,23 +65,46 @@ export class AdmissionHistory {
   ): Promise<void> {
     const revision = this.revision;
     const history = this.history;
-    if (history?.month === usage.month && history.reread.size + overrides.size <= maxRereads) {
-      const ids = new Set([...history.reread, ...overrides]);
-      const current = await Promise.all(
-        [...ids].toSorted().map((id) => storage.get<LeaseRecord>(`lease:${id}`, { noCache: true })),
+    const publishable = this.canPublish(storage);
+    const ids = new Set(history?.reread);
+    for (const id of overrides) ids.add(id);
+    if (history?.month === usage.month && ids.size <= maxRereads) {
+      const current = new Map<string, LeaseRecord | undefined>();
+      await Promise.all(
+        [...ids].map(async (id) => {
+          current.set(id, await storage.get<LeaseRecord>(`lease:${id}`, { noCache: true }));
+        }),
       );
       // A write during hydration may have changed the set itself. Fall back before
       // contributing anything to the caller's usage or access list.
       if (revision === this.revision) {
-        for (const [id, charge] of history.charges) {
-          if (!ids.has(id)) addCommittedCost(usage, charge, charge.committedUSD);
+        // Verified costs may contain fractional cents. Round in canonical storage
+        // order, not in two groups of settled and current records.
+        const keys = new Set([...history.charges.keys(), ...ids]);
+        for (const id of [...keys].toSorted()) {
+          const charge = history.charges.get(id);
+          const lease = current.get(id);
+          if (lease) visit(lease);
+          else if (charge && !current.has(id)) addCommittedCost(usage, charge, charge.committedUSD);
         }
-        for (const lease of current) if (lease) visit(lease);
+        if (publishable && this.canPublish(storage)) {
+          for (const [id, lease] of current) {
+            if (!history.reread.has(id) || overrides.has(id)) continue;
+            if (lease && lease.id !== id) {
+              this.history = undefined;
+              break;
+            }
+            history.charges.delete(id);
+            history.reread.delete(id);
+            if (lease) this.remember(history, lease, now, ownsAccess);
+          }
+          if (history.charges.size > maxCharges) this.history = undefined;
+        }
         return;
       }
     }
 
-    let next: History | undefined = this.canPublish(storage)
+    let next: History | undefined = publishable
       ? { month: usage.month, charges: new Map(), reread: new Set() }
       : undefined;
     for await (const [key, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
@@ -79,14 +118,8 @@ export class AdmissionHistory {
         next = undefined;
         continue;
       }
-      if (leaseReservesBudget(lease) || ownsAccess(lease)) {
-        next.reread.add(lease.id);
-      } else if (!isRegisteredLease(lease) && monthKey(new Date(lease.createdAt)) === usage.month) {
-        const { committedUSD } = leaseUsage(lease, now);
-        if (lease.pricingFallback && committedUSD > 0) next.reread.add(lease.id);
-        else if (committedUSD)
-          next.charges.set(lease.id, { owner: lease.owner, org: lease.org, committedUSD });
-      }
+      if (overrides.has(lease.id)) next.reread.add(lease.id);
+      else this.remember(next, lease, now, ownsAccess);
       // Bound memory and point reads even when history or active capacity grows.
       if (next.charges.size > maxCharges || next.reread.size > maxRereads) next = undefined;
     }

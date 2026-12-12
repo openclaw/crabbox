@@ -1195,6 +1195,36 @@ describe("Durable Object admission history", () => {
     expect((await read(june)).committedUSD).toBe(0);
   });
 
+  it("preserves per-row rounding order for a verified sub-cent cost", async () => {
+    const { storage, read } = fixture();
+    storage.values.set("lease:a", {
+      ...settled,
+      id: "a",
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "verified-cost", amountUSD: 0.005 }],
+    });
+    storage.values.set("lease:b", { ...settled, id: "b", estimatedHourlyUSD: 0.03 });
+    const cold = await read();
+    expect(cold.committedUSD).toBe(0.04);
+    expect(await read()).toEqual(cold);
+  });
+
+  it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set("lease:a", testLease({ id: "a" }));
+    storage.values.set("lease:b", testLease({ id: "b" }));
+    expect((await read()).activeLeases).toBe(2);
+    await runtime.storage.delete("lease:a");
+    await runtime.storage.put("lease:b", { ...settled, id: "b" });
+    expect((await read()).committedUSD).toBe(9);
+    storage.beforeGet = async () => {
+      throw new Error("unexpected reread");
+    };
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
   it("discards partial warm results when a new reservation arrives during hydration", async () => {
     const { runtime, storage, read } = fixture();
     storage.values.set(`lease:${settled.id}`, settled);
