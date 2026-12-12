@@ -1,7 +1,9 @@
 import { parsedPolicyOverrides } from "./config";
+import { leaseCleanupRetryDelayMs, leaseProviderCleanupConfirmed } from "./lease-cleanup";
 import { lifetimeOwnsCompute, lifetimeRuntimeMs } from "./lease-lifetime";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
+import { providerRequestTimeoutMs } from "./provider-deadline";
 import { pricingFallback, type PricingFallback } from "./provider-pricing";
 import type { Env, LeaseRecord, Provider } from "./types";
 
@@ -189,12 +191,23 @@ function decimalRatio(value: number): [bigint, bigint] {
   return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
 }
 
+export function cappedReservationUSD(ttlSeconds: number, hourlyUSD: number): number {
+  // Allow one request window for each attempt as well as the delay between them.
+  // Cleanup can span multiple requests, so keep accounting through confirmation.
+  const cleanupSeconds = (2 * providerRequestTimeoutMs + leaseCleanupRetryDelayMs) / 1000;
+  return leaseReservationUSD(ttlSeconds + cleanupSeconds, hourlyUSD);
+}
+
 export function leaseExtensionReservationUSD(
-  lease: Pick<LeaseRecord, "estimatedHourlyUSD" | "maxEstimatedUSD">,
+  lease: Pick<LeaseRecord, "estimatedHourlyUSD" | "maxEstimatedUSD" | "pricingFallback">,
   ttlSeconds: number,
 ): number {
+  const cap = fallbackLimit(lease.pricingFallback);
+  const cost = cap
+    ? cappedReservationUSD(ttlSeconds, cap)
+    : leaseReservationUSD(ttlSeconds, lease.estimatedHourlyUSD);
   // Policy tightening must not release an existing reservation during extension.
-  return Math.max(lease.maxEstimatedUSD, leaseReservationUSD(ttlSeconds, lease.estimatedHourlyUSD));
+  return Math.max(lease.maxEstimatedUSD, cost);
 }
 
 export function costLimits(env: Env): CostLimits {
@@ -255,6 +268,19 @@ export function addLeaseToActiveLimitUsage(usage: CostLimitUsage, lease: LeaseRe
   }
 }
 
+function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
+  const rate = fallback?.maxHourlyUSD;
+  return rate !== undefined && Number.isFinite(rate) && rate > 0 ? rate : undefined;
+}
+
+export function hasUnboundedPricingFallback(lease: LeaseRecord): boolean {
+  return Boolean(
+    lease.pricingFallback &&
+    !fallbackLimit(lease.pricingFallback) &&
+    !finalAccountingResolution(lease),
+  );
+}
+
 export function addLeaseToCostLimitUsage(
   usage: CostLimitUsage,
   lease: LeaseRecord,
@@ -266,11 +292,10 @@ export function addLeaseToCostLimitUsage(
   addLeaseToActiveLimitUsage(usage, lease);
   // A live lease still reserves provider spend in the active budget window,
   // even when its creation month has rolled over.
-  if (!leaseReservesBudget(lease) && monthKey(new Date(lease.createdAt)) !== usage.month) {
-    return;
-  }
+  const reserved = leaseReservesBudget(lease);
+  if (!reserved && monthKey(new Date(lease.createdAt)) !== usage.month) return;
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (unresolvedPricingFallback(lease) && committedUSD > 0) {
+  if (hasUnboundedPricingFallback(lease) && (reserved || committedUSD > 0)) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
     const add = (scope: "fleet" | "owner" | "org") => {
@@ -338,14 +363,16 @@ export function enforceBudgetLimitUsage(
   limits: CostLimits,
   existingReservationUSD?: number,
 ): string {
+  const unbounded = fallbackLimit(candidate.pricingFallback)
+    ? undefined
+    : candidate.pricingFallback;
   if (
-    (limits.maxMonthlyUSD > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.fleet)) ||
-    (limits.maxMonthlyUSDPerOwner > 0 &&
-      (candidate.pricingFallback || usage.pricingFallbacks?.owner)) ||
-    (limits.maxMonthlyUSDPerOrg > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.org))
+    (limits.maxMonthlyUSD > 0 && (unbounded || usage.pricingFallbacks?.fleet)) ||
+    (limits.maxMonthlyUSDPerOwner > 0 && (unbounded || usage.pricingFallbacks?.owner)) ||
+    (limits.maxMonthlyUSDPerOrg > 0 && (unbounded || usage.pricingFallbacks?.org))
   ) {
-    if (candidate.pricingFallback) {
-      return `monthly budget cannot be verified: ${candidate.pricingFallback.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
+    if (unbounded) {
+      return `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
     }
     const scope =
       limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
@@ -400,11 +427,11 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
   const pricingFallbacks = new Map<string, NonNullable<UsageSummary["pricingFallbacks"]>[number]>();
   const add = (lease: LeaseRecord) => {
     if (isRegisteredLease(lease) || !leaseMatchesUsageFilter(lease, filter)) return;
-    const fallback = unresolvedPricingFallback(lease);
-    if (fallback) {
-      const key = JSON.stringify([lease.provider, lease.serverType, fallback.reason]);
+    if (lease.pricingFallback && !finalAccountingResolution(lease)) {
+      const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
       const entry = pricingFallbacks.get(key) ?? {
-        ...fallback,
+        reason: lease.pricingFallback.reason,
+        message: lease.pricingFallback.message,
         provider: lease.provider,
         serverType: lease.serverType,
         leases: 0,
@@ -531,14 +558,26 @@ export function leaseReservesBudget(lease: LeaseRecord): boolean {
   );
 }
 
-export function unresolvedPricingFallback(lease: LeaseRecord): PricingFallback | undefined {
-  return lease.pricingFallback && !finalAccountingResolution(lease)
-    ? lease.pricingFallback
-    : undefined;
+export function leaseCostCanSettle(lease: LeaseRecord): boolean {
+  if (leaseReservesBudget(lease)) return false;
+  // A queued deletion does not prove that a capped machine has stopped billing.
+  return (
+    !fallbackLimit(lease.pricingFallback) ||
+    !provisionedCompute(lease) ||
+    leaseProviderCleanupConfirmed(lease)
+  );
 }
 
 function finalAccountingResolution(lease: LeaseRecord) {
-  return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
+  return lease.accountingResolutions?.length && leaseCostCanSettle(lease)
+    ? lease.accountingResolutions.at(-1)
+    : undefined;
+}
+
+function provisionedCompute(lease: LeaseRecord): boolean {
+  return Boolean(
+    lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
+  );
 }
 
 export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
@@ -563,16 +602,23 @@ export function leaseUsage(lease: LeaseRecord, now: Date): UsageAccumulator {
   const estimatedUSD = roundUSD((runtimeSeconds / 3600) * (lease.estimatedHourlyUSD || 0));
   const reservedUSD = roundUSD(lease.maxEstimatedUSD ?? estimatedUSD);
   // Failed admissions have timestamps and a reservation but no billable resource.
-  const provisioned = Boolean(
-    lease.cloudID || lease.serverID || lease.providerResourceID || lease.lifetimePolicy?.compute,
-  );
-  const committedUSD =
-    finalAccountingResolution(lease)?.amountUSD ??
-    (leaseReservesBudget(lease)
-      ? reservedUSD
-      : provisioned
-        ? Math.min(reservedUSD, estimatedUSD)
-        : 0);
+  let committedUSD = finalAccountingResolution(lease)?.amountUSD;
+  if (committedUSD === undefined) {
+    const reserved = leaseReservesBudget(lease);
+    const cap = fallbackLimit(lease.pricingFallback);
+    if (cap && (reserved || provisionedCompute(lease))) {
+      // A delayed cleanup can outlast the reserved term. Charge through confirmation.
+      const through = parseTime(lease.cleanupCompletedAt ?? "", now);
+      const seconds = Math.ceil((through.getTime() - created.getTime()) / 1000);
+      committedUSD = Math.max(reservedUSD, leaseReservationUSD(seconds, cap));
+    } else {
+      committedUSD = reserved
+        ? reservedUSD
+        : provisionedCompute(lease)
+          ? Math.min(reservedUSD, estimatedUSD)
+          : 0;
+    }
+  }
   return {
     leases: 1,
     activeLeases: live ? 1 : 0,

@@ -1241,6 +1241,23 @@ describe("Durable Object admission history", () => {
     expect(storage.listOptions).toHaveLength(0);
   });
 
+  it("keeps charging capped Spot through delayed cleanup without a lease write", async () => {
+    const { runtime, storage, read } = fixture();
+    const capped = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote", maxHourlyUSD: 1 },
+    };
+    const key = `lease:${settled.id}`;
+    storage.values.set(key, capped);
+    expect((await read()).committedUSD).toBe(264);
+    const later = new Date("2026-05-12T02:00Z");
+    const growing = await read(later);
+    expect(growing.committedUSD).toBe(266);
+    expect(growing.pricingFallbacks).toBeUndefined();
+    await runtime.storage.put(key, { ...capped, cleanupCompletedAt: later.toISOString() });
+    expect((await read(new Date("2026-05-13T00:00Z"))).committedUSD).toBe(266);
+  });
+
   it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {
     const { runtime, storage, read } = fixture();
     storage.values.set("lease:a", testLease({ id: "a" }));

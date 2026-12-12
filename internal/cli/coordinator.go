@@ -2660,9 +2660,14 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
-	err := retryRunWrite(ctx, runEventAppendAttempts, func(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
+	defer cancel()
+	err := retryCoordinatorRequest(ctx, runAdmissionAttempts, runRecorderRequestTimeout, func(ctx context.Context) error {
 		res = CoordinatorRunResponse{}
 		return c.do(ctx, http.MethodPut, path, nil, &res)
+	}, func(attempt int, err error) (time.Duration, bool) {
+		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		return coordinatorReadDelay(attempt, err), retry
 	})
 	return res.Run, err
 }

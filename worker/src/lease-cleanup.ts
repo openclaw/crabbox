@@ -1,6 +1,8 @@
 import { lifetimeRuntimeMs } from "./lease-lifetime";
 import type { LeaseRecord } from "./types";
 
+export const leaseCleanupRetryDelayMs = 5 * 60 * 1000;
+
 // Outlives the longest in-flight create that could still change resources:
 // 25 minutes creating, 5 minutes deploy settling, and 30 minutes confirming absence.
 // A transient failure between refusals does not reset the streak; a coordinator

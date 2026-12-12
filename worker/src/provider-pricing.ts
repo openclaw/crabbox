@@ -1,6 +1,8 @@
 const pricingTimeoutMs = 5_000;
 
 export interface PricingFallback {
+  /** Present only when the provider enforces the bid at launch. */
+  maxHourlyUSD?: number;
   reason: "permission_denied" | "timeout" | "quote_unavailable" | "quote_error";
   message: string;
 }
