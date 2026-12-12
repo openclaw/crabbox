@@ -20,8 +20,13 @@ var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
 
 type runFailFastKey struct{}
 
+// Keep the caller available for the lease check even when cleanup detaches.
+func withRunFailFast(ctx context.Context) context.Context {
+	return context.WithValue(ctx, runFailFastKey{}, ctx)
+}
+
 func runFailFast(ctx context.Context) bool {
-	return ctx.Value(runFailFastKey{}) == true
+	return ctx.Value(runFailFastKey{}) != nil
 }
 
 func canPrepareNoSyncWithCommand(target SSHTarget, owner *workspaceOwner, script *RunScriptSpec, cfg Config, preflight, doctor bool, env runEnvSelection, artifactChanges []string) bool {
@@ -1107,7 +1112,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		if backendCoordinator(backend) == nil || *readyPool != "" || *leaseIDFlag != "" || *syncOnly {
 			return Exit(2, "--fail-fast requires a new coordinator lease and a command; omit --pool, --id and --sync-only")
 		}
-		ctx = context.WithValue(ctx, runFailFastKey{}, true)
+		ctx = withRunFailFast(ctx)
 	}
 	if rangeRequested && backend.Spec().Kind != ProviderKindSSHLease {
 		return Exit(2, "--git-seed-range requires an SSH-backed provider")

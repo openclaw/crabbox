@@ -663,7 +663,7 @@ func TestCoordinatorAsyncTerminalDiagnosticDoesNotAuthorizeFreshAllocation(t *te
 }
 
 func TestRunFailFast(t *testing.T) {
-	ctx := context.WithValue(context.Background(), runFailFastKey{}, true)
+	ctx := withRunFailFast(context.Background())
 	synctest.Test(t, func(t *testing.T) {
 		f := newCoordinatorAsyncFixture(t, false)
 		admissions, events, telemetry := 0, 0, 0
@@ -788,7 +788,7 @@ func TestRunFailFastBootstrapRollback(t *testing.T) {
 					}
 					return f.reply(lease)
 				})
-				_, err := f.backend.Acquire(context.WithValue(t.Context(), runFailFastKey{}, true), AcquireRequest{})
+				_, err := f.backend.Acquire(withRunFailFast(t.Context()), AcquireRequest{})
 				wantCreates := 1
 				if state == "complete" {
 					wantCreates = 2

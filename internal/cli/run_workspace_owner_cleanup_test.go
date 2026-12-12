@@ -833,9 +833,11 @@ func (p replacementRunProvider) ConfigureSSHTarget(target *SSHTarget, _ string) 
 }
 
 func TestRunCommandReplacesLeaseWithFreshWorkspaceOwner(t *testing.T) {
-	for _, scenario := range []string{"success", "command failure", "caller cancellation", "retained release", "failed release lookup"} {
+	for _, scenario := range []string{"success", "command failure", "caller cancellation", "retained release", "failed release lookup", "cancel replacement lookup", "cancel final lookup"} {
 		t.Run(scenario, func(t *testing.T) {
-			failLookup := scenario == "failed release lookup"
+			finalLookup := scenario == "cancel final lookup"
+			cancelLookup := scenario == "cancel replacement lookup" || finalLookup
+			failLookup := scenario == "failed release lookup" || cancelLookup
 			dir := setupRunCleanupWorkspaceOwnerTest(t)
 			source := filepath.Join(dir, "source")
 			if err := os.Mkdir(source, 0o755); err != nil {
@@ -920,6 +922,15 @@ exit 0
 					id := parts[2]
 					lease := leases[id]
 					if failLookup && r.Method == http.MethodGet && owners[id] != nil {
+						if cancelLookup {
+							cancel()
+							select {
+							case <-r.Context().Done():
+								return nil, r.Context().Err()
+							case <-time.After(2 * time.Second):
+								t.Error("lease lookup ignored caller cancellation")
+							}
+						}
 						return coordinatorAsyncResponse(http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 					}
 					if len(parts) == 4 && parts[3] == "release" {
@@ -1032,7 +1043,7 @@ exit 0
 						t.Fatalf("%s lacks current owner", phase)
 					}
 					addEvent(phase + ":" + id)
-					if phase == "before command" && first {
+					if phase == "before command" && first && !finalLookup {
 						return Exit(5, "timed out waiting for SSH during before command")
 					}
 				}
@@ -1044,7 +1055,11 @@ exit 0
 			}
 			// Coordinator acquisitions are exclusive: failure retention requests an owner.
 			// Success closes retained B's owner; command failure destroys B.
-			args := []string{"--provider", provider.Spec().Name, "--no-hydrate", "--stop-after", "failure", "--timing-json", "--allow-env", "REPLACEMENT_DENIED_INLINE,REPLACEMENT_ALLOWED_INLINE,REPLACEMENT_DENIED_PROFILE,REPLACEMENT_ALLOWED_PROFILE", "--env-from-profile", profilePath}
+			stopAfter := "failure"
+			if finalLookup {
+				stopAfter = "success"
+			}
+			args := []string{"--provider", provider.Spec().Name, "--no-hydrate", "--stop-after", stopAfter, "--timing-json", "--allow-env", "REPLACEMENT_DENIED_INLINE,REPLACEMENT_ALLOWED_INLINE,REPLACEMENT_DENIED_PROFILE,REPLACEMENT_ALLOWED_PROFILE", "--env-from-profile", profilePath}
 			if failLookup {
 				args = append(args, "--fail-fast")
 			}
@@ -1054,16 +1069,17 @@ exit 0
 				owner.cancel()
 			}
 			if scenario == "caller cancellation" || scenario == "retained release" || failLookup {
-				if err == nil || len(ids) != 1 || strings.Contains(stdout.String(), "replacement workload completed") {
+				if err == nil || len(ids) != 1 || strings.Contains(stdout.String(), "replacement workload completed") != finalLookup {
 					t.Fatalf("unsafe continuation: err=%v ids=%v\n%s", err, ids, stderr.String())
 				}
-				if !strings.Contains(strings.Join(events, ","), "release:"+ids[0]) {
-					t.Fatalf("did not reach A release: %v", events)
+				releases := strings.Count(strings.Join(events, ","), "release:"+ids[0])
+				if releases == 0 || (failLookup && releases != 1) {
+					t.Fatalf("unexpected release count: %v", events)
 				}
-				if failLookup && !strings.Contains(err.Error(), "internal_error") {
+				if failLookup && !cancelLookup && !strings.Contains(err.Error(), "internal_error") {
 					t.Fatalf("lookup failure lost: %v", err)
 				}
-				if scenario == "caller cancellation" && !errors.Is(err, context.Canceled) {
+				if (scenario == "caller cancellation" || cancelLookup) && !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancellation error lost: %v", err)
 				}
 				if scenario == "caller cancellation" {

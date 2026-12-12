@@ -1048,9 +1048,11 @@ func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveReques
 	if req.ReleaseOnly {
 		// Provider cleanup must not depend on an optional guest route selection.
 		cfg.explicitSSHPort = ""
-		// Only a best-effort lookup can stop early to leave more time for release.
-		if !runFailFast(ctx) {
+		if caller, ok := ctx.Value(runFailFastKey{}).(context.Context); !ok {
 			timeout = coordinatorReleaseResolveTimeout
+		} else if ctx.Done() == nil {
+			// Only the lookup follows caller cancellation. Release stays detached.
+			ctx = caller
 		}
 	}
 	if !coordinatorPollReads(ctx) || req.ReleaseOnly {
