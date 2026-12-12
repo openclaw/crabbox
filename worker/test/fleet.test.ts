@@ -31610,16 +31610,17 @@ describe("fleet lease identity and idle", () => {
           regions: alternative.startsWith("region") ? ["eu-central-1", "us-east-1"] : [],
         },
       });
+      const keyFailure = {
+        error: "provisioning_failed",
+        message: expect.stringContaining("could not be read"),
+      };
       expect(launches).toEqual([["eu-west-1", 1, 1], ...fallback]);
       expect(response.status).toBe(status);
       expect(await response.json()).toMatchObject(
         status === 429
           ? { error: "cost_limit_exceeded" }
           : status === 422
-            ? {
-                error: "provisioning_failed",
-                message: expect.stringContaining("could not be read"),
-              }
+            ? keyFailure
             : {
                 lease: {
                   market: alternative === "market" ? "on-demand" : "spot",
