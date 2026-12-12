@@ -159,7 +159,6 @@ import {
   addLeaseToCostLimitUsage,
   createCostLimitUsage,
   leaseCost,
-  quotedLeaseCost,
   type UsageGroup,
 } from "../src/usage";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
@@ -66389,12 +66388,11 @@ it.each([
     const duration = short ? 1000 : history === "delayed cleanup" ? 7_200_000 : 168_000;
     const start = new Date(Date.parse(end) - duration).toISOString();
     const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
-    const cost = await quotedLeaseCost({}, "aws", serverType, 3600, async () => {
-      throw new DOMException("timeout", "TimeoutError");
-    });
+    const cost = leaseCost({}, "aws", serverType, 3600);
+    cost.pricingFallback = { reason: "timeout", message: "provider pricing request timed out" };
     // Older leases and burstable machines have no provider-enforced ceiling.
     if (!["already cleaned", "burstable", "over budget", "live access"].includes(history))
-      cost.pricingFallback!.maxHourlyUSD = cost.hourlyUSD;
+      cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
     const lease = testLease({
       id: "cbx_000000000bad",
       owner: "bob@example.com",
