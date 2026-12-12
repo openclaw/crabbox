@@ -3983,15 +3983,16 @@ export class EC2SpotClient {
             if (candidate.status < 500) return false;
             try {
               const text = await readAWSCapacityErrorBody(candidate);
-              return (
-                text !== undefined &&
-                XMLValidator.validate(text) === true &&
-                this.awsQueryError(action, candidate.status, text).code ===
-                  "InsufficientInstanceCapacity" &&
-                (await capacityHandoff())
-              );
+              if (
+                text === undefined ||
+                XMLValidator.validate(text) !== true ||
+                this.awsQueryError(action, candidate.status, text).code !==
+                  "InsufficientInstanceCapacity"
+              )
+                return false;
+              return { response: new Response(text, candidate), canHandoff: capacityHandoff };
             } catch {
-              // Missing response or fallback-preflight evidence retains normal retries.
+              // Incomplete or unreadable responses retain normal retries.
               return false;
             }
           }

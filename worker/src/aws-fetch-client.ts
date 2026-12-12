@@ -42,10 +42,16 @@ export function resolvedAWSCredentials(credentials: AWSCredentials): ResolvedAWS
   };
 }
 
-type StopAWSResponseRetry = (response: Response) => Promise<boolean>;
+type InspectAWSRejection = (
+  response: Response,
+) => Promise<false | { response: Response; canHandoff: () => Promise<boolean> }>;
 
 export interface AWSFetchClient {
-  fetch(input: string, init?: RequestInit, stopRetrying?: StopAWSResponseRetry): Promise<Response>;
+  fetch(
+    input: string,
+    init?: RequestInit,
+    inspectRejection?: InspectAWSRejection,
+  ): Promise<Response>;
 }
 
 class ObservedAwsClient extends AwsClient {
@@ -101,7 +107,7 @@ export class RefreshingAWSFetchClient implements AWSFetchClient {
   async fetch(
     input: string,
     init?: RequestInit,
-    stopRetrying?: StopAWSResponseRetry,
+    inspectRejection?: InspectAWSRejection,
   ): Promise<Response> {
     init?.signal?.throwIfAborted();
     const callerSignal = init?.signal;
@@ -161,14 +167,21 @@ export class RefreshingAWSFetchClient implements AWSFetchClient {
         const response = await waitForProviderSignal(signal, () =>
           client.fetch(input, boundedInit),
         );
-        if (
-          attempt === retries ||
-          (response.status < 500 && response.status !== 429) ||
-          (stopRetrying && (await waitForProviderSignal(signal, () => stopRetrying(response))))
-        ) {
+        if (attempt === retries || (response.status < 500 && response.status !== 429)) {
           return providerResponse(response, signal);
         }
-        await providerSleep(Math.random() * client.initRetryMs * 2 ** attempt, signal);
+        const rejection =
+          inspectRejection &&
+          (await waitForProviderSignal(signal, () => inspectRejection(response)));
+        // The complete rejection is already in memory. Pricing cannot make that launch uncertain.
+        if (rejection && (await rejection.canHandoff().catch(() => false)))
+          return rejection.response;
+        try {
+          await providerSleep(Math.random() * client.initRetryMs * 2 ** attempt, signal);
+        } catch (error) {
+          if (rejection && signal.aborted) return rejection.response;
+          throw error;
+        }
       }
       /* oxlint-enable eslint/no-await-in-loop */
     } catch (error) {

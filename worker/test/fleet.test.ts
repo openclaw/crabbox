@@ -159,6 +159,7 @@ import {
   addLeaseToCostLimitUsage,
   createCostLimitUsage,
   leaseCost,
+  leaseUsage,
   type UsageGroup,
 } from "../src/usage";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
@@ -62672,13 +62673,55 @@ describe("provider deadlines and mutex ownership", () => {
     vi.useRealTimers();
   });
 
-  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+  function useProviderClock() {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const controller = new AbortController();
       setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
       return controller.signal;
     });
+  }
+
+  it.each([
+    { price: 1, status: 201, committed: 1 },
+    { price: 3, status: 429, committed: 0 },
+  ])(
+    "keeps a late capacity rejection definite while pricing a fallback at $price USD",
+    async ({ price, status, committed }) => {
+      useProviderClock();
+      const fixture = awsIngressTestFleet(
+        async (action, params) => {
+          if (action === "RunInstances" && params.get("InstanceType") === "t3.small") {
+            vi.advanceTimersByTime(58_000);
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
+          }
+          if (action !== "DescribeSpotPriceHistory") return undefined;
+          const fallback = params.get("InstanceType.1") === "t3.medium";
+          if (fallback) vi.advanceTimersByTime(3_000);
+          return ec2XMLResponse(
+            `<Response><spotPriceHistorySet><item><spotPrice>${fallback ? price : 1}</spotPrice></item></spotPriceHistorySet></Response>`,
+          );
+        },
+        { CRABBOX_MAX_MONTHLY_USD: "100" },
+      );
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 99;
+      const response = await fixture.create({
+        ttlSeconds: 3600,
+        serverTypeExplicit: false,
+        awsInstanceTypes: ["t3.small", "t3.medium"],
+        capacity: { market: "spot", fallback: "none" },
+      });
+      const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!;
+      expect(leaseUsage(lease, new Date()).committedUSD).toBe(committed);
+      expect(response.status).toBe(status);
+    },
+  );
+
+  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+    useProviderClock();
     vi.spyOn(AwsClient.prototype, "sign").mockImplementation(
       async (input, init) => new Request(input, init),
     );
