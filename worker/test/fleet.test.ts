@@ -33875,6 +33875,7 @@ describe("fleet lease identity and idle", () => {
       providers,
       env,
     );
+    await reopened.alarm();
     const usage = await reopened.fetch(request("GET", "/v1/usage", { headers }));
     await expect(usage.json()).resolves.toMatchObject({
       usage: { activeLeases: 0, reservedUSD: 10, committedUSD: 1 },
@@ -34011,7 +34012,7 @@ describe("fleet lease identity and idle", () => {
     expect(reopenedStorage.value(`lease:${leaseID}`)).toBeUndefined();
     const reopenedUsage = await reopened.fetch(request("GET", "/v1/usage", { headers }));
     await expect(reopenedUsage.json()).resolves.toMatchObject({
-      usage: { leases: 1, activeLeases: 0, reservedUSD: 1, committedUSD: 0 },
+      usage: { leases: 1, activeLeases: 0, reservedUSD: 1, committedUSD: 1 },
     });
     const fresh = await reopened.fetch(
       request("PUT", "/v1/leases/cbx_ca1100000042", { headers, body }),

@@ -500,12 +500,13 @@ export function leaseReservesBudget(lease: LeaseRecord): boolean {
   if (leaseIsLive(lease) || lifetimeOwnsCompute(lease)) return true;
   // Failed or canceled provisioning can still own an unresolved provider resource.
   if (lease.provisioningResourceMayExist && !lease.cleanupCompletedAt) return true;
-  // Retained legacy resources may still run without enrollment in a lifetime policy.
+  // Releasing access queues deletion. The resource can still run through cleanup retries.
+  const pendingDeletion = lease.state === "released" && lease.releaseDeletesServer === true;
   const stopped = lease.lifetimePolicy?.compute
     ? lease.lifetimePolicy.compute.state === "stopped"
     : Boolean(lease.lifetimePolicy?.stoppedAt);
   return Boolean(
-    lease.releaseDeletesServer === false &&
+    (lease.releaseDeletesServer === false || pendingDeletion) &&
     !lease.cleanupCompletedAt &&
     (lease.cloudID || lease.serverID || lease.providerResourceID) &&
     !stopped,
