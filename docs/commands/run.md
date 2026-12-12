@@ -214,8 +214,8 @@ final refusal. Region and machine type fallbacks can still succeed.
 
 If admission or provisioning fails outright or exhausts recovery, Crabbox
 exits nonzero without requesting a replacement. It cancels an uncertain
-create or releases a failed acquisition. A lease check that exhausts its
-retries stops startup or reports failure after teardown without skipping
+create or releases a failed acquisition. If a lease check fails outright
+or exhausts its retries, Crabbox stops startup or reports failure after
 release. Event, telemetry and heartbeat warnings are not refusals. SSH-only
 timeouts keep their usual recovery behavior.
 

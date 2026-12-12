@@ -833,8 +833,9 @@ func (p replacementRunProvider) ConfigureSSHTarget(target *SSHTarget, _ string) 
 }
 
 func TestRunCommandReplacesLeaseWithFreshWorkspaceOwner(t *testing.T) {
-	for _, scenario := range []string{"success", "command failure", "caller cancellation", "retained release"} {
+	for _, scenario := range []string{"success", "command failure", "caller cancellation", "retained release", "failed release lookup"} {
 		t.Run(scenario, func(t *testing.T) {
+			failLookup := scenario == "failed release lookup"
 			dir := setupRunCleanupWorkspaceOwnerTest(t)
 			source := filepath.Join(dir, "source")
 			if err := os.Mkdir(source, 0o755); err != nil {
@@ -918,6 +919,9 @@ exit 0
 				case len(parts) >= 3 && parts[1] == "leases":
 					id := parts[2]
 					lease := leases[id]
+					if failLookup && r.Method == http.MethodGet && owners[id] != nil {
+						return coordinatorAsyncResponse(http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+					}
 					if len(parts) == 4 && parts[3] == "release" {
 						owner := owners[id]
 						if owner == nil {
@@ -1040,17 +1044,24 @@ exit 0
 			}
 			// Coordinator acquisitions are exclusive: failure retention requests an owner.
 			// Success closes retained B's owner; command failure destroys B.
-			err = app.runCommand(parent, []string{"--provider", provider.Spec().Name, "--no-hydrate", "--stop-after", "failure", "--timing-json", "--allow-env", "REPLACEMENT_DENIED_INLINE,REPLACEMENT_ALLOWED_INLINE,REPLACEMENT_DENIED_PROFILE,REPLACEMENT_ALLOWED_PROFILE", "--env-from-profile", profilePath, "--", command})
+			args := []string{"--provider", provider.Spec().Name, "--no-hydrate", "--stop-after", "failure", "--timing-json", "--allow-env", "REPLACEMENT_DENIED_INLINE,REPLACEMENT_ALLOWED_INLINE,REPLACEMENT_DENIED_PROFILE,REPLACEMENT_ALLOWED_PROFILE", "--env-from-profile", profilePath}
+			if failLookup {
+				args = append(args, "--fail-fast")
+			}
+			err = app.runCommand(parent, append(args, "--", command))
 			for _, owner := range owners {
 				owner.stopRenewal()
 				owner.cancel()
 			}
-			if scenario == "caller cancellation" || scenario == "retained release" {
+			if scenario == "caller cancellation" || scenario == "retained release" || failLookup {
 				if err == nil || len(ids) != 1 || strings.Contains(stdout.String(), "replacement workload completed") {
 					t.Fatalf("unsafe continuation: err=%v ids=%v\n%s", err, ids, stderr.String())
 				}
 				if !strings.Contains(strings.Join(events, ","), "release:"+ids[0]) {
 					t.Fatalf("did not reach A release: %v", events)
+				}
+				if failLookup && !strings.Contains(err.Error(), "internal_error") {
+					t.Fatalf("lookup failure lost: %v", err)
 				}
 				if scenario == "caller cancellation" && !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancellation error lost: %v", err)

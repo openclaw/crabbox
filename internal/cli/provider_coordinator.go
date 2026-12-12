@@ -1365,7 +1365,7 @@ func (b *coordinatorLeaseBackend) releaseLeaseUnderClaimFence(ctx context.Contex
 			return false, inspectErr
 		}
 		if inspectErr != nil {
-			if runFailFast(ctx) && coordinatorReadRetryReason(inspectErr) != "" {
+			if runFailFast(ctx) {
 				outcome.leaseReadErr = fmt.Errorf("check lease %s before release: %w", req.Lease.LeaseID, inspectErr)
 			}
 			fmt.Fprintf(b.rt.Stderr, "warning: could not inspect lease before release: %v\n", inspectErr)
