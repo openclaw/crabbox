@@ -4,6 +4,7 @@ import {
   CloudflareCoordinatorRuntime,
   type CoordinatorStorageView,
 } from "../src/coordinator-runtime";
+import { completeLeaseProviderCleanup } from "../src/lease-cleanup";
 import {
   InvalidOrgLabelError,
   MISSING_ORG_KEY,
@@ -1243,7 +1244,7 @@ describe("Durable Object admission history", () => {
 
   it("keeps charging capped Spot through delayed cleanup without a lease write", async () => {
     const { runtime, storage, read } = fixture();
-    const capped = {
+    const capped: LeaseRecord = {
       ...settled,
       pricingFallback: { reason: "permission_denied", message: "no quote", maxHourlyUSD: 1 },
     };
@@ -1254,8 +1255,16 @@ describe("Durable Object admission history", () => {
     const growing = await read(later);
     expect(growing.committedUSD).toBe(266);
     expect(growing.pricingFallbacks).toBeUndefined();
-    await runtime.storage.put(key, { ...capped, cleanupCompletedAt: later.toISOString() });
-    expect((await read(new Date("2026-05-13T00:00Z"))).committedUSD).toBe(266);
+    completeLeaseProviderCleanup(capped, later.toISOString());
+    await runtime.storage.put(key, capped);
+    const tomorrow = new Date("2026-05-13T00:00Z");
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    storage.listOptions.length = 0;
+    storage.beforeGet = async () => {
+      throw new Error("confirmed cleanup should not need a reread");
+    };
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    expect(storage.listOptions).toHaveLength(0);
   });
 
   it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {
