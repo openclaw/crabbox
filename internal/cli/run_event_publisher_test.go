@@ -206,11 +206,15 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 }
 
 func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
+	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 5, false) })
+	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, true) })
+}
+
+func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
 		var retryAt time.Time
-		overloads := 4
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			if req.URL.Path == "/v1/runs/"+run.ID+"/events" {
@@ -231,6 +235,10 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
+			} else if timeout {
+				timeout = false
+				<-req.Context().Done()
+				return nil, req.Context().Err()
 			} else {
 				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, "first", "aws"
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
