@@ -245,4 +245,12 @@ func TestBlacksmithRunClearedEnvAllow(t *testing.T) {
 	if !core.AsExitError(err, &exit) || exit.Code != 2 || !strings.Contains(stderr.String(), "CRABBOX_RUN_ID_EXTRA=set") || strings.Contains(stderr.String(), "CRABBOX_RUN_ID=") {
 		t.Fatalf("expected refusal for user env alone: %v, %s", err, stderr.String())
 	}
+	for _, allow := range []string{"TESTBOX_UNMATCHED", "TESTBOX_UNMATCHED=sample"} {
+		stderr.Reset()
+		t.Setenv("CRABBOX_ENV_ALLOW", allow)
+		err = app.Run(t.Context(), args)
+		if !core.AsExitError(err, &exit) || exit.Code != 2 || !strings.Contains(stderr.String(), "behavior=unsupported") || strings.Contains(stderr.String(), "TESTBOX_UNMATCHED") {
+			t.Error("expected refusal without echoing unmatched allowlist input")
+		}
+	}
 }
