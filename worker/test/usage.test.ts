@@ -693,7 +693,7 @@ describe("usage accounting", () => {
     ["owner", { maxMonthlyUSDPerOwner: 10 }, "monthly budget for owner exceeded"],
     ["org", { maxMonthlyUSDPerOrg: 10 }, "monthly budget for org exceeded"],
   ] as const)(
-    "counts live prior-month reservations against the %s monthly budget",
+    "counts prior-month reservations against the %s monthly budget until cleanup completes",
     (_, limit, message) => {
       const now = new Date("2026-06-01T00:30:00Z");
       const existing = testLease({
@@ -708,9 +708,20 @@ describe("usage accounting", () => {
         maxEstimatedUSD: 2,
       });
 
-      expect(
-        enforceCostLimits([existing], candidate, { ...costLimits({} as never), ...limit }, now),
-      ).toContain(message);
+      const limits = { ...costLimits({} as never), ...limit };
+      const admit = () => enforceCostLimits([existing], candidate, limits, now);
+      expect(admit()).toContain(message);
+
+      existing.state = "released";
+      existing.releaseDeletesServer = true;
+      existing.cleanupStartedAt = now.toISOString();
+      existing.cleanupClaimExpiresAt = existing.cleanupStartedAt;
+      expect(admit()).toContain(message);
+
+      delete existing.cleanupStartedAt;
+      delete existing.cleanupClaimExpiresAt;
+      existing.cleanupCompletedAt = now.toISOString();
+      expect(admit()).toBe("");
     },
   );
 
