@@ -796,6 +796,7 @@ export class AzureClient {
     leaseID: string,
     slug: string,
     owner: string,
+    reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -818,6 +819,7 @@ export class AzureClient {
           slug,
           owner,
           multiRegion,
+          reserveCandidate,
         );
         const server = {
           ...result.server,
@@ -896,6 +898,7 @@ export class AzureClient {
     slug: string,
     owner: string,
     multiRegion: boolean,
+    reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -955,6 +958,8 @@ export class AzureClient {
         try {
           if (availability.get(vmSize.toLowerCase()) === false)
             throw new Error(`NotAvailableForSubscription: ${vmSize} is restricted in ${location}`);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- reserve only the next eligible size.
+          if (reserveCandidate && !(await reserveCandidate(nextConfig))) continue;
           if (!infra) {
             // oxlint-disable-next-line eslint/no-await-in-loop -- shared infra is created once after validation.
             infra = await this.ensureSharedInfra(location, config);

@@ -31552,6 +31552,61 @@ describe("fleet lease identity and idle", () => {
     }
   });
 
+  it.each([
+    { alternative: "type", committed: 99 },
+    { alternative: "market", committed: 99 },
+    { alternative: "market", committed: 97 },
+  ])(
+    "reserves AWS fallback before dispatch ($alternative, $committed)",
+    async ({ alternative, committed }) => {
+      const reservations: number[][] = [];
+      const fixture = awsIngressTestFleet(
+        async (action) => {
+          if (action !== "RunInstances") return undefined;
+          reservations.push(
+            ["lease", "provider-access"].map(
+              (prefix) =>
+                fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!
+                  .maxEstimatedUSD,
+            ),
+          );
+          if (reservations.length === 1)
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
+              400,
+            );
+          return undefined;
+        },
+        { CRABBOX_MAX_MONTHLY_USD: "100" },
+      );
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = committed;
+      const quote = vi
+        .spyOn(EC2SpotClient.prototype, "hourlySpotPriceUSD")
+        .mockImplementation(async (type) => (type === "t3.small" ? 1 : 3));
+      try {
+        const response = await fixture.create({
+          ttlSeconds: 3600,
+          awsInstanceTypes: alternative === "type" ? ["t3.small", "t3.medium"] : [],
+          capacity: { market: "spot", fallback: alternative === "type" ? "none" : "on-demand" },
+        });
+        if (committed === 99) {
+          expect(reservations).toEqual([[1, 1]]);
+          expect(response.status).toBe(429);
+        } else {
+          expect(reservations).toEqual([
+            [1, 1],
+            [3, 3],
+          ]);
+          expect(await response.json()).toMatchObject({
+            lease: { state: "active", market: "on-demand", maxEstimatedUSD: 3 },
+          });
+        }
+      } finally {
+        quote.mockRestore();
+      }
+    },
+  );
+
   it("keeps regionless AWS access in its original region during create fallback", async () => {
     const fixture = awsIngressTestFleet(async (action, _params, region) => {
       if (action === "RunInstances" && region === "eu-west-1") {

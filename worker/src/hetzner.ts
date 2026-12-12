@@ -303,6 +303,7 @@ export class HetznerClient {
     leaseID: string,
     slug: string,
     owner: string,
+    reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>,
   ): Promise<{ server: HetznerServer; serverType: string; providerKey: string }> {
     const requireRunning = config.providerKey.startsWith(workspaceProviderKeyPrefix);
     let ensuredKey: EnsuredHetznerSSHKey;
@@ -327,14 +328,11 @@ export class HetznerClient {
     let providerKeyCleanupID: number | undefined;
     for (const serverType of candidates) {
       try {
+        const candidate = { ...resolvedConfig, serverType };
+        // oxlint-disable-next-line eslint/no-await-in-loop -- reserve only the next server in order.
+        if (reserveCandidate && !(await reserveCandidate(candidate))) continue;
         // oxlint-disable-next-line eslint/no-await-in-loop -- server-type fallback must stay sequential.
-        const server = await this.createServer(
-          { ...resolvedConfig, serverType },
-          leaseID,
-          slug,
-          owner,
-          requireRunning,
-        );
+        const server = await this.createServer(candidate, leaseID, slug, owner, requireRunning);
         return { server, serverType, providerKey: ensuredKey.key.name };
       } catch (error) {
         const message = errorText(error);

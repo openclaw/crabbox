@@ -769,6 +769,7 @@ export type AWSIngressConfig = Pick<
 >;
 
 interface AWSIngressOptions {
+  reserveCandidate?: (candidate: LeaseConfig) => Promise<boolean>;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
@@ -1646,6 +1647,7 @@ export class EC2SpotClient {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig))) return;
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
@@ -1735,10 +1737,9 @@ export class EC2SpotClient {
             : undefined;
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- instance-type fallback may need an architecture-specific AMI.
-          const { server, imageID } = await createCandidate(
-            { ...config, serverType },
-            capacityHandoff,
-          );
+          const created = await createCandidate({ ...config, serverType }, capacityHandoff);
+          if (!created) continue;
+          const { server, imageID } = created;
           const result: {
             server: ProviderMachine;
             serverType: string;
@@ -1787,7 +1788,7 @@ export class EC2SpotClient {
           }
           try {
             // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback may need an architecture-specific AMI.
-            const { server, imageID } = await createCandidate(
+            const created = await createCandidate(
               { ...config, capacityMarket: "on-demand", serverType },
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
@@ -1799,6 +1800,8 @@ export class EC2SpotClient {
                 ? async () => true
                 : undefined,
             );
+            if (!created) continue;
+            const { server, imageID } = created;
             const result: {
               server: ProviderMachine;
               serverType: string;
