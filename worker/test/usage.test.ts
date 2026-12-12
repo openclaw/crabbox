@@ -1170,6 +1170,105 @@ describe("Durable Object admission history", () => {
     expect(storage.listOptions).toHaveLength(0);
   });
 
+  it("seeds history from committed admission, including reservations made after its scan", async () => {
+    const { storage, runtime, read } = fixture();
+    for (let i = 0; i < 1000; i++) {
+      const id = String(i);
+      storage.values.set("lease:" + id, i < 129 ? testLease({ id }) : { ...settled, id });
+    }
+    const before = await runtime.storage.transaction(async (tx) => {
+      const usage = await read(may, tx);
+      await tx.put("lease:new", testLease({ id: "new" }));
+      await tx.delete("lease:999");
+      return usage;
+    });
+    expect(before.activeLeases).toBe(129);
+    expect(storage.listOptions).toHaveLength(8);
+    storage.listOptions.length = 0;
+    let gets = 0;
+    storage.beforeGet = async () => {
+      gets++;
+    };
+    const after = await runtime.storage.transaction((tx) => read(may, tx));
+    expect(after.activeLeases).toBe(130);
+    expect(after.committedUSD).toBe(before.committedUSD + 13.5 - 9);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(gets).toBe(131);
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    expect(after).toEqual(await cold.read());
+  });
+
+  it("never publishes a failed transaction's provisional charges", async () => {
+    const { storage, runtime, read } = fixture();
+    storage.values.set("lease:" + settled.id, settled);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put("lease:" + settled.id, { ...settled, estimatedHourlyUSD: 1 });
+        expect((await read(may, tx)).committedUSD).toBe(1);
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toHaveLength(1);
+  });
+
+  it("discards the first scan when native storage retries the admission callback", async () => {
+    const { storage, runtime, read } = fixture();
+    const key = "lease:" + settled.id;
+    storage.values.set(key, settled);
+    const transaction = storage.transaction.bind(storage);
+    storage.transaction = async (callback) => {
+      await expect(
+        transaction(async (tx) => {
+          await tx.put(key, { ...settled, estimatedHourlyUSD: 1 });
+          await callback(tx);
+          throw new Error("retry");
+        }),
+      ).rejects.toThrow("retry");
+      return transaction(callback);
+    };
+    const attempts: number[] = [];
+    await runtime.storage.transaction(async (tx) => {
+      attempts.push((await read(may, tx)).committedUSD);
+    });
+    expect(attempts).toEqual([1, 9]);
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("serializes concurrent reservations against the committed accounting snapshot", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set("lease:" + settled.id, settled);
+    await runtime.storage.transaction((tx) => read(may, tx));
+    storage.listOptions.length = 0;
+    const attempts = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        runtime.storage.transaction(async (tx) => {
+          const usage = await read(may, tx);
+          const id = "new" + i;
+          await tx.put("lease:" + id, testLease({ id }));
+          return usage.activeLeases;
+        }),
+      ),
+    );
+    expect(attempts).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect((await read()).committedUSD).toBe(9 + 8 * 13.5);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("keeps the exact accounting scan when unsettled records exceed the cache bound", async () => {
+    const { storage, runtime, read } = fixture();
+    for (let i = 0; i < 513; i++) storage.values.set("lease:" + i, testLease({ id: String(i) }));
+    const cold = await runtime.storage.transaction((tx) => read(may, tx));
+    expect(cold.activeLeases).toBe(513);
+    storage.listOptions.length = 0;
+    expect(await read()).toEqual(cold);
+    expect(storage.listOptions).toHaveLength(5);
+  });
+
   it("rereads changed charges, respects exclusions, rollback, deletion and UTC month rollover", async () => {
     const { runtime, read, storage } = fixture();
     const key = `lease:${settled.id}`;

@@ -161,12 +161,31 @@ That set cannot safely use the smaller maintenance index. The bounded
 now retires eligible AWS members only after proving cleanup; the listing
 predicate remains unchanged.
 
+## Repeated run listings and lease admissions
+
+A Cloudflare Fleet object keeps two in-memory indexes. Both depend on observing
+all mutations through the runtime storage wrapper. Neither is shared across
+PostgreSQL workers or persisted. Eviction or rollback requires no data migration.
+
+- The first run listing or portal lease detail request builds an ordered window
+  during the normal paged scan. Concurrent readers can reuse that work. The
+  window holds at most 8,192 hints with a separate character budget. It omits
+  commands, telemetry and logs. Dirty IDs are refreshed from storage. Every
+  candidate still undergoes the normal visibility checks on the stored record.
+  If the window cannot prove the complete result, the reader scans history.
+- Admission reuses settled monthly charges in canonical order. A transaction
+  can seed the snapshot only after the final attempt commits without overlapping
+  writes. Changes after its scan are marked for rereading, including reservations
+  created by that same transaction. Live, changed and unresolved leases require
+  fresh reads in batches of 128. More than 512 such IDs or 16,384 settled
+  charges exceed the snapshot bounds and require a full scan. A change in UTC
+  month also requires rebuilding the snapshot.
+
 ## Remaining work
 
-Portal views, unfiltered or historical lease listings, administrative lease/host
-audits, usage and monthly cost accounting still scan complete history because
-their answers include
-terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
+Other portal views, unfiltered or historical lease listings, administrative lease/host
+audits, usage and cold monthly cost accounting still scan complete history because
+their answers include terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
 and host reservations also retain complete-history reads: omitting ownership
 or reservation evidence could authorize unsafe cloud-resource reuse/deletion.
 These paths are deliberately outside the maintenance index.
