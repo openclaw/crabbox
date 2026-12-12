@@ -7,10 +7,13 @@ import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
 
-export interface LeaseCost {
+export interface LeaseRate {
   hourlyUSD: number;
-  maxUSD: number;
   pricingFallback?: PricingFallback;
+}
+
+export interface LeaseCost extends LeaseRate {
+  maxUSD: number;
 }
 
 export async function quotedLeaseCost(
@@ -20,6 +23,16 @@ export async function quotedLeaseCost(
   ttlSeconds: number,
   quote: () => Promise<number | undefined>,
 ): Promise<LeaseCost> {
+  const rate = await quotedLeaseRate(env, provider, serverType, quote);
+  return { ...rate, maxUSD: leaseReservationUSD(ttlSeconds, rate.hourlyUSD) };
+}
+
+export async function quotedLeaseRate(
+  env: Pick<Env, "CRABBOX_COST_RATES_JSON">,
+  provider: Provider,
+  serverType: string,
+  quote: () => Promise<number | undefined>,
+): Promise<LeaseRate> {
   let failure: PricingFallback | undefined;
   let hourlyUSD: number | undefined;
   try {
@@ -27,20 +40,20 @@ export async function quotedLeaseCost(
   } catch (error) {
     failure = pricingFallback(error);
   }
-  const cost = leaseCost(env, provider, serverType, ttlSeconds, hourlyUSD);
+  const rate: LeaseRate = { hourlyUSD: hourlyRateUSD(env, provider, serverType, hourlyUSD) };
   if (failure && rateOverrides(env)[`${provider}:${serverType}`] === undefined) {
-    cost.pricingFallback = failure;
+    rate.pricingFallback = failure;
     console.warn(
       JSON.stringify({
         event: "pricing_fallback",
         provider,
         serverType,
-        hourlyUSD: cost.hourlyUSD,
+        hourlyUSD: rate.hourlyUSD,
         ...failure,
       }),
     );
   }
-  return cost;
+  return rate;
 }
 
 export interface CostLimits {
@@ -156,19 +169,16 @@ export function leaseCost(
   providerHourlyUSD?: number,
 ): LeaseCost {
   const hourlyUSD = hourlyRateUSD(env, provider, serverType, providerHourlyUSD);
-  return leaseCostForHourlyRate(ttlSeconds, hourlyUSD);
+  return { hourlyUSD, maxUSD: leaseReservationUSD(ttlSeconds, hourlyUSD) };
 }
 
-function leaseCostForHourlyRate(ttlSeconds: number, hourlyUSD: number): LeaseCost {
+export function leaseReservationUSD(ttlSeconds: number, hourlyUSD: number): number {
   const [seconds, secondsScale] = decimalRatio(Math.max(1, ttlSeconds));
   const [rate, rateScale] = decimalRatio(hourlyUSD);
   // USD/hour * seconds / 36 gives cents. Keep the ceiling exact even at cent boundaries.
   const divisor = secondsScale * rateScale * 36n;
   const cents = (seconds * rate + divisor - 1n) / divisor;
-  return {
-    hourlyUSD,
-    maxUSD: Number(`${cents}e-2`),
-  };
+  return Number(`${cents}e-2`);
 }
 
 function decimalRatio(value: number): [bigint, bigint] {
@@ -183,9 +193,8 @@ export function leaseExtensionReservationUSD(
   lease: Pick<LeaseRecord, "estimatedHourlyUSD" | "maxEstimatedUSD">,
   ttlSeconds: number,
 ): number {
-  const cost = leaseCostForHourlyRate(ttlSeconds, lease.estimatedHourlyUSD);
   // Policy tightening must not release an existing reservation during extension.
-  return Math.max(lease.maxEstimatedUSD, cost.maxUSD);
+  return Math.max(lease.maxEstimatedUSD, leaseReservationUSD(ttlSeconds, lease.estimatedHourlyUSD));
 }
 
 export function costLimits(env: Env): CostLimits {
@@ -348,15 +357,15 @@ export function enforceBudgetLimitUsage(
       ? ""
       : `; remaining headroom ${formatUSD(Math.max(0, limit - used - existingReservationUSD))}`;
 
-  if (overBudget(usage.committedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
+  if (overBudget(usage.committedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
     return `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`;
   }
   if (
-    overBudget(usage.ownerCommittedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
+    overBudget(usage.ownerCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
   ) {
     return `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`;
   }
-  if (overBudget(usage.orgCommittedUSD + candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
+  if (overBudget(usage.orgCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
     return `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`;
   }
   return "";
@@ -642,8 +651,14 @@ export function activeLeaseLimitsForOwner(limits: CostLimits, owner: string) {
   };
 }
 
-function overBudget(value: number, limit: number): boolean {
-  return limit > 0 && value > limit;
+function overBudget(committed: number, reservation: number, limit: number): boolean {
+  if (!(limit > 0) || !Number.isFinite(limit)) return false;
+  if (!Number.isFinite(committed) || !Number.isFinite(reservation)) return true;
+  // Compare the decimal amounts without rounding a fractional cap or adding binary floats.
+  const [used, usedScale] = decimalRatio(committed);
+  const [cost, costScale] = decimalRatio(reservation);
+  const [cap, capScale] = decimalRatio(limit);
+  return (used * costScale + cost * usedScale) * capScale > cap * usedScale * costScale;
 }
 
 function parseTime(value: string, fallback: Date): Date {

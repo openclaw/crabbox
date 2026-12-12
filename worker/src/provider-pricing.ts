@@ -57,6 +57,7 @@ export async function cachedProviderPrice(
   scope: object,
   dimensions: readonly string[],
   quote: () => Promise<number | undefined>,
+  signal?: AbortSignal,
 ): Promise<number | undefined> {
   let cache = priceCaches.get(scope);
   if (!cache) {
@@ -70,6 +71,8 @@ export async function cachedProviderPrice(
   const hourlyUSD = await quote();
   if (hourlyUSD === undefined || !Number.isFinite(hourlyUSD) || hourlyUSD <= 0)
     throw new ProviderPriceUnavailableError("provider returned no valid price");
+  // An expired caller cannot publish a late quote over the price used for admission.
+  if (signal?.aborted) return hourlyUSD;
   if (cache.size >= maxCachedPrices) cache.delete(cache.keys().next().value!);
   cache.set(key, { hourlyUSD, expiresAt: Date.now() + priceCacheTTL });
   return hourlyUSD;

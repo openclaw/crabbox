@@ -59,7 +59,7 @@ import {
 } from "./provider-key";
 import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -365,9 +365,11 @@ function assertPrivateWorkspaceSecurityGroupShape(group: Record<string, unknown>
   }
 }
 
+type CapacityHandoff = (signal: AbortSignal) => Promise<boolean>;
+
 interface AWSQueryOptions {
   exactResponseEnvelope?: boolean;
-  capacityHandoff?: (() => Promise<boolean>) | undefined;
+  capacityHandoff?: CapacityHandoff | undefined;
   client?: AWSFetchClient;
   expectedAccount?: string;
   skipExpectedIdentity?: boolean;
@@ -769,6 +771,8 @@ export type AWSIngressConfig = Pick<
 >;
 
 interface AWSIngressOptions {
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
@@ -1568,21 +1572,26 @@ export class EC2SpotClient {
           ? new Map<string, number>()
           : await diagnostics.measure("instance_types", () => this.instanceTypeVCPUs(candidates)));
       const allowCapacityHandoff = !config.awsPrivate && config.target !== "macos";
-      const hasQuotaEligibleCandidate = (
+      const preflightFor = (
+        type: string,
+        market: LeaseConfig["capacityMarket"],
+        quota: number | undefined,
+      ) => awsQuotaPreflightAttempt(type, market, this.region, quota, vcpus.get(type));
+      const initialPreflight = (type: string) =>
+        preflightFor(type, config.capacityMarket, initialQuota.value);
+      const hasEligibleCandidate = async (
+        signal: AbortSignal,
         serverTypes: string[],
         market: LeaseConfig["capacityMarket"],
         quota: number | undefined,
-      ) =>
-        serverTypes.some(
-          (serverType) =>
-            !awsQuotaPreflightAttempt(
-              serverType,
-              market,
-              this.region,
-              quota,
-              vcpus.get(serverType),
-            ),
+      ) => {
+        const eligible = serverTypes.filter((type) => !preflightFor(type, market, quota));
+        if (!eligible.length || !options.canAffordAny) return eligible.length > 0;
+        return options.canAffordAny(
+          eligible.map((serverType) => ({ ...config, serverType, capacityMarket: market })),
+          signal,
         );
+      };
       const history = new ProvisioningAttemptHistory();
       const imageCache = new Map<string, string>();
       const missingPromotedImages = new Set<string>();
@@ -1641,11 +1650,15 @@ export class EC2SpotClient {
       };
       const createCandidate = async (
         candidateConfig: LeaseConfig,
-        capacityHandoff?: () => Promise<boolean>,
+        capacityHandoff?: CapacityHandoff,
       ) => {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig, history)))
+          return;
+        // Consult alternatives only on a capacity rejection, once per candidate's retry sequence.
+        let handoff: Promise<boolean> | undefined;
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
@@ -1655,7 +1668,7 @@ export class EC2SpotClient {
               owner,
               imageID,
               securityGroupID,
-              capacityHandoff,
+              capacityHandoff ? (signal) => (handoff ??= capacityHandoff(signal)) : undefined,
             ),
           );
         let server: ProviderMachine;
@@ -1695,13 +1708,7 @@ export class EC2SpotClient {
         return { server, imageID };
       };
       for (const [candidateIndex, serverType] of candidates.entries()) {
-        const preflight = awsQuotaPreflightAttempt(
-          serverType,
-          config.capacityMarket,
-          this.region,
-          initialQuota.value,
-          vcpus.get(serverType),
-        );
+        const preflight = initialPreflight(serverType);
         if (preflight) {
           history.record(preflight, `${serverType}: ${preflight.message}`);
           if (config.capacityMarket === "spot") {
@@ -1710,24 +1717,34 @@ export class EC2SpotClient {
           continue;
         }
         const laterCandidates = candidates.slice(candidateIndex + 1);
-        const canHandoffWithinMarket =
-          allowCapacityHandoff &&
-          !config.serverTypeExplicit &&
-          hasQuotaEligibleCandidate(laterCandidates, config.capacityMarket, initialQuota.value);
+        const canHandoffWithinMarket = !config.serverTypeExplicit && laterCandidates.length > 0;
         const canCheckFallbackMarket =
-          allowCapacityHandoff &&
-          config.capacityMarket === "spot" &&
-          config.capacityFallback.startsWith("on-demand");
+          config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand");
         const capacityHandoff =
-          canHandoffWithinMarket || canCheckFallbackMarket
-            ? async () => {
-                if (canHandoffWithinMarket) return true;
-                // Extra-market quota I/O belongs only to an actual capacity rejection.
+          allowCapacityHandoff && (canHandoffWithinMarket || canCheckFallbackMarket)
+            ? async (signal: AbortSignal) => {
+                if (
+                  canHandoffWithinMarket &&
+                  (await hasEligibleCandidate(
+                    signal,
+                    laterCandidates,
+                    config.capacityMarket,
+                    initialQuota.value,
+                  ))
+                )
+                  return true;
+                if (!canCheckFallbackMarket || signal.aborted) return false;
+                // Only quota-blocked later types join the market fallback without a Spot attempt.
                 const quota = await quotaForMarket("on-demand");
-                return hasQuotaEligibleCandidate(
+                return hasEligibleCandidate(
+                  signal,
                   config.serverTypeExplicit
                     ? [serverType]
-                    : [...marketFallbackCandidates, serverType, ...laterCandidates],
+                    : [
+                        ...marketFallbackCandidates,
+                        serverType,
+                        ...laterCandidates.filter(initialPreflight),
+                      ],
                   "on-demand",
                   quota,
                 );
@@ -1735,10 +1752,9 @@ export class EC2SpotClient {
             : undefined;
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- instance-type fallback may need an architecture-specific AMI.
-          const { server, imageID } = await createCandidate(
-            { ...config, serverType },
-            capacityHandoff,
-          );
+          const created = await createCandidate({ ...config, serverType }, capacityHandoff);
+          if (!created) continue;
+          const { server, imageID } = created;
           const result: {
             server: ProviderMachine;
             serverType: string;
@@ -1774,31 +1790,29 @@ export class EC2SpotClient {
         for (const [candidateIndex, serverType] of marketFallbackCandidates.entries()) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback follows its admitted candidate order.
           const quota = await quotaForMarket("on-demand");
-          const preflight = awsQuotaPreflightAttempt(
-            serverType,
-            "on-demand",
-            this.region,
-            quota,
-            vcpus.get(serverType),
-          );
+          const preflight = preflightFor(serverType, "on-demand", quota);
           if (preflight) {
             history.record(preflight, `on-demand ${serverType}: ${preflight.message}`);
             continue;
           }
           try {
             // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback may need an architecture-specific AMI.
-            const { server, imageID } = await createCandidate(
+            const created = await createCandidate(
               { ...config, capacityMarket: "on-demand", serverType },
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
-                hasQuotaEligibleCandidate(
-                  marketFallbackCandidates.slice(candidateIndex + 1),
-                  "on-demand",
-                  quota,
-                )
-                ? async () => true
+                candidateIndex + 1 < marketFallbackCandidates.length
+                ? (signal) =>
+                    hasEligibleCandidate(
+                      signal,
+                      marketFallbackCandidates.slice(candidateIndex + 1),
+                      "on-demand",
+                      quota,
+                    )
                 : undefined,
             );
+            if (!created) continue;
+            const { server, imageID } = created;
             const result: {
               server: ProviderMachine;
               serverType: string;
@@ -3268,7 +3282,7 @@ export class EC2SpotClient {
     owner: string,
     imageID: string,
     securityGroupID: string,
-    capacityHandoff?: () => Promise<boolean>,
+    capacityHandoff?: CapacityHandoff,
   ): Promise<ProviderMachine> {
     const now = new Date();
     const name = leaseProviderName(leaseID, slug);
@@ -3976,15 +3990,16 @@ export class EC2SpotClient {
             if (candidate.status < 500) return false;
             try {
               const text = await readAWSCapacityErrorBody(candidate);
-              return (
-                text !== undefined &&
-                XMLValidator.validate(text) === true &&
-                this.awsQueryError(action, candidate.status, text).code ===
-                  "InsufficientInstanceCapacity" &&
-                (await capacityHandoff())
-              );
+              if (
+                text === undefined ||
+                XMLValidator.validate(text) !== true ||
+                this.awsQueryError(action, candidate.status, text).code !==
+                  "InsufficientInstanceCapacity"
+              )
+                return false;
+              return { response: new Response(text, candidate), canHandoff: capacityHandoff };
             } catch {
-              // Missing response or fallback-preflight evidence retains normal retries.
+              // Incomplete or unreadable responses retain normal retries.
               return false;
             }
           }

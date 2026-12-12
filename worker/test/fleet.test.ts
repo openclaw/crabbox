@@ -159,6 +159,7 @@ import {
   addLeaseToCostLimitUsage,
   createCostLimitUsage,
   leaseCost,
+  leaseUsage,
   type UsageGroup,
 } from "../src/usage";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
@@ -31552,6 +31553,133 @@ describe("fleet lease identity and idle", () => {
     }
   });
 
+  it.each([
+    { alternative: "type", committed: 99, status: 429, fallback: [] },
+    { alternative: "market", committed: 99, status: 429, fallback: [] },
+    { alternative: "market", committed: 97, status: 201, fallback: [["eu-west-1", 3, 3]] },
+    { alternative: "region", committed: 99, status: 201, fallback: [["us-east-1", 1, 1]] },
+    { alternative: "region error", committed: 99, status: 422, fallback: [] },
+    { alternative: "retry", committed: 99, status: 201, fallback: [["eu-west-1", 1, 1]] },
+    {
+      alternative: "retry",
+      committed: 1,
+      extendOther: true,
+      status: 201,
+      fallback: [["eu-west-1", 1, 1]],
+    },
+    { alternative: "market", committed: 99, extend: true, status: 429, fallback: [] },
+    {
+      alternative: "market",
+      committed: 98,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 1.8, 1.8]],
+    },
+    {
+      alternative: "retry",
+      committed: 99,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 0.6, 0.6]],
+    },
+  ])(
+    "reserves AWS fallback before dispatch ($alternative, $committed, extend=$extend)",
+    async ({ alternative, committed, extend, extendOther, status, fallback }) => {
+      const launches: [string, number, number][] = [];
+      const fixture = awsIngressTestFleet(
+        async (action, params, region) => {
+          const heartbeat = () =>
+            fixture.fleet.fetch(
+              request("POST", `/v1/leases/${fixture.creatingID}/heartbeat`, {
+                headers: fixture.headers,
+                body: { extendWhileRunning: true, idleTimeoutSeconds: 2160 },
+              }),
+            );
+          if (action === "DescribeSpotPriceHistory") {
+            const replacement = params.get("InstanceType.1") === "t3.medium";
+            if (replacement && extend) await heartbeat();
+            if (replacement && extendOther)
+              await fixture.fleet.fetch(
+                request("POST", `/v1/leases/${fixture.activeID}/extend`, {
+                  headers: fixture.headers,
+                  body: { ttlSeconds: 7200 },
+                }),
+              );
+            const price = region === "eu-central-1" || replacement ? 3 : 1;
+            return ec2XMLResponse(
+              `<Response><spotPriceHistorySet><item><spotPrice>${price}</spotPrice></item></spotPriceHistorySet></Response>`,
+            );
+          }
+          if (
+            action === "DescribeKeyPairs" &&
+            region === "us-east-1" &&
+            alternative === "region error"
+          )
+            return ec2XMLResponse("<Response><keySet /></Response>");
+          if (action !== "RunInstances") return undefined;
+          const reserved = (prefix: string) =>
+            fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!.maxEstimatedUSD;
+          launches.push([region, reserved("lease"), reserved("provider-access")]);
+          if (launches.length === 1 && alternative === "retry")
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
+          if (extend && launches.length === 1) await heartbeat();
+          if (launches.length === 1)
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
+              400,
+            );
+          return undefined;
+        },
+        { CRABBOX_MAX_MONTHLY_USD: extendOther ? "4" : "100" },
+      );
+      const active = () => fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!;
+      active().maxEstimatedUSD = committed;
+      if (extendOther) {
+        active().ttlSeconds = 3600;
+        active().createdAt = new Date().toISOString();
+      }
+      const response = await fixture.create({
+        ttlSeconds: extend ? 360 : 3600,
+        serverTypeExplicit: alternative === "market",
+        awsInstanceTypes:
+          alternative === "type" || alternative === "retry"
+            ? ["t3.small", "t3.medium"]
+            : ["t3.small"],
+        capacity: {
+          market: "spot",
+          fallback: alternative === "market" ? "on-demand" : "none",
+          regions: alternative.startsWith("region") ? ["eu-central-1", "us-east-1"] : [],
+        },
+      });
+      const keyFailure = {
+        error: "provisioning_failed",
+        message: expect.stringContaining("could not be read"),
+      };
+      expect(active().maxEstimatedUSD).toBe(extendOther ? 2 : committed);
+      const initial = extend ? 0.1 : 1;
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!.ttlSeconds).toBe(
+        extend ? 2160 : 3600,
+      );
+      expect(launches).toEqual([["eu-west-1", initial, initial], ...fallback]);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject(
+        status === 429
+          ? { error: "cost_limit_exceeded" }
+          : status === 422
+            ? keyFailure
+            : {
+                lease: {
+                  market: alternative === "market" ? "on-demand" : "spot",
+                  maxEstimatedUSD: fallback[0]![1],
+                },
+              },
+      );
+    },
+  );
+
   it("keeps regionless AWS access in its original region during create fallback", async () => {
     const fixture = awsIngressTestFleet(async (action, _params, region) => {
       if (action === "RunInstances" && region === "eu-west-1") {
@@ -62594,13 +62722,91 @@ describe("provider deadlines and mutex ownership", () => {
     vi.useRealTimers();
   });
 
-  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+  function useProviderClock() {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const controller = new AbortController();
       setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
       return controller.signal;
     });
+  }
+
+  it.each([
+    { price: 1, status: 201, committed: 1 },
+    { price: 3, status: 429, committed: 0 },
+  ])(
+    "keeps a late capacity rejection definite while pricing a fallback at $price USD",
+    async ({ price, status, committed }) => {
+      useProviderClock();
+      const transport = vi.spyOn(RefreshingAWSFetchClient.prototype, "fetch");
+      const started = Promise.withResolvers<void>();
+      const delayed = Promise.withResolvers<Response>();
+      const spotPrice = (usd: number) =>
+        ec2XMLResponse(
+          `<Response><spotPriceHistorySet><item><spotPrice>${usd}</spotPrice></item></spotPriceHistorySet></Response>`,
+        );
+      let probing = true;
+      const fixture = awsIngressTestFleet(
+        async (action, params) => {
+          if (action === "RunInstances" && params.get("InstanceType") === "t3.small") {
+            vi.advanceTimersByTime(58_000);
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
+          }
+          if (action !== "DescribeSpotPriceHistory") return undefined;
+          if (params.get("InstanceType.1") === "t3.small") return spotPrice(1);
+          if (probing) {
+            probing = false;
+            started.resolve();
+            return delayed.promise;
+          }
+          return spotPrice(price);
+        },
+        { CRABBOX_MAX_MONTHLY_USD: "100" },
+      );
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 99;
+      const pending = fixture.create({
+        ttlSeconds: 3600,
+        serverTypeExplicit: false,
+        awsInstanceTypes: ["t3.small", "t3.medium"],
+        capacity: { market: "spot", fallback: "none" },
+      });
+      await started.promise;
+      const launch = transport.mock.calls.findIndex(([, , inspect]) => Boolean(inspect));
+      const committedUSD = () =>
+        leaseUsage(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!, new Date())
+          .committedUSD;
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(transport.mock.settledResults[launch]).toMatchObject({
+          type: "fulfilled",
+          value: { status: 503 },
+        });
+        expect((await pending).status).toBe(status);
+        expect(committedUSD()).toBe(committed);
+      } finally {
+        delayed.resolve(spotPrice(price === 1 ? 3 : 1));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+      }
+      expect(committedUSD()).toBe(committed);
+      // A stale probe must not replace the price that controls the next admission.
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 98;
+      const next = await fixture.create({
+        leaseID: "cbx_abcdef123458",
+        createAttemptID: "cat_00000000000000000000000000000180",
+        ttlSeconds: 3600,
+        serverType: "t3.medium",
+        capacity: { market: "spot", fallback: "none" },
+      });
+      expect(next.status).toBe(status);
+    },
+  );
+
+  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+    useProviderClock();
     vi.spyOn(AwsClient.prototype, "sign").mockImplementation(
       async (input, init) => new Request(input, init),
     );

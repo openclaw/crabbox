@@ -937,6 +937,17 @@ describe("usage accounting", () => {
     ).toBe(expected);
   });
 
+  it.each(["maxMonthlyUSD", "maxMonthlyUSDPerOwner", "maxMonthlyUSDPerOrg"] as const)(
+    "admits a replacement that fills %s exactly",
+    (limit) => {
+      const now = new Date("2026-05-01T00:00:00Z");
+      const committed = testLease({ maxEstimatedUSD: 0.1 });
+      const candidate = testLease({ id: "replacement", maxEstimatedUSD: 0.2 });
+      const limits = { ...costLimits({}), [limit]: 0.3 };
+      expect(enforceCostLimits([committed], candidate, limits, now)).toBe("");
+    },
+  );
+
   it.each([0.07, 1.1])("admits an exact-cent reservation at its $%s budget", (hourlyUSD) => {
     const now = new Date("2026-05-01T00:00:00Z");
     const cost = leaseCost({}, "aws", "test", 3600, hourlyUSD);
