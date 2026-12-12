@@ -33,7 +33,12 @@ func acquireAttemptsForError(keep bool, err error) int {
 	return acquireAttempts(keep)
 }
 
+var errCoordinatorRollbackUnconfirmed = errors.New("coordinator did not confirm cleanup")
+
 func isRetryableAcquireError(err error) bool {
+	if errors.Is(err, errCoordinatorRollbackUnconfirmed) {
+		return false
+	}
 	return isBootstrapWaitError(err) || isCoordinatorStaleInstanceCleanedError(err)
 }
 

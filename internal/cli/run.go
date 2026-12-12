@@ -5446,9 +5446,13 @@ func coordinatorLeaseStillActive(ctx context.Context, coord *CoordinatorClient, 
 	if ctx.Err() != nil {
 		return false
 	}
-	callCtx, callCancel := context.WithTimeout(ctx, 10*time.Second)
+	callCtx := ctx
+	if !runFailFast(ctx) {
+		var callCancel context.CancelFunc
+		callCtx, callCancel = context.WithTimeout(ctx, 10*time.Second)
+		defer callCancel()
+	}
 	lease, err := coord.GetLease(callCtx, leaseID)
-	callCancel()
 	if err != nil {
 		if isCoordinatorNotFoundError(err) {
 			cancel(Exit(5, "lease %s disappeared while waiting for SSH; another process may have released it", leaseID))

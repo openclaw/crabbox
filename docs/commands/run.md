@@ -210,14 +210,17 @@ Use `crabbox run --fail-fast -- make test` when you want to decide whether
 to start a new run after a coordinator refusal. Crabbox still retries run
 admission and reconciles an uncertain lease request with the same request
 ID and attempt token. A retry notice, even for HTTP 503 or 429, is not a
-final refusal. Region and machine type fallbacks can still succeed.
+final refusal. Region and machine type fallbacks can still succeed within
+one request. Crabbox skips `--serve-fallback` because switching providers
+would start another request.
 
 If admission or provisioning fails outright or exhausts recovery, Crabbox
 exits nonzero without requesting a replacement. It cancels an uncertain
 create or releases a failed acquisition. If a lease check fails outright
 or exhausts its retries, Crabbox stops startup or reports failure after
-release. Event, telemetry and heartbeat warnings are not refusals. SSH-only
-timeouts keep their usual recovery behavior.
+release. Event, telemetry and heartbeat warnings are not refusals. After
+an SSH timeout during bootstrap, Crabbox can request a replacement only
+when the coordinator confirms deletion of the first lease.
 
 The flag requires a new coordinator lease, not `--id`, `--pool`, `--sync-only`
 or a direct provider. Without it, the usual recovery and replacement rules apply.

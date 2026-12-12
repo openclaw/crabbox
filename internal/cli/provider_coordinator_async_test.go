@@ -724,22 +724,77 @@ func TestRunFailFast(t *testing.T) {
 			})
 		})
 	}
-	for _, recoverRead := range []bool{true, false} {
-		t.Run(fmt.Sprintf("read recovery=%v", recoverRead), func(t *testing.T) {
+	for _, phase := range []string{"startup", "release", "exhausted"} {
+		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCoordinatorAsyncFixture(t, false)
 				f.onGet = func(*http.Request) (*http.Response, error) {
-					if recoverRead && f.gets > 1 {
+					if phase != "exhausted" && f.gets == coordinatorReadAttempts {
 						return f.reply(f.lease("active"))
 					}
 					return coordinatorAsyncResponse(503, map[string]string{"error": "coordinator_overloaded"})
+				}
+				if phase == "release" {
+					if _, err := f.backend.Resolve(ctx, ResolveRequest{ID: f.requested, ReleaseOnly: true}); err != nil {
+						t.Fatalf("reads=%d err=%v", f.gets, err)
+					}
+					return
 				}
 				watch, cancel := context.WithCancelCause(ctx)
 				defer cancel(nil)
 				stop := startCoordinatorLeaseWatch(watch, f.backend.coord, f.requested, cancel, &f.stderr)
 				stop()
-				if f.gets < 2 || (watch.Err() == nil) != recoverRead {
+				if f.gets != coordinatorReadAttempts || (watch.Err() != nil) != (phase == "exhausted") {
 					t.Fatalf("reads=%d cause=%v", f.gets, context.Cause(watch))
+				}
+			})
+		})
+	}
+}
+
+func TestRunFailFastBootstrapRollback(t *testing.T) {
+	isolateTestUserDirs(t)
+	for _, state := range []string{"refused", "pending", "complete"} {
+		t.Run(state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newCoordinatorAsyncFixture(t, false)
+				f.backend.cfg.Provider = "gcp"
+				// An invalid port with no fallback lets the fake clock expire SSH without network I/O.
+				f.backend.cfg.SSHFallbackPorts = []string{}
+				f.backend.rt.Stderr = io.Discard
+				lease := CoordinatorLease{Provider: "gcp", TargetOS: targetWindows, State: "active", Host: "127.0.0.1", SSHPort: "65536"}
+				releases := 0
+				f.backend.coord.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch {
+					case r.URL.Path == "/v1/leases":
+						f.creates++
+						if f.creates > 1 {
+							return coordinatorAsyncResponse(409, "second lease")
+						}
+						var req struct{ LeaseID string }
+						if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+							return nil, err
+						}
+						lease.ID = req.LeaseID
+					case r.URL.Path == "/v1/leases/"+lease.ID+"/release":
+						releases++
+						if state == "refused" {
+							return coordinatorAsyncResponse(403, "release refused")
+						}
+						if state == "complete" {
+							return f.reply(confirmedCoordinatorRelease(lease.ID, lease.Provider))
+						}
+						return f.reply(CoordinatorLease{ID: lease.ID, Provider: lease.Provider, State: "released", CleanupStatus: "pending"})
+					}
+					return f.reply(lease)
+				})
+				_, err := f.backend.Acquire(context.WithValue(t.Context(), runFailFastKey{}, true), AcquireRequest{})
+				wantCreates := 1
+				if state == "complete" {
+					wantCreates = 2
+				}
+				if err == nil || releases == 0 || f.creates != wantCreates {
+					t.Fatalf("creates=%d releases=%d err=%v", f.creates, releases, err)
 				}
 			})
 		})

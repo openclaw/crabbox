@@ -387,7 +387,10 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 	if err != nil {
 		if requestedLeaseID == "" {
 			released, releaseErr := releaseCoordinatorLeaseResult(context.Background(), b.coord, leaseID, cfg.Provider)
-			reportCoordinatorAcquisitionRollback(b.rt.Stderr, leaseID, "bootstrap error", released, releaseErr)
+			confirmed := reportCoordinatorAcquisitionRollback(b.rt.Stderr, leaseID, "bootstrap error", released, releaseErr)
+			if runFailFast(ctx) && !confirmed {
+				err = errors.Join(err, fmt.Errorf("%w for lease %s", errCoordinatorRollbackUnconfirmed, leaseID), releaseErr)
+			}
 		}
 		return LeaseTarget{}, err
 	}
@@ -421,14 +424,14 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 	}, nil
 }
 
-func reportCoordinatorAcquisitionRollback(stderr io.Writer, leaseID, reason string, released CoordinatorLease, releaseErr error) {
+func reportCoordinatorAcquisitionRollback(stderr io.Writer, leaseID, reason string, released CoordinatorLease, releaseErr error) bool {
 	if releaseErr != nil {
 		fmt.Fprintf(stderr, "warning: release failed after %s for %s: %v\n", reason, leaseID, releaseErr)
-		return
+		return false
 	}
-	if coordinatorProviderReleaseConfirmed(released) {
+	if released.ID == leaseID && coordinatorProviderReleaseConfirmed(released) {
 		cleanupReleasedCoordinatorLeaseArtifacts(context.Background(), stderr, leaseID)
-		return
+		return true
 	}
 	state := "returned an unexpected non-final state"
 	switch {
@@ -440,6 +443,7 @@ func reportCoordinatorAcquisitionRollback(stderr io.Writer, leaseID, reason stri
 		state = "is still pending"
 	}
 	fmt.Fprintf(stderr, "warning: release after %s for %s did not confirm provider cleanup (%s); local SSH artifacts were preserved\n", reason, leaseID, state)
+	return false
 }
 
 func writeCoordinatorLeaseProvisioningDetails(stderr io.Writer, lease CoordinatorLease) {
@@ -1044,8 +1048,10 @@ func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveReques
 	if req.ReleaseOnly {
 		// Provider cleanup must not depend on an optional guest route selection.
 		cfg.explicitSSHPort = ""
-		// Leave the caller's budget available for the provider-scoped release fallback.
-		timeout = coordinatorReleaseResolveTimeout
+		// Only a best-effort lookup can stop early to leave more time for release.
+		if !runFailFast(ctx) {
+			timeout = coordinatorReleaseResolveTimeout
+		}
 	}
 	if !coordinatorPollReads(ctx) || req.ReleaseOnly {
 		readCtx, cancel := context.WithTimeout(ctx, timeout)
