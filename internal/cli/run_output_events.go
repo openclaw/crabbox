@@ -180,7 +180,10 @@ func postRunEvent(ctx context.Context, coord *CoordinatorClient, runID string, i
 func retryRunWrite(ctx context.Context, attempts int, write func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
 	defer cancel()
-	return retryCoordinatorRequest(ctx, attempts, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
+	return retryCoordinatorRequest(ctx, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
+		if attempt >= attempts {
+			return 0, false
+		}
 		delay := runEventAppendRetry << (attempt - 1)
 		if coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable" {
 			return max(delay, coordinatorRetryAfter(err)), true
@@ -190,31 +193,25 @@ func retryRunWrite(ctx context.Context, attempts int, write func(context.Context
 }
 
 // Callers own the total budget and opt in only operations safe to repeat.
-func retryCoordinatorRequest(ctx context.Context, attempts int, requestTimeout time.Duration, request func(context.Context) error, retryDelay func(int, error) (time.Duration, bool)) error {
-	var err error
-	for attempt := 1; attempt <= attempts; attempt++ {
+func retryCoordinatorRequest(ctx context.Context, requestTimeout time.Duration, request func(context.Context) error, retryDelay func(int, error) (time.Duration, bool)) error {
+	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		requestCtx, requestCancel := context.WithTimeout(ctx, requestTimeout)
-		err = request(requestCtx)
+		err := request(requestCtx)
 		requestCancel()
-		if err == nil || attempt == attempts {
-			return err
+		if err == nil {
+			return nil
 		}
 		delay, retry := retryDelay(attempt, err)
 		if !retry {
 			return err
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := sleepContext(ctx, delay); err != nil {
+			return err
 		}
 	}
-	return err
 }
 
 func (q *runEventPublisher) post(ctx context.Context, runID string) {

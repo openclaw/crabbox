@@ -93,6 +93,7 @@ import {
   awsOrphanSweepCredentialsConfigured,
   awsManagedSecurityGroupName,
   awsLaunchCandidates,
+  limitSpotFallback,
   awsPrivateWorkspaceConfig,
   awsPrivateWorkspaceModeEnabled,
   awsProvisioningErrorCategory,
@@ -291,6 +292,7 @@ import {
 } from "./image-capabilities";
 import {
   leaseCleanupBlockedMessage,
+  leaseCleanupRetryDelayMs,
   leaseCleanupRefusalTerminalMs,
   clearLeaseCleanupCompletion,
   completeLeaseProviderCleanup,
@@ -570,15 +572,15 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
-  leaseReservesBudget,
+  leaseCostCanSettle,
   leaseUsage,
   monthKey,
-  quotedLeaseCost,
   quotedLeaseRate,
   leaseReservationUSD,
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
+  type CostLimits,
   type CostLimitUsage,
   type LeaseRate,
   type OwnerCapacity,
@@ -612,7 +614,6 @@ const runtimeAdapterReservedDeletesPerAdapter = 4;
 const runtimeAdapterReservedDeletesPerOwner = 8;
 const runtimeAdapterReservedDeletesGlobal = 16;
 const runtimeAdapterMaxBufferedBytes = runtimeAdapterRelayFrameLimit * 2;
-const leaseCleanupRetryDelayMs = 5 * 60 * 1000;
 const leaseCleanupClaimStaleMs = 30 * 60 * 1000;
 const leaseCleanupBatchSize = 16;
 const provisioningRecoveryPollMs = 60 * 1000;
@@ -4816,10 +4817,25 @@ export class FleetCoordinator {
         org,
         admission.accessLeases,
       );
+      const limits = costLimits(this.env);
+      if (cost.pricingFallback && hasMonthlyBudget(limits)) {
+        const capped = provider.limitFallbackPrice?.(config, cost.hourlyUSD);
+        if (capped) {
+          config = capped.config;
+          cost.maxUSD = capped.maxUSD;
+          cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
+        }
+      }
       const providerProject = providerProjectForConfig(config);
       const providerRegion = ["aws", "azure", "gcp"].includes(config.provider)
         ? providerRegionForConfig(config)
         : undefined;
+      const lifetimePolicy = newLeaseLifetime(
+        this.env,
+        now,
+        Boolean(workspaceID || config.desktop || config.code),
+        config.lifetimePolicy,
+      );
       let record: LeaseRecord = {
         id: leaseID,
         ...(capacityRequirements ? { capacityRequirements } : {}),
@@ -4867,12 +4883,8 @@ export class FleetCoordinator {
         ...(injectsSSHHostKey ? { sshHostKey: sshPublicKeyIdentity(config.sshHostPublicKey) } : {}),
         workRoot: config.workRoot,
         keep: config.keep,
-        lifetimePolicy: newLeaseLifetime(
-          this.env,
-          now,
-          Boolean(workspaceID || config.desktop || config.code),
-          config.lifetimePolicy,
-        ),
+        // Capped offers require deletion at expiry and cannot enter stop-and-retain.
+        lifetimePolicy: cost.pricingFallback?.maxHourlyUSD ? undefined : lifetimePolicy,
         ...(config.policyNotice ? { policyNotice: config.policyNotice } : {}),
         ttlSeconds: config.ttlSeconds,
         idleTimeoutSeconds: config.idleTimeoutSeconds,
@@ -4913,7 +4925,7 @@ export class FleetCoordinator {
         };
       }
       const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env)),
+        enforceCostLimitUsage(admission.costUsage, record, limits),
       );
       if (limitError) {
         return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
@@ -6351,8 +6363,12 @@ export class FleetCoordinator {
       adoptedTTLSeconds,
       lease.estimatedHourlyUSD,
     );
-    lease.estimatedHourlyUSD = cost.hourlyUSD;
-    lease.maxEstimatedUSD = cost.maxUSD;
+    if (lease.pricingFallback?.maxHourlyUSD) {
+      lease.maxEstimatedUSD = leaseExtensionReservationUSD(lease, adoptedTTLSeconds);
+    } else {
+      lease.estimatedHourlyUSD = cost.hourlyUSD;
+      lease.maxEstimatedUSD = cost.maxUSD;
+    }
     const admission = await this.leaseAdmissionState(
       { owner: input.owner, org: input.org },
       now,
@@ -6958,13 +6974,11 @@ export class FleetCoordinator {
         }
         return failed;
       }
-      const recoveredCost = await quotedLeaseCost(
-        this.env,
-        workspace.provider,
-        recoveredServer.serverType,
-        lease.ttlSeconds,
-        () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
-      );
+      const recoveredRate = keepAuthorizedPrice(lease, recoveredServer, this.env)
+        ? undefined
+        : await quotedLeaseRate(this.env, workspace.provider, recoveredServer.serverType, () =>
+            provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
+          );
       const recovered = await this.state.runExclusive(async () => {
         const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(
           workspaceKey(workspace.owner, workspace.org, workspace.id),
@@ -6990,11 +7004,17 @@ export class FleetCoordinator {
         if (current.state !== "provisioning" && current.state !== "failed") {
           return current;
         }
+        if (recoveredRate && !keepAuthorizedPrice(current, recoveredServer, this.env)) {
+          current.estimatedHourlyUSD = recoveredRate.hourlyUSD;
+          current.maxEstimatedUSD = leaseReservationUSD(
+            current.ttlSeconds,
+            recoveredRate.hourlyUSD,
+          );
+          if (recoveredRate.pricingFallback)
+            current.pricingFallback = recoveredRate.pricingFallback;
+          else delete current.pricingFallback;
+        }
         applyRecoveredServerIdentity(current, recoveredServer);
-        current.estimatedHourlyUSD = recoveredCost.hourlyUSD;
-        current.maxEstimatedUSD = recoveredCost.maxUSD;
-        if (recoveredCost.pricingFallback) current.pricingFallback = recoveredCost.pricingFallback;
-        else delete current.pricingFallback;
         if (
           workspaceCapability
             ? workspaceCapability.recoveredReady(recoveredServer)
@@ -9244,6 +9264,18 @@ export class FleetCoordinator {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
     }
     const shouldDelete = body.delete ?? !lease.keep;
+    if (!shouldDelete && lease.pricingFallback?.maxHourlyUSD) {
+      if (leaseProviderCleanupConfirmed(lease))
+        return json({ lease: this.leaseForRequest(lease, request, admin) });
+      // Retention would remove the machine from expiry cleanup without ending billing.
+      return json(
+        {
+          error: "lease_retention_not_allowed",
+          message: "This machine cannot be kept after release. Delete it or let the lease expire.",
+        },
+        { status: 409 },
+      );
+    }
     if (lease.cleanupStartedAt) {
       // Lifetime readiness/retention claims are not queued deletion requests.
       if (!shouldDelete || lease.releaseDeletesServer !== true) {
@@ -16293,7 +16325,7 @@ export class FleetCoordinator {
             { status: 409 },
           );
         const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
-        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+        if (!leaseCostCanSettle(lease) || (access && !leaseCostCanSettle(access))) {
           return json(
             {
               error: "lease_still_live",
@@ -21070,17 +21102,33 @@ export class FleetCoordinator {
         accessLeases.push(lease);
       }
     };
-    for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
-      prefix: "lease:",
-      limit: storageRecordScanBatchSize,
-      noCache: true,
-    })) {
+    const visit = (lease: LeaseRecord) => {
       const access = providerAccessByID.get(lease.id);
       if (access) {
         // Access reservations own capacity; the canonical lease owns accounting audit history.
         access.accountingResolutions = lease.accountingResolutions ?? [];
       } else {
         addLease(lease);
+      }
+    };
+    if (this.state.admissionHistory) {
+      const overrides = new Set(providerAccessByID.keys());
+      if (excludedLeaseID) overrides.add(excludedLeaseID);
+      await this.state.admissionHistory.visit(
+        storage,
+        costUsage,
+        now,
+        overrides,
+        leaseOwnsAWSSSHAccess,
+        visit,
+      );
+    } else {
+      for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
+        prefix: "lease:",
+        limit: storageRecordScanBatchSize,
+        noCache: true,
+      })) {
+        visit(lease);
       }
     }
     for (const lease of providerAccessByID.values()) {
@@ -26836,6 +26884,27 @@ function providerFromQuery(value: string | null): Provider | undefined {
   return undefined;
 }
 
+function hasMonthlyBudget(limits: CostLimits): boolean {
+  return (
+    limits.maxMonthlyUSD > 0 || limits.maxMonthlyUSDPerOwner > 0 || limits.maxMonthlyUSDPerOrg > 0
+  );
+}
+
+function keepAuthorizedPrice(
+  lease: LeaseRecord,
+  server: Pick<ProviderMachine, "serverType" | "region">,
+  env: Env,
+): boolean {
+  if (lease.pricingFallback?.maxHourlyUSD) return true;
+  return (
+    !lease.pricingFallback &&
+    lease.maxEstimatedUSD > 0 &&
+    lease.serverType === server.serverType &&
+    (!server.region || server.region === lease.region) &&
+    hasMonthlyBudget(costLimits(env))
+  );
+}
+
 function providerRegionForConfig(config: LeaseConfig): string | undefined {
   if (config.provider === "gcp") return config.gcpZone;
   if (config.provider === "azure") return config.azureLocation;
@@ -30171,6 +30240,10 @@ export interface CloudProvider {
     availabilityZones?: string[],
   ): Promise<ProviderFastSnapshotRestore[]>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
+  limitFallbackPrice?(
+    config: LeaseConfig,
+    hourlyUSD: number,
+  ): { config: LeaseConfig; maxUSD: number } | undefined;
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
@@ -32786,7 +32859,9 @@ export class AWSProvider implements CloudProvider {
     image?: LeaseImageIdentity;
     provisioningTiming?: LeaseProvisioningTiming;
   }> {
-    const regions = awsRegionCandidates(config, this.env, this.region);
+    const regions = config.awsSpotMaxPriceUSD
+      ? [config.awsRegion]
+      : awsRegionCandidates(config, this.env, this.region);
     const withLeaseAccess = provisioning?.withLeaseAccess;
     const providerScope = provisioning?.providerScope;
     const recordedAccount = awsProviderScopeAccount(providerScope);
@@ -34533,11 +34608,14 @@ export class AWSProvider implements CloudProvider {
     await this.client.deleteSSHKey(name, leaseID);
   }
 
+  readonly limitFallbackPrice = limitSpotFallback;
+
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
     signal?: AbortSignal,
   ): Promise<number | undefined> {
+    if (config.awsSpotMaxPriceUSD) return Promise.resolve(config.awsSpotMaxPriceUSD);
     // EC2 spot history is not an on-demand quote. Let cost accounting use an
     // explicit override or its conservative AWS fallback for on-demand leases.
     if (config.capacityMarket === "on-demand") return Promise.resolve(undefined);

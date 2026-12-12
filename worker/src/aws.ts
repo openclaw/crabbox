@@ -74,6 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
+import { cappedReservationUSD } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -802,6 +803,27 @@ const sshIngressRangeFamilies = [
     rangesField: "ipv6Ranges",
   },
 ] as const;
+
+export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
+  // A Spot bid cannot limit surplus CPU credit charges on burstable T instances.
+  if (
+    config.target !== "linux" ||
+    config.capacityMarket !== "spot" ||
+    /^t\d/i.test(config.serverType) ||
+    !awsLaunchCandidates(config).includes(config.serverType)
+  )
+    return undefined;
+  // Keep this authorization on the selected Spot offer. Other markets cannot honor the bid.
+  return {
+    config: {
+      ...config,
+      awsSpotMaxPriceUSD: hourlyUSD,
+      awsInstanceTypes: [config.serverType],
+      capacityFallback: "none",
+    },
+    maxUSD: cappedReservationUSD(config.ttlSeconds, hourlyUSD),
+  };
+}
 
 export class EC2SpotClient {
   private readonly aws: AWSFetchClient;
@@ -4527,6 +4549,8 @@ export async function awsRunInstancesParams(input: {
   }
   if (config.capacityMarket !== "on-demand") {
     params["InstanceMarketOptions.MarketType"] = "spot";
+    if (config.awsSpotMaxPriceUSD !== undefined)
+      params["InstanceMarketOptions.SpotOptions.MaxPrice"] = String(config.awsSpotMaxPriceUSD);
     params["InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior"] = "terminate";
     params["InstanceMarketOptions.SpotOptions.SpotInstanceType"] = "one-time";
   }
