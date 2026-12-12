@@ -206,18 +206,21 @@ for path resolution.
 
 ## Leasing model
 
-Use `crabbox run --fail-fast -- make test` for a new coordinator lease when
-the caller decides whether to try again. A refused run admission or lease
-creation (HTTP 409, 429 or 503) or failed provisioning ends the run with a
-nonzero exit. Crabbox cancels an uncertain create or releases a failed
-acquisition instead of asking for a replacement. Without `--fail-fast`, the
-usual recovery and replacement behavior applies.
+Use `crabbox run --fail-fast -- make test` when you want to decide whether
+to start a new run after a coordinator refusal. Crabbox still retries run
+admission and reconciles an uncertain lease request with the same request
+ID and attempt token. A retry notice, even for HTTP 503 or 429, is not a
+final refusal. Region and machine type fallbacks can still succeed.
 
-The coordinator can still select another region or machine type within one
-request. Admission timeouts and lease reads keep their own retry budgets.
-If the lease check fails after those retries during startup, the run stops.
-Warnings about writing events, telemetry or heartbeats are not refusals.
-This mode does not apply to `--id`, `--pool`, `--sync-only` or direct providers.
+If admission or provisioning fails outright or exhausts recovery, Crabbox
+exits nonzero without requesting a replacement. It cancels an uncertain
+create or releases a failed acquisition. A lease check that exhausts its
+retries stops startup or reports failure after teardown without skipping
+release. Event, telemetry and heartbeat warnings are not refusals. SSH-only
+timeouts keep their usual recovery behavior.
+
+The flag requires a new coordinator lease, not `--id`, `--pool`, `--sync-only`
+or a direct provider. Without it, the usual recovery and replacement rules apply.
 
 If `--id` is omitted, Crabbox creates a fresh, non-kept lease and releases it
 when the command exits. With `--id` it reuses an existing lease; `--id` accepts

@@ -237,14 +237,11 @@ func (b *coordinatorLeaseBackend) Acquire(ctx context.Context, req AcquireReques
 		}
 		return acquired, nil
 	}
-	if runFailFast(ctx) {
-		return b.acquireOnce(ctx, req.Keep, req.RequestedSlug)
-	}
 	lease, err := acquireAttemptsRetry(b.rt, req.Keep, func() (LeaseTarget, error) {
 		return b.acquireOnce(ctx, req.Keep, req.RequestedSlug)
 	})
-	if err == nil {
-		return lease, nil
+	if err == nil || runFailFast(ctx) {
+		return lease, err
 	}
 	fallback, ok := b.direct.(CoordinatorAcquisitionFallback)
 	if !ok {
@@ -331,7 +328,7 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 			if isCoordinatorStaleInstanceCleanedError(err) {
 				return LeaseTarget{}, err
 			}
-			if isCoordinatorStaleInstanceCleanedSignal(err) {
+			if !runFailFast(ctx) && isCoordinatorStaleInstanceCleanedSignal(err) {
 				return LeaseTarget{}, coordinatorStaleInstanceCleanedError{err: err}
 			}
 		}
@@ -379,10 +376,11 @@ func (b *coordinatorLeaseBackend) acquireOnceWithLeaseID(ctx context.Context, ke
 	target = bootstrapNetworkTarget(cfg, server, target)
 	initialTarget = bootstrapNetworkTarget(cfg, server, initialTarget)
 	err = bootstrapPreparedManagedWindowsDesktop(waitCtx, cfg, &target, initialTarget, publicKey, b.rt.Stderr)
-	if err == nil && runFailFast(ctx) {
-		// Join the watch before accepting SSH success racing a failed lease check.
+	if runFailFast(ctx) {
 		stopLeaseWatch()
-		err = context.Cause(waitCtx)
+		if cause := context.Cause(waitCtx); cause != nil {
+			err = cause
+		}
 	} else {
 		defer stopLeaseWatch()
 	}
@@ -670,7 +668,7 @@ func (b *coordinatorLeaseBackend) createCoordinatorLeaseWithProgressMode(ctx con
 		}
 		cancelOnError = coordinatorCreateLeaseErrorMayHaveCommitted(err) ||
 			(isCoordinatorStaleInstanceError(err) && !isCoordinatorStaleInstanceCleanedSignal(err))
-		if !runAdmissionRefused(ctx, err) && coordinatorCreateLeaseErrorCanReplay(err) && createCtx.Err() == nil {
+		if coordinatorCreateLeaseErrorCanReplay(err) && createCtx.Err() == nil {
 			lease, err = b.recoverCoordinatorLeaseAfterCreateError(createCtx, leaseID, fixed, create, err)
 			rebound = err == nil
 		}
@@ -797,7 +795,7 @@ func (b *coordinatorLeaseBackend) abandonUnrecoveredCoordinatorLeaseCreate(ctx c
 	if err := b.cancelCoordinatorLeaseCreate(cancelCtx, leaseID, slug, createAttemptID); err != nil {
 		return errors.Join(createErr, fmt.Errorf("cancel unrecovered coordinator lease create %s: %w", leaseID, err))
 	}
-	if isCoordinatorStaleInstanceError(createErr) {
+	if !runFailFast(ctx) && isCoordinatorStaleInstanceError(createErr) {
 		return coordinatorStaleInstanceCleanedError{err: createErr}
 	}
 	return createErr
@@ -886,7 +884,7 @@ func (b *coordinatorLeaseBackend) recoverCoordinatorLeaseAfterCreateError(
 		if err == nil {
 			return lease, nil
 		}
-		if runAdmissionRefused(ctx, err) || !coordinatorCreateLeaseErrorCanReplay(err) {
+		if !coordinatorCreateLeaseErrorCanReplay(err) {
 			return CoordinatorLease{}, err
 		}
 		select {
@@ -1367,6 +1365,9 @@ func (b *coordinatorLeaseBackend) releaseLeaseUnderClaimFence(ctx context.Contex
 			return false, inspectErr
 		}
 		if inspectErr != nil {
+			if runFailFast(ctx) && coordinatorReadRetryReason(inspectErr) != "" {
+				outcome.leaseReadErr = fmt.Errorf("check lease %s before release: %w", req.Lease.LeaseID, inspectErr)
+			}
 			fmt.Fprintf(b.rt.Stderr, "warning: could not inspect lease before release: %v\n", inspectErr)
 		} else {
 			if err := ValidateLeaseTargetProviderIdentity(fresh, ProviderIdentityExpectation{LeaseID: req.Lease.LeaseID}); err != nil {

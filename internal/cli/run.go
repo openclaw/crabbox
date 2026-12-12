@@ -472,7 +472,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	defaults := defaultConfig()
 	fs := newFlagSet("run", a.Stderr)
 	runFlags := registerRunFlags(fs, defaults, ordinaryLeaseCreateFlagRegistrationOptions())
-	failFast := fs.Bool("fail-fast", false, "stop on the first coordinator refusal without retrying or replacing the lease")
+	failFast := fs.Bool("fail-fast", false, "stop after coordinator recovery fails instead of requesting another lease")
 	gitSeedRange := fs.String("git-seed-range", "", "import only BASE..HEAD above an anonymously fetchable HTTPS base (full commit IDs)")
 	gitSeedSource := fs.String("git-seed-source", "", "Git metadata source: origin or explicit offline local objects")
 	var requiredArtifactChanges stringListFlag
@@ -1720,6 +1720,9 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		cleanup.Attempted = true
 		releaseCtx := contextWithoutWorkspaceOwner(context.WithoutCancel(ctx))
 		outcome, releaseErr := releaseApp.releaseBackendLeaseWithOutcomeBestEffort(releaseCtx, sshBackend, cfg, LeaseTarget{Server: server, SSH: target, LeaseID: leaseID, Coordinator: coord})
+		if outcome.leaseReadErr != nil {
+			err = recordFailure(errors.Join(err, outcome.leaseReadErr))
+		}
 		if releaseErr != nil {
 			recordCleanupFailure(leaseReleaseFailureReason(releaseErr, outcome.Terminal), releaseErr)
 		}
@@ -2365,7 +2368,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	beforeCommandLeaseReplacementAttempted := false
 	replaceLeaseAfterBeforeCommandSSHFailure := func(waitErr error) (bool, error) {
-		if *failFast || beforeCommandLeaseReplacementAttempted ||
+		if beforeCommandLeaseReplacementAttempted ||
 			!shouldReplaceLeaseAfterBeforeCommandSSHFailure(waitErr, acquired, useCoordinator, *leaseIDFlag != "", *keep, *keepOnFailure, *noSync, *syncOnly, *stopAfter, requestedSlug) {
 			return false, nil
 		}
@@ -2388,14 +2391,19 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 		oldLeaseCleanupStartedAt := time.Now()
 		oldReleaseCtx := contextWithoutWorkspaceOwner(ctx)
+		var oldLeaseReadErr error
 		oldLeaseCleanupErr := releaseReplacementLease(oldReleaseCtx, &lifecycleOwner, &releaseResolvedLease, sshBackend, func(releaseCtx context.Context) (ReleaseLeaseOutcome, error) {
 			outcome, releaseErr := releaseApp.releaseBackendLeaseWithOutcomeBestEffort(releaseCtx, sshBackend, cfg, oldLease)
 			// A failed replacement acquisition can leave this as the final lease.
 			cleanup.Stopped = outcome.Terminal
+			oldLeaseReadErr = outcome.leaseReadErr
 			return outcome, errors.Join(releaseErr, runtimeScope.afterRelease(releaseCtx, oldLeaseID, sshBackend, outcome, releaseErr))
 		})
 		if oldLeaseCleanupErr == nil {
 			oldLeaseCleanupErr = runtimeScope.finalizeLease(context.WithoutCancel(oldReleaseCtx), oldLeaseID, false, nil)
+		}
+		if oldLeaseReadErr != nil {
+			return true, errors.Join(oldLeaseReadErr, oldLeaseCleanupErr)
 		}
 		oldLeaseCleanupDuration := time.Since(oldLeaseCleanupStartedAt)
 		if oldLeaseCleanupErr != nil {
@@ -5407,13 +5415,18 @@ var coordinatorLeaseWatchInterval = 10 * time.Second
 
 func startCoordinatorLeaseWatch(ctx context.Context, coord *CoordinatorClient, leaseID string, cancel context.CancelCauseFunc, stderr io.Writer) func() {
 	watchCtx, stop := context.WithCancel(ctx)
+	checkCtx := watchCtx
+	if runFailFast(ctx) {
+		// SSH readiness stops scheduling checks, not the current bounded read.
+		checkCtx = ctx
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(coordinatorLeaseWatchInterval)
 		defer ticker.Stop()
 		for {
-			if !coordinatorLeaseStillActive(watchCtx, coord, leaseID, cancel, stderr) {
+			if !coordinatorLeaseStillActive(checkCtx, coord, leaseID, cancel, stderr) || watchCtx.Err() != nil {
 				return
 			}
 			select {

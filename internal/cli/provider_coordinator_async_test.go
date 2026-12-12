@@ -680,6 +680,8 @@ func TestRunFailFast(t *testing.T) {
 				case 1:
 					return nil, context.DeadlineExceeded
 				case 2:
+					return coordinatorAsyncResponse(429, map[string]string{"error": "rate_limited"})
+				case 3:
 					run := CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"true"}}
 					return coordinatorAsyncResponse(200, CoordinatorRunResponse{Run: run})
 				}
@@ -690,45 +692,34 @@ func TestRunFailFast(t *testing.T) {
 		r.Event("command.started", "command", "")
 		r.waitForEvents(10 * time.Second)
 		r.appendTelemetryBestEffort(ctx, &LeaseTelemetry{})
-		if err := r.requireHandle(); err != nil || admissions != 2 || events == 0 || telemetry != 1 {
+		if err := r.requireHandle(); err != nil || admissions != 3 || events == 0 || telemetry != 1 {
 			t.Fatalf("admissions=%d events=%d telemetry=%d err=%v", admissions, events, telemetry, err)
 		}
 		r = newRunRecorder(ctx, f.backend.coord, f.cfg, []string{"true"}, "", &f.stderr, false, admissionTestRunID)
-		if r.requireHandle() == nil || r.createPending || admissions != 3 {
+		if r.requireHandle() == nil || r.createPending || admissions != 3+runAdmissionAttempts {
 			t.Fatalf("admission requests=%d pending=%v err=%v", admissions, r.createPending, r.createErr)
 		}
 	})
-	for _, tc := range []struct {
-		name     string
-		attempts int
-		refuse   bool
-	}{
-		{"overload", 1, true},
-		{"timeout then overload", 2, true},
-		{"timeout then success", 2, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, recoverCreate := range []bool{true, false} {
+		t.Run(fmt.Sprintf("create recovery=%v", recoverCreate), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCoordinatorAsyncFixture(t, false)
 				f.onCreate = func(*http.Request) (*http.Response, error) {
-					if f.creates < tc.attempts {
+					if f.creates == 1 {
 						return coordinatorAsyncResponse(503, map[string]string{"error": "lease_admission_timeout"})
 					}
-					if tc.refuse {
-						return coordinatorAsyncResponse(503, map[string]string{"error": "coordinator_overloaded"})
+					if recoverCreate && f.creates == 3 {
+						return f.reply(f.lease("active"))
 					}
-					return f.reply(f.lease("active"))
+					return coordinatorAsyncResponse(503, map[string]string{"error": "coordinator_overloaded"})
 				}
 				lease, err := f.acquire(ctx)
-				if f.creates != tc.attempts {
-					t.Fatalf("creates=%d, want %d", f.creates, tc.attempts)
-				}
-				if tc.refuse {
-					if coordinatorResponseErrorCode(err, 503) != "coordinator_overloaded" || f.cancels != 1 {
-						t.Fatalf("cancels=%d err=%v", f.cancels, err)
+				if recoverCreate {
+					if err != nil || lease.State != "active" || f.cancels != 0 {
+						t.Fatalf("creates=%d lease=%s cancels=%d err=%v", f.creates, lease.State, f.cancels, err)
 					}
-				} else if err != nil || lease.State != "active" || f.cancels != 0 {
-					t.Fatalf("creates=%d lease=%s cancels=%d err=%v", f.creates, lease.State, f.cancels, err)
+				} else if !errors.Is(err, context.DeadlineExceeded) || f.cancels != 1 || time.Since(f.started) != coordinatorCreateLeaseRecoveryTimeout {
+					t.Fatalf("elapsed=%s cancels=%d err=%v", time.Since(f.started), f.cancels, err)
 				}
 			})
 		})
@@ -745,9 +736,10 @@ func TestRunFailFast(t *testing.T) {
 				}
 				watch, cancel := context.WithCancelCause(ctx)
 				defer cancel(nil)
-				active := coordinatorLeaseStillActive(watch, f.backend.coord, f.requested, cancel, &f.stderr)
-				if f.gets < 2 || active != recoverRead || (watch.Err() == nil) != recoverRead {
-					t.Fatalf("reads=%d active=%t cause=%v", f.gets, active, context.Cause(watch))
+				stop := startCoordinatorLeaseWatch(watch, f.backend.coord, f.requested, cancel, &f.stderr)
+				stop()
+				if f.gets < 2 || (watch.Err() == nil) != recoverRead {
+					t.Fatalf("reads=%d cause=%v", f.gets, context.Cause(watch))
 				}
 			})
 		})

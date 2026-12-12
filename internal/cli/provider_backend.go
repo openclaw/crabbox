@@ -546,6 +546,8 @@ type ReleaseLeaseOutcome struct {
 	// resource and finishes it asynchronously. Guest files go with the resource,
 	// but the lease stays recoverable until teardown is confirmed.
 	TeardownAccepted bool
+	// A failed lease check does not prevent or invalidate confirmed deletion.
+	leaseReadErr error
 }
 
 // ReleaseLeaseOutcomeBackend performs the same guarded operation as ReleaseLease

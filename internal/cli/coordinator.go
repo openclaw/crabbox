@@ -2511,26 +2511,6 @@ func runAdmissionBody(leaseID string, cfg Config, command []string, label string
 	return body
 }
 
-// Only admission and lease creation can refuse a run. Reporting writes and
-// lease reads have separate recovery budgets, even for the same HTTP status.
-func runAdmissionRefused(ctx context.Context, err error) bool {
-	var response CoordinatorHTTPError
-	if !runFailFast(ctx) || !errors.As(err, &response) {
-		return false
-	}
-	switch response.StatusCode {
-	case http.StatusConflict, http.StatusTooManyRequests:
-		return true
-	case http.StatusServiceUnavailable:
-		return coordinatorResponseErrorCode(err, response.StatusCode) != "lease_admission_timeout"
-	}
-	return false
-}
-
-func retryRunAdmission(ctx context.Context, err error) bool {
-	return !runAdmissionRefused(ctx, err) && runRecorderFinishRetryable(err)
-}
-
 func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string) (CoordinatorRun, error) {
 	body := runAdmissionBody(leaseID, cfg, command, label)
 	// Only identity-bound admission is replayed, within the caller's deadline.
@@ -2572,7 +2552,7 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 			}
 			return res.Run, nil
 		}
-		if !retryRunAdmission(ctx, err) || attempt == runAdmissionAttempts || ctx.Err() != nil {
+		if !runRecorderFinishRetryable(err) || attempt == runAdmissionAttempts || ctx.Err() != nil {
 			break
 		}
 		delay := runAdmissionRetryDelay(attempt, err)
