@@ -206,6 +206,8 @@ target: linux
 asciiBox:
   baseUrl: https://ascii.dev
   cliPath: box
+  from: "" # saved snapshot name or bsh_ share code
+  environment: "" # account default environment
   noEnv: false
   noSnapshots: false
   visibility: "" # organization default; or private/shared
@@ -217,6 +219,8 @@ Provider flags (legacy compatibility names):
 ```text
 --ascii-box-base-url
 --ascii-box-cli
+--ascii-box-environment
+--ascii-box-from
 --ascii-box-no-env
 --ascii-box-no-snapshots
 --ascii-box-visibility
@@ -252,6 +256,25 @@ This option does not remove secrets subsequently copied into the sandbox or
 prove that its current disk or snapshots are secretless. Build reusable snapshots
 from a clean sandbox, control what is synchronized, and do not treat no-env as a
 snapshot sanitization operation.
+
+## Snapshot source and environment
+
+Set `asciiBox.from` or pass `--ascii-box-from <name>` to create the sandbox from
+a Boat saved snapshot (`boat snapshot <id> <name>`) or a `bsh_` share code. The
+sandbox starts from that frozen disk, so a prepared image with toolchains and
+warm dependency caches boots ready. Omitting a machine class lets Boat inherit
+the type the snapshot was saved from.
+
+Set `asciiBox.environment` or pass `--ascii-box-environment <name>` to attach a
+named Boat environment (repositories, secrets, credentials) instead of the
+account default. It cannot be combined with `noEnv`.
+
+Both ordinary and fixed-ID creation carry these settings. The local claim records
+the requested snapshot and environment, and reusing a lease with different values
+requires a new lease; status and owned cleanup remain available. When Boat reports
+the sandbox's environment, Crabbox refuses SSH access if it differs from the
+request. Boat does not report the snapshot a sandbox was created from, so the
+snapshot is a recorded request, not an attestation.
 
 ## Snapshot and visibility controls
 
