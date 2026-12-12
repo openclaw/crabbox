@@ -11,7 +11,9 @@ import {
   monthKey,
 } from "./usage";
 
-const maxRereads = storageRecordScanBatchSize;
+// Keep the index useful beyond one page of active leases, but cap both the
+// total number of live records and the number of outstanding storage reads.
+const maxRereads = 4 * storageRecordScanBatchSize;
 const maxCharges = 16_384;
 
 type Charge = Pick<LeaseRecord, "owner" | "org"> & { committedUSD: number };
@@ -26,16 +28,36 @@ interface History {
 export class AdmissionHistory {
   private history: History | undefined;
   private revision = 0;
+  private staged: { storage: CoordinatorStorageView; history?: History } | undefined;
 
   constructor(private readonly canPublish: (storage: CoordinatorStorageView) => boolean) {}
+
+  // Native callbacks can retry. Only the final committed attempt can seed the
+  // cache. An overlapping attempt displaces this candidate, never the live view.
+  beginTransaction(storage: CoordinatorStorageView): void {
+    this.staged = { storage };
+  }
+
+  finishTransaction(storage: CoordinatorStorageView, committed: boolean): void {
+    if (this.staged?.storage !== storage) return;
+    if (committed && this.staged.history) this.history = this.staged.history;
+    this.staged = undefined;
+  }
 
   invalidate(key?: unknown): void {
     if (typeof key !== "string") {
       this.history = undefined;
+      this.staged = undefined;
     } else {
       if (!key.startsWith("lease:")) return;
-      this.history?.reread.add(key.slice("lease:".length));
+      // New reservations can be written after the accounting scan within
+      // the very transaction that produced it. Reread them on the next visit.
+      const id = key.slice("lease:".length);
+      this.history?.reread.add(id);
+      this.staged?.history?.reread.add(id);
       if (this.history && this.history.reread.size > maxRereads) this.history = undefined;
+      if (this.staged?.history && this.staged.history.reread.size > maxRereads)
+        this.staged = undefined;
     }
     this.revision++;
   }
@@ -67,15 +89,20 @@ export class AdmissionHistory {
     const revision = this.revision;
     const history = this.history;
     const publishable = this.canPublish(storage);
+    const stage = this.staged?.storage === storage ? this.staged : undefined;
     const ids = new Set(history?.reread);
     for (const id of overrides) ids.add(id);
     if (history?.month === usage.month && ids.size <= maxRereads) {
       const current = new Map<string, LeaseRecord | undefined>();
-      await Promise.all(
-        [...ids].map(async (id) => {
-          current.set(id, await storage.get<LeaseRecord>(`lease:${id}`, { noCache: true }));
-        }),
-      );
+      const keysToRead = [...ids];
+      for (let i = 0; i < keysToRead.length; i += storageRecordScanBatchSize) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- limit concurrent point reads to one page.
+        await Promise.all(
+          keysToRead.slice(i, i + storageRecordScanBatchSize).map(async (id) => {
+            current.set(id, await storage.get<LeaseRecord>(`lease:${id}`, { noCache: true }));
+          }),
+        );
+      }
       // A write during hydration may have changed the set itself. Fall back before
       // contributing anything to the caller's usage or access list.
       if (revision === this.revision) {
@@ -105,9 +132,10 @@ export class AdmissionHistory {
       }
     }
 
-    let next: History | undefined = publishable
-      ? { month: usage.month, charges: new Map(), reread: new Set() }
-      : undefined;
+    let next: History | undefined =
+      publishable || stage
+        ? { month: usage.month, charges: new Map(), reread: new Set() }
+        : undefined;
     for await (const [key, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
       prefix: "lease:",
       limit: storageRecordScanBatchSize,
@@ -124,6 +152,8 @@ export class AdmissionHistory {
       // Bound memory and point reads even when history or active capacity grows.
       if (next.charges.size > maxCharges || next.reread.size > maxRereads) next = undefined;
     }
-    if (next && revision === this.revision && this.canPublish(storage)) this.history = next;
+    if (!next || revision !== this.revision) return;
+    if (stage && stage === this.staged) stage.history = next;
+    else if (publishable && this.canPublish(storage)) this.history = next;
   }
 }

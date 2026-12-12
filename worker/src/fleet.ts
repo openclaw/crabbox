@@ -57,6 +57,7 @@ import {
   retainedReconcileDue,
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
+import type { RunHint } from "./run-history";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
@@ -10363,15 +10364,19 @@ export class FleetCoordinator {
       );
     }
     await this.hydrateEgressSessionState(lease.id);
-    const visibleRuns = await this.recentRuns(12, async (run) => {
-      if (run.leaseIDs !== undefined && !this.runReferencesLease(run, lease.id)) {
-        return false;
-      }
-      await this.ensureRunLeaseAttribution(run);
-      return (
-        this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request, lease)
-      );
-    });
+    const visibleRuns = await this.recentRuns(
+      12,
+      (run) => !run.leaseIDs || this.runReferencesLease(run, lease.id),
+      async (run) => {
+        if (run.leaseIDs !== undefined && !this.runReferencesLease(run, lease.id)) {
+          return false;
+        }
+        await this.ensureRunLeaseAttribution(run);
+        return (
+          this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request, lease)
+        );
+      },
+    );
     return portalLeaseDetail(
       this.publicLeaseRecord(lease),
       visibleRuns.map(publicRunRecord),
@@ -17012,15 +17017,23 @@ export class FleetCoordinator {
     const state = url.searchParams.get("state") ?? "";
     const limit = clampLimit(url.searchParams.get("limit"), 50);
     const admin = isAdminRequest(request);
-    const runs = await this.recentRuns(limit, async (run) => {
-      if (
-        (owner && run.owner !== owner) ||
-        (org && !orgMatchesForFilter(run.org, org)) ||
-        (state && run.state !== state) ||
-        (leaseID && run.leaseIDs !== undefined && !this.runReferencesLease(run, leaseID))
-      ) {
-        return false;
-      }
+    const matches = (run: RunHint) =>
+      (!owner || run.owner === owner) &&
+      (!org || orgMatchesForFilter(run.org, org)) &&
+      (!state || run.state === state) &&
+      (!leaseID || !run.leaseIDs || this.runReferencesLease(run, leaseID));
+    const viewer = requestOwner(request);
+    const viewerOrg = requestOrg(request, this.env);
+    const possible = (run: RunHint) =>
+      matches(run) &&
+      (admin ||
+        (run.owner === viewer && run.org === viewerOrg) ||
+        !run.leaseIDs ||
+        !run.leaseOwners ||
+        run.leaseOwners.some((entry) => entry.owner === viewer && entry.org === viewerOrg) ||
+        (!run.leaseOwners.length && validLeaseID(run.leaseID)));
+    const runs = await this.recentRuns(limit, possible, async (run) => {
+      if (!matches(run)) return false;
       if (admin && !leaseID) {
         return true;
       }
@@ -21423,19 +21436,29 @@ export class FleetCoordinator {
 
   private async recentRuns(
     limit: number,
+    possible: (run: RunHint) => boolean,
     accept: (run: RunRecord) => Promise<boolean>,
   ): Promise<RunRecord[]> {
-    const recent: RunRecord[] = [];
-    await this.visitStorageRecords<RunRecord>(
-      "run:",
-      async (run) => {
-        if (await accept(run)) {
-          retainRecentRun(recent, run, limit);
-        }
-      },
-      { allowConcurrency: true },
+    const scan = async (observe?: (run: RunRecord, key: string) => void) => {
+      const recent: RunRecord[] = [];
+      await this.visitStorageRecords<RunRecord>(
+        "run:",
+        async (run, key) => {
+          observe?.(run, key);
+          if (await accept(run)) retainRecentRun(recent, run, limit);
+        },
+        { allowConcurrency: true },
+      );
+      return recent;
+    };
+    const indexed = await this.state.runHistory?.recent(
+      this.state.storage,
+      limit,
+      possible,
+      accept,
+      scan,
     );
-    return recent;
+    return indexed ?? scan();
   }
 
   private async pruneTerminalRuns(): Promise<void> {
@@ -21993,7 +22016,7 @@ export class FleetCoordinator {
     }
   }
 
-  private runReferencesLease(run: RunRecord, leaseID: string): boolean {
+  private runReferencesLease(run: RunHint, leaseID: string): boolean {
     return run.leaseID === leaseID || run.leaseIDs?.includes(leaseID) === true;
   }
 

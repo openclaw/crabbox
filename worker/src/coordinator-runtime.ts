@@ -1,6 +1,7 @@
 import { AdmissionHistory } from "./admission-history";
 import { AsyncMutex } from "./async-mutex";
 import { recordDurableObjectStorageFailure } from "./durable-object-errors";
+import { RunHistory } from "./run-history";
 export interface CoordinatorStorageView {
   get<T>(
     key: string,
@@ -39,6 +40,7 @@ async function storageOperation<T>(operation: () => Promise<T>): Promise<T> {
 function trackedStorageView<T extends CoordinatorStorageView>(
   storage: T,
   history: AdmissionHistory,
+  runs: RunHistory,
 ): T {
   const operations = new Set<PropertyKey>([
     "get",
@@ -54,9 +56,20 @@ function trackedStorageView<T extends CoordinatorStorageView>(
     get: (target, key) => {
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
+      if (key === "rollback") {
+        return () => {
+          // Explicit native rollback may resolve the transaction promise.
+          history.invalidate();
+          runs.invalidate();
+          return Reflect.apply(value, target, []);
+        };
+      }
       if (operations.has(key)) {
         return (...args: unknown[]) => {
-          if (key === "put" || key === "delete" || key === "deleteAll") history.invalidate(args[0]);
+          if (key === "put" || key === "delete" || key === "deleteAll") {
+            history.invalidate(args[0]);
+            runs.invalidate(args[0]);
+          }
           return storageOperation(() => Reflect.apply(value, target, args));
         };
       }
@@ -345,6 +358,7 @@ export interface CoordinatorWebSocketUpgradeOptions {
 }
 
 export interface CoordinatorRuntime {
+  readonly runHistory?: RunHistory;
   readonly admissionHistory?: AdmissionHistory;
   readonly storage: CoordinatorStorage;
   readonly ephemeralWebSocketMaxPayloadBytes: number;
@@ -380,6 +394,7 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
   readonly ephemeralWebSocketMaxPayloadBytes = 32 * 1024 * 1024;
   private readonly attachments = new WeakMap<WebSocket, unknown>();
   private readonly exclusive = new AsyncMutex();
+  readonly runHistory = new RunHistory(() => this.pendingStorageWrites > 0);
   readonly admissionHistory = new AdmissionHistory(
     (storage) => storage === this.storage && this.pendingStorageWrites === 0,
   );
@@ -394,7 +409,8 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
       "setAlarm",
       "deleteAlarm",
     ]);
-    this.storage = new Proxy(trackedStorageView(state.storage, this.admissionHistory), {
+    const tracked = trackedStorageView(state.storage, this.admissionHistory, this.runHistory);
+    this.storage = new Proxy(tracked, {
       get: (target, key) => {
         const value: unknown = Reflect.get(target, key, target);
         if (typeof value !== "function") return value;
@@ -405,6 +421,7 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
         if (key === "transactionSync") {
           return (...args: unknown[]) => {
             this.admissionHistory.invalidate();
+            this.runHistory.invalidate();
             this.storageRevision++;
             try {
               return Reflect.apply(value, target, args);
@@ -426,19 +443,36 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
     callback: (transaction: DurableObjectTransaction) => Promise<T>,
   ): Promise<T> {
     const callbackFailures = new Set<unknown>();
+    let revision: number | undefined;
+    let attempt: DurableObjectTransaction | undefined;
+    let committed = false;
     try {
-      return await this.state.storage.transaction(async (transaction) => {
+      const result = await this.state.storage.transaction(async (transaction) => {
+        if (attempt) this.admissionHistory.finishTransaction(attempt, false);
+        attempt = trackedStorageView(transaction, this.admissionHistory, this.runHistory);
+        if (this.pendingStorageWrites === 1) {
+          revision = this.storageRevision;
+          this.admissionHistory.beginTransaction(attempt);
+        }
         try {
-          return await callback(trackedStorageView(transaction, this.admissionHistory));
+          return await callback(attempt);
         } catch (error) {
           callbackFailures.add(error);
           throw error;
         }
       });
+      committed = true;
+      return result;
     } catch (error) {
       // Callback failures are application errors unless a native call already marked them.
       if (!callbackFailures.has(error)) recordDurableObjectStorageFailure(error);
       throw error;
+    } finally {
+      if (attempt)
+        this.admissionHistory.finishTransaction(
+          attempt,
+          committed && revision === this.storageRevision,
+        );
     }
   }
 
