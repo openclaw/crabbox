@@ -552,7 +552,7 @@ export interface AWSRootDiskIdentity {
 }
 
 export interface LeaseAccountingResolution {
-  kind: "verified-cost" | "accept-estimate" | "provider-bound";
+  kind: "verified-cost" | "accept-estimate";
   amountUSD: number;
   reason: string;
   actor: string;

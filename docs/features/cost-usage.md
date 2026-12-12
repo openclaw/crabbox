@@ -97,7 +97,7 @@ Three cost figures are reported per lease:
   provisioned a resource contributes zero. Recorded compute intervals account for
   retained machines that stop and resume; otherwise runtime uses the existing
   creation and end/release timestamps. A capped fallback keeps its reservation
-  until the cost is resolved, as described below.
+  after cleanup unless an admin resolves the cost.
 
 Elapsed cost and displayed amounts retain nearest-cent rounding. Existing stored
 reservations remain unchanged; the upward rounding applies to new reservations
@@ -182,43 +182,22 @@ to two hours reserves $6.35 in total. The extra time does not extend the lease.
 A request to retain a capped machine after release returns HTTP 409 and
 leaves the lease scheduled to expire. Delete the machine or let the lease expire.
 
-The reservation stays in place until the provider confirms cleanup. An admin
-cannot settle the cost while deletion is pending. If cleanup takes longer than
-the reserved interval, accounting continues to count elapsed time at the bid.
-Each attempt can make several requests. Slow or repeated cleanup attempts
-can therefore exceed the reservation.
-
-When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
-quote, it tries to verify the final compute cost while AWS can still identify
-the terminated instance. It checks the account, lease tag, instance type,
-platform and zone. It requires complete price history covering creation or
-launch, whichever came first, through cleanup. It uses the highest rate over
-that interval, limited to the enforced hourly bid when present. It applies
-the minimum billing time and rounds seconds and cents up.
-
-The coordinator records this upper bound as a `provider-bound` resolution in
-the same audit history as admin corrections. The amount can exceed the original
-reservation. An admin can supersede it with a verified cost.
-
-Burstable T-series instances require admin review because
-[surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
-can cost extra beyond the Spot rate (AWS, checked 2026-12-11). Missing instance
-details, incomplete or paginated history, provider errors, and other providers
-or markets also leave the charge unresolved.
-
-A capped Spot lease keeps its full reservation if verification fails. Creating
-or extending a lease never retries historical pricing. An admin can resolve
-the charge using the commands below.
+A capped lease keeps its full reservation after cleanup, even if it ends early.
+The coordinator does not reprice the lease from historical Spot prices. If
+cleanup takes longer than the reserved interval, the committed amount grows
+at the bid rate through provider confirmation. Each attempt can make several
+requests, so slow or repeated cleanup can exceed the reservation. An admin can
+record the verified cost once the provider confirms cleanup.
 
 Without an enforceable maximum, a failed quote still blocks the request under
-a monthly limit. This includes burstable instances. An older uncapped fallback
-blocks requests in the affected budget while it holds a reservation or has
-a positive unresolved charge. A completed lease whose committed cost rounds
-to $0.00 still reports the failed quote without blocking other requests.
+a monthly limit. This includes burstable T-series instances because
+[surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
+can cost extra beyond the Spot rate (AWS, checked 2026-12-11).
 
-AWS references (checked 2026-12-11): [instance visibility](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html),
-[Spot history](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html),
-[billing by state](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-lifecycle.html).
+An older uncapped fallback blocks requests in the affected budget while it
+holds a reservation or has a positive unresolved charge. A completed lease
+whose committed cost rounds to $0.00 still reports the failed quote without
+blocking other requests.
 
 Intentional static estimates for providers or markets without
 a live quote retain their existing behavior. Historical leases created before
@@ -254,7 +233,7 @@ or block new admissions on pricing uncertainty. Dollar limits and unresolved
 fallbacks on other leases remain enforced. A request without an enforceable
 maximum needs restored pricing or an explicit rate before admission.
 
-Each resolution appends its kind, amount, reason, admin or coordinator actor, and server
+Each resolution appends its kind, amount, reason, authenticated actor, and server
 timestamp to the lease's `accountingResolutions` audit history. A later correction
 supersedes the earlier amount while preserving all prior entries. `--json` returns
 the complete history; admins can also read it without changing accounting via

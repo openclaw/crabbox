@@ -268,7 +268,7 @@ export function addLeaseToActiveLimitUsage(usage: CostLimitUsage, lease: LeaseRe
   }
 }
 
-export function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
+function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
   const rate = fallback?.maxHourlyUSD;
   return rate !== undefined && Number.isFinite(rate) && rate > 0 ? rate : undefined;
 }

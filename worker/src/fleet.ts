@@ -38,11 +38,7 @@ import {
   lifetimeEnforced,
 } from "./lease-lifetime";
 import { ProviderRequestTimeoutError, withProviderOperationDeadline } from "./provider-deadline";
-import {
-  cachedProviderPrice,
-  pricingFallback,
-  ProviderPriceUnavailableError,
-} from "./provider-pricing";
+import { cachedProviderPrice, ProviderPriceUnavailableError } from "./provider-pricing";
 import {
   ReadyPoolAccess,
   portablePoolPrefix,
@@ -577,7 +573,6 @@ import {
   enforceBudgetLimitUsage,
   leaseCost,
   leaseCostCanSettle,
-  leaseReservesBudget,
   leaseUsage,
   monthKey,
   quotedLeaseRate,
@@ -16315,62 +16310,13 @@ export class FleetCoordinator {
         { status: 400 },
       );
     }
-    return this.recordUsageResolution(leaseID, {
-      kind: input.kind,
-      amountUSD: input.amountUSD as number,
-      actor: requestOwner(request),
-      reason: input.reason.trim(),
-    });
-  }
-
-  private async resolveCleanupCost(lease: LeaseRecord): Promise<void> {
-    if (
-      !lease.pricingFallback ||
-      lease.accountingResolutions?.length ||
-      leaseReservesBudget(lease) ||
-      !leaseProviderCleanupConfirmed(lease)
-    )
-      return;
-    const provider = managedLeaseProvider(lease);
-    if (!provider) return;
-    try {
-      const amountUSD = await this.provider(
-        provider,
-        lease.region,
-        lease.providerProject,
-      ).historicalCostBound?.(lease);
-      if (amountUSD === undefined || !Number.isFinite(amountUSD) || amountUSD <= 0) return;
-      await this.recordUsageResolution(
-        lease.id,
-        {
-          kind: "provider-bound",
-          amountUSD,
-          actor: "coordinator",
-          reason: "Upper bound from historical provider pricing through cleanup",
-        },
-        lease,
-      );
-    } catch (error) {
-      // Cleanup has committed. Unverified costs still require admin resolution.
-      console.warn(
-        JSON.stringify({
-          event: "pricing_recovery_failed",
-          leaseID: lease.id,
-          ...pricingFallback(error),
-        }),
-      );
-    }
-  }
-
-  private async recordUsageResolution(
-    leaseID: string,
-    input: Omit<LeaseAccountingResolution, "timestamp">,
-    expected?: LeaseRecord,
-  ): Promise<Response> {
+    const kind = input.kind;
+    const reason = input.reason.trim();
+    const amountUSD = input.amountUSD as number;
     return this.state.runExclusive(() =>
       this.state.storage.transaction(async (storage) => {
         const lease = await storage.get<LeaseRecord>(leaseKey(leaseID));
-        if (!lease || (expected && !sameLeaseRecord(lease, expected))) return notFound();
+        if (!lease) return notFound();
         if (!lease.pricingFallback)
           return json(
             { error: "no_pricing_fallback", message: "lease has no recorded pricing fallback" },
@@ -16388,12 +16334,14 @@ export class FleetCoordinator {
           );
         }
         const resolution: LeaseAccountingResolution = {
-          ...input,
+          kind,
           amountUSD:
-            input.kind === "accept-estimate"
-              ? leaseUsage({ ...lease, accountingResolutions: [] }, new Date()).committedUSD
-              : input.amountUSD,
+            kind === "verified-cost"
+              ? amountUSD
+              : leaseUsage({ ...lease, accountingResolutions: [] }, new Date()).committedUSD,
+          actor: requestOwner(request),
           timestamp: new Date().toISOString(),
+          reason,
         };
         lease.accountingResolutions = [...(lease.accountingResolutions ?? []), resolution];
         // Do not move updatedAt: legacy terminal records use it as their runtime boundary.
@@ -19633,7 +19581,7 @@ export class FleetCoordinator {
         } catch (error) {
           failure = { error, message: coordinatorErrorMessage(this.env, error) };
         }
-        const completed = await this.withLeaseCleanupState(lease, async () => {
+        await this.withLeaseCleanupState(lease, async () => {
           const current = await this.getLease(lease.id);
           if (
             !current ||
@@ -19675,9 +19623,7 @@ export class FleetCoordinator {
           await this.putLease(current);
           await this.clearWorkspaceReleaseError(current);
           await this.markAWSIngressReconcilePending(current);
-          return current;
         });
-        if (completed) await this.resolveCleanupCost(completed);
       }),
     );
   }
@@ -22963,7 +22909,7 @@ export class FleetCoordinator {
       });
       throw error;
     }
-    const completed = await this.withLeaseCleanupState(preparation.lease, async () => {
+    return await this.withLeaseCleanupState(preparation.lease, async () => {
       const current = await this.getLease(preparation.lease.id);
       if (
         !current ||
@@ -22971,7 +22917,7 @@ export class FleetCoordinator {
         !sameLeaseCleanupClaim(current, preparation.lease) ||
         (await provisioningOwnsLease(this.state.storage, preparation.lease.id))
       ) {
-        return;
+        return current ?? preparation.lease;
       }
       const released = finalizedReleasedLease(current, true, preparation.keep);
       clearProvisioningRecoveryMetadata(released);
@@ -22984,9 +22930,6 @@ export class FleetCoordinator {
       await this.scheduleAlarm();
       return released;
     });
-    if (!completed) return (await this.getLease(preparation.lease.id)) ?? preparation.lease;
-    await this.resolveCleanupCost(completed);
-    return completed;
   }
 }
 
@@ -30283,7 +30226,6 @@ export interface CloudProvider {
     config: LeaseConfig,
     hourlyUSD: number,
   ): { config: LeaseConfig; maxUSD: number } | undefined;
-  historicalCostBound?(lease: LeaseRecord): Promise<number | undefined>;
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
@@ -34649,11 +34591,6 @@ export class AWSProvider implements CloudProvider {
   }
 
   readonly limitFallbackPrice = limitSpotFallback;
-
-  async historicalCostBound(lease: LeaseRecord): Promise<number | undefined> {
-    const account = awsProviderScopeAccount(lease.providerScope);
-    return account ? this.client.historicalSpotCost(lease, account) : undefined;
-  }
 
   hourlyPriceUSD(
     serverType: string,

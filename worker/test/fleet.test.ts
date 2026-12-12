@@ -66598,7 +66598,7 @@ it("keeps capped compute on its expiry schedule when asked to retain it", async 
     org: "example-org",
     ttlSeconds: 3600,
     estimatedHourlyUSD: 3,
-    maxEstimatedUSD: 3,
+    maxEstimatedUSD: cappedReservationUSD(3600, 3),
     expiresAt: new Date(Date.now() + 3_000_000).toISOString(),
     pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
   });
@@ -66614,7 +66614,9 @@ it("keeps capped compute on its expiry schedule when asked to retain it", async 
   vi.setSystemTime(Date.parse(lease.expiresAt));
   await fleet.alarm();
   await retain();
-  expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.cleanupCompletedAt).toBe(lease.expiresAt);
+  const completed = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+  expect(completed.cleanupCompletedAt).toBe(lease.expiresAt);
+  expect(leaseUsage(completed, new Date()).committedUSD).toBe(3.35);
 });
 
 it("keeps the org under budget through a failed cleanup and one successful retry", async () => {
@@ -66710,168 +66712,6 @@ it.each([
       status === 201
         ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.35 } }
         : { error: "cost_limit_exceeded" },
-    );
-  },
-);
-
-it.each([
-  ["complete", 201, 0.1],
-  ["pre-launch peak", 201, 3],
-  ["already cleaned", 429, undefined],
-  ["unavailable", 201, undefined],
-  ["missing start", 201, undefined],
-  ["paginated", 429, undefined],
-  ["delayed cleanup", 429, undefined],
-  ["admin correction", 429, 100],
-  ["live access", 429, undefined],
-  ["over budget", 429, 140],
-  ["minimum billing", 201, 0.04],
-  ["burstable", 429, undefined],
-  ["wrong account", 201, undefined],
-] as const)(
-  "resolves fallback pricing only at cleanup with %s Spot history",
-  async (history, status, amount) => {
-    const storage = new MemoryStorage();
-    let rotated = false;
-    const provider = fakeProvider();
-    provider.hourlyPriceUSD = async () => 1;
-    const release = vi.spyOn(AWSProvider.prototype, "releaseLease").mockResolvedValue(undefined);
-    const limit = history === "complete" ? "1.10" : history === "paginated" ? "4" : "4.35";
-    const fleet = testCoordinator(
-      storage,
-      { hetzner: provider },
-      {
-        awsCredentialProvider: async () => ({
-          accessKeyId: rotated ? "rotated" : "fixture",
-          secretAccessKey: "fixture",
-        }),
-        CRABBOX_MAX_MONTHLY_USD_PER_ORG: limit,
-      },
-    );
-    vi.useFakeTimers({ toFake: ["Date"] });
-    onTestFinished(() => {
-      release.mockRestore();
-      vi.useRealTimers();
-    });
-    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
-    const end = new Date().toISOString();
-    const short = history === "minimum billing" || history === "missing start";
-    const peak = history === "pre-launch peak";
-    const normalDuration = history === "delayed cleanup" ? 7_200_000 : 168_000;
-    const duration = peak ? 3600_000 : short ? 1000 : normalDuration;
-    const start = new Date(Date.parse(end) - duration).toISOString();
-    const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
-    const cost = leaseCost({}, "aws", serverType, 3600);
-    cost.pricingFallback = { reason: "timeout", message: "provider pricing request timed out" };
-    // Older leases and burstable machines have no provider-enforced ceiling.
-    if (!["already cleaned", "burstable", "over budget", "live access"].includes(history)) {
-      cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
-      cost.maxUSD = 3.35;
-    }
-    const launch = peak ? new Date(Date.parse(start) + 1000).toISOString() : start;
-    const lease = testLease({
-      id: "cbx_000000000bad",
-      owner: "bob@example.com",
-      org: "example-org",
-      provider: "aws",
-      region: "eu-west-1",
-      providerScope: "aws:account:123456789012",
-      cloudID: "i-0123456789abcdef0",
-      serverType,
-      market: "spot",
-      target: "linux",
-      createdAt: start,
-      expiresAt: end,
-      ...(history === "already cleaned"
-        ? { state: "released", host: "", endedAt: end, cleanupCompletedAt: end }
-        : {}),
-      estimatedHourlyUSD: cost.hourlyUSD,
-      maxEstimatedUSD: cost.maxUSD,
-      pricingFallback: cost.pricingFallback,
-    });
-    storage.seed(`lease:${lease.id}`, lease);
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-      const params = new URLSearchParams(await requestBodyForTest(input, init));
-      if (params.get("Action") === "GetCallerIdentity")
-        return awsIdentityResponse(history === "wrong account" ? "999999999999" : "123456789012");
-      if (
-        !(input instanceof Request ? input.headers : new Headers(init?.headers))
-          .get("authorization")
-          ?.includes("Credential=fixture/")
-      )
-        return new Response(null, { status: 403 });
-      rotated = true;
-      if (params.get("Action") === "DescribeInstances")
-        return ec2XMLResponse(`<DescribeInstancesResponse><requestId>fixture</requestId><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item>
-      <instanceId>${lease.cloudID}</instanceId><instanceType>${serverType}</instanceType><instanceLifecycle>spot</instanceLifecycle>
-      <instanceState><name>terminated</name></instanceState><platformDetails>Linux/UNIX</platformDetails><launchTime>${launch}</launchTime>
-      <placement><availabilityZone>eu-west-1a</availabilityZone><tenancy>default</tenancy></placement>
-      <tagSet><item><key>lease</key><value>${lease.id}</value></item></tagSet>
-    </item></instancesSet></item></reservationSet></DescribeInstancesResponse>`);
-      if (
-        params.get("Action") !== "DescribeSpotPriceHistory" ||
-        params.get("AvailabilityZone") !== "eu-west-1a" ||
-        params.get("StartTime") !== start ||
-        params.get("EndTime") !== end
-      )
-        return new Response(null, { status: 400 });
-      if (history === "unavailable" || history === "delayed cleanup")
-        throw new DOMException("timeout", "TimeoutError");
-      if (history === "live access")
-        storage.seed(`provider-access:${lease.id}`, {
-          ...lease,
-          state: "active",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        });
-      if (history === "admin correction")
-        storage.seed(`lease:${lease.id}`, {
-          ...storage.value<LeaseRecord>(`lease:${lease.id}`),
-          accountingResolutions: [
-            {
-              kind: "verified-cost",
-              amountUSD: 100,
-              actor: "admin@example.com",
-              timestamp: end,
-              reason: "invoice",
-            },
-          ],
-        });
-      const price = (
-        at: string,
-        rate: number,
-      ) => `<item><timestamp>${at}</timestamp><spotPrice>${rate}</spotPrice>
-      <availabilityZone>eu-west-1a</availabilityZone><instanceType>${serverType}</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
-      return ec2XMLResponse(`<DescribeSpotPriceHistoryResponse><requestId>fixture</requestId><spotPriceHistorySet>
-      ${history === "missing start" ? "" : price(start, peak ? 3.1 : 0.1)}
-      ${peak ? price(launch, 2.9) : price(end, history === "over budget" ? 3000 : 2)}
-    </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);
-    });
-    if (history === "complete") {
-      await fleet.alarm();
-    } else if (history !== "already cleaned") {
-      await fleet.fetch(
-        request("POST", `/v1/admin/leases/${lease.id}/delete`, {
-          headers: { "x-crabbox-admin": "true" },
-        }),
-      );
-    }
-    const prior = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
-    expect(prior.cleanupCompletedAt).toBe(end);
-    expect(prior.pricingFallback).toEqual(cost.pricingFallback);
-    expect(prior.accountingResolutions?.map(({ kind, amountUSD }) => [kind, amountUSD])).toEqual(
-      amount === undefined
-        ? undefined
-        : [[history === "admin correction" ? "verified-cost" : "provider-bound", amount]],
-    );
-    const response = await fleet.fetch(
-      request("POST", "/v1/leases", {
-        headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
-        body: { provider: "hetzner", ttlSeconds: 3600, sshPublicKey: "ssh-ed25519 test" },
-      }),
-    );
-    expect(response.status).toBe(status);
-    expect(await response.json()).toMatchObject(
-      status === 201 ? { lease: { maxEstimatedUSD: 1 } } : { error: "cost_limit_exceeded" },
     );
   },
 );
