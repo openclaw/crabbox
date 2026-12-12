@@ -4699,13 +4699,13 @@ export class FleetCoordinator {
         withSSHHostKey(config, `crabbox-${leaseID}`),
       );
     }
-    const quote = (candidate: LeaseConfig) =>
+    const quote = (candidate: LeaseConfig, signal?: AbortSignal) =>
       quotedLeaseCost(
         this.env,
         candidate.provider,
         candidate.serverType,
         candidate.ttlSeconds,
-        () => provider.hourlyPriceUSD(candidate.serverType, candidate),
+        () => provider.hourlyPriceUSD(candidate.serverType, candidate, signal),
       );
     const cost = await measureCreationStep("admission.pricing", () => quote(config));
     admissionFence.assertActive();
@@ -5210,7 +5210,7 @@ export class FleetCoordinator {
     let reserved = config;
     const provisioning: ProviderProvisioningContext = {
       ...targetProvisioning,
-      canAffordAny: async (candidates) => {
+      canAffordAny: async (candidates, signal) => {
         if (!budgeted) return true;
         // Retry probes can outlive the transport deadline. Only dispatch may move the reservation.
         const { costUsage } = await this.state.runExclusive(async () => {
@@ -5219,8 +5219,9 @@ export class FleetCoordinator {
           return this.mergedLeaseAdmissionState(dispatched, now, access, leaseID);
         });
         for (const candidate of candidates) {
+          if (signal.aborted) return false;
           // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
-          const price = await quote(candidate);
+          const price = await quote(candidate, signal);
           if (
             !enforceBudgetLimitUsage(costUsage, { ...price, maxEstimatedUSD: price.maxUSD }, limits)
           )
@@ -30152,6 +30153,7 @@ export interface CloudProvider {
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined>;
 }
 
@@ -30218,7 +30220,7 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
-  canAffordAny?: (candidates: LeaseConfig[]) => Promise<boolean>;
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
   providerScope?: string;
   sshIngressReconcile?: "authoritative" | "additive";
@@ -34513,14 +34515,18 @@ export class AWSProvider implements CloudProvider {
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined> {
     // EC2 spot history is not an on-demand quote. Let cost accounting use an
     // explicit override or its conservative AWS fallback for on-demand leases.
     if (config.capacityMarket === "on-demand") return Promise.resolve(undefined);
     const region = config.awsRegion || this.region;
     const client = region === this.region ? this.client : new EC2SpotClient(this.env, region);
-    return cachedProviderPrice(this.env, ["aws", serverType, region, "spot"], () =>
-      client.hourlySpotPriceUSD(serverType),
+    return cachedProviderPrice(
+      this.env,
+      ["aws", serverType, region, "spot"],
+      () => client.hourlySpotPriceUSD(serverType),
+      signal,
     );
   }
 

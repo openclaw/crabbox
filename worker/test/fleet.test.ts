@@ -62689,6 +62689,14 @@ describe("provider deadlines and mutex ownership", () => {
     "keeps a late capacity rejection definite while pricing a fallback at $price USD",
     async ({ price, status, committed }) => {
       useProviderClock();
+      const transport = vi.spyOn(RefreshingAWSFetchClient.prototype, "fetch");
+      const started = Promise.withResolvers<void>();
+      const delayed = Promise.withResolvers<Response>();
+      const spotPrice = (usd: number) =>
+        ec2XMLResponse(
+          `<Response><spotPriceHistorySet><item><spotPrice>${usd}</spotPrice></item></spotPriceHistorySet></Response>`,
+        );
+      let probing = true;
       const fixture = awsIngressTestFleet(
         async (action, params) => {
           if (action === "RunInstances" && params.get("InstanceType") === "t3.small") {
@@ -62699,24 +62707,52 @@ describe("provider deadlines and mutex ownership", () => {
             );
           }
           if (action !== "DescribeSpotPriceHistory") return undefined;
-          const fallback = params.get("InstanceType.1") === "t3.medium";
-          if (fallback) vi.advanceTimersByTime(3_000);
-          return ec2XMLResponse(
-            `<Response><spotPriceHistorySet><item><spotPrice>${fallback ? price : 1}</spotPrice></item></spotPriceHistorySet></Response>`,
-          );
+          if (params.get("InstanceType.1") === "t3.small") return spotPrice(1);
+          if (probing) {
+            probing = false;
+            started.resolve();
+            return delayed.promise;
+          }
+          return spotPrice(price);
         },
         { CRABBOX_MAX_MONTHLY_USD: "100" },
       );
       fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 99;
-      const response = await fixture.create({
+      const pending = fixture.create({
         ttlSeconds: 3600,
         serverTypeExplicit: false,
         awsInstanceTypes: ["t3.small", "t3.medium"],
         capacity: { market: "spot", fallback: "none" },
       });
-      const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!;
-      expect(leaseUsage(lease, new Date()).committedUSD).toBe(committed);
-      expect(response.status).toBe(status);
+      await started.promise;
+      const launch = transport.mock.calls.findIndex(([, , inspect]) => Boolean(inspect));
+      const committedUSD = () =>
+        leaseUsage(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!, new Date())
+          .committedUSD;
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(transport.mock.settledResults[launch]).toMatchObject({
+          type: "fulfilled",
+          value: { status: 503 },
+        });
+        expect((await pending).status).toBe(status);
+        expect(committedUSD()).toBe(committed);
+      } finally {
+        delayed.resolve(spotPrice(price === 1 ? 3 : 1));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+      }
+      expect(committedUSD()).toBe(committed);
+      // A stale probe must not replace the price that controls the next admission.
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 98;
+      const next = await fixture.create({
+        leaseID: "cbx_abcdef123458",
+        createAttemptID: "cat_00000000000000000000000000000180",
+        ttlSeconds: 3600,
+        serverType: "t3.medium",
+        capacity: { market: "spot", fallback: "none" },
+      });
+      expect(next.status).toBe(status);
     },
   );
 

@@ -44,7 +44,7 @@ export function resolvedAWSCredentials(credentials: AWSCredentials): ResolvedAWS
 
 type InspectAWSRejection = (
   response: Response,
-) => Promise<false | { response: Response; canHandoff: () => Promise<boolean> }>;
+) => Promise<false | { response: Response; canHandoff: (signal: AbortSignal) => Promise<boolean> }>;
 
 export interface AWSFetchClient {
   fetch(
@@ -173,10 +173,15 @@ export class RefreshingAWSFetchClient implements AWSFetchClient {
         const rejection =
           inspectRejection &&
           (await waitForProviderSignal(signal, () => inspectRejection(response)));
-        // The complete rejection is already in memory. Pricing cannot make that launch uncertain.
-        if (rejection && (await rejection.canHandoff().catch(() => false)))
-          return rejection.response;
         try {
+          // The deadline covers both the handoff decision and backoff. Neither can undo a confirmed rejection.
+          if (
+            rejection &&
+            (await waitForProviderSignal(signal, () =>
+              rejection.canHandoff(signal).catch(() => false),
+            ))
+          )
+            return rejection.response;
           await providerSleep(Math.random() * client.initRetryMs * 2 ** attempt, signal);
         } catch (error) {
           if (rejection && signal.aborted) return rejection.response;

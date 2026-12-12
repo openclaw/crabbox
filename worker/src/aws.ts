@@ -365,9 +365,11 @@ function assertPrivateWorkspaceSecurityGroupShape(group: Record<string, unknown>
   }
 }
 
+type CapacityHandoff = (signal: AbortSignal) => Promise<boolean>;
+
 interface AWSQueryOptions {
   exactResponseEnvelope?: boolean;
-  capacityHandoff?: (() => Promise<boolean>) | undefined;
+  capacityHandoff?: CapacityHandoff | undefined;
   client?: AWSFetchClient;
   expectedAccount?: string;
   skipExpectedIdentity?: boolean;
@@ -769,7 +771,7 @@ export type AWSIngressConfig = Pick<
 >;
 
 interface AWSIngressOptions {
-  canAffordAny?: (candidates: LeaseConfig[]) => Promise<boolean>;
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
@@ -1578,6 +1580,7 @@ export class EC2SpotClient {
       const initialPreflight = (type: string) =>
         preflightFor(type, config.capacityMarket, initialQuota.value);
       const hasEligibleCandidate = async (
+        signal: AbortSignal,
         serverTypes: string[],
         market: LeaseConfig["capacityMarket"],
         quota: number | undefined,
@@ -1586,6 +1589,7 @@ export class EC2SpotClient {
         if (!eligible.length || !options.canAffordAny) return eligible.length > 0;
         return options.canAffordAny(
           eligible.map((serverType) => ({ ...config, serverType, capacityMarket: market })),
+          signal,
         );
       };
       const history = new ProvisioningAttemptHistory();
@@ -1646,7 +1650,7 @@ export class EC2SpotClient {
       };
       const createCandidate = async (
         candidateConfig: LeaseConfig,
-        capacityHandoff?: () => Promise<boolean>,
+        capacityHandoff?: CapacityHandoff,
       ) => {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
@@ -1664,7 +1668,7 @@ export class EC2SpotClient {
               owner,
               imageID,
               securityGroupID,
-              capacityHandoff ? () => (handoff ??= capacityHandoff()) : undefined,
+              capacityHandoff ? (signal) => (handoff ??= capacityHandoff(signal)) : undefined,
             ),
           );
         let server: ProviderMachine;
@@ -1718,20 +1722,22 @@ export class EC2SpotClient {
           config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand");
         const capacityHandoff =
           allowCapacityHandoff && (canHandoffWithinMarket || canCheckFallbackMarket)
-            ? async () => {
+            ? async (signal: AbortSignal) => {
                 if (
                   canHandoffWithinMarket &&
                   (await hasEligibleCandidate(
+                    signal,
                     laterCandidates,
                     config.capacityMarket,
                     initialQuota.value,
                   ))
                 )
                   return true;
-                if (!canCheckFallbackMarket) return false;
+                if (!canCheckFallbackMarket || signal.aborted) return false;
                 // Only quota-blocked later types join the market fallback without a Spot attempt.
                 const quota = await quotaForMarket("on-demand");
                 return hasEligibleCandidate(
+                  signal,
                   config.serverTypeExplicit
                     ? [serverType]
                     : [
@@ -1796,8 +1802,9 @@ export class EC2SpotClient {
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
                 candidateIndex + 1 < marketFallbackCandidates.length
-                ? () =>
+                ? (signal) =>
                     hasEligibleCandidate(
+                      signal,
                       marketFallbackCandidates.slice(candidateIndex + 1),
                       "on-demand",
                       quota,
@@ -3275,7 +3282,7 @@ export class EC2SpotClient {
     owner: string,
     imageID: string,
     securityGroupID: string,
-    capacityHandoff?: () => Promise<boolean>,
+    capacityHandoff?: CapacityHandoff,
   ): Promise<ProviderMachine> {
     const now = new Date();
     const name = leaseProviderName(leaseID, slug);
