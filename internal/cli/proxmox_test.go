@@ -960,6 +960,66 @@ func TestProxmoxGuestIPv4FiltersNonRoutableInterfaces(t *testing.T) {
 	}
 }
 
+func TestProxmoxWaitServerIPTimeoutNamesGuestAgentError(t *testing.T) {
+	oldTimeout, oldInterval := proxmoxGuestIPTimeout, proxmoxGuestIPPollInterval
+	proxmoxGuestIPTimeout, proxmoxGuestIPPollInterval = 0, time.Millisecond
+	t.Cleanup(func() { proxmoxGuestIPTimeout, proxmoxGuestIPPollInterval = oldTimeout, oldInterval })
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   map[string]any
+		want   []string
+	}{
+		{
+			name:   "denied agent read",
+			status: http.StatusForbidden,
+			body:   map[string]any{"data": nil, "message": "Permission check failed (/vms/101, VM.GuestAgent.Audit)\n"},
+			want:   []string{"http 403", "VM.GuestAgent.Audit"},
+		},
+		{
+			name:   "agent not running",
+			status: http.StatusInternalServerError,
+			body:   map[string]any{"data": nil, "message": "QEMU guest agent is not running\n"},
+			want:   []string{"http 500", "QEMU guest agent is not running"},
+		},
+		{
+			name:   "no routable address",
+			status: http.StatusOK,
+			body:   map[string]any{"data": map[string]any{"result": []any{}}},
+			want:   []string{"no guest ipv4 address reported by qemu guest agent"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api2/json/nodes/pve1/qemu/101/status/current":
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"vmid": 101, "name": "crabbox-ip", "status": "running"}})
+				case "/api2/json/nodes/pve1/qemu/101/config":
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "crabbox-ip"}})
+				case "/api2/json/nodes/pve1/qemu/101/agent/network-get-interfaces":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(tc.body)
+				default:
+					t.Fatalf("%s %s", r.Method, r.URL.String())
+				}
+			}))
+			defer server.Close()
+
+			_, err := testProxmoxClient(t, server.URL).waitServerIP(context.Background(), 101)
+			if err == nil || !strings.HasPrefix(err.Error(), "timeout waiting for proxmox guest ip: ") {
+				t.Fatalf("err=%v, want guest ip timeout with a cause", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("err=%v, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestProxmoxVMExistsInCluster(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
