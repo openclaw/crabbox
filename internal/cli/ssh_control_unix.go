@@ -51,7 +51,7 @@ func inspectSSHControlPath(path string, directory bool) error {
 
 func ensureSSHControlDirectory(target SSHTarget) error {
 	leaseDir := sshControlLeaseDirectory(target)
-	if leaseDir == "" || target.AuthSecret || target.NoControlMaster {
+	if leaseDir == "" || target.AuthSecret || target.NoControlMaster || target.oneShotRunSSH {
 		return nil
 	}
 	if _, err := inspectTestboxLeaseDirectory(filepath.Base(leaseDir)); err != nil {

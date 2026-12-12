@@ -149,8 +149,9 @@ On macOS and Linux, connection multiplexing is enabled
 (`ControlMaster=auto`, `ControlPersist=10m`). Canonical per-lease credentials use
 a private, short socket directory under `/tmp`, with separate sockets for each
 endpoint and authentication/host-key identity. Reused IPs do not share connections
-between leases. Windows OpenSSH and secret-authenticated targets disable multiplexing
-(`ControlMaster=no`).
+between leases. Fresh runs that acquire an exclusive lease and cannot keep it
+do not leave a lease-owned master running after the CLI exits. Windows OpenSSH
+and secret-authenticated targets disable multiplexing (`ControlMaster=no`).
 
 Workload route sharing retains the installed OpenSSH client's `%C` semantics: clients
 before 9.6 do not distinguish changes to the configured ProxyJump hostname.

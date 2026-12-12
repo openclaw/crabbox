@@ -235,8 +235,8 @@ func (s *nativeRuntimeScope) prepareCommandRuntime(ctx context.Context, target *
 	if err := s.validateLocal(ctx, *target); err != nil {
 		return ctx, err
 	}
-	// Bind installation and command dispatch to the same invocation-owned relay.
-	preparedTarget, err := prepareServeRelayControl(ctx, *target)
+	// Bind installation and command dispatch to the same SSH lifetime.
+	preparedTarget, err := prepareSSHControl(ctx, *target)
 	if err != nil {
 		return ctx, err
 	}

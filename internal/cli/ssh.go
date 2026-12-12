@@ -73,7 +73,8 @@ type SSHTarget struct {
 	ReadinessStatus        string
 	AuthSecret             bool
 	NoControlMaster        bool
-	ownerControlPath       string // Control-only master, separate from workload channels.
+	oneShotRunSSH          bool   // This run may use a private master, never a lease-persistent one.
+	ownerControlPath       string // Private control socket override.
 	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
@@ -1111,8 +1112,22 @@ func prepareSSHTransport(ctx context.Context, target SSHTarget, command string, 
 	return sshTransportPreparation{command: wrapRemoteForTarget(target, command), direct: input}, nil
 }
 
+type oneShotRunSSHKey struct{}
+
+func oneShotRunSSHTarget(ctx context.Context, target SSHTarget) SSHTarget {
+	if ctx.Value(oneShotRunSSHKey{}) == true {
+		target.oneShotRunSSH = true
+	}
+	return target
+}
+
+func prepareSSHControl(ctx context.Context, target SSHTarget) (SSHTarget, error) {
+	// Keep invocation-owned relay masters; only suppress lease-wide persistence.
+	return prepareServeRelayControl(ctx, oneShotRunSSHTarget(ctx, target))
+}
+
 func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer) error {
-	preparedTarget, err := prepareServeRelayControl(ctx, *target)
+	preparedTarget, err := prepareSSHControl(ctx, *target)
 	if err != nil {
 		return err
 	}
@@ -1132,9 +1147,13 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 	if err := resolveSSHPortNoInput(ctx, target, connectTimeout, connectionAttempts, stderr); err != nil {
 		return err
 	}
-	multiplexed := target.ownerControlPath != "" || runtime.GOOS != "windows" && !target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts && target.SSHConfigFile == ""
+	commandTarget, err := prepareOneShotRunControl(ctx, *target, connectTimeout, connectionAttempts)
+	if err != nil {
+		return err
+	}
+	multiplexed := commandTarget.ownerControlPath != "" || runtime.GOOS != "windows" && !target.AuthSecret && !target.NoControlMaster && !target.oneShotRunSSH && !target.AuthoritativeKnownHosts && target.SSHConfigFile == ""
 	for attempt := 0; ; attempt++ {
-		probe := *target
+		probe := commandTarget
 		if attempt == 2 {
 			probe.NoControlMaster = true
 			probe.ownerControlPath = ""
@@ -1147,6 +1166,7 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	target = oneShotRunSSHTarget(ctx, target)
 	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
 		input, err := p.reset()
 		if err != nil {
@@ -1667,7 +1687,7 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 			master, persist = "auto", "10m"
 		}
 		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
-	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
+	} else if target.AuthSecret || target.NoControlMaster || target.oneShotRunSSH || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
 		args = append(args,
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",

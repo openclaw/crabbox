@@ -105,6 +105,51 @@ func TestWorkspaceOwnerControlReusesConnectionAndJoinsClose(t *testing.T) {
 	}
 }
 
+func TestOneShotRunControlReusesAndJoinsWithoutLeaseCleanup(t *testing.T) {
+	isolateRunTestUserDirs(t, t.TempDir())
+	leaseID := "cbx_012345abcdef"
+	key, _, err := EnsureTestboxKey(leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newForwardSSHServer(t, "fixture")
+	close(server.release)
+	server.enableReadinessSessions(t, t.TempDir(), true)
+	target := SSHTarget{Host: "127.0.0.1", User: "fixture", TargetOS: targetLinux, Key: key, SSHHostKey: server.hostKey}
+	target.recordPreparedEndpoint(strconv.Itoa(server.port()))
+	if err := prepareLeaseSSHTrust(&target, leaseID); err != nil {
+		t.Fatal(err)
+	}
+	controls := &serveRelayControls{}
+	t.Cleanup(func() { _ = controls.closeLease("") })
+	ctx := context.WithValue(t.Context(), serveRelayControlsKey{}, controls)
+	ctx = context.WithValue(ctx, oneShotRunSSHKey{}, true)
+	control, err := prepareOneShotRunControl(ctx, oneShotRunSSHTarget(ctx, target), "2", "1")
+	if err != nil || control.ownerControlPath == "" {
+		t.Fatalf("foreground control socket was not established: %v", err)
+	}
+	for range 3 {
+		if err := runSSHQuiet(ctx, target, "exit 0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.mu.Lock()
+	handshakes := len(server.users)
+	server.mu.Unlock()
+	if handshakes != 1 {
+		t.Fatalf("three one-shot commands used %d authentications, want one", handshakes)
+	}
+	if err := controls.closeLease(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(control.ownerControlPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("foreground socket survived invocation close: %v", err)
+	}
+	if _, err := os.Stat(target.KnownHostsFile); err != nil {
+		t.Fatalf("invocation close touched lease trust: %v", err)
+	}
+}
+
 func TestWorkspaceOwnerControlPreservesUnsupportedRoutes(t *testing.T) {
 	for _, target := range []SSHTarget{
 		{TargetOS: targetWindows}, {NoControlMaster: true}, {AuthSecret: true},

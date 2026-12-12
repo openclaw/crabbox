@@ -448,11 +448,12 @@ func workspaceOwnerKey(leaseID string) string {
 func shouldAcquireWorkspaceOwner(target SSHTarget, acquired, mayRetain bool, backend SSHLeaseBackend) bool {
 	// The Windows witness also converts overlapped SSH stdin into ordinary
 	// redirected input for upload and sync commands, even on exclusive leases.
-	if isWindowsNativeTarget(target) || !acquired || mayRetain {
-		return true
-	}
+	return isWindowsNativeTarget(target) || !isExclusiveOneShotRun(acquired, mayRetain, backend)
+}
+
+func isExclusiveOneShotRun(acquired, mayRetain bool, backend SSHLeaseBackend) bool {
 	exclusive, ok := backend.(ExclusiveOneShotAcquireBackend)
-	return !ok || !exclusive.AcquireIsExclusiveOneShot()
+	return acquired && !mayRetain && ok && exclusive.AcquireIsExclusiveOneShot()
 }
 
 func acquiredRunMayRetainLease(keep, keepOnFailure bool, stopAfter string) bool {
