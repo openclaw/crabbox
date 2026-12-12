@@ -159,7 +159,6 @@ import {
   addLeaseToCostLimitUsage,
   createCostLimitUsage,
   leaseCost,
-  leaseUsage,
   quotedLeaseCost,
   type UsageGroup,
 } from "../src/usage";
@@ -14078,33 +14077,6 @@ describe("fleet lease identity and idle", () => {
     expect(
       storage.value<LeaseRecord>(`lease:${failedLease.id}`)?.providerKeyCleanupPending,
     ).toBeUndefined();
-  });
-
-  it("keeps the workspace provisioning claim across pricing recovery", async () => {
-    const storage = new MemoryStorage();
-    const prior = testLease({
-      id: "cbx_000000000bad",
-      state: "released",
-      host: "",
-      createdAt: new Date().toISOString(),
-      cleanupCompletedAt: new Date().toISOString(),
-      pricingFallback: { reason: "timeout", message: "timeout" },
-    });
-    storage.seed(`lease:${prior.id}`, prior);
-    const fleet = testFleet(
-      storage,
-      { hetzner: { ...fakeProvider(), historicalCostBound: async () => 1 } },
-      {
-        CRABBOX_WORKSPACE_SSH_PUBLIC_KEY: "ssh-ed25519 workspace-test",
-        CRABBOX_MAX_MONTHLY_USD: "100",
-      },
-    );
-    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
-    const body = { id: "pricing-retry", runtime: "crabbox", capabilities: { desktop: false } };
-    await fleet.fetch(request("POST", "/v1/workspaces", { headers, body }));
-    await fleet.alarm();
-    const response = await fleet.fetch(request("GET", "/v1/workspaces/pricing-retry", { headers }));
-    expect(await response.json()).toMatchObject({ status: "ready" });
   });
 
   it("fails deterministic workspace provisioning errors without waiting for the lease TTL", async () => {
@@ -65073,41 +65045,6 @@ describe("coordinator lease lifetime policy", () => {
       }
     },
   );
-  it("does not revive a lease that expires during historical pricing", async () => {
-    const { storage, lease } = fixture();
-    const ended = testLease({
-      id: "cbx_000000000bad",
-      org: lease.org,
-      state: "released",
-      host: "",
-      createdAt: new Date(Date.now() - 1000).toISOString(),
-      cleanupCompletedAt: lease.lastTouchedAt,
-      endedAt: lease.lastTouchedAt,
-      pricingFallback: { reason: "timeout", message: "timeout" },
-    });
-    storage.seed(`lease:${ended.id}`, ended);
-    const provider = {
-      ...fakeProvider(),
-      historicalCostBound: async () => {
-        storage.seed(`lease:${lease.id}`, { ...lease, expiresAt: new Date().toISOString() });
-        return 1;
-      },
-    };
-    const fleet = testFleet(
-      storage,
-      { hetzner: provider },
-      { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "100" },
-    );
-    const response = await fleet.fetch(
-      request("POST", `/v1/leases/${lease.id}/heartbeat`, {
-        headers,
-        body: { extendWhileRunning: true },
-      }),
-    );
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: "lease_expired" });
-    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.ttlSeconds).toBe(lease.ttlSeconds);
-  });
   it("includes the budget notice in a control heartbeat response", async () => {
     const { fleet, lease } = fixture(
       { maxEstimatedUSD: 0.5 },
@@ -65781,45 +65718,6 @@ describe("control credential continuation", () => {
     },
   );
 
-  it("keeps a heartbeat but does not retry a slow unresolved quote after grant revalidation", async () => {
-    const f = await fixture("github");
-    f.env.CRABBOX_MAX_MONTHLY_USD = "100";
-    const now = Date.now();
-    const lease = testLease({
-      id: f.lease.id,
-      owner: f.lease.owner,
-      org: f.lease.org,
-      ttlSeconds: 300,
-      createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + 300_000).toISOString(),
-    });
-    f.storage.seed(`lease:${lease.id}`, lease);
-    f.storage.seed(
-      "lease:cbx_000000000bad",
-      testLease({
-        id: "cbx_000000000bad",
-        provider: "aws",
-        state: "released",
-        host: "",
-        createdAt: lease.createdAt,
-        cleanupCompletedAt: lease.createdAt,
-        pricingFallback: { reason: "timeout", message: "timeout" },
-      }),
-    );
-    vi.spyOn(AWSProvider.prototype, "historicalCostBound")
-      .mockImplementationOnce(async () => {
-        vi.spyOn(Date, "now").mockReturnValue(now + 1_100);
-        return undefined;
-      })
-      .mockResolvedValue(1);
-    await f.send("heartbeat", { leaseID: lease.id, extendWhileRunning: true });
-    expect(f.socket.sentJSON().at(-1)).toMatchObject({
-      ok: true,
-      policyNotice: expect.stringContaining("budget exhausted"),
-    });
-    expect(f.storage.value<LeaseRecord>(`lease:${lease.id}`)?.ttlSeconds).toBe(300);
-  });
-
   it("revalidates a queued GitHub heartbeat outside the lock after its cached check expires", async () => {
     const f = await fixture("github");
     const entered = deferred<void>();
@@ -66349,6 +66247,8 @@ describe("bounded cleanup refusal", () => {
 
 it.each([
   ["complete", 201, 0.19],
+  ["already cleaned", 429, undefined],
+  ["unavailable", 429, undefined],
   ["missing start", 429, undefined],
   ["paginated", 429, undefined],
   ["admin correction", 429, 100],
@@ -66358,13 +66258,14 @@ it.each([
   ["burstable", 429, undefined],
   ["wrong account", 429, undefined],
 ] as const)(
-  "checks another owner's one-dollar lease against %s Spot history",
+  "resolves fallback pricing only at cleanup with %s Spot history",
   async (history, status, amount) => {
     const storage = new MemoryStorage();
     let rotated = false;
     const provider = fakeProvider();
     provider.hourlyPriceUSD = async () => 1;
-    const fleet = testFleet(
+    const release = vi.spyOn(AWSProvider.prototype, "releaseLease").mockResolvedValue(undefined);
+    const fleet = testCoordinator(
       storage,
       { hetzner: provider },
       {
@@ -66377,13 +66278,13 @@ it.each([
     );
     vi.useFakeTimers({ toFake: ["Date"] });
     onTestFinished(() => {
+      release.mockRestore();
       vi.useRealTimers();
     });
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
-    const end = new Date(Date.now() - 12_000).toISOString();
-    const start = new Date(
-      Date.parse(end) - (history === "minimum billing" ? 1000 : 168_000),
-    ).toISOString();
+    const end = new Date().toISOString();
+    const short = history === "minimum billing" || history === "missing start";
+    const start = new Date(Date.parse(end) - (short ? 1000 : 168_000)).toISOString();
     const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
     const cost = await quotedLeaseCost({}, "aws", serverType, 3600, async () => {
       throw new DOMException("timeout", "TimeoutError");
@@ -66399,19 +66300,16 @@ it.each([
       serverType,
       market: "spot",
       target: "linux",
-      state: "released",
-      host: "",
       createdAt: start,
-      endedAt: end,
-      cleanupCompletedAt: end,
+      expiresAt: end,
+      ...(history === "already cleaned"
+        ? { state: "released", host: "", endedAt: end, cleanupCompletedAt: end }
+        : {}),
       estimatedHourlyUSD: cost.hourlyUSD,
       maxEstimatedUSD: cost.maxUSD,
       pricingFallback: cost.pricingFallback,
     });
     storage.seed(`lease:${lease.id}`, lease);
-    expect(leaseUsage(lease, new Date()).committedUSD).toBe(
-      history === "minimum billing" ? 0 : 0.14,
-    );
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const params = new URLSearchParams(await requestBodyForTest(input, init));
       if (params.get("Action") === "GetCallerIdentity")
@@ -66437,6 +66335,7 @@ it.each([
         params.get("EndTime") !== end
       )
         return new Response(null, { status: 400 });
+      if (history === "unavailable") throw new DOMException("timeout", "TimeoutError");
       if (history === "live access")
         storage.seed(`provider-access:${lease.id}`, {
           ...lease,
@@ -66445,7 +66344,7 @@ it.each([
         });
       if (history === "admin correction")
         storage.seed(`lease:${lease.id}`, {
-          ...lease,
+          ...storage.value<LeaseRecord>(`lease:${lease.id}`),
           accountingResolutions: [
             {
               kind: "verified-cost",
@@ -66465,6 +66364,23 @@ it.each([
       ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 4)}
     </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);
     });
+    if (history === "complete") {
+      await fleet.alarm();
+    } else if (history !== "already cleaned") {
+      await fleet.fetch(
+        request("POST", `/v1/admin/leases/${lease.id}/delete`, {
+          headers: { "x-crabbox-admin": "true" },
+        }),
+      );
+    }
+    const prior = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(prior.cleanupCompletedAt).toBe(end);
+    expect(prior.pricingFallback).toEqual(cost.pricingFallback);
+    expect(prior.accountingResolutions?.map(({ kind, amountUSD }) => [kind, amountUSD])).toEqual(
+      amount === undefined
+        ? undefined
+        : [[history === "admin correction" ? "verified-cost" : "provider-bound", amount]],
+    );
     const response = await fleet.fetch(
       request("POST", "/v1/leases", {
         headers: { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" },
@@ -66474,13 +66390,6 @@ it.each([
     expect(response.status).toBe(status);
     expect(await response.json()).toMatchObject(
       status === 201 ? { lease: { maxEstimatedUSD: 1 } } : { error: "cost_limit_exceeded" },
-    );
-    const prior = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
-    expect(prior.pricingFallback).toEqual(cost.pricingFallback);
-    expect(prior.accountingResolutions?.map(({ kind, amountUSD }) => [kind, amountUSD])).toEqual(
-      amount === undefined
-        ? undefined
-        : [[history === "admin correction" ? "verified-cost" : "provider-bound", amount]],
     );
   },
 );

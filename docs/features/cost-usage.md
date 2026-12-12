@@ -161,27 +161,28 @@ With a monthly limit enabled, a failed quote on the requested lease still blocks
 that request. Restore pricing or configure a verified `CRABBOX_COST_RATES_JSON`
 rate before retrying. Neither today's quote nor a new override verifies past spend.
 
-If existing committed cost is uncertain, creation or extension tries once to recover
-up to five blocking leases in the first affected scope. If the UTC month changes
-during recovery, the coordinator restarts admission in the new month so the lease
-is charged to the same month used for the budget check.
+When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
+quote, it tries to verify the final compute cost while AWS can still identify
+the terminated instance. It checks the account, lease tag, instance type,
+platform and zone. It requires complete price history covering creation or
+launch, whichever came first, through cleanup. It uses the highest rate over
+that interval, applies the minimum billing time and rounds seconds and cents up.
 
-For a cleaned-up Linux AWS Spot lease, the coordinator checks the terminated
-instance's account, lease tag, type, platform, and zone, then looks up the full
-interval from creation or earlier launch through cleanup. It uses the highest rate
-over that interval, rounds seconds and cents up, and applies the minimum billing
-time. This compute bound can exceed the reservation. It is not a provider invoice.
+The coordinator records this upper bound as a `provider-bound` resolution in
+the same audit history as admin corrections. The amount can exceed the original
+reservation. An admin can supersede it with a verified cost.
 
-Burstable T-series instances require admin review because [surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
-can cost extra beyond the Spot rate (AWS, checked 2026-12-11).
+Burstable T-series instances require admin review because
+[surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
+can cost extra beyond the Spot rate (AWS, checked 2026-12-11). Missing instance
+details, incomplete or paginated history, provider errors, and other providers
+or markets also leave the charge unresolved.
 
-For eligible leases the coordinator records a `provider-bound` resolution and
-checks all limits again.
-Missing instance details, incomplete or paginated history, lookup errors, other
-markets or providers, and leases still holding compute stay unresolved. An unresolved
-charge blocks everyone under a fleet limit, everyone in the same org under an org
-limit, or just the same owner under an owner limit. Retry after cleanup or pricing
-recovery, or ask an admin to resolve remaining charges below.
+Creating or extending a lease never retries historical pricing. Until the cost
+is resolved, the monthly limit blocks the affected owner, organization or fleet.
+If cleanup is complete and the charge is still unresolved, ask an admin to
+resolve it using the commands below. This also applies to leases that had
+already finished cleanup when this feature was deployed.
 
 AWS references (checked 2026-12-11): [instance visibility](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstances.html),
 [Spot history](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html),

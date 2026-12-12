@@ -305,7 +305,6 @@ export function enforceCostLimitUsage(
   usage: CostLimitUsage,
   candidate: LeaseRecord,
   limits: CostLimits,
-  recover = false,
 ): string {
   const activeLimits = activeLeaseLimitsForOwner(limits, candidate.owner);
   switch (activeLeaseLimitBlocker(usage, activeLimits)) {
@@ -317,13 +316,7 @@ export function enforceCostLimitUsage(
       return `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`;
   }
 
-  return enforceBudgetLimitUsage(usage, candidate, limits, undefined, recover);
-}
-
-export class PricingReviewRequired extends Error {
-  constructor(readonly ids: string[]) {
-    super("Historical pricing required before admission");
-  }
+  return enforceBudgetLimitUsage(usage, candidate, limits);
 }
 
 export function enforceBudgetLimitUsage(
@@ -331,7 +324,6 @@ export function enforceBudgetLimitUsage(
   candidate: Pick<LeaseRecord, "maxEstimatedUSD" | "pricingFallback">,
   limits: CostLimits,
   existingReservationUSD?: number,
-  recover = false,
 ): string {
   if (
     (limits.maxMonthlyUSD > 0 && (candidate.pricingFallback || usage.pricingFallbacks?.fleet)) ||
@@ -349,7 +341,6 @@ export function enforceBudgetLimitUsage(
           ? "owner"
           : "org";
     const ids = usage.pricingFallbackLeaseIDs?.[scope] ?? [];
-    if (recover && ids.length) throw new PricingReviewRequired(ids);
     const remaining = (usage.pricingFallbacks?.[scope] ?? 0) - ids.length;
     const commands = ids
       .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
