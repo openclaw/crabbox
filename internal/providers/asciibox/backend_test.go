@@ -88,6 +88,7 @@ func TestClientUsesOfficialAsciiBoxCLI(t *testing.T) {
 	t.Setenv("BOX_API_KEY", "stale_key")
 	t.Setenv("BOAT_API_KEY", "stale_boat_key")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/synthetic-agent.sock")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home := t.TempDir()
 	runner := &fakeCommandRunner{configPath: home + "/Library/Application Support/ascii/box/config.json"}
 	client := &client{apiKey: "box_key", apiURL: "https://ascii.dev", cliPath: "box", home: home, runner: runner}
@@ -142,6 +143,11 @@ func TestClientUsesOfficialAsciiBoxCLI(t *testing.T) {
 		}
 		if !hasEnv(env, "HOME="+home) {
 			t.Fatal("child environment missing the isolated HOME")
+		}
+		for key, dir := range map[string]string{"XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache"} {
+			if !hasEnv(env, key+"="+filepath.Join(home, dir)) {
+				t.Fatalf("child environment must keep %s inside the isolated HOME", key)
+			}
 		}
 	}
 	if !hasEnv(runner.env[3], "SSH_AUTH_SOCK=") {
