@@ -245,6 +245,10 @@ func TestBlacksmithRunClearedEnvAllow(t *testing.T) {
 	if !core.AsExitError(err, &exit) || exit.Code != 2 || !strings.Contains(stderr.String(), "CRABBOX_RUN_ID_EXTRA=set") || strings.Contains(stderr.String(), "CRABBOX_RUN_ID=") {
 		t.Fatalf("expected refusal for user env alone: %v, %s", err, stderr.String())
 	}
+	t.Setenv("TESTBOX_UNMATCHED", "") // Register cleanup before unsetting the variable.
+	if err := os.Unsetenv("TESTBOX_UNMATCHED"); err != nil {
+		t.Fatal(err)
+	}
 	for _, allow := range []string{"TESTBOX_UNMATCHED", "TESTBOX_UNMATCHED=sample"} {
 		stderr.Reset()
 		t.Setenv("CRABBOX_ENV_ALLOW", allow)
