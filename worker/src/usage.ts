@@ -281,6 +281,14 @@ export function addLeaseToCostLimitUsage(
     if (lease.owner === usage.owner) add("owner");
     if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
   }
+  addCommittedCost(usage, lease, committedUSD);
+}
+
+export function addCommittedCost(
+  usage: CostLimitUsage,
+  lease: Pick<LeaseRecord, "owner" | "org">,
+  committedUSD: number,
+): void {
   usage.committedUSD = roundUSD(usage.committedUSD + committedUSD);
   if (lease.owner === usage.owner) {
     usage.ownerCommittedUSD = roundUSD(usage.ownerCommittedUSD + committedUSD);
