@@ -5211,28 +5211,37 @@ export class FleetCoordinator {
       ...targetProvisioning,
       canAffordAny: async (candidates, signal) => {
         if (!budgeted) return true;
-        // Retry probes can outlive the transport deadline. Only dispatch may move the reservation.
-        const { costUsage } = await this.state.runExclusive(async () => {
-          const now = new Date();
-          const access = await this.readProviderAccessRecords(now.getTime());
-          return this.mergedLeaseAdmissionState(dispatched, now, access, leaseID);
-        });
-        for (const candidate of candidates) {
-          if (signal.aborted) return false;
-          // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
-          const price = await quoteRate(candidate, signal);
-          if (signal.aborted) return false;
-          // A heartbeat may have extended the lease while the quote was in flight.
-          // oxlint-disable-next-line eslint/no-await-in-loop -- use the duration at each retry decision.
-          const current = await this.getLease(leaseID, { noCache: true });
+        // Read duration and other committed spend together after pricing. Only dispatch may move a reservation.
+        const read = async (storage: CoordinatorStorageView) => {
+          const current = await this.getLeaseFrom(storage, leaseID, { noCache: true });
           if (
             !current ||
             current.state !== "provisioning" ||
             !sameLeaseReleaseIdentity(current, dispatched)
           )
-            return false;
-          const maxEstimatedUSD = leaseReservationUSD(current.ttlSeconds, price.hourlyUSD);
-          if (!enforceBudgetLimitUsage(costUsage, { ...price, maxEstimatedUSD }, limits))
+            return undefined;
+          const now = new Date();
+          const access = await this.readProviderAccessRecords(now.getTime(), storage);
+          const { costUsage } = await this.mergedLeaseAdmissionState(
+            current,
+            now,
+            access,
+            leaseID,
+            storage,
+          );
+          return { ttlSeconds: current.ttlSeconds, costUsage };
+        };
+        for (const candidate of candidates) {
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
+          const price = await quoteRate(candidate, signal);
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- use one fresh snapshot after each quote.
+          const snapshot = await (this.state.readSnapshot?.(read) ??
+            this.state.storage.transaction(read));
+          if (!snapshot) return false;
+          const maxEstimatedUSD = leaseReservationUSD(snapshot.ttlSeconds, price.hourlyUSD);
+          if (!enforceBudgetLimitUsage(snapshot.costUsage, { ...price, maxEstimatedUSD }, limits))
             return true;
         }
         return false;

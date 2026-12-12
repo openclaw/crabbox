@@ -31560,6 +31560,13 @@ describe("fleet lease identity and idle", () => {
     { alternative: "region", committed: 99, status: 201, fallback: [["us-east-1", 1, 1]] },
     { alternative: "region error", committed: 99, status: 422, fallback: [] },
     { alternative: "retry", committed: 99, status: 201, fallback: [["eu-west-1", 1, 1]] },
+    {
+      alternative: "retry",
+      committed: 1,
+      extendOther: true,
+      status: 201,
+      fallback: [["eu-west-1", 1, 1]],
+    },
     { alternative: "market", committed: 99, extend: true, status: 429, fallback: [] },
     {
       alternative: "market",
@@ -31577,7 +31584,7 @@ describe("fleet lease identity and idle", () => {
     },
   ])(
     "reserves AWS fallback before dispatch ($alternative, $committed, extend=$extend)",
-    async ({ alternative, committed, extend, status, fallback }) => {
+    async ({ alternative, committed, extend, extendOther, status, fallback }) => {
       const launches: [string, number, number][] = [];
       const fixture = awsIngressTestFleet(
         async (action, params, region) => {
@@ -31589,9 +31596,16 @@ describe("fleet lease identity and idle", () => {
               }),
             );
           if (action === "DescribeSpotPriceHistory") {
-            if (extend && params.get("InstanceType.1") === "t3.medium") await heartbeat();
-            const price =
-              region === "eu-central-1" || params.get("InstanceType.1") === "t3.medium" ? 3 : 1;
+            const replacement = params.get("InstanceType.1") === "t3.medium";
+            if (replacement && extend) await heartbeat();
+            if (replacement && extendOther)
+              await fixture.fleet.fetch(
+                request("POST", `/v1/leases/${fixture.activeID}/extend`, {
+                  headers: fixture.headers,
+                  body: { ttlSeconds: 7200 },
+                }),
+              );
+            const price = region === "eu-central-1" || replacement ? 3 : 1;
             return ec2XMLResponse(
               `<Response><spotPriceHistorySet><item><spotPrice>${price}</spotPrice></item></spotPriceHistorySet></Response>`,
             );
@@ -31619,9 +31633,14 @@ describe("fleet lease identity and idle", () => {
             );
           return undefined;
         },
-        { CRABBOX_MAX_MONTHLY_USD: "100" },
+        { CRABBOX_MAX_MONTHLY_USD: extendOther ? "4" : "100" },
       );
-      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = committed;
+      const active = () => fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!;
+      active().maxEstimatedUSD = committed;
+      if (extendOther) {
+        active().ttlSeconds = 3600;
+        active().createdAt = new Date().toISOString();
+      }
       const response = await fixture.create({
         ttlSeconds: extend ? 360 : 3600,
         serverTypeExplicit: alternative === "market",
@@ -31639,6 +31658,7 @@ describe("fleet lease identity and idle", () => {
         error: "provisioning_failed",
         message: expect.stringContaining("could not be read"),
       };
+      expect(active().maxEstimatedUSD).toBe(extendOther ? 2 : committed);
       const initial = extend ? 0.1 : 1;
       expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!.ttlSeconds).toBe(
         extend ? 2160 : 3600,
