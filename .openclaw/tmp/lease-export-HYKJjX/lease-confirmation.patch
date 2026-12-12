@@ -1,0 +1,82 @@
+From 4c13df112d5c7d975f65cb553eb5a75f862bd9e3 Mon Sep 17 00:00:00 2001
+From: roboclaw-bot <309084314+roboclaw-bot@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 19:45:49 +0000
+Subject: [PATCH] fix: let runs confirm a lease after late timeouts or overload
+
+Keep the same confirmation PUT and deadline. Allow a request timeout to recover past the normal attempt limit and give a late transient failure one final retry if only the initial backoff and server minimum fit.
+
+Co-authored-by: daniel-lxs <57051444+daniel-lxs@users.noreply.github.com>
+---
+ internal/cli/coordinator.go              | 14 ++++++++++++--
+ internal/cli/run_event_publisher_test.go | 10 +++++++++-
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/internal/cli/coordinator.go b/internal/cli/coordinator.go
+index 24728c402..548164066 100644
+--- a/internal/cli/coordinator.go
++++ b/internal/cli/coordinator.go
+@@ -2663,15 +2663,25 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
+ 	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
+ 	defer cancel()
+ 	deadline, _ := ctx.Deadline()
++	finalAttempt := false
+ 	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(ctx context.Context) error {
+ 		res = CoordinatorRunResponse{}
+ 		return c.do(ctx, http.MethodPut, path, nil, &res)
+ 	}, func(attempt int, err error) (time.Duration, bool) {
+ 		delay := coordinatorReadDelay(attempt, err)
+ 		if attempt >= runAdmissionAttempts {
+-			// Replay the same binding only if the coordinator is overloaded and another attempt fits.
+ 			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
+-			return delay, overloaded && delay < time.Until(deadline)
++			if finalAttempt || (!overloaded && !errors.Is(err, context.DeadlineExceeded)) {
++				return 0, false
++			}
++			// If exponential backoff would exhaust the budget, try once more after
++			// the initial backoff, still respecting the coordinator's minimum wait.
++			remaining := time.Until(deadline)
++			if delay >= remaining {
++				finalAttempt = true
++				delay = coordinatorReadDelay(1, err)
++			}
++			return delay, delay < remaining
+ 		}
+ 		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+ 		return delay, retry
+diff --git a/internal/cli/run_event_publisher_test.go b/internal/cli/run_event_publisher_test.go
+index d68ce321b..52cf22623 100644
+--- a/internal/cli/run_event_publisher_test.go
++++ b/internal/cli/run_event_publisher_test.go
+@@ -206,11 +206,15 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
+ }
+ 
+ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
++	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 5, false) })
++	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, true) })
++}
++
++func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
+ 	synctest.Test(t, func(t *testing.T) {
+ 		const id = "cbx_000000000001"
+ 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
+ 		var retryAt time.Time
+-		overloads := 4
+ 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+ 			w := httptest.NewRecorder()
+ 			if req.URL.Path == "/v1/runs/"+run.ID+"/events" {
+@@ -231,6 +235,10 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
+ 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+ 				w.WriteHeader(http.StatusServiceUnavailable)
+ 				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
++			} else if timeout {
++				timeout = false
++				<-req.Context().Done()
++				return nil, req.Context().Err()
+ 			} else {
+ 				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, "first", "aws"
+ 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+
+base-commit: 202b087006e9a51edd1417435c82f913a2f197db
+-- 
+2.53.0
+
