@@ -66247,6 +66247,64 @@ describe("bounded cleanup refusal", () => {
   );
 });
 
+it("keeps On-Demand fallback without a monthly budget after a failed Spot quote", async () => {
+  const launches: (string | null)[][] = [];
+  const fixture = awsIngressTestFleet(async (action, params) => {
+    if (action === "DescribeSpotPriceHistory") throw new DOMException("timeout", "TimeoutError");
+    if (action !== "RunInstances") return undefined;
+    launches.push([
+      params.get("InstanceMarketOptions.MarketType"),
+      params.get("InstanceMarketOptions.SpotOptions.MaxPrice"),
+    ]);
+    if (launches.length === 1)
+      return ec2XMLResponse(
+        "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
+        400,
+      );
+    return undefined;
+  });
+  const response = await fixture.create({
+    serverType: "c7a.2xlarge",
+    capacity: { market: "spot", fallback: "on-demand" },
+  });
+  expect(launches).toEqual([
+    ["spot", null],
+    [null, null],
+  ]);
+  expect(response.status).toBe(201);
+});
+
+it("keeps capped compute on its expiry schedule when asked to retain it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = new MemoryStorage();
+  const fleet = testCoordinator(storage, { aws: fakeProvider(undefined, { provider: "aws" }) });
+  const lease = testLease({
+    provider: "aws",
+    org: "example-org",
+    ttlSeconds: 3600,
+    estimatedHourlyUSD: 3,
+    maxEstimatedUSD: 3,
+    expiresAt: new Date(Date.now() + 3_000_000).toISOString(),
+    pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+  });
+  storage.seed(`lease:${lease.id}`, lease);
+  const retain = () =>
+    fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/release`, {
+        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+        body: { delete: false },
+      }),
+    );
+  expect((await retain()).status).toBe(409);
+  vi.setSystemTime(Date.parse(lease.expiresAt));
+  await fleet.alarm();
+  await retain();
+  expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.cleanupCompletedAt).toBe(lease.expiresAt);
+});
+
 it.each([
   ["c7a.2xlarge", "4.50", 201, [["3", 3, 3]]],
   ["c7a.2xlarge", "4.49", 429, []],

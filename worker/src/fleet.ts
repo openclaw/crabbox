@@ -571,6 +571,7 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
+  leaseCostCanSettle,
   leaseReservesBudget,
   leaseUsage,
   monthKey,
@@ -4711,14 +4712,6 @@ export class FleetCoordinator {
     ) {
       return createCanceledResponse();
     }
-    if (cost.pricingFallback) {
-      const capped = provider.limitFallbackPrice?.(config, cost.hourlyUSD);
-      if (capped) {
-        config = capped.config;
-        cost.maxUSD = capped.maxUSD;
-        cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
-      }
-    }
     const continuation =
       !workspaceID && !checkpointAuthorization && !reservationGuard
         ? provider.resumableProvisioning?.()
@@ -4821,6 +4814,20 @@ export class FleetCoordinator {
         org,
         admission.accessLeases,
       );
+      const limits = costLimits(this.env);
+      if (
+        cost.pricingFallback &&
+        (limits.maxMonthlyUSD > 0 ||
+          limits.maxMonthlyUSDPerOwner > 0 ||
+          limits.maxMonthlyUSDPerOrg > 0)
+      ) {
+        const capped = provider.limitFallbackPrice?.(config, cost.hourlyUSD);
+        if (capped) {
+          config = capped.config;
+          cost.maxUSD = capped.maxUSD;
+          cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
+        }
+      }
       const providerProject = providerProjectForConfig(config);
       const providerRegion = ["aws", "azure", "gcp"].includes(config.provider)
         ? providerRegionForConfig(config)
@@ -4918,7 +4925,7 @@ export class FleetCoordinator {
         };
       }
       const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env)),
+        enforceCostLimitUsage(admission.costUsage, record, limits),
       );
       if (limitError) {
         return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
@@ -9155,6 +9162,18 @@ export class FleetCoordinator {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
     }
     const shouldDelete = body.delete ?? !lease.keep;
+    if (!shouldDelete && lease.pricingFallback?.maxHourlyUSD) {
+      if (leaseProviderCleanupConfirmed(lease))
+        return json({ lease: this.leaseForRequest(lease, request, admin) });
+      // Retention would remove the machine from expiry cleanup without ending billing.
+      return json(
+        {
+          error: "lease_retention_not_allowed",
+          message: "This machine cannot be kept after release. Delete it or let the lease expire.",
+        },
+        { status: 409 },
+      );
+    }
     if (lease.cleanupStartedAt) {
       // Lifetime readiness/retention claims are not queued deletion requests.
       if (!shouldDelete || lease.releaseDeletesServer !== true) {
@@ -16253,7 +16272,7 @@ export class FleetCoordinator {
             { status: 409 },
           );
         const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
-        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+        if (!leaseCostCanSettle(lease) || (access && !leaseCostCanSettle(access))) {
           return json(
             {
               error: "lease_still_live",

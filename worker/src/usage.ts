@@ -1,4 +1,5 @@
 import { parsedPolicyOverrides } from "./config";
+import { leaseProviderCleanupConfirmed } from "./lease-cleanup";
 import { lifetimeOwnsCompute, lifetimeRuntimeMs } from "./lease-lifetime";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
@@ -525,8 +526,20 @@ export function leaseReservesBudget(lease: LeaseRecord): boolean {
   );
 }
 
+export function leaseCostCanSettle(lease: LeaseRecord): boolean {
+  if (leaseReservesBudget(lease)) return false;
+  // A queued deletion does not prove that a capped machine has stopped billing.
+  return (
+    !fallbackLimit(lease.pricingFallback) ||
+    !provisionedCompute(lease) ||
+    leaseProviderCleanupConfirmed(lease)
+  );
+}
+
 function finalAccountingResolution(lease: LeaseRecord) {
-  return leaseReservesBudget(lease) ? undefined : lease.accountingResolutions?.at(-1);
+  return lease.accountingResolutions?.length && leaseCostCanSettle(lease)
+    ? lease.accountingResolutions.at(-1)
+    : undefined;
 }
 
 function provisionedCompute(lease: LeaseRecord): boolean {

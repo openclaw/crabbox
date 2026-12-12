@@ -157,8 +157,12 @@ and the fallback hourly rate. The lease includes `pricingFallback`, and
 provider error bodies are not exposed. Successful explicit rate overrides take
 precedence and do not carry a fallback warning.
 
-If a Linux EC2 Spot quote fails, the coordinator can use the fallback rate as
-an [EC2 maximum hourly price](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotMarketOptions.html)
+With no monthly spend limit, a failed quote leaves the configured launch
+options intact, including any On-Demand fallback.
+
+With a fleet, owner or organization monthly limit, the coordinator can use the
+fallback rate for a failed Linux Spot quote as an
+[EC2 maximum hourly price](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotMarketOptions.html)
 (AWS, checked 2026-12-11). It reserves that rate for the full lease term,
 including the minimum billing time, before launch. The request is limited to
 the selected instance type, region and Spot market. EC2 can interrupt the
@@ -166,8 +170,13 @@ instance if the price rises above the bid.
 
 The lease records the enforced rate in `pricingFallback.maxHourlyUSD`. Other
 requests can use the remaining budget. For example, a $3 reservation leaves
-$1 available under a $4 monthly limit. If cleanup takes longer than the lease
-term, accounting also covers the extra time at the capped rate.
+$1 available under a $4 monthly limit. A capped machine cannot be kept running
+after release. A request to retain it returns HTTP 409 and leaves the lease
+scheduled to expire. Delete the machine or let the lease expire.
+
+The reservation stays in place until the provider confirms cleanup. An admin
+cannot settle the cost while deletion is pending. If cleanup takes longer than
+the lease term, accounting also covers the extra time at the capped rate.
 
 When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
 quote, it tries to verify the final compute cost while AWS can still identify
