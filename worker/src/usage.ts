@@ -1,5 +1,5 @@
 import { parsedPolicyOverrides } from "./config";
-import { leaseProviderCleanupConfirmed } from "./lease-cleanup";
+import { leaseCleanupRetryDelayMs, leaseProviderCleanupConfirmed } from "./lease-cleanup";
 import { lifetimeOwnsCompute, lifetimeRuntimeMs } from "./lease-lifetime";
 import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
@@ -180,13 +180,21 @@ function decimalRatio(value: number): [bigint, bigint] {
   return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
 }
 
+export function cappedReservationUSD(ttlSeconds: number, hourlyUSD: number): number {
+  // Include one cleanup retry in the reservation, never in the granted lifetime.
+  return leaseCostForHourlyRate(ttlSeconds + leaseCleanupRetryDelayMs / 1000, hourlyUSD).maxUSD;
+}
+
 export function leaseExtensionReservationUSD(
-  lease: Pick<LeaseRecord, "estimatedHourlyUSD" | "maxEstimatedUSD">,
+  lease: Pick<LeaseRecord, "estimatedHourlyUSD" | "maxEstimatedUSD" | "pricingFallback">,
   ttlSeconds: number,
 ): number {
-  const cost = leaseCostForHourlyRate(ttlSeconds, lease.estimatedHourlyUSD);
+  const cap = fallbackLimit(lease.pricingFallback);
+  const cost = cap
+    ? cappedReservationUSD(ttlSeconds, cap)
+    : leaseCostForHourlyRate(ttlSeconds, lease.estimatedHourlyUSD).maxUSD;
   // Policy tightening must not release an existing reservation during extension.
-  return Math.max(lease.maxEstimatedUSD, cost.maxUSD);
+  return Math.max(lease.maxEstimatedUSD, cost);
 }
 
 export function costLimits(env: Env): CostLimits {
@@ -247,7 +255,7 @@ export function addLeaseToActiveLimitUsage(usage: CostLimitUsage, lease: LeaseRe
   }
 }
 
-function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
+export function fallbackLimit(fallback: PricingFallback | undefined): number | undefined {
   const rate = fallback?.maxHourlyUSD;
   return rate !== undefined && Number.isFinite(rate) && rate > 0 ? rate : undefined;
 }

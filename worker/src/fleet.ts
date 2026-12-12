@@ -296,6 +296,7 @@ import {
 } from "./image-capabilities";
 import {
   leaseCleanupBlockedMessage,
+  leaseCleanupRetryDelayMs,
   leaseCleanupRefusalTerminalMs,
   clearLeaseCleanupCompletion,
   completeLeaseProviderCleanup,
@@ -579,6 +580,7 @@ import {
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
+  type CostLimits,
   type CostLimitUsage,
   type OwnerCapacity,
 } from "./usage";
@@ -611,7 +613,6 @@ const runtimeAdapterReservedDeletesPerAdapter = 4;
 const runtimeAdapterReservedDeletesPerOwner = 8;
 const runtimeAdapterReservedDeletesGlobal = 16;
 const runtimeAdapterMaxBufferedBytes = runtimeAdapterRelayFrameLimit * 2;
-const leaseCleanupRetryDelayMs = 5 * 60 * 1000;
 const leaseCleanupClaimStaleMs = 30 * 60 * 1000;
 const leaseCleanupBatchSize = 16;
 const provisioningRecoveryPollMs = 60 * 1000;
@@ -4815,12 +4816,7 @@ export class FleetCoordinator {
         admission.accessLeases,
       );
       const limits = costLimits(this.env);
-      if (
-        cost.pricingFallback &&
-        (limits.maxMonthlyUSD > 0 ||
-          limits.maxMonthlyUSDPerOwner > 0 ||
-          limits.maxMonthlyUSDPerOrg > 0)
-      ) {
+      if (cost.pricingFallback && hasMonthlyBudget(limits)) {
         const capped = provider.limitFallbackPrice?.(config, cost.hourlyUSD);
         if (capped) {
           config = capped.config;
@@ -5458,9 +5454,13 @@ export class FleetCoordinator {
             return { committed: false };
           }
           const committedRecord = applyLeaseRecordChanges(latest, finalizationBase, record);
-          // Activation cannot release the bid reservation. Only settlement can do that.
-          if (latest.pricingFallback?.maxHourlyUSD) {
-            committedRecord.pricingFallback = latest.pricingFallback;
+          // A later quote cannot replace the price that authorized this machine.
+          if (
+            dispatched.market === record.market &&
+            keepAuthorizedPrice(dispatched, record, this.env)
+          ) {
+            if (latest.pricingFallback) committedRecord.pricingFallback = latest.pricingFallback;
+            else delete committedRecord.pricingFallback;
             committedRecord.estimatedHourlyUSD = latest.estimatedHourlyUSD;
             committedRecord.maxEstimatedUSD = latest.maxEstimatedUSD;
           }
@@ -6873,13 +6873,15 @@ export class FleetCoordinator {
         }
         return failed;
       }
-      const recoveredCost = await quotedLeaseCost(
-        this.env,
-        workspace.provider,
-        recoveredServer.serverType,
-        lease.ttlSeconds,
-        () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
-      );
+      const recoveredCost = keepAuthorizedPrice(lease, recoveredServer, this.env)
+        ? undefined
+        : await quotedLeaseCost(
+            this.env,
+            workspace.provider,
+            recoveredServer.serverType,
+            lease.ttlSeconds,
+            () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
+          );
       const recovered = await this.state.runExclusive(async () => {
         const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(
           workspaceKey(workspace.owner, workspace.org, workspace.id),
@@ -6905,14 +6907,14 @@ export class FleetCoordinator {
         if (current.state !== "provisioning" && current.state !== "failed") {
           return current;
         }
-        applyRecoveredServerIdentity(current, recoveredServer);
-        if (!current.pricingFallback?.maxHourlyUSD) {
+        if (recoveredCost && !keepAuthorizedPrice(current, recoveredServer, this.env)) {
           current.estimatedHourlyUSD = recoveredCost.hourlyUSD;
           current.maxEstimatedUSD = recoveredCost.maxUSD;
           if (recoveredCost.pricingFallback)
             current.pricingFallback = recoveredCost.pricingFallback;
           else delete current.pricingFallback;
         }
+        applyRecoveredServerIdentity(current, recoveredServer);
         if (
           workspaceCapability
             ? workspaceCapability.recoveredReady(recoveredServer)
@@ -26819,6 +26821,27 @@ function providerFromQuery(value: string | null): Provider | undefined {
     return provider;
   }
   return undefined;
+}
+
+function hasMonthlyBudget(limits: CostLimits): boolean {
+  return (
+    limits.maxMonthlyUSD > 0 || limits.maxMonthlyUSDPerOwner > 0 || limits.maxMonthlyUSDPerOrg > 0
+  );
+}
+
+function keepAuthorizedPrice(
+  lease: LeaseRecord,
+  server: Pick<ProviderMachine, "serverType" | "region">,
+  env: Env,
+): boolean {
+  if (lease.pricingFallback?.maxHourlyUSD) return true;
+  return (
+    !lease.pricingFallback &&
+    lease.maxEstimatedUSD > 0 &&
+    lease.serverType === server.serverType &&
+    (!server.region || server.region === lease.region) &&
+    hasMonthlyBudget(costLimits(env))
+  );
 }
 
 function providerRegionForConfig(config: LeaseConfig): string | undefined {

@@ -64933,6 +64933,21 @@ describe("coordinator lease lifetime policy", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: "lease_extension_denied" });
   });
+  it("preserves cleanup time in a capped lease extension", async () => {
+    const { fleet, lease } = fixture(
+      {
+        estimatedHourlyUSD: 3,
+        maxEstimatedUSD: 1.75,
+        pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+      },
+      { CRABBOX_MAX_MONTHLY_USD: "3" },
+    );
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/extend`, { headers, body: { ttlSeconds: 3600 } }),
+    );
+    expect(await response.json()).toMatchObject({ error: "lease_extension_budget_exceeded" });
+  });
+
   it("reserves the create-time cost at the recorded rate, charging only the increase", async () => {
     const { fleet, lease, storage } = fixture(
       { estimatedHourlyUSD: 1.13, maxEstimatedUSD: 0.57 },
@@ -66247,6 +66262,88 @@ describe("bounded cleanup refusal", () => {
   );
 });
 
+it.each(["activation", "workspace recovery"])(
+  "keeps the authorized price through %s when a second quote would time out",
+  async (phase) => {
+    const storage = new MemoryStorage();
+    const id = "cbx_abcdef123456";
+    const serverType = "cpx62";
+    const provider = fakeProvider(undefined, { serverType });
+    const quote = vi
+      .fn<() => Promise<number>>()
+      .mockRejectedValue(new DOMException("timeout", "TimeoutError"));
+    const fleet = testCoordinator(
+      storage,
+      {
+        hetzner: {
+          ...provider,
+          hourlyPriceUSD: quote,
+          recoveryIsAuthoritative: true,
+          recoverServer: () => provider.getServer("123"),
+        },
+      },
+      { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "2" },
+    );
+    const create = (owner: string, leaseID: string) =>
+      fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: { "x-crabbox-owner": owner, "x-crabbox-org": "example-org" },
+          body: {
+            leaseID,
+            provider: "hetzner",
+            serverType,
+            ttlSeconds: 3600,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+    const owner = "alice@example.com";
+    if (phase === "activation") {
+      quote.mockResolvedValueOnce(1);
+      await create(owner, id);
+    } else {
+      const createdAt = new Date(Date.now() - 120_000).toISOString();
+      const workspaceID = "priced-workspace";
+      const common = {
+        owner,
+        org: "example-org",
+        provider: "hetzner" as const,
+        createdAt,
+        updatedAt: createdAt,
+        ttlSeconds: 3600,
+      };
+      storage.seed(workspaceFixtureKey(workspaceID), {
+        ...common,
+        id: workspaceID,
+        leaseID: id,
+        class: "standard",
+        profile: "default",
+        idleTimeoutSeconds: 3600,
+      });
+      storage.seed(
+        `lease:${id}`,
+        testLease({
+          ...common,
+          id,
+          workspaceID,
+          serverType,
+          state: "provisioning",
+          provisioningRequestStartedAt: createdAt,
+          expiresAt: new Date(Date.parse(createdAt) + 3600_000).toISOString(),
+          maxEstimatedUSD: 1,
+        }),
+      );
+      await fleet.alarm();
+    }
+    quote.mockResolvedValue(1);
+    expect((await create("bob@example.com", "cbx_abcdef123457")).status).toBe(201);
+    expect(storage.value<LeaseRecord>(`lease:${id}`)).toMatchObject({
+      state: "active",
+      maxEstimatedUSD: 1,
+    });
+  },
+);
+
 it("keeps On-Demand fallback without a monthly budget after a failed Spot quote", async () => {
   const launches: (string | null)[][] = [];
   const fixture = awsIngressTestFleet(async (action, params) => {
@@ -66306,8 +66403,8 @@ it("keeps capped compute on its expiry schedule when asked to retain it", async 
 });
 
 it.each([
-  ["c7a.2xlarge", "4.50", 201, [["3", 3, 3]]],
-  ["c7a.2xlarge", "4.49", 429, []],
+  ["c7a.2xlarge", "4.75", 201, [["3", 3.25, 3.25]]],
+  ["c7a.2xlarge", "4.74", 429, []],
   ["t3.small", "100", 429, []],
 ] as const)(
   "limits a failed Spot quote before launching %s under a $%s cap",
@@ -66339,7 +66436,7 @@ it.each([
     expect(launches).toEqual(expected);
     expect(await response.json()).toMatchObject(
       status === 201
-        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3 } }
+        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.25 } }
         : { error: "cost_limit_exceeded" },
     );
   },
@@ -66347,6 +66444,7 @@ it.each([
 
 it.each([
   ["complete", 201, 0.1],
+  ["pre-launch peak", 201, 3],
   ["already cleaned", 429, undefined],
   ["unavailable", 201, undefined],
   ["missing start", 201, undefined],
@@ -66366,7 +66464,7 @@ it.each([
     const provider = fakeProvider();
     provider.hourlyPriceUSD = async () => 1;
     const release = vi.spyOn(AWSProvider.prototype, "releaseLease").mockResolvedValue(undefined);
-    const limit = history === "complete" ? "1.10" : history === "paginated" ? "3.99" : "4";
+    const limit = history === "complete" ? "1.10" : history === "paginated" ? "4" : "4.25";
     const fleet = testCoordinator(
       storage,
       { hetzner: provider },
@@ -66386,14 +66484,19 @@ it.each([
     vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
     const end = new Date().toISOString();
     const short = history === "minimum billing" || history === "missing start";
-    const duration = short ? 1000 : history === "delayed cleanup" ? 7_200_000 : 168_000;
+    const peak = history === "pre-launch peak";
+    const normalDuration = history === "delayed cleanup" ? 7_200_000 : 168_000;
+    const duration = peak ? 3600_000 : short ? 1000 : normalDuration;
     const start = new Date(Date.parse(end) - duration).toISOString();
     const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
     const cost = leaseCost({}, "aws", serverType, 3600);
     cost.pricingFallback = { reason: "timeout", message: "provider pricing request timed out" };
     // Older leases and burstable machines have no provider-enforced ceiling.
-    if (!["already cleaned", "burstable", "over budget", "live access"].includes(history))
+    if (!["already cleaned", "burstable", "over budget", "live access"].includes(history)) {
       cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
+      cost.maxUSD = 3.25;
+    }
+    const launch = peak ? new Date(Date.parse(start) + 1000).toISOString() : start;
     const lease = testLease({
       id: "cbx_000000000bad",
       owner: "bob@example.com",
@@ -66429,7 +66532,7 @@ it.each([
       if (params.get("Action") === "DescribeInstances")
         return ec2XMLResponse(`<DescribeInstancesResponse><requestId>fixture</requestId><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item>
       <instanceId>${lease.cloudID}</instanceId><instanceType>${serverType}</instanceType><instanceLifecycle>spot</instanceLifecycle>
-      <instanceState><name>terminated</name></instanceState><platformDetails>Linux/UNIX</platformDetails><launchTime>${start}</launchTime>
+      <instanceState><name>terminated</name></instanceState><platformDetails>Linux/UNIX</platformDetails><launchTime>${launch}</launchTime>
       <placement><availabilityZone>eu-west-1a</availabilityZone><tenancy>default</tenancy></placement>
       <tagSet><item><key>lease</key><value>${lease.id}</value></item></tagSet>
     </item></instancesSet></item></reservationSet></DescribeInstancesResponse>`);
@@ -66467,7 +66570,8 @@ it.each([
       ) => `<item><timestamp>${at}</timestamp><spotPrice>${rate}</spotPrice>
       <availabilityZone>eu-west-1a</availabilityZone><instanceType>${serverType}</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
       return ec2XMLResponse(`<DescribeSpotPriceHistoryResponse><requestId>fixture</requestId><spotPriceHistorySet>
-      ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 2)}
+      ${history === "missing start" ? "" : price(start, peak ? 3.1 : 0.1)}
+      ${peak ? price(launch, 2.9) : price(end, history === "over budget" ? 3000 : 2)}
     </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);
     });
     if (history === "complete") {

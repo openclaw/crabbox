@@ -87,8 +87,9 @@ Three cost figures are reported per lease:
   that boundary. Confirmed never-allocated leases have zero compute runtime.
 - **`reservedUSD`** — worst-case cost reserved up front: `ttl_hours x hourlyUSD`, captured
   before provisioning and rounded up to the next cent. Any positive cost reserves at least
-  $0.01, including short leases. Extensions use the same rounding. This historical
-  worst-case figure stays unchanged after the lease finishes.
+  $0.01, including short leases. Extensions use the same rounding. Capped Spot
+  bids also reserve time for a cleanup retry. This figure stays unchanged after
+  the lease finishes.
 - **`committedUSD`** — the amount used by monthly budget enforcement: the full
   reservation while a lease is active, provisioning, or retained with compute still
   running; once finished, elapsed billable runtime multiplied by its recorded
@@ -157,6 +158,10 @@ and the fallback hourly rate. The lease includes `pricingFallback`, and
 provider error bodies are not exposed. Successful explicit rate overrides take
 precedence and do not carry a fallback warning.
 
+For budgeted requests, activation and workspace recovery keep the authorized
+price for the same machine. A later quote failure cannot replace that price
+with an unverified estimate.
+
 With no monthly spend limit, a failed quote leaves the configured launch
 options intact, including any On-Demand fallback.
 
@@ -164,26 +169,29 @@ With a fleet, owner or organization monthly limit, the coordinator can use the
 fallback rate for a failed Linux Spot quote as an
 [EC2 maximum hourly price](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotMarketOptions.html)
 (AWS, checked 2026-12-11). It reserves that rate for the full lease term,
-including the minimum billing time, before launch. The request is limited to
-the selected instance type, region and Spot market. EC2 can interrupt the
-instance if the price rises above the bid.
+plus one cleanup retry interval before launch. Extensions reserve the same
+extra time once. The request is limited to the selected instance type, region
+and Spot market. EC2 can interrupt the instance if the price rises above the bid.
 
 The lease records the enforced rate in `pricingFallback.maxHourlyUSD`. Other
-requests can use the remaining budget. For example, a $3 reservation leaves
-$1 available under a $4 monthly limit. A capped machine cannot be kept running
-after release. A request to retain it returns HTTP 409 and leaves the lease
-scheduled to expire. Delete the machine or let the lease expire.
+requests can use the remaining budget. For example, at a $3 hourly bid, a
+one-hour lease reserves $3.25 including the five-minute retry interval. That
+leaves $0.75 under a $4 limit. The extra time does not extend the lease.
+A request to retain a capped machine after release returns HTTP 409 and
+leaves the lease scheduled to expire. Delete the machine or let the lease expire.
 
 The reservation stays in place until the provider confirms cleanup. An admin
 cannot settle the cost while deletion is pending. If cleanup takes longer than
-the lease term, accounting also covers the extra time at the capped rate.
+the reserved interval, accounting continues to count elapsed time at the bid.
+Repeated cleanup failures can therefore exceed the reservation.
 
 When the coordinator confirms cleanup of a Linux AWS Spot lease with a failed
 quote, it tries to verify the final compute cost while AWS can still identify
 the terminated instance. It checks the account, lease tag, instance type,
 platform and zone. It requires complete price history covering creation or
 launch, whichever came first, through cleanup. It uses the highest rate over
-that interval, applies the minimum billing time and rounds seconds and cents up.
+that interval, limited to the enforced hourly bid when present. It applies
+the minimum billing time and rounds seconds and cents up.
 
 The coordinator records this upper bound as a `provider-bound` resolution in
 the same audit history as admin corrections. The amount can exceed the original

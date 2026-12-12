@@ -74,7 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
-import { leaseCostForHourlyRate } from "./usage";
+import { cappedReservationUSD, fallbackLimit, leaseCostForHourlyRate } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -828,7 +828,7 @@ export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
       awsInstanceTypes: [config.serverType],
       capacityFallback: "none",
     },
-    maxUSD: spotCostBound(config.ttlSeconds, hourlyUSD),
+    maxUSD: cappedReservationUSD(config.ttlSeconds, hourlyUSD),
   };
 }
 
@@ -2409,7 +2409,8 @@ export class EC2SpotClient {
           peak = Math.max(peak, rate);
         }
         if (!coversStart) return undefined;
-        return spotCostBound(Math.ceil((end - from) / 1000), peak);
+        const rate = Math.min(peak, fallbackLimit(lease.pricingFallback) ?? peak);
+        return spotCostBound(Math.ceil((end - from) / 1000), rate);
       }, signal),
     );
   }
