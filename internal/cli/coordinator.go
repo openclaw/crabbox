@@ -2663,15 +2663,25 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	finalAttempt := false
 	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(ctx context.Context) error {
 		res = CoordinatorRunResponse{}
 		return c.do(ctx, http.MethodPut, path, nil, &res)
 	}, func(attempt int, err error) (time.Duration, bool) {
 		delay := coordinatorReadDelay(attempt, err)
 		if attempt >= runAdmissionAttempts {
-			// Replay the same binding only if the coordinator is overloaded and another attempt fits.
 			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
-			return delay, overloaded && delay < time.Until(deadline)
+			if finalAttempt || (!overloaded && !errors.Is(err, context.DeadlineExceeded)) {
+				return 0, false
+			}
+			// If exponential backoff would exhaust the budget, try once more after
+			// the initial backoff, still respecting the coordinator's minimum wait.
+			remaining := time.Until(deadline)
+			if delay >= remaining {
+				finalAttempt = true
+				delay = coordinatorReadDelay(1, err)
+			}
+			return delay, delay < remaining
 		}
 		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
 		return delay, retry
