@@ -449,7 +449,11 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import {
+  ProvisioningAttemptHistory,
+  ProvisioningAttemptsError,
+  type ReserveCandidate,
+} from "./provisioning-attempts";
 import {
   provisioningMaterialConfigured,
   provisioningMaterialKey,
@@ -576,7 +580,6 @@ import {
   leaseReservesBudget,
   leaseUsage,
   monthKey,
-  quotedLeaseCost,
   quotedLeaseRate,
   leaseReservationUSD,
   leaseExtensionReservationUSD,
@@ -584,6 +587,7 @@ import {
   createUsageSummary,
   type CostLimits,
   type CostLimitUsage,
+  type LeaseRate,
   type OwnerCapacity,
 } from "./usage";
 import { WayVNCRetirement } from "./wayvnc-retirement";
@@ -4703,11 +4707,12 @@ export class FleetCoordinator {
         withSSHHostKey(config, `crabbox-${leaseID}`),
       );
     }
-    const cost = await measureCreationStep("admission.pricing", () =>
-      quotedLeaseCost(this.env, config.provider, config.serverType, config.ttlSeconds, () =>
-        provider.hourlyPriceUSD(config.serverType, config),
-      ),
-    );
+    const quoteRate = (candidate: LeaseConfig, signal?: AbortSignal) =>
+      quotedLeaseRate(this.env, candidate.provider, candidate.serverType, () =>
+        provider.hourlyPriceUSD(candidate.serverType, candidate, signal),
+      );
+    const rate = await measureCreationStep("admission.pricing", () => quoteRate(config));
+    const cost = { ...rate, maxUSD: leaseReservationUSD(config.ttlSeconds, rate.hourlyUSD) };
     admissionFence.assertActive();
     if (
       createAttempt &&
@@ -5211,8 +5216,110 @@ export class FleetCoordinator {
     }
     record = provisioningStart.current;
     const dispatched = structuredClone(record);
+    const limits = costLimits(this.env);
+    const budgeted =
+      limits.maxMonthlyUSD > 0 ||
+      limits.maxMonthlyUSDPerOwner > 0 ||
+      limits.maxMonthlyUSDPerOrg > 0;
+    let reserved = config;
     const provisioning: ProviderProvisioningContext = {
       ...targetProvisioning,
+      canAffordAny: async (candidates, signal) => {
+        if (!budgeted) return true;
+        // Read duration and other committed spend together after pricing. Only dispatch may move a reservation.
+        const read = async (storage: CoordinatorStorageView) => {
+          const current = await this.getLeaseFrom(storage, leaseID, { noCache: true });
+          if (
+            !current ||
+            current.state !== "provisioning" ||
+            !sameLeaseReleaseIdentity(current, dispatched)
+          )
+            return undefined;
+          const now = new Date();
+          const access = await this.readProviderAccessRecords(now.getTime(), storage);
+          const { costUsage } = await this.mergedLeaseAdmissionState(
+            current,
+            now,
+            access,
+            leaseID,
+            storage,
+          );
+          return { ttlSeconds: current.ttlSeconds, costUsage };
+        };
+        for (const candidate of candidates) {
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
+          const price = await quoteRate(candidate, signal);
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- use one fresh snapshot after each quote.
+          const snapshot = await (this.state.readSnapshot?.(read) ??
+            this.state.storage.transaction(read));
+          if (!snapshot) return false;
+          const maxEstimatedUSD = leaseReservationUSD(snapshot.ttlSeconds, price.hourlyUSD);
+          if (!enforceBudgetLimitUsage(snapshot.costUsage, { ...price, maxEstimatedUSD }, limits))
+            return true;
+        }
+        return false;
+      },
+      reserveCandidate: async (candidate, history) => {
+        if (
+          !budgeted ||
+          (candidate.serverType === reserved.serverType &&
+            candidate.capacityMarket === reserved.capacityMarket &&
+            providerRegionForConfig(candidate) === providerRegionForConfig(reserved))
+        )
+          return true;
+        // Quote outside the transaction. Only a committed replacement authorizes dispatch.
+        const price = await quoteRate(candidate);
+        const budgetError = await this.state.runExclusive(() =>
+          this.state.storage.transaction(async (storage) => {
+            const current = await this.getLeaseFrom(storage, leaseID);
+            const attempt = createAttempt
+              ? await storage.get<CreateAttemptRecord>(createAttemptKey(leaseID))
+              : undefined;
+            const now = new Date();
+            if (
+              !current ||
+              !sameLeaseReleaseIdentity(current, dispatched) ||
+              current.state !== "provisioning" ||
+              current.provisioningRequestStartedAt !== dispatched.provisioningRequestStartedAt ||
+              Date.parse(current.expiresAt) <= now.getTime() ||
+              (createAttempt &&
+                (attempt?.state !== "pending" || !createAttemptMatchesLease(attempt, current)))
+            )
+              throw new CreateAttemptCanceledError();
+            const error = await this.replaceLeaseReservation(
+              storage,
+              current,
+              current.ttlSeconds,
+              now,
+              price,
+            );
+            if (error) return error;
+            current.serverType = candidate.serverType;
+            if (current.market) current.market = candidate.capacityMarket;
+            current.updatedAt = now.toISOString();
+            await putLeaseRecord(storage, current);
+            return "";
+          }),
+        );
+        if (budgetError) {
+          const region = providerRegionForConfig(candidate);
+          history.record(
+            {
+              ...(region ? { region } : {}),
+              serverType: candidate.serverType,
+              market: candidate.capacityMarket,
+              category: "budget",
+              message: budgetError,
+            },
+            `${candidate.serverType}: ${budgetError}`,
+          );
+          return false;
+        }
+        reserved = candidate;
+        return true;
+      },
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
       onProviderKeyCleanupPending: async (existingKey) => {
         const active = await this.state.runExclusive(async () => {
@@ -5359,6 +5466,10 @@ export class FleetCoordinator {
         });
         if (error instanceof CreateAttemptCanceledError) return createCanceledResponse();
         if (resourceDefinitelyAbsent) {
+          const last =
+            error instanceof ProvisioningAttemptsError ? error.attempts.at(-1) : undefined;
+          if (last?.category === "budget")
+            return json({ error: "cost_limit_exceeded", message: last.message }, { status: 429 });
           return json(
             { error: "provisioning_failed", message: coordinatorErrorMessage(this.env, error) },
             { status: 422 },
@@ -5424,13 +5535,8 @@ export class FleetCoordinator {
       config = finalized.config;
       record = finalized.lease;
     }
-    // Keep the authorized price for the same offer. A different machine still needs pricing.
-    const finalRate =
-      dispatched.market === record.market && keepAuthorizedPrice(dispatched, record, this.env)
-        ? undefined
-        : await quotedLeaseRate(this.env, config.provider, serverType, () =>
-            provider.hourlyPriceUSD(serverType, config),
-          );
+    // Keep the quote that authorized dispatch, even if the price cache expired during setup.
+    const finalRate = budgeted ? undefined : await quoteRate({ ...config, serverType });
     const finalization = await this.state.runExclusive(async () => {
       type Publication = { committed: false } | { committed: true; record: LeaseRecord };
       let published: LeaseRecord | undefined;
@@ -8873,7 +8979,7 @@ export class FleetCoordinator {
           policy.maxTTLSeconds,
         );
         if (toTTL > leaseTTLSeconds(lease, policy.maxTTLSeconds))
-          budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+          budgetError = await this.replaceLeaseReservation(storage, lease, toTTL, now);
       }
       mergeClientCreationEvents(lease, input.creationEvents, now.getTime());
       const requestedIdleTimeoutSeconds = input.idleTimeoutSeconds;
@@ -20742,11 +20848,12 @@ export class FleetCoordinator {
     return lease;
   }
 
-  private async admitLeaseExtension(
+  private async replaceLeaseReservation(
     storage: CoordinatorStorageView,
     lease: LeaseRecord,
     ttlSeconds: number,
     now: Date,
+    price?: LeaseRate,
   ): Promise<string> {
     const access = await this.readProviderAccessRecords(now.getTime(), storage);
     const reservation = access.find((record) => record.id === lease.id);
@@ -20754,32 +20861,28 @@ export class FleetCoordinator {
       lease.maxEstimatedUSD,
       reservation?.maxEstimatedUSD ?? 0,
     );
-    const candidate = {
-      ...lease,
+    const replacement = {
       ttlSeconds,
-      maxEstimatedUSD: leaseExtensionReservationUSD(
-        { ...lease, maxEstimatedUSD: existingReservationUSD },
-        ttlSeconds,
-      ),
+      estimatedHourlyUSD: price?.hourlyUSD ?? lease.estimatedHourlyUSD,
+      maxEstimatedUSD: price
+        ? leaseReservationUSD(ttlSeconds, price.hourlyUSD)
+        : leaseExtensionReservationUSD(
+            { ...lease, maxEstimatedUSD: existingReservationUSD },
+            ttlSeconds,
+          ),
     };
     // Replace this lease's reservation in admission rather than charging it twice.
     const admission = await this.mergedLeaseAdmissionState(lease, now, access, lease.id, storage);
     const error = enforceBudgetLimitUsage(
       admission.costUsage,
-      candidate,
+      { ...(price ?? lease), ...replacement },
       costLimits(this.env),
       existingReservationUSD,
     );
     if (error) return error;
-    lease.ttlSeconds = ttlSeconds;
-    lease.maxEstimatedUSD = candidate.maxEstimatedUSD;
-    if (reservation) {
-      await storage.put(providerAccessKey(lease.id), {
-        ...reservation,
-        ttlSeconds,
-        maxEstimatedUSD: candidate.maxEstimatedUSD,
-      });
-    }
+    Object.assign(lease, replacement);
+    if (reservation)
+      await storage.put(providerAccessKey(lease.id), { ...reservation, ...replacement });
     return "";
   }
 
@@ -20846,7 +20949,7 @@ export class FleetCoordinator {
         if (toTTL <= fromTTL)
           return json({ error: "lease_extension_not_advancing" }, { status: 409 });
         const now = new Date();
-        const budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+        const budgetError = await this.replaceLeaseReservation(storage, lease, toTTL, now);
         if (budgetError)
           return json(
             { error: "lease_extension_budget_exceeded", message: budgetError },
@@ -30184,6 +30287,7 @@ export interface CloudProvider {
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined>;
 }
 
@@ -30250,6 +30354,8 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   providerScope?: string;
   sshIngressReconcile?: "authoritative" | "additive";
   allowEmptySSHIngress?: boolean;
@@ -30316,6 +30422,7 @@ export class HetznerProvider implements CloudProvider {
     leaseID: string,
     slug: string,
     owner: string,
+    provisioning?: ProviderProvisioningContext,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -30327,6 +30434,7 @@ export class HetznerProvider implements CloudProvider {
       leaseID,
       slug,
       owner,
+      provisioning?.reserveCandidate,
     );
     return { server: { ...this.client.toMachine(server), providerKey }, serverType };
   }
@@ -30580,6 +30688,7 @@ export class AzureProvider implements CloudProvider {
     leaseID: string,
     slug: string,
     owner: string,
+    provisioning?: ProviderProvisioningContext,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -30589,21 +30698,24 @@ export class AzureProvider implements CloudProvider {
     provisioningTiming?: LeaseProvisioningTiming;
   }> {
     const startedAt = Date.now();
-    return this.client.createServerWithFallback(config, leaseID, slug, owner).then((result) => {
-      const image = azureLeaseImageIdentity(
-        config,
-        config.azureSnapshot || this.client.resolvedImageForConfig(config),
-        result.server.region || config.azureLocation,
-      );
-      return {
-        ...result,
-        ...(image ? { image } : {}),
-        provisioningTiming: withProvisioningPhases({
-          requestMs: Date.now() - startedAt,
-          totalMs: Date.now() - startedAt,
-        }),
-      };
-    });
+    const reserve = provisioning?.reserveCandidate;
+    return this.client
+      .createServerWithFallback(config, leaseID, slug, owner, reserve)
+      .then((result) => {
+        const image = azureLeaseImageIdentity(
+          config,
+          config.azureSnapshot || this.client.resolvedImageForConfig(config),
+          result.server.region || config.azureLocation,
+        );
+        return {
+          ...result,
+          ...(image ? { image } : {}),
+          provisioningTiming: withProvisioningPhases({
+            requestMs: Date.now() - startedAt,
+            totalMs: Date.now() - startedAt,
+          }),
+        };
+      });
   }
 
   deleteServer(id: string): Promise<void> {
@@ -32847,6 +32959,10 @@ export class AWSProvider implements CloudProvider {
               owner,
               {
                 ...ingressOptions,
+                ...(provisioning.canAffordAny ? { canAffordAny: provisioning.canAffordAny } : {}),
+                ...(provisioning.reserveCandidate
+                  ? { reserveCandidate: provisioning.reserveCandidate }
+                  : {}),
                 vpcCache: new AWSVPCCache(this.storage, authenticatedAccount, region),
                 onOwnedKeyCleanupRequired: async (existingKey: boolean) => {
                   await provisioning.onProviderKeyCleanupPending?.(existingKey);
@@ -33061,7 +33177,10 @@ export class AWSProvider implements CloudProvider {
         }
         let regionError = error;
         let message = error instanceof Error ? error.message : String(error);
-        const retryableRegionFailure = isRetryableAWSRegionProvisioningError(message);
+        const retryableRegionFailure =
+          isRetryableAWSRegionProvisioningError(message) ||
+          (error instanceof ProvisioningAttemptsError &&
+            error.attempts.at(-1)?.category === "budget");
         if (retryableRegionFailure && cleanupRegionalKey) {
           try {
             // Region-scoped key pairs must not survive a failed attempt when fallback advances.
@@ -33109,7 +33228,11 @@ export class AWSProvider implements CloudProvider {
     server: ProviderMachine,
     attempts: ProvisioningAttempt[],
   ): Promise<ProviderLeaseCreateFinalization> {
-    const nextConfig = server.region ? { ...config, awsRegion: server.region } : config;
+    const nextConfig: LeaseConfig = {
+      ...config,
+      awsRegion: server.region ?? config.awsRegion,
+      capacityMarket: lease.market === "on-demand" ? "on-demand" : config.capacityMarket,
+    };
     const nextLease: LeaseRecord = {
       ...lease,
       region: server.region ?? nextConfig.awsRegion,
@@ -34535,6 +34658,7 @@ export class AWSProvider implements CloudProvider {
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined> {
     if (config.awsSpotMaxPriceUSD) return Promise.resolve(config.awsSpotMaxPriceUSD);
     // EC2 spot history is not an on-demand quote. Let cost accounting use an
@@ -34542,8 +34666,11 @@ export class AWSProvider implements CloudProvider {
     if (config.capacityMarket === "on-demand") return Promise.resolve(undefined);
     const region = config.awsRegion || this.region;
     const client = region === this.region ? this.client : new EC2SpotClient(this.env, region);
-    return cachedProviderPrice(this.env, ["aws", serverType, region, "spot"], () =>
-      client.hourlySpotPriceUSD(serverType),
+    return cachedProviderPrice(
+      this.env,
+      ["aws", serverType, region, "spot"],
+      () => client.hourlySpotPriceUSD(serverType),
+      signal,
     );
   }
 
