@@ -666,7 +666,7 @@ function parseTime(value: string, fallback: Date): Date {
   return Number.isFinite(parsed) ? new Date(parsed) : fallback;
 }
 
-function monthKey(date: Date): string {
+export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
 }
 

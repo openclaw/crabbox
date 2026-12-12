@@ -162,14 +162,21 @@ that request. Restore pricing or configure a verified `CRABBOX_COST_RATES_JSON`
 rate before retrying. Neither today's quote nor a new override verifies past spend.
 
 If existing committed cost is uncertain, creation or extension tries once to recover
-up to five blocking leases in the first affected scope. For a cleaned-up Linux AWS
-Spot lease, the coordinator checks the terminated instance's account, lease tag,
-type, platform, and zone, then looks up the full interval from creation or earlier
-launch through cleanup. It charges the highest historical rate over that interval,
-rounding seconds and cents up and applying the minimum billing time. This compute
-bound can exceed the original reservation. It is not a provider invoice.
+up to five blocking leases in the first affected scope. If the UTC month changes
+during recovery, the coordinator restarts admission in the new month so the lease
+is charged to the same month used for the budget check.
 
-The coordinator records a `provider-bound` resolution and checks all limits again.
+For a cleaned-up Linux AWS Spot lease, the coordinator checks the terminated
+instance's account, lease tag, type, platform, and zone, then looks up the full
+interval from creation or earlier launch through cleanup. It uses the highest rate
+over that interval, rounds seconds and cents up, and applies the minimum billing
+time. This compute bound can exceed the reservation. It is not a provider invoice.
+
+Burstable T-series instances require admin review because [surplus CPU credits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html)
+can cost extra beyond the Spot rate (AWS, checked 2026-12-11).
+
+For eligible leases the coordinator records a `provider-bound` resolution and
+checks all limits again.
 Missing instance details, incomplete or paginated history, lookup errors, other
 markets or providers, and leases still holding compute stay unresolved. An unresolved
 charge blocks everyone under a fleet limit, everyone in the same org under an org

@@ -2306,6 +2306,8 @@ export class EC2SpotClient {
     if (
       lease.region !== this.region ||
       lease.market !== "spot" ||
+      // Spot history omits surplus CPU credit charges on burstable T instances.
+      /^t\d/i.test(lease.serverType) ||
       lease.target !== "linux" ||
       !lease.cloudID ||
       lease.lifetimePolicy?.compute ||

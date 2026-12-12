@@ -66355,6 +66355,7 @@ it.each([
   ["live access", 429, undefined],
   ["over budget", 429, 140],
   ["minimum billing", 201, 0.07],
+  ["burstable", 429, undefined],
   ["wrong account", 429, undefined],
 ] as const)(
   "checks another owner's one-dollar lease against %s Spot history",
@@ -66383,7 +66384,8 @@ it.each([
     const start = new Date(
       Date.parse(end) - (history === "minimum billing" ? 1000 : 168_000),
     ).toISOString();
-    const cost = await quotedLeaseCost({}, "aws", "c7a.2xlarge", 3600, async () => {
+    const serverType = history === "burstable" ? "t4g.small" : "c7a.2xlarge";
+    const cost = await quotedLeaseCost({}, "aws", serverType, 3600, async () => {
       throw new DOMException("timeout", "TimeoutError");
     });
     const lease = testLease({
@@ -66394,7 +66396,7 @@ it.each([
       region: "eu-west-1",
       providerScope: "aws:account:123456789012",
       cloudID: "i-0123456789abcdef0",
-      serverType: "c7a.2xlarge",
+      serverType,
       market: "spot",
       target: "linux",
       state: "released",
@@ -66423,7 +66425,7 @@ it.each([
       rotated = true;
       if (params.get("Action") === "DescribeInstances")
         return ec2XMLResponse(`<DescribeInstancesResponse><requestId>fixture</requestId><reservationSet><item><ownerId>123456789012</ownerId><instancesSet><item>
-      <instanceId>${lease.cloudID}</instanceId><instanceType>c7a.2xlarge</instanceType><instanceLifecycle>spot</instanceLifecycle>
+      <instanceId>${lease.cloudID}</instanceId><instanceType>${serverType}</instanceType><instanceLifecycle>spot</instanceLifecycle>
       <instanceState><name>terminated</name></instanceState><platformDetails>Linux/UNIX</platformDetails><launchTime>${start}</launchTime>
       <placement><availabilityZone>eu-west-1a</availabilityZone><tenancy>default</tenancy></placement>
       <tagSet><item><key>lease</key><value>${lease.id}</value></item></tagSet>
@@ -66458,7 +66460,7 @@ it.each([
         at: string,
         rate: number,
       ) => `<item><timestamp>${at}</timestamp><spotPrice>${rate}</spotPrice>
-      <availabilityZone>eu-west-1a</availabilityZone><instanceType>c7a.2xlarge</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
+      <availabilityZone>eu-west-1a</availabilityZone><instanceType>${serverType}</instanceType><productDescription>Linux/UNIX</productDescription></item>`;
       return ec2XMLResponse(`<DescribeSpotPriceHistoryResponse><requestId>fixture</requestId><spotPriceHistorySet>
       ${history === "missing start" ? "" : price(start, 0.1)}${price(end, history === "over budget" ? 3000 : 4)}
     </spotPriceHistorySet>${history === "paginated" ? "<nextToken>more</nextToken>" : ""}</DescribeSpotPriceHistoryResponse>`);

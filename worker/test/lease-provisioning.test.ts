@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { azureOwnedDeleteClaimKey } from "../src/azure";
 import { AzureResumableProvisioning, AzureProvisioningTransport } from "../src/azure-provisioning";
 import { leaseConfig } from "../src/config";
-import { AzureProvider, FleetCoordinator } from "../src/fleet";
+import { AWSProvider, AzureProvider, FleetCoordinator } from "../src/fleet";
 import {
   provisioningOperationKey,
   provisioningDueKey,
@@ -279,6 +279,34 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("restarts durable admission when pricing recovery crosses a UTC month", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-31T23:59:59Z"));
+  const storage = new ProvisioningTestStorage();
+  const prior = "cbx_ffffffffffff";
+  storage.values.set(`lease:${prior}`, {
+    id: prior,
+    owner: "bob@example.com",
+    org,
+    provider: "aws",
+    state: "released",
+    host: "",
+    cloudID: "i-retired",
+    createdAt: "2026-12-31T22:00:00Z",
+    cleanupCompletedAt: "2026-12-31T23:00:00Z",
+    pricingFallback: { reason: "timeout", message: "timeout" },
+  });
+  const january = new Date("2027-01-01T00:00:01Z");
+  vi.spyOn(AWSProvider.prototype, "historicalCostBound").mockImplementation(async () => {
+    vi.setSystemTime(january);
+    return 100;
+  });
+  const { coordinator } = fleet(storage, new AzureFixture(), { CRABBOX_MAX_MONTHLY_USD: "100" });
+  const response = await coordinator.fetch(request("POST", "/v1/leases", input()));
+  expect(response.status).toBe(202);
+  expect((await storage.get<LeaseRecord>(`lease:${id}`))?.createdAt).toBe(january.toISOString());
 });
 
 it("bounds durable admission history reads while preserving monthly cost accounting", async () => {

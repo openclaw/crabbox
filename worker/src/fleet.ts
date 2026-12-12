@@ -573,6 +573,7 @@ import {
   leaseCost,
   leaseReservesBudget,
   leaseUsage,
+  monthKey,
   quotedLeaseCost,
   leaseExtensionReservationUSD,
   requestOrg,
@@ -4323,13 +4324,7 @@ export class FleetCoordinator {
         recover: boolean,
       ) => {
         admissionFence.assertActive();
-        const admission = await this.mergedLeaseAdmissionState(
-          lease,
-          new Date(),
-          await this.providerAccessRecords(),
-          undefined,
-          storage,
-        );
+        const admission = await this.leaseAdmissionState(lease, new Date(), undefined, storage);
         lease.slug = allocateLeaseSlug(
           input.slug || leaseSlugFromID(lease.id),
           lease.id,
@@ -4824,24 +4819,13 @@ export class FleetCoordinator {
       if (reservationHostError) return reservationHostError;
       const now = new Date();
       const createAttemptGeneration = currentAttempt ? newCreateAttemptGeneration() : undefined;
-      const admission = await measureCreationStep("admission.usage_count", () =>
-        this.leaseAdmissionState({ owner, org }, now),
-      );
-      const slug = allocateLeaseSlug(
-        requestedSlug || leaseSlugFromID(leaseID),
-        leaseID,
-        owner,
-        org,
-        admission.accessLeases,
-      );
       const providerProject = providerProjectForConfig(config);
       const providerRegion = ["aws", "azure", "gcp"].includes(config.provider)
         ? providerRegionForConfig(config)
         : undefined;
-      let record: LeaseRecord = {
+      const record: LeaseRecord = {
         id: leaseID,
         ...(capacityRequirements ? { capacityRequirements } : {}),
-        slug,
         ...(checkpointAuthorization ? { checkpointID: checkpointAuthorization.checkpoint.id } : {}),
         ...(currentAttempt
           ? {
@@ -4930,12 +4914,6 @@ export class FleetCoordinator {
           state: "requested",
         };
       }
-      const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env), recover),
-      );
-      if (limitError) {
-        return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
-      }
       const persist = async (storage: CoordinatorStorageView) => {
         admissionFence.assertActive();
         const admitted = await storage.get<CreateAttemptRecord>(createAttemptKey(leaseID));
@@ -4948,17 +4926,21 @@ export class FleetCoordinator {
         ) {
           throw new CheckpointError("lease_id_conflict", "lease identity changed during admission");
         }
-        if (!recover) {
-          const checked = await this.mergedLeaseAdmissionState(
-            record,
-            now,
-            await this.readProviderAccessRecords(now.getTime(), storage),
-            undefined,
-            storage,
-          );
-          const limit = enforceCostLimitUsage(checked.costUsage, record, costLimits(this.env));
-          if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
-        }
+        const admission = await measureCreationStep("admission.usage_count", () =>
+          this.leaseAdmissionState(record, now, undefined, storage),
+        );
+        const limit = measureCreationStepSync("admission.limit_check", () =>
+          enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env), recover),
+        );
+        if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
+        const slug = allocateLeaseSlug(
+          requestedSlug || leaseSlugFromID(leaseID),
+          leaseID,
+          owner,
+          org,
+          admission.accessLeases,
+        );
+        record.slug = slug;
         admissionFence.beginCommit();
         if (currentAttempt) {
           await storage.put(createAttemptKey(leaseID), {
@@ -5001,16 +4983,17 @@ export class FleetCoordinator {
           });
           const wake = await storage.get<number | null>(legacyAlarmKey, { noCache: true });
           return lease &&
+            record.slug &&
             sameLeaseRecord(lease, record) &&
             wake != null &&
             wake <= Date.parse(record.expiresAt) &&
             (!currentAttempt ||
               (attempt?.state === "pending" && createAttemptMatchesLease(attempt, lease)))
-            ? { record: lease, slug }
+            ? { record: lease, slug: record.slug }
             : undefined;
         }),
       );
-      if (!this.state.provisioning) await this.scheduleAlarm();
+      if (!(committed instanceof Response) && !this.state.provisioning) await this.scheduleAlarm();
       return committed;
     };
     const reservation = await this.withPricingRecovery((recover) =>
@@ -5618,6 +5601,7 @@ export class FleetCoordinator {
     admissionFence: LeaseAdmissionFence,
     attempt?: CreateAttemptRecord,
     fixedCreate?: FixedLeaseCreateIntent,
+    restart?: { slug: string; recover: boolean },
   ): Promise<Response> {
     const now = new Date();
     const generation = newCreateAttemptGeneration();
@@ -5625,18 +5609,21 @@ export class FleetCoordinator {
     // Preparation is outside the lifecycle lock; only its final admission may mutate state.
     // Slug preparation needs only live/access leases. Monthly accounting belongs
     // to the final admission transaction, not a second full history scan here.
-    const leases = await this.providerAccessLeaseRecords(
-      await this.readProviderAccessRecords(now.getTime()),
-    );
-    const slug = allocateLeaseSlug(
-      requestedSlug || leaseSlugFromID(leaseID),
-      leaseID,
-      owner,
-      org,
-      leases,
-    );
-    const tailscaleError = await this.prepareTailscaleConfig(config, input, leaseID, slug);
-    if (tailscaleError) return tailscaleError;
+    let slug = restart?.slug;
+    if (!slug) {
+      const leases = await this.providerAccessLeaseRecords(
+        await this.readProviderAccessRecords(now.getTime()),
+      );
+      slug = allocateLeaseSlug(
+        requestedSlug || leaseSlugFromID(leaseID),
+        leaseID,
+        owner,
+        org,
+        leases,
+      );
+      const tailscaleError = await this.prepareTailscaleConfig(config, input, leaseID, slug);
+      if (tailscaleError) return tailscaleError;
+    }
     const record: LeaseRecord = withRequestedTailscaleMetadata(
       {
         id: leaseID,
@@ -5773,6 +5760,8 @@ export class FleetCoordinator {
         (reservation) => reservation.staleReason,
       );
       const admissionTime = new Date();
+      // The frozen plan and settled usage both depend on the original creation date.
+      if (monthKey(admissionTime) !== monthKey(now)) return { restart: true, recover } as const;
       const admissionState = await this.mergedLeaseAdmissionState(
         record,
         admissionTime,
@@ -5819,10 +5808,28 @@ export class FleetCoordinator {
       await putProvisioningOperation(transaction, operation);
       return { lease: record, replay: false, clearedHostReservations, hostScope: scope };
     };
-    const admission = await this.withPricingRecovery((recover) =>
-      this.state.provisioning!.commitAndWake((transaction) => admit(transaction, recover)),
-    );
+    const commit = (recover: boolean) =>
+      this.state.provisioning!.commitAndWake((transaction) => admit(transaction, recover));
+    const admission =
+      restart?.recover === false ? await commit(false) : await this.withPricingRecovery(commit);
     if (admission instanceof Response) return admission;
+    if (admission.restart) {
+      return this.createDurableLease(
+        request,
+        input,
+        config,
+        leaseID,
+        requestedSlug,
+        owner,
+        org,
+        cost,
+        capability,
+        admissionFence,
+        attempt,
+        fixedCreate,
+        { slug, recover: admission.recover },
+      );
+    }
     if (admission.hostScope && admission.clearedHostReservations)
       logClearedHostReservations(admission.hostScope, admission.clearedHostReservations);
     if (admission.replay) {
@@ -21030,9 +21037,10 @@ export class FleetCoordinator {
     candidate: Pick<LeaseRecord, "owner" | "org">,
     now: Date,
     excludedLeaseID?: string,
+    storage: CoordinatorStorageView = this.state.storage,
   ): Promise<{ accessLeases: LeaseRecord[]; costUsage: CostLimitUsage }> {
-    const providerAccessLeases = await this.providerAccessRecords();
-    return this.mergedLeaseAdmissionState(candidate, now, providerAccessLeases, excludedLeaseID);
+    const access = await this.providerAccessRecords(storage);
+    return this.mergedLeaseAdmissionState(candidate, now, access, excludedLeaseID, storage);
   }
 
   private async mergedLeaseAdmissionState(
@@ -21207,16 +21215,22 @@ export class FleetCoordinator {
     return active;
   }
 
-  private async providerAccessRecords(): Promise<LeaseRecord[]> {
+  private async providerAccessRecords(
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<LeaseRecord[]> {
     const now = Date.now();
     const active: LeaseRecord[] = [];
-    await this.visitStorageRecords<LeaseRecord>(providerAccessPrefix(), async (record, key) => {
+    for await (const [key, record] of coordinatorStorageEntries<LeaseRecord>(storage, {
+      prefix: providerAccessPrefix(),
+      limit: storageRecordScanBatchSize,
+      noCache: true,
+    })) {
       if (isActiveProviderAccessRecord(record, now)) {
         active.push(record);
-        return;
+      } else {
+        await storage.delete(key);
       }
-      await this.state.storage.delete(key);
-    });
+    }
     return active;
   }
 
