@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Coordinator: avoid repeatedly reading settled lease history during admission and capacity fallback while retaining monthly budget checks. [PR 3355](https://github.com/openclaw/crabbox/pull/3355).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
 ## 0.85.1 - 2026-12-08

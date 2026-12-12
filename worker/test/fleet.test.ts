@@ -19453,27 +19453,32 @@ describe("fleet lease identity and idle", () => {
       { hetzner: fakeProvider() },
       { CRABBOX_MAX_MONTHLY_USD: "1.5" },
     );
-    const overBudget = await limitedFleet.fetch(
-      request("POST", "/v1/leases", {
-        headers: {
-          "x-crabbox-owner": "alice@example.com",
-          "x-crabbox-org": "example-org",
-        },
-        body: {
-          leaseID: "cbx_dddddddddddd",
-          provider: "hetzner",
-          class: "standard",
-          serverType: "cpx62",
-          ttlSeconds: 1200,
-          sshPublicKey: "ssh-ed25519 test",
-        },
-      }),
-    );
+    const attempt = (leaseID: string) =>
+      limitedFleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-owner": "alice@example.com",
+            "x-crabbox-org": "example-org",
+          },
+          body: {
+            leaseID,
+            provider: "hetzner",
+            class: "standard",
+            serverType: "cpx62",
+            ttlSeconds: 1200,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+    const overBudget = await attempt("cbx_dddddddddddd");
     expect(overBudget.status).toBe(429);
     expect(await overBudget.json()).toMatchObject({
       error: "cost_limit_exceeded",
       message: expect.stringContaining("monthly budget exceeded"),
     });
+    storage.resetListOptions();
+    expect((await attempt("cbx_cccccccccccc")).status).toBe(429);
+    expect(storage.listOptions.some(({ prefix }) => prefix === "lease:")).toBe(false);
   });
 
   it("runs alarm maintenance with bounded scans after bulky terminal history", async () => {
