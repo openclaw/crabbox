@@ -210,7 +210,7 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 		const id = "cbx_000000000001"
 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
 		var retryAt time.Time
-		overloads := 3
+		overloads := 4
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			if req.URL.Path == "/v1/runs/"+run.ID+"/events" {
@@ -227,7 +227,10 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 				overloads--
 				retryAt = time.Now().Add(5 * time.Second)
 				w.Header().Set("Retry-After", "5")
-				http.Error(w, `{"error":"coordinator_overloaded"}`, http.StatusServiceUnavailable)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
 			} else {
 				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, "first", "aws"
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})

@@ -2662,12 +2662,19 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 	var res CoordinatorRunResponse
 	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
 	defer cancel()
-	err := retryCoordinatorRequest(ctx, runAdmissionAttempts, runRecorderRequestTimeout, func(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(ctx context.Context) error {
 		res = CoordinatorRunResponse{}
 		return c.do(ctx, http.MethodPut, path, nil, &res)
 	}, func(attempt int, err error) (time.Duration, bool) {
+		delay := coordinatorReadDelay(attempt, err)
+		if attempt >= runAdmissionAttempts {
+			// Replay the same binding only if the coordinator is overloaded and another attempt fits.
+			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
+			return delay, overloaded && delay < time.Until(deadline)
+		}
 		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
-		return coordinatorReadDelay(attempt, err), retry
+		return delay, retry
 	})
 	return res.Run, err
 }
