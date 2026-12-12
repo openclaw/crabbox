@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,12 +50,59 @@ type tenkiCreateAttempt struct {
 	Keep      bool   `json:"keep"`
 }
 
-func tenkiFixedRoute(cfg core.Config) string {
-	data, _ := json.Marshal([]string{(Provider{}).ClaimScope(cfg), tenkiCLIPath(cfg), strings.TrimSpace(cfg.Tenki.Gateway), tenkiWorkRoot(cfg)})
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+// The bare luxor and tenki commands run the same CLI, and released versions
+// bound whichever name was configured. New leases bind tenki, which keeps
+// default-route leases from before the rebrand; existing claims may hold either.
+func tenkiFixedRoutes(cfg core.Config) []string {
+	route := func(cli string) string {
+		data, _ := json.Marshal([]string{(Provider{}).ClaimScope(cfg), cli, strings.TrimSpace(cfg.Tenki.Gateway), tenkiWorkRoot(cfg)})
+		return fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	cli := tenkiCLIPath(cfg)
+	if cli != tenkiLegacyCLIPath && cli != core.TenkiConfigDefaultCLIPath {
+		return []string{route(cli)}
+	}
+	return []string{route(tenkiLegacyCLIPath), route(core.TenkiConfigDefaultCLIPath)}
 }
 
-func tenkiFixedFingerprint(cfg core.Config, req core.AcquireRequest) (string, error) {
+func tenkiFixedRoute(cfg core.Config) string {
+	return tenkiFixedRoutes(cfg)[0]
+}
+
+// tenkiClaimRoute returns the route a claim recorded when it is one this
+// configuration may own, and otherwise the route a new lease would bind.
+func tenkiClaimRoute(cfg core.Config, claim core.LeaseClaim) string {
+	routes := tenkiFixedRoutes(cfg)
+	recorded := claim.Labels[tenkiFixedRouteLabel]
+	if claim.FixedCreateIntent != nil {
+		var attempt struct {
+			Route string `json:"route"`
+		}
+		if json.Unmarshal([]byte(claim.FixedCreateIntent.Attempt["tenki"]), &attempt) == nil && attempt.Route != "" {
+			recorded = attempt.Route
+		}
+	}
+	if slices.Contains(routes, recorded) {
+		return recorded
+	}
+	return routes[0]
+}
+
+// tenkiIntentRoute selects the route whose fingerprint an existing intent
+// recorded, so pre-rebrand claims replay under their original identity.
+func tenkiIntentRoute(cfg core.Config, req core.AcquireRequest, intent *core.FixedCreateIntent) (route, fingerprint string, err error) {
+	routes := tenkiFixedRoutes(cfg)
+	for _, candidate := range routes {
+		fingerprint, err = tenkiFixedFingerprint(cfg, req, candidate)
+		if err != nil || intent == nil || fingerprint == intent.Fingerprint {
+			return candidate, fingerprint, err
+		}
+	}
+	fingerprint, err = tenkiFixedFingerprint(cfg, req, routes[0])
+	return routes[0], fingerprint, err
+}
+
+func tenkiFixedFingerprint(cfg core.Config, req core.AcquireRequest, route string) (string, error) {
 	// Labels are computed from configuration, never from renewed claim labels.
 	// No clock, generated provider key, credential, or SSH certificate is identity.
 	labels := core.DirectLeaseLabels(cfg, "", "", tenkiProvider, "", req.Keep, time.Unix(0, 0))
@@ -69,7 +117,7 @@ func tenkiFixedFingerprint(cfg core.Config, req core.AcquireRequest) (string, er
 		TTL, Idle                                           time.Duration
 		Labels                                              map[string]string
 		Cache                                               core.CacheConfig
-	}{1, core.NormalizeLeaseSlug(req.RequestedSlug), tenkiFixedRoute(cfg), cfg.Tenki.Image, cfg.Tenki.Snapshot, cfg.Architecture, cfg.OSImage,
+	}{1, core.NormalizeLeaseSlug(req.RequestedSlug), route, cfg.Tenki.Image, cfg.Tenki.Snapshot, cfg.Architecture, cfg.OSImage,
 		cfg.Tenki.CPUs, cfg.Tenki.MemoryMB, cfg.Tenki.DiskGB, req.Keep, cfg.TTL, cfg.IdleTimeout, labels, cfg.Cache})
 }
 
@@ -93,7 +141,11 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 		if exists && (claim.Provider != tenkiProvider || claim.FixedCreateIntent == nil || !core.ClaimRepositoryMatches(claim.RepoRoot, req.Repo.Root, req.Repo.LegacyRoot)) {
 			return core.FixedLeaseBinding{}, core.Exit(4, "lease_id_conflict: fixed Tenki lease %s belongs to another provider, repository, or create mode", leaseID)
 		}
-		fingerprint, err := tenkiFixedFingerprint(cfg, req)
+		var intent *core.FixedCreateIntent
+		if exists {
+			intent = claim.FixedCreateIntent
+		}
+		_, fingerprint, err := tenkiIntentRoute(cfg, req, intent)
 		if err != nil {
 			return core.FixedLeaseBinding{}, err
 		}
@@ -108,8 +160,12 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 		}
 		return b.observeFixedSession(ctx, tx, mode)
 	}, Plan: func(ctx context.Context, claim core.LeaseClaim) (core.FixedAttemptPlan, error) {
+		route, _, err := tenkiIntentRoute(cfg, req, claim.FixedCreateIntent)
+		if err != nil {
+			return core.FixedAttemptPlan{}, err
+		}
 		return core.FixedAttemptPlan{JSONKey: "tenki", NonceKey: "token", NonceBytes: 32,
-			Payload: tenkiCreateAttempt{Name: core.LeaseProviderName(leaseID, claim.Slug), Route: tenkiFixedRoute(cfg),
+			Payload: tenkiCreateAttempt{Name: core.LeaseProviderName(leaseID, claim.Slug), Route: route,
 				Image: cfg.Tenki.Image, Snapshot: cfg.Tenki.Snapshot, CPUs: cfg.Tenki.CPUs, MemoryMB: cfg.Tenki.MemoryMB, DiskGB: cfg.Tenki.DiskGB, Keep: req.Keep}}, ctx.Err()
 	}, Submit: func(ctx context.Context, tx *core.FixedTransaction) (tenkiSession, error) {
 		intent := tx.Claim.FixedCreateIntent
@@ -156,7 +212,7 @@ func (b *tenkiBackend) fixedClaimRules(claim core.LeaseClaim) core.FixedClaimRul
 		RequireCanonicalID: true, RequireSlug: true, RequireTimestamp: true, RequireSHA256: true,
 		NoCheckpoint: true, NoFailedAttempts: true, NoNumericID: true, SameImmutableID: true,
 		EmptyAttemptMustBePristine: true, UnboundMustBeBare: true,
-		BoundLabels: map[string]string{"tenki_session_id": claim.CloudID, tenkiFixedIntentLabel: claim.FixedCreateIntent.Fingerprint, tenkiFixedRouteLabel: tenkiFixedRoute(b.configForRun())},
+		BoundLabels: map[string]string{"tenki_session_id": claim.CloudID, tenkiFixedIntentLabel: claim.FixedCreateIntent.Fingerprint, tenkiFixedRouteLabel: tenkiClaimRoute(b.configForRun(), claim)},
 	}
 }
 
@@ -167,7 +223,7 @@ func (b *tenkiBackend) fixedAttempt(claim core.LeaseClaim) (*tenkiCreateAttempt,
 	if err := core.ValidateFixedClaim(claim, b.fixedClaimRules(claim)); err != nil {
 		return nil, err
 	}
-	equal := map[string]string{"name": core.LeaseProviderName(claim.LeaseID, claim.Slug), "route": tenkiFixedRoute(b.configForRun())}
+	equal := map[string]string{"name": core.LeaseProviderName(claim.LeaseID, claim.Slug), "route": tenkiClaimRoute(b.configForRun(), claim)}
 	if claim.CloudID != "" {
 		equal["sessionId"] = claim.CloudID
 	}
@@ -319,7 +375,7 @@ func (b *tenkiBackend) fixedServer(claim core.LeaseClaim, session tenkiSession) 
 	maps.Copy(server.Labels, claim.Labels)
 	server.Labels["state"] = tenkiState(session.State)
 	server.Labels[tenkiFixedIntentLabel] = claim.FixedCreateIntent.Fingerprint
-	server.Labels[tenkiFixedRouteLabel] = tenkiFixedRoute(b.configForRun())
+	server.Labels[tenkiFixedRouteLabel] = tenkiClaimRoute(b.configForRun(), claim)
 	server.ImmutableID = session.ID
 	return server
 }

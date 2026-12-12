@@ -1307,7 +1307,7 @@ esac
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(
     result.stderr,
-    /tenki smoke requires an authenticated Tenki CLI; run tenki login/,
+    /tenki smoke requires an authenticated Luxor CLI; run luxor login/,
   );
   const crabboxCalls = fs.readFileSync(crabboxLog, "utf8");
   assert.match(crabboxCalls, /^config path$/m);
@@ -1322,6 +1322,72 @@ esac
   assert.match(tenkiCalls, /^status --json$/m);
   assert.doesNotMatch(tenkiCalls, /^--version$/m);
   assert.doesNotMatch(tenkiCalls, /^sandbox /m);
+});
+
+test("Tenki live smoke prefers luxor and falls back to the legacy tenki command", () => {
+  for (const tc of [
+    { installed: ["luxor", "tenki"], ran: "luxor" },
+    { installed: ["tenki"], ran: "tenki" },
+    { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "luxor" }, ran: "tenki" },
+    { installed: ["tenki"], env: { TENKI_CLI: "luxor" }, ran: "tenki" },
+    { installed: ["tenki"], config: "luxor", ran: "tenki" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "tenki" }, ran: "tenki" },
+    { installed: [], missing: "luxor" },
+    { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "/opt/luxor/bin/luxor" }, missing: "/opt/luxor/bin/luxor" },
+  ]) {
+    const name = JSON.stringify(tc);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-live-tenki-cli-"));
+    const bin = path.join(dir, "bin");
+    const fakeCrabbox = path.join(bin, "crabbox");
+    const cliLog = path.join(dir, "cli.log");
+    const config = path.join(dir, "crabbox.yaml");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(cliLog, "");
+    fs.writeFileSync(config, tc.config ? `tenki:\n  cliPath: ${tc.config}\n` : "{}\n");
+    writeExecutable(path.join(bin, "rg"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(path.join(bin, "jq"), "#!/usr/bin/env bash\ncat >/dev/null\nexit 1\n");
+    writeExecutable(
+      fakeCrabbox,
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "config path" ]] && exit 0
+printf 'unexpected crabbox args: %s\\n' "$*" >&2
+exit 99
+`,
+    );
+    for (const cli of tc.installed) {
+      writeExecutable(
+        path.join(bin, cli),
+        `#!/usr/bin/env bash
+printf '%s %s\\n' "${cli}" "$*" >>"${cliLog}"
+printf '{"status":"Logged out"}\\n'
+`,
+      );
+    }
+
+    const env = {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+      CRABBOX_BIN: fakeCrabbox,
+      CRABBOX_CONFIG: config,
+      CRABBOX_LIVE: "1",
+      CRABBOX_LIVE_COORDINATOR: "0",
+      CRABBOX_LIVE_PROVIDERS: "tenki",
+      CRABBOX_LIVE_REPO: repoRoot,
+    };
+    delete env.TENKI_CLI;
+    delete env.CRABBOX_TENKI_CLI;
+    Object.assign(env, tc.env);
+    const result = spawnSync("bash", ["scripts/live-smoke.sh"], { cwd: repoRoot, env, encoding: "utf8" });
+
+    assert.equal(result.status, 2, name + result.stdout + result.stderr);
+    if (tc.missing) {
+      assert.match(result.stderr, new RegExp(`missing required tool: ${tc.missing}$`, "m"), name);
+      assert.equal(fs.readFileSync(cliLog, "utf8"), "", name);
+    } else {
+      assert.equal(fs.readFileSync(cliLog, "utf8"), `${tc.ran} status --json\n`, name);
+    }
+  }
 });
 
 test("Tenki live smoke proves paused status waits do not resume the session", async (t) => {
