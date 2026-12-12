@@ -1196,7 +1196,7 @@ describe("Durable Object admission history", () => {
   });
 
   it("preserves per-row rounding order for a verified sub-cent cost", async () => {
-    const { storage, read } = fixture();
+    const { storage, read, runtime } = fixture();
     storage.values.set("lease:a", {
       ...settled,
       id: "a",
@@ -1206,7 +1206,39 @@ describe("Durable Object admission history", () => {
     storage.values.set("lease:b", { ...settled, id: "b", estimatedHourlyUSD: 0.03 });
     const cold = await read();
     expect(cold.committedUSD).toBe(0.04);
+    await runtime.storage.put("lease:a", storage.values.get("lease:a"));
     expect(await read()).toEqual(cold);
+  });
+
+  it("retires resolved pricing fallbacks and reads later corrections exactly once", async () => {
+    const { runtime, storage, read } = fixture();
+    const resolved = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "accept-estimate", amountUSD: 9 }],
+    };
+    for (let i = 0; i < 129; i++) storage.values.set(`lease:${i}`, { ...resolved, id: String(i) });
+    expect((await read()).committedUSD).toBe(1161);
+    storage.listOptions.length = 0;
+    const reads: string[] = [];
+    storage.beforeGet = async (key) => {
+      reads.push(key);
+    };
+    expect((await read()).committedUSD).toBe(1161);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(reads).toHaveLength(0);
+    await runtime.storage.put("lease:1", {
+      ...resolved,
+      id: "1",
+      accountingResolutions: [
+        ...resolved.accountingResolutions,
+        { kind: "verified-cost", amountUSD: 3 },
+      ],
+    });
+    expect((await read()).committedUSD).toBe(1155);
+    expect((await read()).committedUSD).toBe(1155);
+    expect(reads).toEqual(["lease:1"]);
+    expect(storage.listOptions).toHaveLength(0);
   });
 
   it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {

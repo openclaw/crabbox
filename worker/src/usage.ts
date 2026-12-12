@@ -270,7 +270,7 @@ export function addLeaseToCostLimitUsage(
     return;
   }
   const committedUSD = leaseUsage(lease, now).committedUSD;
-  if (lease.pricingFallback && !finalAccountingResolution(lease) && committedUSD > 0) {
+  if (unresolvedPricingFallback(lease) && committedUSD > 0) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
     const ids = (usage.pricingFallbackLeaseIDs ??= { fleet: [], owner: [], org: [] });
     const add = (scope: "fleet" | "owner" | "org") => {
@@ -400,10 +400,11 @@ export function createUsageSummary(filter: UsageFilter, now: Date) {
   const pricingFallbacks = new Map<string, NonNullable<UsageSummary["pricingFallbacks"]>[number]>();
   const add = (lease: LeaseRecord) => {
     if (isRegisteredLease(lease) || !leaseMatchesUsageFilter(lease, filter)) return;
-    if (lease.pricingFallback && !finalAccountingResolution(lease)) {
-      const key = JSON.stringify([lease.provider, lease.serverType, lease.pricingFallback.reason]);
+    const fallback = unresolvedPricingFallback(lease);
+    if (fallback) {
+      const key = JSON.stringify([lease.provider, lease.serverType, fallback.reason]);
       const entry = pricingFallbacks.get(key) ?? {
-        ...lease.pricingFallback,
+        ...fallback,
         provider: lease.provider,
         serverType: lease.serverType,
         leases: 0,
@@ -528,6 +529,12 @@ export function leaseReservesBudget(lease: LeaseRecord): boolean {
     (lease.cloudID || lease.serverID || lease.providerResourceID) &&
     !stopped,
   );
+}
+
+export function unresolvedPricingFallback(lease: LeaseRecord): PricingFallback | undefined {
+  return lease.pricingFallback && !finalAccountingResolution(lease)
+    ? lease.pricingFallback
+    : undefined;
 }
 
 function finalAccountingResolution(lease: LeaseRecord) {

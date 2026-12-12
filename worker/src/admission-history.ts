@@ -5,6 +5,7 @@ import type { LeaseRecord } from "./types";
 import {
   addCommittedCost,
   type CostLimitUsage,
+  unresolvedPricingFallback,
   leaseReservesBudget,
   leaseUsage,
   monthKey,
@@ -49,7 +50,7 @@ export class AdmissionHistory {
       history.reread.add(lease.id);
     } else if (!isRegisteredLease(lease) && monthKey(new Date(lease.createdAt)) === history.month) {
       const { committedUSD } = leaseUsage(lease, now);
-      if (lease.pricingFallback && committedUSD > 0) history.reread.add(lease.id);
+      if (unresolvedPricingFallback(lease) && committedUSD > 0) history.reread.add(lease.id);
       else if (committedUSD)
         history.charges.set(lease.id, { owner: lease.owner, org: lease.org, committedUSD });
     }
