@@ -29,6 +29,8 @@ function measurements(lease) {
 }
 
 function repeatKey(lease) {
+  // The admin projection uses this label for both missing and literal orgs.
+  if (lease.org === "unknown") return;
   const fields = [
     lease.org,
     lease.owner,
@@ -51,7 +53,7 @@ function summarize(serverType, rows) {
   let samples = 0;
   const loads = [];
   const memory = [];
-  let closeRepeats = 0;
+  let closeRepeatRequests = 0;
   let comparable = 0;
   const previous = new Map();
 
@@ -69,18 +71,18 @@ function summarize(serverType, rows) {
 
     // updatedAt can move during reconciliation, long after compute stopped.
     const key = repeatKey(lease);
-    const start = timestamp(lease.createdAt);
+    const admittedAt = timestamp(lease.createdAt);
     const end = timestamp(lease.cleanupCompletedAt);
-    if (!key || !(end > start) || lease.releaseDeletesServer === false) continue;
+    if (!key || !(end > admittedAt) || lease.releaseDeletesServer === false) continue;
     comparable++;
     const prior = previous.get(key);
     if (
       prior &&
       prior.cloudID !== lease.cloudID &&
-      start >= prior.end &&
-      start - prior.end <= 600_000
+      admittedAt >= prior.end &&
+      admittedAt - prior.end <= 600_000
     ) {
-      closeRepeats++;
+      closeRepeatRequests++;
     }
     if (!prior || end > prior.end) previous.set(key, { end, cloudID: lease.cloudID });
   }
@@ -93,7 +95,7 @@ function summarize(serverType, rows) {
     p90PeakLoad1: p90(loads),
     p90PeakMemoryPercent: p90(memory),
     comparableLeases: comparable,
-    closeRepeats,
+    closeRepeatRequests,
   };
 }
 

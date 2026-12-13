@@ -4,7 +4,7 @@
 
 ### Added
 
-- AWS: compare sampled lease load, memory usage and repeat launches by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
+- AWS: compare sampled lease load, memory usage and repeat lease requests by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
 
 ### Fixed
 

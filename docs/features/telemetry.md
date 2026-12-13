@@ -133,7 +133,7 @@ crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
 
 `inputLeases` counts the supplied rows. Each group includes released and
 expired managed AWS Linux leases with a creation timestamp and a recognized
-instance size. A limited listing can miss earlier leases and repeat launches.
+instance size. A limited listing can miss earlier leases and repeat requests.
 
 - Compare `measuredLeases` with `leases` first. The script counts distinct
   complete Linux samples and needs three per lease with a consistent CPU count.
@@ -143,11 +143,15 @@ instance size. A limited listing can miss earlier leases and repeat launches.
   interval times its logical CPU count. The ring can omit early work and
   include idle gaps. Use this to prioritize benchmarks. Billing and CPU
   utilization require separate measurements.
-- `closeRepeats` counts starts within ten minutes after recorded cleanup of a
-  different instance. Both leases need cleanup timestamps and matching owner,
-  organization, profile, region, architecture, image ID, class and instance
-  type. `comparableLeases` gives coverage for this separate check. Verify
-  workload compatibility and isolation before considering reuse.
+- `closeRepeatRequests` counts lease requests admitted within ten minutes
+  after recorded cleanup of a different instance. The coordinator sets
+  `createdAt` before EC2 allocation, so the launch may be later. Both leases
+  need cleanup timestamps and matching owner, organization label, profile,
+  region, architecture, image ID, class and instance type. The admin listing
+  uses `unknown` for both missing and literal organization names. Those rows
+  still contribute to sizing but are excluded from `comparableLeases` and
+  `closeRepeatRequests`. Verify workload compatibility and isolation before
+  considering reuse.
 
 ## Limits and thresholds
 

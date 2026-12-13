@@ -63,9 +63,24 @@ test("weights leases equally, deduplicates snapshots and counts only observed sp
       p90PeakLoad1: 10,
       p90PeakMemoryPercent: 30,
       comparableLeases: 10,
-      closeRepeats: 9,
+      closeRepeatRequests: 9,
     },
   ]);
+});
+
+test("counts request admission even when instance telemetry starts much later", () => {
+  const delayed = lease(35, { createdAt: time(20) });
+  const [group] = report([lease(0), delayed]).groups;
+  assert.equal(group.closeRepeatRequests, 1);
+  assert.equal(group.sampleSpanVCPUHours, 2);
+});
+
+test("ambiguous organization labels contribute sizing data but cannot establish repeats", () => {
+  const [group] = report([lease(0, { org: "unknown" }), lease(20, { org: "unknown" })]).groups;
+  assert.equal(group.leases, 2);
+  assert.equal(group.measuredLeases, 2);
+  assert.equal(group.comparableLeases, 0);
+  assert.equal(group.closeRepeatRequests, 0);
 });
 
 test("incomplete, out-of-window or conflicting samples do not imply low demand", () => {
@@ -105,7 +120,7 @@ test("separates types, owners, images and scopes and excludes overlap and long g
   );
   const { groups } = report(rows);
   assert.deepEqual(
-    groups.map((g) => [g.serverType, g.comparableLeases, g.closeRepeats]),
+    groups.map((g) => [g.serverType, g.comparableLeases, g.closeRepeatRequests]),
     [
       ["c7a.2xlarge", 10, 0],
       ["m7a.large", 1, 0],
