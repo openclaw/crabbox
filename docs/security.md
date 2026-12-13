@@ -64,13 +64,16 @@ rejected from every other coordinator route. An optional, separate
 `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` grants only
 `POST /v1/adapters/{configured-id}/ticket`, with no query or upgrade, as that
 same explicitly configured non-admin service owner/org. Matching connector
-credentials are handled before public routes, ticket/agent shortcuts, and
-ordinary authentication on both Worker and Node runtimes. Other routes return
-`403 adapter_connector_scope_forbidden`, including health, portal assets, and
-WebSocket upgrades; no caller-supplied identity can widen this scope. The
-connector bearer, cookies, and caller auth assertions are removed before
-forwarding the authoritative service identity to Fleet. Normal authentication
-is resolved in `worker/src/auth.ts` in this precedence:
+credentials are handled before the coordinator's public routes, ticket/agent
+shortcuts, and ordinary authentication on both Worker and Node runtimes.
+With that bearer, other routes that reach the coordinator return
+`403 adapter_connector_scope_forbidden`, including health and WebSocket
+upgrades. Cloudflare can serve matching public static files through its
+[asset-first routing](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/)
+before invoking the Worker. The connector bearer, cookies, and caller auth
+assertions are removed before forwarding the authoritative service identity
+to Fleet. Normal authentication is resolved in `worker/src/auth.ts` in this
+precedence:
 
 1. **Admin token** — the request token equals the coordinator secret
    `CRABBOX_ADMIN_TOKEN`. Grants admin scope.
