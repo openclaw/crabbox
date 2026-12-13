@@ -207,6 +207,83 @@ test("health mismatch diagnostics omit unrelated fields and redact the API token
   });
 });
 
+for (const [name, failure] of [
+  ["timeout", () => new DOMException(config.apiToken, "TimeoutError")],
+  ["connection reset", () => new TypeError("fetch failed", { cause: { code: "ECONNRESET" } })],
+  ["temporary HTTP failure", () => new Response(null, { status: 503 })],
+]) {
+  test(`continues health polling after a ${name} during Fleet adoption`, async () => {
+    const clock = pollingClock();
+    const f = fixture([
+      api(),
+      { ...health, fleetVersion: null },
+      failure(),
+      health,
+      ...policyReplies(scopedPolicy),
+      api(),
+    ]);
+    const result = await f.run({
+      ...clock.options,
+      expectedPolicySHA256: policyDigest(scopedPolicy),
+    });
+    assert.equal(result.versionId, versionId);
+    assert.deepEqual(clock.delays, [5_000, 5_000]);
+    assert.equal(f.calls.length, 9);
+    for (const { url, options } of f.calls.slice(1, 4)) {
+      assert.equal(new URL(url).searchParams.get("deployment"), sha);
+      assert.deepEqual(options.headers, {});
+      assert.equal(options.redirect, "error");
+    }
+  });
+}
+
+test("transient failures cannot extend the deadline or erase the last Fleet version", async () => {
+  const clock = pollingClock(12_000);
+  const stale = { ...health, fleetVersion: { id: "previous-fleet", tag: "d".repeat(40) } };
+  const f = fixture([
+    api(),
+    stale,
+    new Response(null, { status: 504 }),
+    new DOMException(config.apiToken, "TimeoutError"),
+  ]);
+  await assert.rejects(f.run(clock.options), (err) => {
+    assert.match(err.message, /previous-fleet/);
+    assert.match(err.message, /12000ms/);
+    assert.match(err.message, /timed out/i);
+    assert.doesNotMatch(err.message, /synthetic-api-token/);
+    return true;
+  });
+  assert.deepEqual(clock.delays, [5_000, 5_000, 2_000]);
+  assert.equal(f.calls.length, 4);
+});
+
+test("a timeout followed by a healthy response still requires a stable deployment", async () => {
+  const f = fixture([
+    api(),
+    new DOMException("timeout", "TimeoutError"),
+    health,
+    api({ ...deployment, id: "other" }),
+  ]);
+  await assert.rejects(f.run(pollingClock().options), /changed during verification/);
+});
+
+test("a Cloudflare API timeout is not retried as a public health failure", async () => {
+  const f = fixture([new DOMException(config.apiToken, "TimeoutError")]);
+  await assert.rejects(f.run(pollingClock().options), /Cloudflare deployments.*timed out/);
+  assert.equal(f.calls.length, 1);
+});
+
+for (const [name, response] of [
+  ["forbidden", new Response(null, { status: 403 })],
+  ["malformed JSON", new Response("not JSON")],
+]) {
+  test(`fails immediately on ${name} even with polling time left`, async () => {
+    const f = fixture([api(), response, health, api()]);
+    await assert.rejects(f.run(pollingClock().options), /HTTP 403|invalid JSON/);
+    assert.equal(f.calls.length, 2);
+  });
+}
+
 test("a failed health retry includes the last reported version", async () => {
   const stale = healthWithOldVersion();
   const f = fixture([api(), stale, new Error(config.apiToken)]);

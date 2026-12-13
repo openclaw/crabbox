@@ -17066,6 +17066,58 @@ describe("fleet lease identity and idle", () => {
     expect(storage.alarm()).toBeGreaterThan(Date.now());
   });
 
+  it("lets queued work run during a sweep and still protects ownership on the last page", async () => {
+    const storage = new ObservedMemoryStorage();
+    const live = testLease({ provider: "aws", id: "cbx_ffffffffffff", cloudID: "i-live" });
+    const expired = String(Math.trunc(Date.now() / 1000) - 86400);
+    const machine = testMachine({
+      cloudID: live.cloudID,
+      labels: { crabbox: "true", lease: live.id, created_at: expired, expires_at: expired },
+    });
+    const fleet = testFleet(
+      storage,
+      { aws: fakeProvider(undefined, { provider: "aws", servers: [machine] }) },
+      {
+        AWS_ACCESS_KEY_ID: "test",
+        AWS_SECRET_ACCESS_KEY: "test",
+        CRABBOX_AWS_ORPHAN_SWEEP_GRACE_SECONDS: "1",
+      },
+    );
+    await fleet.ready();
+    for (let i = 0; i < 2048; i++) {
+      const id = "cbx_" + String(i).padStart(12, "0");
+      storage.seed("lease:" + id, testLease({ id, state: "expired" }));
+    }
+    storage.seed("lease:" + live.id, live);
+    let pages = 0;
+    let pagesAtYield = 0;
+    let releasedAtPage: number | undefined;
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.prefix !== "lease:" || ++pages !== 1) return;
+      setImmediate(() => {
+        pagesAtYield = pages;
+        void runtime.runExclusive(async () => {
+          releasedAtPage = pages;
+        });
+      });
+    });
+    try {
+      const res = await fleet.fetch(
+        request("POST", "/v1/admin/aws-orphan-sweep", { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        sweep: { scanned: 1, terminated: 0, candidates: [] },
+      });
+      expect(pagesAtYield).toBeGreaterThan(0);
+      expect(pagesAtYield).toBeLessThan(17);
+      expect(releasedAtPage).toBe(17);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
   it("reports AWS orphan sweep candidates from the coordinator alarm without delete enabled", async () => {
     const storage = new MemoryStorage();
     const deleted: string[] = [];
@@ -18980,6 +19032,36 @@ describe("fleet lease identity and idle", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("yields during a restart audit after saving its cursor and repairs later members", async () => {
+    const storage = new MemoryStorage();
+    for (let i = 0; i < 512; i++) {
+      const id = "cbx_" + String(i).padStart(12, "0");
+      storage.seed("lease:" + id, testLease({ id, state: "expired" }));
+    }
+    const member = testLease({ id: "cbx_ffffffffffff" });
+    storage.seed("lease:" + member.id, member);
+    storage.seed(leaseMaintenanceStateKey, {
+      version: leaseMaintenanceVersion,
+      complete: true,
+      generation: "older",
+    });
+    let progress: LeaseMaintenanceState | undefined;
+    setImmediate(() => {
+      progress = structuredClone(storage.value<LeaseMaintenanceState>(leaseMaintenanceStateKey));
+    });
+    await maintainLeaseMaintenanceIndex(storage, Date.now(), "newer");
+    expect(progress).toMatchObject({
+      auditScanned: 512,
+      auditStartAfter: "lease:cbx_000000000511",
+    });
+    expect(storage.value(leaseMaintenanceKey(member.id))).toBe(1);
+    expect(storage.value<LeaseMaintenanceState>(leaseMaintenanceStateKey)).toMatchObject({
+      generation: "newer",
+      auditScanned: 513,
+      auditAdded: 1,
+    });
   });
 
   it("audits the lease maintenance index immediately when the runtime generation changes", async () => {

@@ -491,7 +491,7 @@ import {
   coordinatorStorageEntries,
   coordinatorStoragePages,
   storageRecordScanBatchSize,
-  listingPageYield,
+  storagePageYield,
 } from "./storage-scan";
 import {
   createTailscaleAuthKey,
@@ -15456,7 +15456,7 @@ export class FleetCoordinator {
     for await (const page of coordinatorStoragePages<LeaseRecord | number>(
       this.state.storage,
       { prefix: index?.prefix ?? "lease:", limit: storageRecordScanBatchSize, ...read },
-      listingPageYield(),
+      storagePageYield(),
     )) {
       if (counters) {
         counters.pages++;
@@ -20464,7 +20464,7 @@ export class FleetCoordinator {
     const ownershipLeases = new Map<string, LeaseRecord>();
     const macHostOwnershipLeases = new Map<string, LeaseRecord>();
     await this.state.runExclusive(() =>
-      this.visitLeaseRecords((lease) => {
+      this.visitOrphanSweepLeases((lease) => {
         if (lease.provider !== "aws" || isRegisteredLease(lease)) {
           return;
         }
@@ -20736,7 +20736,7 @@ export class FleetCoordinator {
     const liveCloudIDs = new Set<string>();
     const ownershipLeases = new Map<string, LeaseRecord>();
     await this.state.runExclusive(() =>
-      this.visitLeaseRecords((lease) => {
+      this.visitOrphanSweepLeases((lease) => {
         if (lease.provider !== "azure" || isRegisteredLease(lease)) {
           return;
         }
@@ -21269,6 +21269,19 @@ export class FleetCoordinator {
     );
   }
 
+  // The caller keeps the lifecycle lock throughout the ownership check.
+  // Direct routes such as lease attachment can still run between pages.
+  private async visitOrphanSweepLeases(visitor: (lease: LeaseRecord) => void): Promise<void> {
+    for await (const page of coordinatorStoragePages<LeaseRecord>(
+      this.state.storage,
+      { prefix: "lease:", limit: storageRecordScanBatchSize, noCache: true },
+      // Limit the extra time spent holding the lifecycle lock.
+      storagePageYield(16),
+    )) {
+      for (const lease of page.values()) visitor(this.applyCurrentLeasePolicy(lease));
+    }
+  }
+
   private async visitLeaseRecords(
     visitor: (lease: LeaseRecord) => Promise<boolean | void> | boolean | void,
     leaseIDs?: ReadonlySet<string>,
@@ -21527,7 +21540,7 @@ export class FleetCoordinator {
               noCache: true,
               allowConcurrency: true,
             },
-            listingPageYield(),
+            storagePageYield(),
           );
       for await (const page of pages) {
         if (counters && !ids) {

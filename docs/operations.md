@@ -324,8 +324,10 @@ deployment unconfirmed. This probe confirms code adoption. Lease readiness requi
 
 Verification polls every five seconds for up to seven minutes to allow for
 deferred Durable Object updates. Each request has a timeout of at most ten
-seconds. On expiry, the error includes the last version ID and tag from each
-component.
+seconds. Public health timeouts, transient connection failures and HTTP 408,
+502, 503 or 504 responses use the remaining polling budget. They do not extend
+the deadline. On expiry, the error includes the last version ID and tag from
+each component. Cloudflare API and policy checks still fail immediately.
 The deployment must remain unchanged across the check. A gradual rollout,
 stale route, unavailable API, or missing version metadata fails visibly.
 Verification only reads deployment metadata and health; it creates no lease.

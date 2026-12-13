@@ -212,6 +212,13 @@ Long run and recent lease listings yield to the event loop after every four
 lease attachments, even when local storage reads resolve immediately. Cold
 listings still perform the full walk and can take longer when interleaved.
 
+Lease index backfills and audits also yield after four full pages, once the
+page cursor has been saved. AWS and Azure orphan sweeps yield every 16 full
+pages during the ownership check. The sweep keeps the lifecycle lock until
+it has checked all stored leases, so attachments can proceed while heartbeats
+and other operations that need the lock can still wait for the entire check.
+A yield shares time with other requests and can extend the scan.
+
 ### Reading history diagnostics
 
 Look for `coordinator.history` in stored Fleet logs for lease creation,
