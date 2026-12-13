@@ -28,7 +28,7 @@ func TestRunCommandLeaseValidityAtDispatch(t *testing.T) {
 			marker := filepath.Join(dir, "executed")
 			t.Setenv("DISPATCH_MARKER", marker)
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(dir, "ssh"), `#!/bin/sh
-case "$1" in *dispatch-marker*) printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n';; esac
+case "$1" in *dispatch-marker*) printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n'; test -z "$CRABBOX_FAKE_NO_START" || sleep 6;; esac
 exit 0
 `)
 			if missingStart {
@@ -41,6 +41,7 @@ exit 0
 			var receipt terminalRunReceipt
 			var expires, ack time.Time
 			starts := 0
+			extended := false
 			released := false
 			provider := replacementRunProvider{}
 			coord := &CoordinatorClient{BaseURL: "http://dispatch.invalid", Token: "fixture"}
@@ -65,6 +66,15 @@ exit 0
 					}
 					response = map[string]any{"lease": snapshot}
 				case len(parts) >= 3 && parts[1] == "leases":
+					if missingStart && len(parts) == 4 && parts[3] == "heartbeat" {
+						var beat struct{ ExtendWhileRunning bool }
+						if err := json.NewDecoder(req.Body).Decode(&beat); err != nil {
+							return nil, err
+						}
+						if _, err := os.Stat(marker); err == nil && beat.ExtendWhileRunning {
+							extended = true
+						}
+					}
 					if len(parts) == 4 && parts[3] == "release" {
 						released = true
 						lease.State = "released"
@@ -156,7 +166,7 @@ exit 0
 				return remote.acquire(ctx, target, id, out)
 			}
 			receiptPath := filepath.Join(dir, "receipt.json")
-			err := app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--stop-after", "always", "--keep=" + strconv.FormatBool(preparationFailure), "--attest", receiptPath, "--", "dispatch-marker"})
+			err := app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--idle-timeout=15s", "--stop-after", "always", "--keep=" + strconv.FormatBool(preparationFailure), "--attest", receiptPath, "--", "dispatch-marker"})
 			contents, _ := os.ReadFile(marker)
 			mu.Lock()
 			defer mu.Unlock()
@@ -177,6 +187,9 @@ exit 0
 				wantStarts := 1
 				if missingStart {
 					wantStarts = 0
+					if !extended {
+						t.Error("no runtime extension heartbeat for markerless workload")
+					}
 				}
 				if err != nil || string(contents) != "executed\n" || starts != wantStarts || receipt == (terminalRunReceipt{}) {
 					t.Fatalf("renewed run not dispatched once: %v\n%s", err, stderr.String())
@@ -190,17 +203,19 @@ exit 0
 
 func TestCurrentRunLeaseExpiry(t *testing.T) {
 	for name, change := range map[string]func(*CoordinatorLease){
-		"renewed":    nil,
-		"id":         func(l *CoordinatorLease) { l.ID = "cbx_bbbbbbbbbbbb" },
-		"provider":   func(l *CoordinatorLease) { l.Provider = "" },
-		"slug":       func(l *CoordinatorLease) { l.Slug = "other" },
-		"cloud":      func(l *CoordinatorLease) { l.CloudID = "other" },
-		"server":     func(l *CoordinatorLease) { l.ServerID++ },
-		"generation": func(l *CoordinatorLease) { l.CreatedAt = "other" },
-		"ended":      func(l *CoordinatorLease) { l.State = "released" },
-		"cleanup":    func(l *CoordinatorLease) { l.CleanupStartedAt = time.Now().Format(time.RFC3339Nano) },
-		"invalid":    func(l *CoordinatorLease) { l.ExpiresAt = "invalid" },
-		"expired":    func(l *CoordinatorLease) { l.ExpiresAt = time.Now().Format(time.RFC3339Nano) },
+		"renewed":              nil,
+		"legacy omission":      nil,
+		"conflicting provider": func(l *CoordinatorLease) { l.Provider = "gcp" },
+		"id":                   func(l *CoordinatorLease) { l.ID = "cbx_bbbbbbbbbbbb" },
+		"provider":             func(l *CoordinatorLease) { l.Provider = "" },
+		"slug":                 func(l *CoordinatorLease) { l.Slug = "other" },
+		"cloud":                func(l *CoordinatorLease) { l.CloudID = "other" },
+		"server":               func(l *CoordinatorLease) { l.ServerID++ },
+		"generation":           func(l *CoordinatorLease) { l.CreatedAt = "other" },
+		"ended":                func(l *CoordinatorLease) { l.State = "released" },
+		"cleanup":              func(l *CoordinatorLease) { l.CleanupStartedAt = time.Now().Format(time.RFC3339Nano) },
+		"invalid":              func(l *CoordinatorLease) { l.ExpiresAt = "invalid" },
+		"expired":              func(l *CoordinatorLease) { l.ExpiresAt = time.Now().Format(time.RFC3339Nano) },
 		"late response": func(l *CoordinatorLease) {
 			l.ExpiresAt = time.Now().Add(time.Second).Format(time.RFC3339Nano)
 			time.Sleep(time.Second)
@@ -210,6 +225,9 @@ func TestCurrentRunLeaseExpiry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				lease := CoordinatorLease{ID: "cbx_aaaaaaaaaaaa", Provider: "aws", Slug: "fixture", State: "active", CloudID: "machine", ServerID: 1, CreatedAt: "created", ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339Nano)}
+				if name == "legacy omission" {
+					lease.Provider = ""
+				}
 				server, _, _ := leaseToServerTarget(lease, Config{Provider: "aws"})
 				server.Labels["expires_at"] = time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
 				ctx, cancel := context.WithCancel(t.Context())
@@ -227,7 +245,7 @@ func TestCurrentRunLeaseExpiry(t *testing.T) {
 					return coordinatorAsyncResponse(http.StatusOK, map[string]any{"lease": lease})
 				})}}
 				expires, err := currentRunLeaseExpiry(ctx, coord, "cbx_aaaaaaaaaaaa", "aws", server)
-				if name == "renewed" {
+				if name == "renewed" || name == "legacy omission" {
 					if err != nil || !expires.After(time.Now()) {
 						t.Fatalf("renewal lost: %v %v", expires, err)
 					}

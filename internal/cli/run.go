@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -31,9 +32,13 @@ func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseI
 		err = context.DeadlineExceeded
 	}
 	if err != nil {
+		var response CoordinatorHTTPError
+		if errors.As(err, &response) && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) {
+			return time.Time{}, errors.Join(Exit(7, "The command did not start because the lease is missing or you cannot access it. Check your access or try again with a new lease."), err)
+		}
 		return time.Time{}, errors.Join(Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working."), err)
 	}
-	if lease.ID != leaseID || !canonicalProvidersMatch(provider, lease.Provider) || lease.Slug != ServerSlug(server) ||
+	if lease.ID != leaseID || validateCoordinatorProviderIdentity(provider, leaseID, lease.Provider, server.legacyProvider) != nil || lease.Slug != ServerSlug(server) ||
 		server.CloudID != "" && lease.CloudID != server.CloudID || server.ID != 0 && lease.ServerID != server.ID ||
 		server.coordinatorCreatedAt != "" && lease.CreatedAt != server.coordinatorCreatedAt {
 		return time.Time{}, Exit(7, "The command did not start because the lease changed. Try again with a new lease.")
@@ -3489,34 +3494,37 @@ afterSync:
 		fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
 		recorder.Event("command.started", "command", commandDisplay)
 		observation.Phase(RunPhaseCommand)
-		commandExecuting.Store(true)
 		timeline.advance("command")
 	})
-	startCommandTiming := func() {
+	startAttempt := func() {
+		commandExecuting.Store(true)
 		commandStart = time.Now()
 		phaseTracker.currentStart = commandStart
 	}
+	endAttempt := func() { commandExecuting.Store(false) }
 	var beforeDispatch sshBeforeDispatch
 	dispatchRefused := false
 	if managedLease {
-		beforeDispatch = func(dispatchCtx context.Context) (func(), error) {
+		beforeDispatch = func(dispatchCtx context.Context) (func(), func(), error) {
 			_, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
 			if err == nil {
 				err = dispatchCtx.Err()
 			}
 			if err != nil {
 				dispatchRefused = true
-				return nil, err
+				return nil, nil, err
 			}
-			startCommandTiming()
-			return announceStarted, nil
+			startAttempt()
+			return announceStarted, endAttempt, nil
 		}
 	} else {
-		startCommandTiming()
+		startAttempt()
 		announceStarted()
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
-	commandExecuting.Store(false)
+	if !managedLease {
+		endAttempt()
+	}
 	if dispatchRefused {
 		return recordFailure(streamErr)
 	}

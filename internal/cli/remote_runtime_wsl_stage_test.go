@@ -236,11 +236,11 @@ func TestNativeWSLCommandCleanupOutcome(t *testing.T) {
 			wantCode := 23
 			if tc.refuse {
 				wantCode = 7
-				workload.beforeDispatch = func(context.Context) (func(), error) {
+				workload.beforeDispatch = func(context.Context) (func(), func(), error) {
 					if !staged {
 						t.Fatal("guard ran before staging")
 					}
-					return nil, Exit(7, "lease expired")
+					return nil, nil, Exit(7, "lease expired")
 				}
 			}
 			err = spool.run(ctx, &target, "2", "1", io.Discard, io.Discard, &workload)

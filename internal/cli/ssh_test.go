@@ -1718,15 +1718,15 @@ printf 'executed once\n'
 			if test.failStderr {
 				stderrWriter = failingWriter{}
 			}
-			checks, started := 0, 0
+			checks, started, finished := 0, 0, 0
 			var before sshBeforeDispatch
 			if test.refuseRetry {
-				before = func(context.Context) (func(), error) {
+				before = func(context.Context) (func(), func(), error) {
 					checks++
 					if checks > 1 {
-						return nil, Exit(7, "lease expired")
+						return nil, nil, Exit(7, "lease expired")
 					}
-					return func() { started++ }, nil
+					return func() { started++ }, func() { finished++ }, nil
 				}
 			}
 			code, err := runSSHStreamResult(t.Context(), SSHTarget{
@@ -1737,8 +1737,8 @@ printf 'executed once\n'
 				NoControlMaster: test.noControlMaster,
 				AuthSecret:      test.authSecret,
 			}, "true", &stdout, stderrWriter, before)
-			if test.refuseRetry && (checks != 2 || started != 0 || stdout.Len() != 0) {
-				t.Fatalf("refused mux retry claimed startup: checks=%d started=%d output=%q", checks, started, stdout.String())
+			if test.refuseRetry && (checks != 2 || finished != 1 || started != 0 || stdout.Len() != 0) {
+				t.Fatalf("refused mux retry: checks=%d started=%d finished=%d output=%q", checks, started, finished, stdout.String())
 			}
 			if code != test.wantCode {
 				t.Fatalf("exit=%d err=%v stderr=%q, want exit %d", code, err, stderr.String(), test.wantCode)

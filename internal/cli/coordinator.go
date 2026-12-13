@@ -3083,6 +3083,7 @@ func leaseToServerTarget(lease CoordinatorLease, cfg Config) (Server, SSHTarget,
 	}
 	server := Server{
 		coordinatorCreatedAt: lease.CreatedAt,
+		legacyProvider:       strings.TrimSpace(lease.Provider) == "",
 		LifetimePolicy:       lease.LifetimePolicy,
 		ImageEvidence:        CloneImageEvidence(lease.ImageEvidence),
 		Provider:             provider,

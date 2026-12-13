@@ -1017,7 +1017,7 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 	return err
 }
 
-type sshBeforeDispatch func(context.Context) (func(), error)
+type sshBeforeDispatch func(context.Context) (started, done func(), err error)
 
 type sshTransportPreparation struct {
 	// retirementUnconfirmed records dispatch evidence independently of joined errors.
@@ -1146,7 +1146,12 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
-	var started func()
+	var started, done func()
+	defer func() {
+		if done != nil {
+			done()
+		}
+	}()
 	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
 		if started != nil {
 			started()
@@ -1155,7 +1160,7 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 	beforeStart := func() error {
 		if p.beforeDispatch != nil {
 			var err error
-			started, err = p.beforeDispatch(ctx)
+			started, done, err = p.beforeDispatch(ctx)
 			if err != nil {
 				return sshPreparationError{err}
 			}

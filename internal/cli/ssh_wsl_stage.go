@@ -534,10 +534,10 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 	}
 	transport.command = command
 	if len(workload) > 0 && workload[0].beforeDispatch != nil {
-		transport.beforeDispatch = func(ctx context.Context) (func(), error) {
-			started, err := workload[0].beforeDispatch(ctx)
+		transport.beforeDispatch = func(ctx context.Context) (func(), func(), error) {
+			started, done, err := workload[0].beforeDispatch(ctx)
 			refused = err != nil
-			return started, err
+			return started, done, err
 		}
 	}
 	_, err = transport.runOnce(execCtx, *target, connectTimeout, attempts, stdout, stderr, false)
