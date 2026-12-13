@@ -470,6 +470,13 @@ case "$current" in
   *'touch "$HOME/.crabbox/workspace-owners/'*"rsync-stop."*) rm -f "$(dirname "$0")/owner-child"; exit 0 ;;
   *"kill -0"*"exit=unknown"*) printf 'exit=unknown\nno marker written\n'; exit 0 ;;
 esac
+case "$current" in
+  *'CRABBOX_OWNER_SETUP_V1 '*' started'*)
+    marker=${current#*'CRABBOX_OWNER_SETUP_V1 '}
+    marker=$(printf '%.32s' "$marker")
+    printf 'CRABBOX_OWNER_SETUP_V1 %s started\n' "$marker" >&2
+    ;;
+esac
 exec "$(dirname "$0")/ssh-command" "$current"
 `
 	if err := os.WriteFile(sshPath, []byte(wrapper), 0o755); err != nil {
@@ -2713,6 +2720,7 @@ exit 0
 				SSHHostKey:         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc",
 				WorkRoot:           "/work/crabbox",
 				IdleTimeoutSeconds: 1800,
+				ExpiresAt:          time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 			}
 			var (
 				admittedRunID  atomic.Value
@@ -4546,6 +4554,7 @@ func TestRunCommandReceiptPersistenceFailureFinishesWithRefreshedReceipt(t *test
 		SSHPort:    sshPort,
 		WorkRoot:   "/work/crabbox",
 		State:      "active",
+		ExpiresAt:  time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 	}
 	var (
 		mu            sync.Mutex
@@ -5049,6 +5058,7 @@ func TestRunCommandTerminalReceiptPreservesOriginalAfterCoordinatorFinishFailure
 		SSHPort:    sshPort,
 		WorkRoot:   "/work/crabbox",
 		State:      "active",
+		ExpiresAt:  time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 	}
 	var (
 		mu                  sync.Mutex
@@ -6206,6 +6216,7 @@ case "$remote" in
       printf 'fingerprint invalidation denied\n' >&2
       exit 1
     fi
+    case "$remote" in *"pnpm"*"test"*) printf 'command\n' >> "$CRABBOX_FAKE_EVENTS" ;; esac
     exit 0
     ;;
   *'CRABBOX_LOCAL_ACTIONS_NODE_PATH'*)

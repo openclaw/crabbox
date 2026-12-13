@@ -12,11 +12,38 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
+
+func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseID, provider string, server Server) (time.Time, error) {
+	readCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
+	defer cancel()
+	lease, err := coord.GetLease(readCtx, leaseID)
+	if state := ctx.Err(); state != nil {
+		return time.Time{}, state
+	}
+	deadline, _ := readCtx.Deadline()
+	if err != nil || !time.Now().Before(deadline) {
+		return time.Time{}, Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working.")
+	}
+	if lease.ID != leaseID || !canonicalProvidersMatch(provider, lease.Provider) || lease.Slug != ServerSlug(server) ||
+		server.CloudID != "" && lease.CloudID != server.CloudID || server.ID != 0 && lease.ServerID != server.ID ||
+		server.coordinatorCreatedAt != "" && lease.CreatedAt != server.coordinatorCreatedAt {
+		return time.Time{}, Exit(7, "The command did not start because the lease changed. Try again with a new lease.")
+	}
+	expires, valid := parseLeaseLabelTime(lease.ExpiresAt)
+	if !valid || !guestExpiryTimeValid(expires) {
+		return time.Time{}, Exit(7, "The command did not start because Crabbox could not tell when the lease ends. Try again with a new lease.")
+	}
+	if lease.State != "active" || lease.CleanupStartedAt != "" || lease.CleanupStatus != "" || !time.Now().Before(expires) {
+		return time.Time{}, Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")
+	}
+	return expires, nil
+}
 
 func canPrepareNoSyncWithCommand(target SSHTarget, owner *workspaceOwner, script *RunScriptSpec, cfg Config, preflight, doctor bool, env runEnvSelection, artifactChanges []string) bool {
 	for name := range env.Inline {
@@ -1752,13 +1779,20 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			recorder.CaptureTelemetryEnd(context.WithoutCancel(ctx), target)
 		}
 	}()
+	managedLease := useCoordinator && portableReceiptPath == ""
 	attachLease := func() error {
 		expires, _ := parseLeaseLabelTime(server.Labels["expires_at"])
+		var currentExpiry func(context.Context) (time.Time, error)
+		if !*syncOnly && managedLease {
+			currentExpiry = func(ctx context.Context) (time.Time, error) {
+				return currentRunLeaseExpiry(ctx, coord, leaseID, cfg.Provider, server)
+			}
+		}
 		if *syncOnly {
 			// Optional history must not hold up sync for the lifetime of a lease.
 			expires = time.Now().Add(runAdmissionBudget)
 		}
-		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, expires)
+		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, expires, currentExpiry)
 		if err != nil && *syncOnly {
 			recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
 			return nil
@@ -3219,7 +3253,7 @@ afterSync:
 		if !isWindowsNativeTarget(target) {
 			mkdirCommand += " && " + remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode)
 		}
-		if canPrepareNoSyncWithCommand(target, lifecycleOwner, script, cfg, *preflight, expansion.Profile.Doctor.Enabled, envSelection, requiredArtifactChanges) {
+		if !managedLease && canPrepareNoSyncWithCommand(target, lifecycleOwner, script, cfg, *preflight, expansion.Profile.Doctor.Enabled, envSelection, requiredArtifactChanges) {
 			commandSetup = mkdirCommand
 		} else if script != nil && !isWindowsNativeTarget(target) && !*preflight && !expansion.Profile.Doctor.Enabled && len(envSelection.Profile) == 0 {
 			if err := uploadRunScriptAfter(ctx, target, workdir, script, mkdirCommand); err != nil {
@@ -3321,8 +3355,6 @@ afterSync:
 		recorder.Event("script.uploaded", "script", script.RemotePath)
 		commandDisplay = runScriptDisplay(script, command)
 	}
-	fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
-	recorder.Event("command.started", "command", commandDisplay)
 	capabilityEnv, err := requestedCapabilityEnv(ctx, cfg, target)
 	if err != nil {
 		return recordFailure(err)
@@ -3392,7 +3424,6 @@ afterSync:
 		stderr = io.MultiWriter(stderr, capturedRunLogWriter{&logBuffer})
 	}
 	observation.adoptDirectLog(&logBuffer, stdoutCaptured, stderrCaptured)
-	observation.Phase(RunPhaseCommand)
 	resultsMarker := ""
 	if cfg.Results.Auto {
 		resultsMarker = remoteResultsMarker
@@ -3431,10 +3462,6 @@ afterSync:
 	for i := range beforeArtifacts {
 		beforeArtifacts[i].data = nil
 	}
-	commandExecuting.Store(true)
-	timeline.advance("command")
-	commandStart = time.Now()
-	phaseTracker.currentStart = commandStart
 	commandCtx := ctx
 	var commandOwnerQuiescent bool
 	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
@@ -3452,8 +3479,39 @@ afterSync:
 	if commandSetup != "" {
 		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}
-	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
+	announceStarted := sync.OnceFunc(func() {
+		fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
+		recorder.Event("command.started", "command", commandDisplay)
+		observation.Phase(RunPhaseCommand)
+		commandExecuting.Store(true)
+		timeline.advance("command")
+	})
+	startCommandTiming := func() {
+		commandStart = time.Now()
+		phaseTracker.currentStart = commandStart
+	}
+	var beforeDispatch sshBeforeDispatch
+	if managedLease {
+		beforeDispatch = func(dispatchCtx context.Context) (func(), error) {
+			if _, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server); err != nil {
+				return nil, err
+			}
+			if err := dispatchCtx.Err(); err != nil {
+				return nil, err
+			}
+			startCommandTiming()
+			return announceStarted, nil
+		}
+	} else {
+		startCommandTiming()
+		announceStarted()
+	}
+	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
 	commandExecuting.Store(false)
+	var preparationErr sshPreparationError
+	if errors.As(streamErr, &preparationErr) {
+		return recordFailure(streamErr)
+	}
 	timeline.advance("command.complete")
 	var setupErr *workspaceOwnerSetupError
 	if commandSetup != "" && errors.As(streamErr, &setupErr) && setupErr.phase == "workspace" {

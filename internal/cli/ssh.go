@@ -1017,10 +1017,13 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 	return err
 }
 
+type sshBeforeDispatch func(context.Context) (func(), error)
+
 type sshTransportPreparation struct {
 	// retirementUnconfirmed records dispatch evidence independently of joined errors.
 	retirementUnconfirmed bool
 	dispatched            bool
+	beforeDispatch        sshBeforeDispatch
 	command               string
 	setupMarker           string
 	direct                io.ReadSeeker
@@ -1123,11 +1126,7 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 	if p.stage != nil {
 		p.retirementUnconfirmed = true
 		p.stage.setupMarker = p.setupMarker
-		err := p.stage.run(ctx, target, connectTimeout, connectionAttempts, stdout, stderr)
-		// Staged errors may leave work beyond the SSH process; only its full
-		// successful completion currently supplies retirement evidence.
-		p.retirementUnconfirmed = err != nil
-		return err
+		return p.stage.run(ctx, target, connectTimeout, connectionAttempts, stdout, stderr, p)
 	}
 	if err := resolveSSHPortNoInput(ctx, target, connectTimeout, connectionAttempts, stderr); err != nil {
 		return err
@@ -1162,9 +1161,23 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		if err != nil {
 			return false, err
 		}
-		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
-		p.dispatched, p.retirementUnconfirmed = true, true
-		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic)
+		var started func()
+		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
+			if started != nil {
+				started()
+			}
+		})
+		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic, func(ctx context.Context) error {
+			if p.beforeDispatch != nil {
+				var err error
+				started, err = p.beforeDispatch(ctx)
+				if err != nil {
+					return sshPreparationError{err}
+				}
+			}
+			p.dispatched, p.retirementUnconfirmed = true, true
+			return nil
+		})
 		if s.usable() {
 			p.retirementUnconfirmed = false
 		}
@@ -1226,7 +1239,12 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 			p.retirementUnconfirmed = false
 		}
 	}()
-	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
+	var started func()
+	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
+		if started != nil {
+			started()
+		}
+	})
 	defer func() {
 		err = finish(err)
 		var setupErr *workspaceOwnerSetupError
@@ -1234,10 +1252,20 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 			muxFailure = false
 		}
 	}()
-	if captureLocalDiagnostics {
-		return runSSHCommandWithLocalDiagnostics(cmd, stdout, stderr)
+	beforeStart := func() error {
+		if p.beforeDispatch != nil {
+			var err error
+			started, err = p.beforeDispatch(ctx)
+			if err != nil {
+				return sshPreparationError{err}
+			}
+		}
+		return nil
 	}
-	return false, runSSHCommand(cmd, stdout, stderr)
+	if captureLocalDiagnostics {
+		return runSSHCommandWithLocalDiagnostics(cmd, stdout, stderr, beforeStart)
+	}
+	return false, runSSHCommand(cmd, stdout, stderr, beforeStart)
 }
 
 func (p *sshTransportPreparation) reset() (io.Reader, error) {
@@ -1297,12 +1325,12 @@ func executeSSH(ctx context.Context, target *SSHTarget, remote string, input io.
 
 // executeSSHWithRetirement keeps remote lifetime evidence separate from local
 // diagnostics and spool errors. An owner cleanup failure remains conservative.
-func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer) (retirementUnconfirmed bool, err error) {
+func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
 	var inputSize *int64
 	if input != nil {
 		inputSize = &size
 	}
-	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize)
+	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize, len(beforeDispatch) > 0 && beforeDispatch[0] != nil)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
@@ -1313,11 +1341,22 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && prepared.setupMarker == "" {
+		nonce, err := randomHex(16)
+		if err != nil {
+			return false, sshPreparationError{err}
+		}
+		prepared.setupMarker = workspaceOwnerSetupPrefix + nonce
+		prepared.command = commandWithStartupMarker(*target, prepared.command, prepared.setupMarker)
+	}
 	transport, err := prepareSSHTransport(ctx, *target, prepared.command, input, size, limit)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
 	transport.setupMarker = prepared.setupMarker
+	if len(beforeDispatch) > 0 {
+		transport.beforeDispatch = beforeDispatch[0]
+	}
 	err = transport.execute(ctx, target, limit, connectTimeout, attempts, stdout, stderr)
 	return transport.retirementUnconfirmed, err
 }
@@ -1436,7 +1475,7 @@ func runSSHStream(ctx context.Context, target SSHTarget, remote string, stdout, 
 	return code
 }
 
-func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer) (code int, err error) {
+func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer, beforeDispatch ...sshBeforeDispatch) (code int, err error) {
 	// Some streaming callers retain only the exit code. Report proven setup
 	// failures here, once, without changing workload stderr or exit semantics.
 	defer func() {
@@ -1451,7 +1490,7 @@ func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, st
 		}
 		err = errors.Join(err, writeErr)
 	}()
-	err = executeSSH(ctx, &target, remote, nil, 0, 0, "10", "3", stdout, stderr)
+	_, err = executeSSHWithRetirement(ctx, &target, remote, nil, 0, sshCommandLimit{}, "10", "3", stdout, stderr, beforeDispatch...)
 	var preparation sshPreparationError
 	if errors.As(err, &preparation) {
 		return 7, err
@@ -1470,8 +1509,8 @@ func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, st
 	return code, err
 }
 
-func runSSHCommand(cmd *exec.Cmd, stdout, stderr io.Writer) error {
-	return runCommandWithPlatformStreams(cmd, stdout, stderr)
+func runSSHCommand(cmd *exec.Cmd, stdout, stderr io.Writer, beforeStart ...func() error) error {
+	return runCommandWithPlatformStreams(cmd, stdout, stderr, beforeStart...)
 }
 
 func sameCommandStreamWriter(left, right io.Writer) bool {

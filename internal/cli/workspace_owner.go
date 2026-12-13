@@ -344,7 +344,7 @@ type workspaceOwnerCleanupRunner func(context.Context, SSHTarget, string) error
 type workspaceCommandSetupKey struct{}
 type workspaceOwnerSettlementKey struct{}
 
-func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote string, inputSize *int64) (workspaceOwnerRemotePreparation, error) {
+func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote string, inputSize *int64, notifyStarted ...bool) (workspaceOwnerRemotePreparation, error) {
 	owner := workspaceOwnerFromContext(ctx)
 	if owner == nil {
 		return workspaceOwnerRemotePreparation{command: remote}, nil
@@ -365,7 +365,7 @@ func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote s
 			setupMarker: marker,
 		}, nil
 	}
-	return stageWorkspaceOwnerWindowsWitness(contextWithoutWorkspaceOwner(ctx), target, owner, remote, inputSize, false)
+	return stageWorkspaceOwnerWindowsWitness(contextWithoutWorkspaceOwner(ctx), target, owner, remote, inputSize, false, notifyStarted...)
 }
 
 func (p workspaceOwnerRemotePreparation) close(ctx context.Context, target SSHTarget) error {
@@ -389,20 +389,26 @@ func (p workspaceOwnerRemotePreparation) closeWithin(ctx context.Context, target
 	return run(contextWithoutWorkspaceOwner(cleanupCtx), target, p.cleanup)
 }
 
-func stageWorkspaceOwnerWindowsWitness(ctx context.Context, target SSHTarget, owner *workspaceOwner, remote string, inputSize *int64, selfCleaning bool) (workspaceOwnerRemotePreparation, error) {
+func stageWorkspaceOwnerWindowsWitness(ctx context.Context, target SSHTarget, owner *workspaceOwner, remote string, inputSize *int64, selfCleaning bool, notifyStarted ...bool) (workspaceOwnerRemotePreparation, error) {
 	nonce, err := randomHex(16)
 	if err != nil {
 		return workspaceOwnerRemotePreparation{}, fmt.Errorf("create native Windows workspace witness name: %w", err)
 	}
 	name := owner.key + ".witness." + owner.token + "." + nonce + ".ps1"
+	marker := ""
+	if len(notifyStarted) > 0 && notifyStarted[0] {
+		marker = workspaceOwnerSetupPrefix + nonce
+		remote = commandWithStartupMarker(target, remote, marker)
+	}
 	script := remoteWorkspaceOwnerWindowsWitness(owner.key, owner.token, remote, inputSize)
 	if selfCleaning {
 		script = remoteWorkspaceOwnerWindowsSelfCleaningWitness(name, script)
 	}
 	prepared := workspaceOwnerRemotePreparation{
-		command: remoteWorkspaceOwnerWindowsRunWitnessCommand(name),
-		cleanup: remoteWorkspaceOwnerWindowsCleanupWitnessCommand(name),
-		name:    name,
+		command:     remoteWorkspaceOwnerWindowsRunWitnessCommand(name),
+		cleanup:     remoteWorkspaceOwnerWindowsCleanupWitnessCommand(name),
+		name:        name,
+		setupMarker: marker,
 	}
 	output := newSynchronizedBuffer(0)
 	if err := runSSHInput(ctx, target, remoteWorkspaceOwnerWindowsStageWitnessCommand(owner.key, owner.token, name, int64(len([]byte(script)))), strings.NewReader(script), &output, &output); err != nil {

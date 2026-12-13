@@ -80,6 +80,7 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 		{"setup", failure, "", "registration"},
 		{"first-failure", failure + marker + " failed handoff\n", "", "registration"},
 		{"workload", started + failure, failure, ""},
+		{"silent-start", started, "", ""},
 		{"other-invocation", workspaceOwnerSetupPrefix + "other failed registration\n", workspaceOwnerSetupPrefix + "other failed registration\n", ""},
 		{"partial", strings.TrimSuffix(failure, "\n"), strings.TrimSuffix(failure, "\n"), ""},
 		{"embedded", "warning: " + failure, "warning: " + failure, ""},
@@ -89,7 +90,8 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			for _, chunkSize := range []int{1, 17, 4096} {
 				var out bytes.Buffer
-				writer := workspaceOwnerSetupWriter{destination: &out, marker: marker}
+				starts := 0
+				writer := workspaceOwnerSetupWriter{destination: &out, marker: marker, onStarted: func() { starts++ }}
 				data := []byte(test.input)
 				for len(data) > 0 {
 					n := min(chunkSize, len(data))
@@ -103,6 +105,9 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 				}
 				if err := writer.flush(); err != nil {
 					t.Fatal(err)
+				}
+				if (starts == 1) != strings.HasPrefix(test.input, started) {
+					t.Fatalf("startup notification count=%d", starts)
 				}
 				if out.String() != test.output || writer.failure != test.phase {
 					t.Fatalf("chunk=%d output-bytes=%d phase=%q", chunkSize, out.Len(), writer.failure)

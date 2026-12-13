@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type pendingCleanupTimingWriter struct {
@@ -57,7 +58,7 @@ func TestRunCommandPendingFinishCleanupDiagnostic(t *testing.T) {
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CRABBOX_CONFIG", filepath.Join(dir, ".crabbox.yaml"))
 			const leaseID = "cbx_cleanup_failure"
-			lease := CoordinatorLease{ID: leaseID, Slug: "cleanup-failure", Provider: "run-ready-pool-preflight-test", Owner: "alice@example.com", Org: "example-org", Class: "standard", ServerType: "test", Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: sshPort, WorkRoot: "/work/crabbox", State: "active"}
+			lease := CoordinatorLease{ID: leaseID, Slug: "cleanup-failure", Provider: "run-ready-pool-preflight-test", Owner: "alice@example.com", Org: "example-org", Class: "standard", ServerType: "test", Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: sshPort, WorkRoot: "/work/crabbox", State: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339Nano)}
 			var mu sync.Mutex
 			var pendingPath string
 			var original, posted []byte

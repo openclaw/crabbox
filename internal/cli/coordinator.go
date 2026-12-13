@@ -2656,40 +2656,55 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	return res.Run, err
 }
 
-func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, expires time.Time) (CoordinatorRun, error) {
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, expires time.Time, refresh func(context.Context) (time.Time, error)) (CoordinatorRun, error) {
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
-	if !guestExpiryTimeValid(expires) {
-		return CoordinatorRun{}, errors.New("command did not start because the lease expiry is missing or invalid; retry with a fresh lease")
-	}
-	ctx, cancel := context.WithDeadline(ctx, expires)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
-	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(ctx context.Context) error {
+	var validityErr error
+	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(attemptCtx context.Context) error {
+		attemptCtx, cancel := context.WithDeadline(attemptCtx, expires)
+		defer cancel()
 		res = CoordinatorRunResponse{}
-		return c.do(ctx, http.MethodPut, path, nil, &res)
+		err := c.do(attemptCtx, http.MethodPut, path, nil, &res)
+		deadline, _ := attemptCtx.Deadline()
+		// Even a successful transport can race the deadline timer.
+		if err == nil && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return err
 	}, func(attempt int, err error) (time.Duration, bool) {
-		delay := coordinatorReadDelay(attempt, err)
-		// Try the shorter backoff only if it still respects Retry-After. If no
-		// retry fits, return the coordinator error without holding the machine.
-		remaining := time.Until(deadline)
-		if delay >= remaining {
-			delay = coordinatorReadDelay(1, err)
-			if delay >= remaining {
+		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		if attempt >= runAdmissionAttempts {
+			retry = coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded" || errors.Is(err, context.DeadlineExceeded)
+		}
+		if !retry || ctx.Err() != nil {
+			return 0, false
+		}
+		// Refresh the same admitted lease, not the caller's deadline. Heartbeats
+		// or explicit extensions may have renewed it while confirmation waited.
+		if refresh != nil {
+			expires, validityErr = refresh(ctx)
+			if validityErr != nil {
 				return 0, false
 			}
 		}
-		if attempt >= runAdmissionAttempts {
-			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
-			return delay, overloaded || errors.Is(err, context.DeadlineExceeded)
+		deadline := expires
+		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
+			deadline = callerDeadline
 		}
-		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
-		return delay, retry
+		delay := coordinatorReadDelay(attempt, err)
+		// A shorter backoff must still honor Retry-After. Preserve the last
+		// coordinator error rather than holding a lease when no retry fits.
+		if delay >= time.Until(deadline) {
+			delay = coordinatorReadDelay(1, err)
+			if delay >= time.Until(deadline) {
+				return 0, false
+			}
+		}
+		return delay, true
 	})
-	// A response can race the deadline timer even if the transport succeeds.
-	if err == nil && !time.Now().Before(deadline) {
-		return CoordinatorRun{}, context.DeadlineExceeded
+	if validityErr != nil {
+		return CoordinatorRun{}, validityErr
 	}
 	return res.Run, err
 }

@@ -26,7 +26,7 @@ var commandStreamRotateSize int64 = 64 * 1024 * 1024
 // Windows inbox OpenSSH can hang after the remote command exits when Go
 // connects its output to pipes. Regular files preserve the client's EOF
 // behavior; briefly suspending the client lets drained spools rotate in place.
-func runCommandWithPlatformStreams(cmd *exec.Cmd, stdout, stderr io.Writer) error {
+func runCommandWithPlatformStreams(cmd *exec.Cmd, stdout, stderr io.Writer, beforeStart ...func() error) error {
 	sharedOutput := stderr != nil && sameCommandStreamWriter(stdout, stderr)
 	if stdout == nil {
 		stdout = io.Discard
@@ -55,6 +55,11 @@ func runCommandWithPlatformStreams(cmd *exec.Cmd, stdout, stderr io.Writer) erro
 		cmd.Stderr = stderrSpool.output
 	}
 
+	if len(beforeStart) > 0 && beforeStart[0] != nil {
+		if err := beforeStart[0](); err != nil {
+			return err
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

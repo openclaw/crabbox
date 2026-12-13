@@ -182,7 +182,7 @@ func (r *runRecorder) appendEvent(kind string, input CoordinatorRunEventInput) {
 	r.publisher.append(r.coord, r.runID, input)
 }
 
-func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config, expires time.Time) error {
+func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config, expires time.Time, currentExpiry ...func(context.Context) (time.Time, error)) error {
 	if r == nil || r.finished {
 		return nil
 	}
@@ -220,8 +220,26 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 			return Exit(7, "missing or invalid lease identity for %s", r.runID)
 		}
 		if r.leaseID != leaseID {
-			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID, expires)
+			var refresh func(context.Context) (time.Time, error)
+			if len(currentExpiry) > 0 {
+				refresh = currentExpiry[0]
+			}
+			if refresh != nil {
+				var err error
+				expires, err = refresh(ctx)
+				if err != nil {
+					return err
+				}
+			}
+			if !guestExpiryTimeValid(expires) {
+				return Exit(7, "The command did not start because Crabbox could not tell when the lease ends. Try again with a new lease.")
+			}
+			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID, expires, refresh)
 			if err != nil {
+				var exitErr ExitError
+				if errors.As(err, &exitErr) {
+					return err
+				}
 				detail := r.redactDiagnostic(err.Error())
 				var response CoordinatorHTTPError
 				if errors.As(err, &response) {

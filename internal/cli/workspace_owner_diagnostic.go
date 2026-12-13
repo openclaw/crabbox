@@ -34,7 +34,7 @@ func workspaceOwnerReadinessError(err error, phase string) error {
 
 // Attach only to the command execution, never staging, route probes, or cleanup.
 // The returned finisher runs after both streams have stopped.
-func workspaceOwnerSetupStreams(marker string, stdout, stderr io.Writer) (io.Writer, io.Writer, func(error) error) {
+func workspaceOwnerSetupStreams(marker string, stdout, stderr io.Writer, started ...func()) (io.Writer, io.Writer, func(error) error) {
 	if marker == "" {
 		return stdout, stderr, func(err error) error { return err }
 	}
@@ -42,6 +42,9 @@ func workspaceOwnerSetupStreams(marker string, stdout, stderr io.Writer) (io.Wri
 		stderr = io.Discard
 	}
 	diagnostic := &workspaceOwnerSetupWriter{destination: stderr, marker: marker}
+	if len(started) > 0 {
+		diagnostic.onStarted = started[0]
+	}
 	if sameCommandStreamWriter(stdout, stderr) {
 		stdout = workspaceOwnerSetupStdout{setup: diagnostic}
 	}
@@ -63,6 +66,7 @@ type workspaceOwnerSetupWriter struct {
 	pending     []byte
 	passthrough bool
 	started     bool
+	onStarted   func()
 	failure     string
 }
 
@@ -109,6 +113,9 @@ func (w *workspaceOwnerSetupWriter) Write(data []byte) (int, error) {
 			matched := false
 			if line == w.marker+" started" {
 				w.started, matched = true, true
+				if w.onStarted != nil {
+					w.onStarted()
+				}
 			} else {
 				for _, phase := range []string{"staging", "input", "identity", "registration", "handoff", "workspace"} {
 					if line == w.marker+" failed "+phase {
@@ -145,4 +152,11 @@ func (w *workspaceOwnerSetupWriter) flush() error {
 	}
 	w.pending = w.pending[:0]
 	return err
+}
+
+func commandWithStartupMarker(target SSHTarget, command, marker string) string {
+	if isWindowsNativeTarget(target) {
+		return "$marker = [Text.Encoding]::UTF8.GetBytes(" + psQuote(marker+" started\n") + "); [Console]::OpenStandardError().Write($marker, 0, $marker.Length); " + command
+	}
+	return "printf '%s\\n' " + shellQuote(marker+" started") + " >&2 || exit 74; " + command
 }
