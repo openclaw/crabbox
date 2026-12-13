@@ -2661,7 +2661,7 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
 	if !guestExpiryTimeValid(expires) {
-		return CoordinatorRun{}, errors.New("missing or invalid lease expiry")
+		return CoordinatorRun{}, errors.New("command did not start because the lease expiry is missing or invalid; retry with a fresh lease")
 	}
 	ctx, cancel := context.WithDeadline(ctx, expires)
 	defer cancel()
