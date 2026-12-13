@@ -206,11 +206,13 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 }
 
 func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
-	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, false) })
-	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, true) })
+	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, 0, time.Minute, false) })
+	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, 1, time.Minute, false) })
+	t.Run("short backoff fits after timeouts", func(t *testing.T) { testLeaseRetryAfter(t, 0, 2, 22750*time.Millisecond, false) })
+	t.Run("retry after exceeds grant", func(t *testing.T) { testLeaseRetryAfter(t, 4, 0, 19*time.Second, true) })
 }
 
-func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
+func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duration, wantOverload bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
@@ -235,8 +237,8 @@ func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
-			} else if timeout {
-				timeout = false
+			} else if timeouts > 0 {
+				timeouts--
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			} else {
@@ -248,7 +250,15 @@ func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 		rec := &runRecorder{coord: client, command: run.Command, stderr: io.Discard}
 		rec.attachRun(run)
 		defer rec.Failed(nil)
-		if err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, time.Now().Add(time.Minute)); err != nil || rec.leaseID != id {
+		expires := time.Now().Add(ttl)
+		err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, expires)
+		if wantOverload {
+			if ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), "coordinator_overloaded") || rec.leaseID != "" || !time.Now().Before(expires) {
+				t.Fatalf("expected overload before expiry, lease=%q, err=%v", rec.leaseID, err)
+			}
+			return
+		}
+		if err != nil || rec.leaseID != id {
 			t.Fatalf("lease=%q, err=%v", rec.leaseID, err)
 		}
 	})

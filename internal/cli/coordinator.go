@@ -2671,16 +2671,21 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		return c.do(ctx, http.MethodPut, path, nil, &res)
 	}, func(attempt int, err error) (time.Duration, bool) {
 		delay := coordinatorReadDelay(attempt, err)
-		if attempt < runAdmissionAttempts {
-			retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
-			return delay, retry
-		}
-		// Use the initial backoff near expiry without undercutting Retry-After.
-		if delay >= time.Until(deadline) {
+		// Try the shorter backoff only if it still respects Retry-After. If no
+		// retry fits, return the coordinator error without holding the machine.
+		remaining := time.Until(deadline)
+		if delay >= remaining {
 			delay = coordinatorReadDelay(1, err)
+			if delay >= remaining {
+				return 0, false
+			}
 		}
-		overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
-		return delay, overloaded || errors.Is(err, context.DeadlineExceeded)
+		if attempt >= runAdmissionAttempts {
+			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
+			return delay, overloaded || errors.Is(err, context.DeadlineExceeded)
+		}
+		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		return delay, retry
 	})
 	// A response can race the deadline timer even if the transport succeeds.
 	if err == nil && !time.Now().Before(deadline) {
