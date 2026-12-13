@@ -28,22 +28,6 @@ function measurements(lease) {
   return byTime;
 }
 
-function repeatKey(lease) {
-  // The admin projection uses this label for both missing and literal orgs.
-  if (lease.org === "unknown") return;
-  const fields = [
-    lease.org,
-    lease.owner,
-    lease.profile,
-    lease.region,
-    lease.architecture,
-    lease.image?.id,
-    lease.class,
-  ];
-  if (!fields.every(present) || !present(lease.cloudID) || lease.owner === "unknown") return;
-  return JSON.stringify(fields);
-}
-
 function p90(values) {
   return values.toSorted((a, b) => a - b)[Math.ceil(values.length * 0.9) - 1] ?? null;
 }
@@ -53,11 +37,8 @@ function summarize(serverType, rows) {
   let samples = 0;
   const loads = [];
   const memory = [];
-  let closeRepeatRequests = 0;
-  let comparable = 0;
-  const previous = new Map();
 
-  for (const lease of rows.toSorted((a, b) => timestamp(a.createdAt) - timestamp(b.createdAt))) {
+  for (const lease of rows) {
     const points = measurements(lease);
     samples += points.size;
     const values = [...points.values()];
@@ -68,23 +49,6 @@ function summarize(serverType, rows) {
       loads.push(Math.max(...values.map((p) => p.load1)));
       memory.push(Math.max(...values.map((p) => p.memoryPercent)));
     }
-
-    // updatedAt can move during reconciliation, long after compute stopped.
-    const key = repeatKey(lease);
-    const admittedAt = timestamp(lease.createdAt);
-    const end = timestamp(lease.cleanupCompletedAt);
-    if (!key || !(end > admittedAt) || lease.releaseDeletesServer === false) continue;
-    comparable++;
-    const prior = previous.get(key);
-    if (
-      prior &&
-      prior.cloudID !== lease.cloudID &&
-      admittedAt >= prior.end &&
-      admittedAt - prior.end <= 600_000
-    ) {
-      closeRepeatRequests++;
-    }
-    if (!prior || end > prior.end) previous.set(key, { end, cloudID: lease.cloudID });
   }
   return {
     serverType,
@@ -94,8 +58,6 @@ function summarize(serverType, rows) {
     sampleSpanVCPUHours: Number(hours.toFixed(3)),
     p90PeakLoad1: p90(loads),
     p90PeakMemoryPercent: p90(memory),
-    comparableLeases: comparable,
-    closeRepeatRequests,
   };
 }
 

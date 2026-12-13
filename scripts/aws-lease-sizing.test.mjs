@@ -62,25 +62,33 @@ test("weights leases equally, deduplicates snapshots and counts only observed sp
       sampleSpanVCPUHours: 10,
       p90PeakLoad1: 10,
       p90PeakMemoryPercent: 30,
-      comparableLeases: 10,
-      closeRepeatRequests: 9,
     },
   ]);
 });
 
-test("counts request admission even when instance telemetry starts much later", () => {
+test("excludes time before the first telemetry sample from the interval", () => {
   const delayed = lease(35, { createdAt: time(20) });
   const [group] = report([lease(0), delayed]).groups;
-  assert.equal(group.closeRepeatRequests, 1);
   assert.equal(group.sampleSpanVCPUHours, 2);
 });
 
-test("ambiguous organization labels contribute sizing data but cannot establish repeats", () => {
-  const [group] = report([lease(0, { org: "unknown" }), lease(20, { org: "unknown" })]).groups;
-  assert.equal(group.leases, 2);
-  assert.equal(group.measuredLeases, 2);
-  assert.equal(group.comparableLeases, 0);
-  assert.equal(group.closeRepeatRequests, 0);
+test("keeps identical legacy and current organization labels in sizing totals only", () => {
+  const { groups } = report([
+    lease(0, { org: "science_team" }),
+    lease(20, { org: "science_team" }),
+    lease(40, { org: "unknown" }),
+  ]);
+  assert.deepEqual(groups, [
+    {
+      serverType: "c7a.2xlarge",
+      leases: 3,
+      samples: 9,
+      measuredLeases: 3,
+      sampleSpanVCPUHours: 3,
+      p90PeakLoad1: 10,
+      p90PeakMemoryPercent: 30,
+    },
+  ]);
 });
 
 test("incomplete, out-of-window or conflicting samples do not imply low demand", () => {
@@ -95,35 +103,17 @@ test("incomplete, out-of-window or conflicting samples do not imply low demand",
   assert.equal(group.p90PeakMemoryPercent, null);
 });
 
-test("separates types, owners, images and scopes and excludes overlap and long gaps", () => {
-  const rows = [lease(0), lease(10), lease(36)];
-  for (const field of [
-    "owner",
-    "org",
-    "image",
-    "profile",
-    "class",
-    "region",
-    "architecture",
-    "serverType",
-  ]) {
-    rows.push(
-      lease(rows.length * 20, {
-        [field]:
-          field === "image" ? { id: "other" } : field === "serverType" ? "m7a.large" : "other",
-      }),
-    );
-  }
-  rows.push(
-    lease(240, { cleanupCompletedAt: undefined }),
-    lease(260, { releaseDeletesServer: false }),
-  );
-  const { groups } = report(rows);
+test("groups by actual instance type across terminal states", () => {
+  const rows = [
+    lease(0, { serverType: "m7a.large" }),
+    lease(20, { requestedServerType: "m7a.large", state: "expired" }),
+    lease(40),
+  ];
   assert.deepEqual(
-    groups.map((g) => [g.serverType, g.comparableLeases, g.closeRepeatRequests]),
+    report(rows).groups.map((group) => [group.serverType, group.leases]),
     [
-      ["c7a.2xlarge", 10, 0],
-      ["m7a.large", 1, 0],
+      ["c7a.2xlarge", 2],
+      ["m7a.large", 1],
     ],
   );
 });
