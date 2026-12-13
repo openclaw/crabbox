@@ -1,7 +1,7 @@
 import { AsyncMutex } from "./async-mutex";
 import type { CoordinatorStorageView } from "./coordinator-runtime";
 import { historyCounters } from "./history-diagnostics";
-import { storageRecordScanBatchSize } from "./storage-scan";
+import { listingPageYield, storageRecordScanBatchSize } from "./storage-scan";
 import type { RunRecord } from "./types";
 
 export type RunHint = Pick<
@@ -12,6 +12,47 @@ export type RunHint = Pick<
 const maxRows = 8192;
 const maxCharacters = 2 * 1024 * 1024;
 const maxDirty = 4 * storageRecordScanBatchSize;
+const maxQueries = 8;
+const maxCandidates = 1024;
+
+// A complete set of possible IDs can answer a selective query even when
+// matches lie outside the recent window. Never retain an authorization result.
+class Candidates {
+  readonly ids = new Set<string>();
+  ready = false;
+
+  add(id: string): boolean {
+    if (id.length > 64) return false;
+    this.ids.add(id);
+    return this.ids.size <= maxCandidates;
+  }
+}
+
+export async function* runCandidatePages(storage: CoordinatorStorageView, ids: string[]) {
+  const between = listingPageYield();
+  const counters = historyCounters();
+  if (counters) {
+    counters.hits++;
+    counters.pointReads += ids.length;
+  }
+  // Match canonical storage order, including ties, with bounded read fan-out.
+  const batch = 32;
+  for (let start = 0; start < ids.length; start += batch) {
+    // oxlint-disable-next-line no-await-in-loop -- only one batch may be in flight.
+    const values = await Promise.all(
+      ids.slice(start, start + batch).map(async (id) => {
+        const key = "run:" + id;
+        const run = await storage.get<RunRecord>(key, { noCache: true, allowConcurrency: true });
+        return { key, run };
+      }),
+    );
+    const page = new Map<string, RunRecord>();
+    for (const { key, run } of values) if (run) page.set(key, run);
+    yield page;
+    // oxlint-disable-next-line no-await-in-loop -- let attachment requests enter during large reads.
+    if (start + batch < ids.length) await between();
+  }
+}
 
 function hint({
   id,
@@ -47,7 +88,8 @@ function size(row: RunHint): number {
   return total;
 }
 
-type Scan = (observe: (run: RunRecord, key: string) => void) => Promise<RunRecord[]>;
+type Observe = (run: RunRecord, key: string) => void;
+type Scan = (observe?: Observe, ids?: string[]) => Promise<RunRecord[]>;
 
 type Position = Pick<RunHint, "startedAt" | "id">;
 
@@ -102,6 +144,7 @@ class RecentWindow {
 // candidates; callers must check visibility against the actual stored record.
 export class RunHistory {
   private readonly refresh = new AsyncMutex();
+  private readonly queries = new Map<string, Candidates>();
   private ordered: RecentWindow | undefined;
   private dirty = new Set<string>();
 
@@ -110,11 +153,45 @@ export class RunHistory {
   invalidate(key?: unknown): void {
     if (typeof key === "string") {
       if (!key.startsWith("run:")) return;
-      this.dirty.add(key.slice(4));
+      const id = key.slice(4);
+      // Include every write, even while building and before commit. Aborts
+      // may add an extra read but cannot hide a later match.
+      for (const [query, entry] of this.queries) {
+        if (!entry.add(id)) this.queries.delete(query);
+      }
+      this.dirty.add(id);
       if (this.dirty.size <= maxDirty) return;
     }
     this.ordered = undefined;
+    this.queries.clear();
     this.dirty = new Set();
+  }
+
+  private async capture(
+    query: string,
+    possible: (row: RunHint) => boolean,
+    scan: Scan,
+    observe?: Observe,
+  ): Promise<RunRecord[]> {
+    if (!query || query.length > 2048 || this.writesPending()) return scan(observe);
+    if (this.queries.size >= maxQueries) this.queries.delete(this.queries.keys().next().value!);
+    const entry = new Candidates();
+    this.queries.set(query, entry);
+    let rows = 0;
+    let valid = true;
+    try {
+      const result = await scan((run, key) => {
+        observe?.(run, key);
+        rows++;
+        if (valid && (key !== "run:" + run.id || (possible(run) && !entry.add(run.id))))
+          valid = false;
+      });
+      // Small histories are already fully covered by the shared window.
+      entry.ready = valid && rows > maxRows;
+      return result;
+    } finally {
+      if (!entry.ready && this.queries.get(query) === entry) this.queries.delete(query);
+    }
   }
 
   async recent(
@@ -124,10 +201,20 @@ export class RunHistory {
     accept: (run: RunRecord) => Promise<boolean>,
     scan: Scan,
     state = "",
-  ): Promise<RunRecord[] | undefined> {
+    query = "",
+  ): Promise<RunRecord[]> {
     const counters = historyCounters();
-    const window = await this.refresh.run(() => this.snapshot(storage, scan));
-    if (!window || Array.isArray(window)) return window;
+    const capture = (observe?: Observe) => this.capture(query, possible, scan, observe);
+    const fallback = () => {
+      const entry = this.queries.get(query);
+      return entry?.ready ? scan(undefined, [...entry.ids].toSorted()) : capture();
+    };
+    // Prefer the shared newest-first window for a small page of a broad query.
+    const known = this.queries.get(query);
+    if (known?.ready && known.ids.size <= limit + storageRecordScanBatchSize) return fallback();
+    const window = await this.refresh.run(() => this.snapshot(storage, capture));
+    if (!window) return scan();
+    if (Array.isArray(window)) return window;
     let reads = 0;
     const recent: RunRecord[] = [];
     for (const row of window.rows) {
@@ -137,7 +224,7 @@ export class RunHistory {
       // of individual reads when the index cannot narrow the candidates.
       if (++reads > limit + storageRecordScanBatchSize) {
         counters?.reason("candidateLimit");
-        return undefined;
+        return fallback();
       }
       if (counters) counters.pointReads++;
       // oxlint-disable-next-line no-await-in-loop -- stop reading at the requested number of matches.
@@ -150,7 +237,7 @@ export class RunHistory {
     }
     if (window.omittedStates & stateBit(state) && recent.length < limit) {
       counters?.reason("sparse");
-      return undefined;
+      return fallback();
     }
     if (counters) counters.hits++;
     return recent;

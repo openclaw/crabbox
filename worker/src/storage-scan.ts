@@ -2,6 +2,14 @@ import type { CoordinatorStorageView } from "./coordinator-runtime";
 
 export const storageRecordScanBatchSize = 128;
 
+// Local Durable Object reads can resolve entirely in microtasks. Return to
+// the event loop between listing pages so other requests can enter Fleet.
+export function listingPageYield() {
+  let pages = 0;
+  return () =>
+    ++pages % 4 === 0 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined;
+}
+
 // Read ordered, bounded pages lazily. Callers own transactions, record policy,
 // and early termination; a consumer that stops never fetches another page.
 type ScanOptions = { prefix: string; limit: number } & NonNullable<
@@ -10,7 +18,7 @@ type ScanOptions = { prefix: string; limit: number } & NonNullable<
 export async function* coordinatorStorageEntries<T>(
   storage: Pick<CoordinatorStorageView, "list">,
   options: ScanOptions,
-  betweenPages?: () => Promise<void>,
+  betweenPages?: () => Promise<void> | undefined,
 ): AsyncGenerator<[string, T]> {
   for await (const page of coordinatorStoragePages<T>(storage, options, betweenPages)) yield* page;
 }
@@ -19,7 +27,7 @@ export async function* coordinatorStorageEntries<T>(
 export async function* coordinatorStoragePages<T>(
   storage: Pick<CoordinatorStorageView, "list">,
   options: ScanOptions,
-  betweenPages?: () => Promise<void>,
+  betweenPages?: () => Promise<void> | undefined,
 ): AsyncGenerator<Map<string, T>> {
   let cursor = options.reverse ? options.end : options.startAfter;
   for (;;) {

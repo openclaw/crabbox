@@ -52204,7 +52204,7 @@ describe("fleet run history", () => {
     expect(storage.listOptions.filter((o) => o.prefix?.startsWith("runevent:"))).toEqual([]);
   });
 
-  it("keeps recent results bounded and falls back for older matches beyond the index", async () => {
+  it("reuses a complete filtered set beyond the recent window and rescans unknown filters", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
     await fleet.ready();
@@ -52244,7 +52244,153 @@ describe("fleet run history", () => {
     expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
     storage.resetListOptions();
     expect(await list("&state=failed")).toEqual([row(1).id]);
+    expect(storage.listOptions).toEqual([]);
+    await runtime.storage.delete("run:" + row(1).id);
+    expect(await list("&state=failed")).toEqual([]);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put("run:" + row(1).id, row(1));
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    expect(await list("&state=failed")).toEqual([]);
+    // Earlier ties and newly visible records must be considered, even when
+    // neither record matched the original query.
+    const a = { ...row(2), state: "failed" as const };
+    const b = { ...row(3), startedAt: a.startedAt, state: "failed" as const };
+    await runtime.storage.put("run:" + b.id, b);
+    await runtime.storage.put("run:" + a.id, a);
+    expect(await list("&state=failed")).toEqual([a.id]);
+    await runtime.storage.put("run:" + a.id, { ...a, owner: "bob@example.com" });
+    expect(await list("&state=failed")).toEqual([b.id]);
+    expect(storage.listOptions).toEqual([]);
+    const other = await fleet.fetch(
+      request("GET", "/v1/runs?state=failed&limit=1", {
+        headers: { ...headers, "x-crabbox-owner": "bob@example.com" },
+      }),
+    );
+    expect(((await other.json()) as { runs: RunRecord[] }).runs.map((r) => r.id)).toEqual([a.id]);
+    expect(await list("&state=failed")).toEqual([b.id]);
+  });
+
+  it("discards an oversized filter and tracks writes to already scanned pages", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-admin": "true" };
+    const list = async (state: string) => {
+      const response = await fleet.fetch(
+        request("GET", "/v1/runs?limit=1&state=" + state, { headers }),
+      );
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const row = (i: number) =>
+      testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i < 1025 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+    for (let i = 0; i < 8200; i++) {
+      const run = row(i);
+      storage.seed("run:" + run.id, run);
+    }
+    expect(await list("failed")).toEqual([row(1024).id]);
+    storage.resetListOptions();
+    expect(await list("failed")).toEqual([row(1024).id]);
     expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    const value = { ...row(0), state: "running" as const };
+    // Introduce an older running record, forcing a search beyond the recent window.
+    await runtime.storage.put("run:" + row(1).id, { ...row(1), state: "running" });
+    const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.startAfter === "run:" + row(127).id) {
+        await runtime.storage.put("run:" + value.id, { ...value, startedAt: row(2).startedAt });
+      }
+    });
+    try {
+      expect(await list("running")).toEqual([row(1).id]);
+    } finally {
+      hook.mockRestore();
+    }
+    storage.resetListOptions();
+    expect(await list("running")).toEqual([value.id]);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("lets queued work run during long run and admin listings and identifies the lease source", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage, {}, { CRABBOX_SESSION_SECRET: "test-session-secret" });
+    await fleet.ready();
+    const headers = { "x-crabbox-admin": "true" };
+    for (let i = 0; i < 640; i++) {
+      const n = String(i).padStart(12, "0");
+      storage.seed("run:run_" + n, testRun({ id: "run_" + n, leaseIDs: [], leaseOwners: [] }));
+      storage.seed("lease:cbx_" + n, testLease({ id: "cbx_" + n, state: "active" }));
+    }
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const sample = vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const read = async (path: string, prefix: string) => {
+        storage.resetListOptions();
+        let pagesBeforeYield = 0;
+        let pages = 0;
+        const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+          if (options?.prefix !== prefix) return;
+          if (++pages === 1)
+            setImmediate(() => {
+              pagesBeforeYield = pages;
+            });
+        });
+        try {
+          const res = await fleet.fetch(request("GET", path, { headers }));
+          expect(res.status).toBe(200);
+          expect(pages).toBeGreaterThanOrEqual(5);
+          expect(pagesBeforeYield).toBeGreaterThan(0);
+          expect(pagesBeforeYield).toBeLessThan(5);
+        } finally {
+          hook.mockRestore();
+        }
+      };
+      await read("/v1/runs?limit=1", "run:");
+      await read("/v1/admin/leases?limit=1", "lease:");
+      storage.seed(leaseCurrentIndex.stateKey, { version: 1, complete: true });
+      storage.seed(leaseCurrentIndex.prefix + "cbx_000000000000", 1);
+      const current = "/v1/admin/leases?view=current&limit=1";
+      await fleet.fetch(request("GET", current, { headers }));
+      await fleet.fetch(request("GET", current + "&pagination=keyset-v1", { headers }));
+      const logs = log.mock.calls
+        .map(([text]) => JSON.parse(String(text)))
+        .filter((item) => item.route === "adminLeases");
+      expect(logs).toMatchObject([
+        {
+          listing: { mode: "recent", source: "raw" },
+          scans: 1,
+          pages: 5,
+          rows: 640,
+          pointReads: 0,
+        },
+        {
+          listing: { mode: "recent", source: "current" },
+          scans: 1,
+          pages: 1,
+          rows: 1,
+          pointReads: 1,
+        },
+        {
+          listing: { mode: "page", source: "current" },
+          scans: 0,
+          pages: 1,
+          rows: 1,
+          pointReads: 1,
+        },
+      ]);
+      expect(JSON.stringify(logs)).not.toContain("cbx_");
+    } finally {
+      sample.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it("retains run invalidations across a read before the writer commits", async () => {
