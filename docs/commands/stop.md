@@ -17,6 +17,12 @@ crabbox stop --provider ssh --static-host mac-studio.local mac-studio.local
 
 `crabbox release` is a compatibility alias for `crabbox stop`.
 
+Before release, Crabbox may use SSH to write the GitHub Actions stop marker
+and stop the egress client. If both fail with the same SSH exit 255 diagnostic,
+Crabbox prints one warning and continues with release. The warning gives a
+short reason when recognized and omits raw SSH output. A guest cleanup warning
+alone cannot tell you whether the provider deleted the machine.
+
 Coordinator-backed stops wait for confirmed provider cleanup by default. To
 return once the coordinator has durably accepted deletion, use:
 

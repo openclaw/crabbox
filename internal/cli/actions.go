@@ -2568,10 +2568,7 @@ func invalidateActionsHydrationMarker(ctx context.Context, target SSHTarget, lea
 }
 
 func writeActionsHydrationStop(ctx context.Context, target SSHTarget, leaseID string) error {
-	if err := runSSHQuiet(ctx, target, remoteWriteActionsHydrationStopForTarget(target, leaseID)); err != nil {
-		return Exit(7, "write GitHub Actions hydration stop marker on %s: %v", target.Host, err)
-	}
-	return nil
+	return runGuestCleanupSSH(ctx, target, remoteWriteActionsHydrationStopForTarget(target, leaseID))
 }
 
 func parseActionsHydrationState(value string) actionsHydrationState {

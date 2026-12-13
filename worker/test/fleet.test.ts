@@ -51785,7 +51785,7 @@ describe("fleet run history", () => {
     }
   });
 
-  it("pages run history and lease detail scans while retaining only the newest matches", async () => {
+  it("shares a paged history index across run listings and lease details", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
     await fleet.ready();
@@ -51846,6 +51846,10 @@ describe("fleet run history", () => {
       },
     ]);
 
+    let gets = 0;
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) gets++;
+    };
     storage.resetListOptions();
     const portal = await fleet.fetch(
       request("GET", `/portal/leases/${targetLeaseID}`, { headers: ownerHeaders }),
@@ -51856,23 +51860,186 @@ describe("fleet run history", () => {
     expect(portalHTML).toContain("run_000000000264");
     expect(portalHTML).not.toContain("run_000000000261");
     expect(portalHTML).not.toContain("run_000000000299");
-    expect(storage.listOptions).toEqual([
-      { prefix: "run:", limit: 128, noCache: true, allowConcurrency: true },
-      {
-        prefix: "run:",
-        limit: 128,
-        noCache: true,
-        allowConcurrency: true,
-        startAfter: "run:run_000000000127",
-      },
-      {
-        prefix: "run:",
-        limit: 128,
-        noCache: true,
-        allowConcurrency: true,
-        startAfter: "run:run_000000000255",
-      },
+    expect(storage.listOptions).toEqual([]);
+    expect(gets).toBe(12);
+  });
+
+  it("shares one cold scan across concurrent readers and refreshes changed visibility and state", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async (query = "") => {
+      const response = await fleet.fetch(request("GET", "/v1/runs?limit=2" + query, { headers }));
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((r) => r.id);
+    };
+    const run = (id: string, owner: string) =>
+      testRun({ id, leaseID: "", leaseIDs: [], leaseOwners: [], owner, org: "example-org" });
+    const alice = headers["x-crabbox-owner"];
+    const bob = "bob@example.com";
+    for (let i = 0; i < 300; i++) {
+      const id = "run_" + String(i).padStart(12, "0");
+      storage.seed("run:" + id, run(id, i >= 298 ? alice : bob));
+    }
+    storage.resetListOptions();
+    let reads = 0;
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) reads++;
+    };
+    const first = ["run_000000000298", "run_000000000299"];
+    const responses = await Promise.all(Array.from({ length: 8 }, () => list()));
+    expect(responses).toEqual(Array.from({ length: 8 }, () => first));
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(3);
+    // The first caller retains its matches during the scan. Seven reuse the index.
+    expect(reads).toBe(14);
+    storage.resetListOptions();
+
+    const shared = run("run_000000000001", bob);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.put("run:" + first[0], run(first[0]!, bob));
+      await tx.put("run:" + shared.id, {
+        ...shared,
+        leaseOwners: [{ owner: alice, org: shared.org }],
+        state: "succeeded",
+      });
+    });
+    expect(await list("&state=succeeded")).toEqual([shared.id]);
+    expect(await list()).toEqual([shared.id, first[1]]);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.delete("run:" + shared.id);
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    expect(await list()).toEqual([shared.id, first[1]]);
+    await runtime.storage.delete("run:" + shared.id);
+    const id = "run_" + "a".repeat(32);
+    expect(
+      (await fleet.fetch(request("PUT", "/v1/runs/" + id, { headers, body: {} }))).status,
+    ).toBe(201);
+    expect(await list()).toEqual([id, first[1]]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toEqual([]);
+  });
+
+  it("reports the Fleet object's own version without a storage scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const version = { id: "version-id", tag: "b".repeat(40) };
+    const fleet = testFleet(
+      storage,
+      {},
+      { CF_VERSION_METADATA: { ...version, timestamp: "2026-10-13T00:00:00Z" } },
+    );
+    await fleet.ready();
+    storage.resetListOptions();
+    const result = await fleet.fetch(new Request("https://crabbox.internal/v1/health"));
+    expect(await result.json()).toEqual({ ok: true, fleet: "default", version });
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("skips legacy attribution for older rows and later ties during a cold run scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    for (const [index, time] of [2, 1, 2, 3].entries()) {
+      const run = testRun({
+        id: "run_" + String(index).padStart(12, "0"),
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseID: "",
+        leaseIDs: index === 1 || index === 2 ? undefined : [],
+        leaseOwners: [],
+        startedAt: new Date(1_000_000_000_000 + time).toISOString(),
+      });
+      storage.seed("run:" + run.id, run);
+    }
+    storage.resetListOptions();
+    const result = await fleet.fetch(request("GET", "/v1/runs?limit=1", { headers }));
+    expect(((await result.json()) as { runs: RunRecord[] }).runs.map((r) => r.id)).toEqual([
+      "run_000000000003",
     ]);
+    expect(storage.listOptions.filter((o) => o.prefix?.startsWith("runevent:"))).toEqual([]);
+  });
+
+  it("keeps recent results bounded and falls back for older matches beyond the index", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async (query = "") => {
+      const response = await fleet.fetch(request("GET", "/v1/runs?limit=1" + query, { headers }));
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const row = (i: number) =>
+      testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseID: "",
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i < 2 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+    for (let i = 0; i < 8200; i++) {
+      const run = row(i);
+      storage.seed("run:" + run.id, run);
+    }
+    storage.resetListOptions();
+    expect(await list("&state=failed")).toEqual([row(1).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    storage.resetListOptions();
+    // Updating an old run cannot move it ahead of a newer match outside the window.
+    await runtime.storage.put("run:" + row(0).id, row(0));
+    expect(await list()).toEqual([row(8199).id]);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(await list("&state=running")).toEqual([]);
+    expect(storage.listOptions).toHaveLength(0);
+    await runtime.storage.put("run:" + row(0).id, { ...row(0), state: "running" });
+    expect(await list("&state=running")).toEqual([row(0).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    storage.resetListOptions();
+    expect(await list("&state=failed")).toEqual([row(1).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+  });
+
+  it("retains run invalidations across a read before the writer commits", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async () =>
+      (
+        (await (await fleet.fetch(request("GET", "/v1/runs", { headers }))).json()) as {
+          runs: RunRecord[];
+        }
+      ).runs;
+    expect(await list()).toEqual([]);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const run = testRun({
+      owner: "alice@example.com",
+      org: "example-org",
+      leaseIDs: [],
+      leaseOwners: [],
+    });
+    const pending = runtime.storage.transaction(async (tx) => {
+      await tx.put("run:" + run.id, run);
+      entered.resolve();
+      await resume.promise;
+    });
+    await entered.promise;
+    try {
+      expect(await list()).toEqual([]);
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    expect(await list()).toMatchObject([{ id: run.id }]);
   });
 
   it("prunes 128 expired terminal log payloads per pass while preserving records and events", async () => {

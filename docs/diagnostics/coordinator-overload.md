@@ -161,12 +161,60 @@ That set cannot safely use the smaller maintenance index. The bounded
 now retires eligible AWS members only after proving cleanup; the listing
 predicate remains unchanged.
 
+## Repeated run listings and lease admissions
+
+A Cloudflare Fleet object keeps two in-memory indexes. Both depend on observing
+all mutations through the runtime storage wrapper. Neither is shared across
+PostgreSQL workers or persisted. Eviction or rollback requires no data migration.
+
+- The first run listing or portal lease detail request builds an ordered window
+  during the normal paged scan. Concurrent readers can reuse that work. The
+  window holds at most 8,192 hints with a separate character budget. It omits
+  commands, telemetry and logs. Dirty IDs are refreshed from storage. Every
+  candidate still undergoes the normal visibility checks on the stored record.
+  The window records which states may occur among omitted runs. A state filter
+  can return fewer than the requested limit when no omitted run could match.
+  Otherwise, if the window cannot prove the complete result, the reader scans
+  history. Once the result is full, older rows and later ties still populate
+  the index but skip legacy attribution lookups.
+- Admission reuses settled monthly charges in canonical order. A transaction
+  can seed the snapshot only after the final attempt commits without overlapping
+  writes. Changes after its scan are marked for rereading, including reservations
+  created by that same transaction. Live, changed and unresolved leases require
+  fresh reads in batches of 128. More than 512 such IDs or 16,384 settled
+  charges exceed the snapshot bounds and require a full scan. A change in UTC
+  month also requires rebuilding the snapshot. The initial walk prices each
+  record once. Later visits merge rereads into the ordered charges to preserve
+  per-record rounding, including when a lease changes or disappears.
+
+### Reading history diagnostics
+
+Look for `coordinator.history` in stored Fleet logs for lease creation and
+`GET /v1/runs`. Fleet logs each request that scans history or records a
+fallback reason and samples one in 32 other requests that use the indexes.
+Counts include retried transaction attempts. Sampled hits alone cannot give
+an exact hit rate.
+
+- `scans`, `pages` and `rows` count full walks, nonempty pages and records
+  visited. `hits` counts visits answered from an index plus any `pointReads`.
+- For admission, `eligible` counts visits allowed to build a snapshot and
+  `published` counts snapshots installed after the write checks. `settled`
+  and `rereads` count entries in completed candidate snapshots. `overrides`
+  counts request-specific exclusions and access reservations.
+- `changed` counts run IDs refreshed. `reasons` distinguishes an empty index
+  (`cold`), a UTC month change, overlapping writes, invalid records, size
+  limits (`rereadLimit`, `chargeLimit`, `candidateLimit`) and queries that
+  may need older runs (`sparse`). Several reasons can apply to one request.
+
+Compare high-CPU requests with their scan counts and reasons on the same
+Fleet version. A slow admission with no history scan needs investigation
+elsewhere, including provider preparation and time spent waiting in queues.
+
 ## Remaining work
 
-Portal views, unfiltered or historical lease listings, administrative lease/host
-audits, usage and monthly cost accounting still scan complete history because
-their answers include
-terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
+Other portal views, unfiltered or historical lease listings, administrative lease/host
+audits, usage and cold monthly cost accounting still scan complete history because
+their answers include terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
 and host reservations also retain complete-history reads: omitting ownership
 or reservation evidence could authorize unsafe cloud-resource reuse/deletion.
 These paths are deliberately outside the maintenance index.

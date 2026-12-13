@@ -5232,11 +5232,21 @@ func (a App) cleanupBackendLeaseRemoteConnectionsBestEffort(ctx context.Context,
 	defer cancel()
 	deadline, _ := cleanupCtx.Deadline()
 	hydrationCtx, hydrationCancel := context.WithDeadline(cleanupCtx, deadline.Add(-2*remoteConnectionCleanupReserve))
-	a.writeActionsHydrationStopBestEffort(hydrationCtx, lease.SSH, lease.LeaseID)
+	hydrationErr := a.stopActionsHydration(hydrationCtx, lease.SSH, lease.LeaseID)
 	hydrationCancel()
 	egressCtx, egressCancel := context.WithDeadline(cleanupCtx, deadline.Add(-remoteConnectionCleanupReserve))
-	a.cleanupMediatedEgressRemoteBestEffort(egressCtx, lease)
+	egressErr := cleanupMediatedEgressRemote(egressCtx, lease)
 	egressCancel()
+	if egressErr != nil && errors.Is(hydrationErr, egressErr) {
+		fmt.Fprintf(a.Stderr, "warning: guest cleanup failed for %s (Actions stop marker and egress client): %v. Continuing with release.\n", lease.LeaseID, hydrationErr)
+	} else {
+		if hydrationErr != nil {
+			fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", lease.LeaseID, hydrationErr)
+		}
+		if egressErr != nil {
+			fmt.Fprintf(a.Stderr, "warning: egress remote client cleanup failed for %s: %v\n", lease.LeaseID, egressErr)
+		}
+	}
 	a.logoutRemoteTailscaleBestEffort(cleanupCtx, lease)
 }
 
@@ -5997,8 +6007,14 @@ func cleanupConfirmedAbsentLocalState(ctx context.Context, backend Backend, expe
 }
 
 func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSHTarget, leaseID string) {
+	if err := a.stopActionsHydration(ctx, target, leaseID); err != nil {
+		fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", leaseID, err)
+	}
+}
+
+func (a App) stopActionsHydration(ctx context.Context, target SSHTarget, leaseID string) error {
 	if !shouldWriteActionsHydrationStop(leaseID, target) {
-		return
+		return nil
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -6007,8 +6023,7 @@ func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSH
 		hydrated = true
 	}
 	if err := writeActionsHydrationStop(stopCtx, target, leaseID); err != nil {
-		fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", leaseID, err)
-		return
+		return err
 	}
 	if hydrated {
 		// The marker I/O budget is shorter than the normal Actions poll grace.
@@ -6016,6 +6031,7 @@ func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSH
 			fmt.Fprintf(a.Stderr, "warning: hydration stop wait ended for %s: %v\n", leaseID, err)
 		}
 	}
+	return nil
 }
 
 func shouldWriteActionsHydrationStop(leaseID string, target SSHTarget) bool {
