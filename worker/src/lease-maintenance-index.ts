@@ -4,7 +4,7 @@ import {
   leaseMaintenanceIndex,
   type LeaseIndexDescriptor,
 } from "./lease-record-store";
-import { storageRecordScanBatchSize } from "./storage-scan";
+import { storagePageYield, storageRecordScanBatchSize } from "./storage-scan";
 import type { LeaseRecord } from "./types";
 
 export const leaseMaintenanceVersion = leaseMaintenanceIndex.version;
@@ -130,6 +130,7 @@ export async function maintainLeaseIndex(
   }
   if (!state.complete || state.auditStartAfter !== undefined) {
     const audit = state.complete;
+    const betweenPages = storagePageYield();
     /* oxlint-disable eslint/no-await-in-loop -- persist each bounded page before advancing its cursor. */
     for (let pageNumber = 0; pageNumber < leaseMaintenancePagesPerPass; pageNumber++) {
       const startAfter = audit ? state.auditStartAfter : state.startAfter;
@@ -192,6 +193,8 @@ export async function maintainLeaseIndex(
         );
         break;
       }
+      // Yield only after persisting the page cursor.
+      await betweenPages();
     }
     /* oxlint-enable eslint/no-await-in-loop */
   }

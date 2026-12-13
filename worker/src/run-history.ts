@@ -1,7 +1,7 @@
 import { AsyncMutex } from "./async-mutex";
 import type { CoordinatorStorageView } from "./coordinator-runtime";
 import { historyCounters } from "./history-diagnostics";
-import { listingPageYield, storageRecordScanBatchSize } from "./storage-scan";
+import { storagePageYield, storageRecordScanBatchSize } from "./storage-scan";
 import type { RunRecord } from "./types";
 
 export type RunHint = Pick<
@@ -29,7 +29,7 @@ class Candidates {
 }
 
 export async function* runCandidatePages(storage: CoordinatorStorageView, ids: string[]) {
-  const between = listingPageYield();
+  const between = storagePageYield();
   const counters = historyCounters();
   if (counters) {
     counters.hits++;
