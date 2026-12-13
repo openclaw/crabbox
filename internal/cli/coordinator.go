@@ -2680,10 +2680,26 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		if !retry || ctx.Err() != nil {
 			return 0, false
 		}
-		// Refresh the same admitted lease, not the caller's deadline. Heartbeats
-		// or explicit extensions may have renewed it while confirmation waited.
+		failedAt := time.Now()
+		delay := coordinatorReadDelay(attempt, err)
+		deadline := expires
+		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
+			deadline = callerDeadline
+		}
+		if !failedAt.Add(delay).Before(deadline) {
+			delay = coordinatorReadDelay(1, err)
+		}
+		retryAt := failedAt.Add(delay)
+		// Refresh during the backoff, not before a second full wait. A grant
+		// that expired during the PUT may already have a legitimate renewal.
 		if refresh != nil {
-			current, refreshErr := refresh(ctx)
+			refreshDeadline := retryAt
+			if expires.After(failedAt) && expires.Before(refreshDeadline) {
+				refreshDeadline = expires
+			}
+			refreshCtx, cancel := context.WithDeadline(ctx, refreshDeadline)
+			current, refreshErr := refresh(refreshCtx)
+			cancel()
 			if refreshErr == nil {
 				expires = current
 			} else if coordinatorReadRetryReason(refreshErr) == "" {
@@ -2691,20 +2707,15 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 				return 0, false
 			}
 		}
-		deadline := expires
+		deadline = expires
 		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
 			deadline = callerDeadline
 		}
-		delay := coordinatorReadDelay(attempt, err)
-		// A shorter backoff must still honor Retry-After. Preserve the last
-		// coordinator error rather than holding a lease when no retry fits.
-		if delay >= time.Until(deadline) {
-			delay = coordinatorReadDelay(1, err)
-			if delay >= time.Until(deadline) {
-				return 0, false
-			}
+		// Never shorten Retry-After or spend time on a PUT that cannot fit.
+		if !retryAt.Before(deadline) || !time.Now().Before(deadline) {
+			return 0, false
 		}
-		return delay, true
+		return max(time.Until(retryAt), 0), true
 	})
 	if validityErr != nil {
 		return CoordinatorRun{}, validityErr

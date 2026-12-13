@@ -275,8 +275,12 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 }
 
 func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
-	for _, ttl := range []time.Duration{time.Minute, 12 * time.Second} {
-		t.Run(ttl.String(), func(t *testing.T) {
+	for _, test := range []struct {
+		ttl         time.Duration
+		stalledRead bool
+	}{{time.Minute, false}, {12 * time.Second, false}, {14 * time.Second, true}} {
+		t.Run(test.ttl.String(), func(t *testing.T) {
+			ttl := test.ttl
 			synctest.Test(t, func(t *testing.T) {
 				const id = "cbx_000000000001"
 				run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
@@ -287,9 +291,15 @@ func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 					w := httptest.NewRecorder()
 					if strings.HasSuffix(req.URL.Path, "/events") {
 						io.WriteString(w, `{"event":{"seq":2}}`)
+					} else if test.stalledRead && req.Method == http.MethodGet && !outage.IsZero() {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
 					} else if !outage.IsZero() && time.Now().Before(outage) || req.Method == http.MethodPut && outage.IsZero() {
 						if outage.IsZero() {
 							outage = time.Now().Add(15 * time.Second)
+							if test.stalledRead {
+								outage = time.Now().Add(5 * time.Second)
+							}
 						}
 						w.Header().Set("Retry-After", "5")
 						w.WriteHeader(http.StatusServiceUnavailable)
@@ -308,7 +318,7 @@ func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 				err := rec.AttachLease(t.Context(), id, lease.Slug, Config{Provider: "aws"}, time.Time{}, func(ctx context.Context) (time.Time, error) {
 					return currentRunLeaseExpiry(ctx, client, id, "aws", server)
 				})
-				if ttl < 15*time.Second {
+				if ttl < 15*time.Second && !test.stalledRead {
 					if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
 						t.Fatalf("outage extended expired grant: lease=%q err=%v", rec.leaseID, err)
 					}
