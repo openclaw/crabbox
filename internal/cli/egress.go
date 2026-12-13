@@ -2000,17 +2000,15 @@ func (a App) stopEgressHostDaemonLocked(leaseID string) (bool, error) {
 	return true, nil
 }
 
-func (a App) cleanupMediatedEgressRemoteBestEffort(ctx context.Context, lease LeaseTarget) {
+func cleanupMediatedEgressRemote(ctx context.Context, lease LeaseTarget) error {
 	if !supportsRemoteEgressClientCleanup(lease.SSH) {
-		return
+		return nil
 	}
 	// Best-effort guest cleanup must leave the caller's budget for provider release,
 	// including when provisioning never made SSH reachable.
 	cleanupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := runSSHQuiet(cleanupCtx, lease.SSH, remoteStopEgressClientCommand()); err != nil {
-		fmt.Fprintf(a.Stderr, "warning: egress remote client cleanup failed for %s: %v\n", lease.LeaseID, err)
-	}
+	return runGuestCleanupSSH(cleanupCtx, lease.SSH, remoteStopEgressClientCommand())
 }
 
 func supportsRemoteEgressClientCleanup(target SSHTarget) bool {

@@ -1,14 +1,12 @@
 import type { CoordinatorStorageView } from "./coordinator-runtime";
-import { isRegisteredLease } from "./lease-state";
-import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
+import { historyCounters } from "./history-diagnostics";
+import { coordinatorStoragePages, storageRecordScanBatchSize } from "./storage-scan";
 import type { LeaseRecord } from "./types";
 import {
   addCommittedCost,
   type CostLimitUsage,
   hasUnboundedPricingFallback,
   leaseCostCanSettle,
-  leaseUsage,
-  monthKey,
 } from "./usage";
 
 // Keep the index useful beyond one page of active leases, but cap both the
@@ -16,10 +14,11 @@ import {
 const maxRereads = 4 * storageRecordScanBatchSize;
 const maxCharges = 16_384;
 
-type Charge = Pick<LeaseRecord, "owner" | "org"> & { committedUSD: number };
+type Charge = Pick<LeaseRecord, "id" | "owner" | "org"> & { committedUSD: number };
 interface History {
   month: string;
-  charges: Map<string, Charge>;
+  // Canonical storage order, retained across refreshes for per-row rounding.
+  charges: Charge[];
   reread: Set<string>;
 }
 
@@ -28,6 +27,7 @@ interface History {
 export class AdmissionHistory {
   private history: History | undefined;
   private revision = 0;
+  private miss: "cold" | "rereadLimit" | "untrackedWrite" = "cold";
   private staged: { storage: CoordinatorStorageView; history?: History } | undefined;
 
   constructor(private readonly canPublish: (storage: CoordinatorStorageView) => boolean) {}
@@ -40,13 +40,20 @@ export class AdmissionHistory {
 
   finishTransaction(storage: CoordinatorStorageView, committed: boolean): void {
     if (this.staged?.storage !== storage) return;
-    if (committed && this.staged.history) this.history = this.staged.history;
+    if (committed && this.staged.history) this.publish(this.staged.history);
     this.staged = undefined;
+  }
+
+  private publish(history: History): void {
+    this.history = history;
+    const counters = historyCounters();
+    if (counters) counters.published++;
   }
 
   invalidate(key?: unknown): void {
     if (typeof key !== "string") {
       this.history = undefined;
+      this.miss = "untrackedWrite";
       this.staged = undefined;
     } else {
       if (!key.startsWith("lease:")) return;
@@ -55,7 +62,10 @@ export class AdmissionHistory {
       const id = key.slice("lease:".length);
       this.history?.reread.add(id);
       this.staged?.history?.reread.add(id);
-      if (this.history && this.history.reread.size > maxRereads) this.history = undefined;
+      if (this.history && this.history.reread.size > maxRereads) {
+        this.history = undefined;
+        this.miss = "rereadLimit";
+      }
       if (this.staged?.history && this.staged.history.reread.size > maxRereads)
         this.staged = undefined;
     }
@@ -65,26 +75,25 @@ export class AdmissionHistory {
   private remember(
     history: History,
     lease: LeaseRecord,
-    now: Date,
+    committedUSD: number,
     ownsAccess: (lease: LeaseRecord) => boolean,
   ): void {
     if (!leaseCostCanSettle(lease) || ownsAccess(lease)) {
       history.reread.add(lease.id);
-    } else if (!isRegisteredLease(lease) && monthKey(new Date(lease.createdAt)) === history.month) {
-      const { committedUSD } = leaseUsage(lease, now);
-      if (hasUnboundedPricingFallback(lease) && committedUSD > 0) history.reread.add(lease.id);
-      else if (committedUSD)
-        history.charges.set(lease.id, { owner: lease.owner, org: lease.org, committedUSD });
+    } else if (committedUSD) {
+      // The accounting visitor already excluded registered and prior-month
+      // settled records. Do not price or parse timestamps a second time.
+      if (hasUnboundedPricingFallback(lease)) history.reread.add(lease.id);
+      else history.charges.push({ id: lease.id, owner: lease.owner, org: lease.org, committedUSD });
     }
   }
 
   async visit(
     storage: CoordinatorStorageView,
     usage: CostLimitUsage,
-    now: Date,
     overrides: ReadonlySet<string>,
     ownsAccess: (lease: LeaseRecord) => boolean,
-    visit: (lease: LeaseRecord) => void,
+    visit: (lease: LeaseRecord) => number | undefined,
   ): Promise<void> {
     const revision = this.revision;
     const history = this.history;
@@ -92,9 +101,37 @@ export class AdmissionHistory {
     const stage = this.staged?.storage === storage ? this.staged : undefined;
     const ids = new Set(history?.reread);
     for (const id of overrides) ids.add(id);
-    if (history?.month === usage.month && ids.size <= maxRereads) {
+    const counters = historyCounters();
+    if (counters) counters.overrides += overrides.size;
+    let next: History | undefined =
+      publishable || stage ? { month: usage.month, charges: [], reread: new Set() } : undefined;
+    if (next && counters) counters.eligible++;
+    const checkBounds = () => {
+      if (!next) return;
+      if (next.charges.length > maxCharges || next.reread.size > maxRereads) {
+        counters?.reason(next.charges.length > maxCharges ? "chargeLimit" : "rereadLimit");
+        next = undefined;
+      }
+    };
+    const account = (key: string, lease: LeaseRecord) => {
+      const charged = visit(lease);
+      if (!next) return;
+      if (key !== lease.id) {
+        counters?.reason("invalidKey");
+        next = undefined;
+        return;
+      }
+      if (charged === undefined || overrides.has(key)) next.reread.add(key);
+      else this.remember(next, lease, charged, ownsAccess);
+      checkBounds();
+    };
+
+    const reusable = history?.month === usage.month && ids.size <= maxRereads;
+    let hit = false;
+    if (history && reusable) {
       const current = new Map<string, LeaseRecord | undefined>();
-      const keysToRead = [...ids];
+      const keysToRead = [...ids].toSorted();
+      if (counters) counters.pointReads += keysToRead.length;
       for (let i = 0; i < keysToRead.length; i += storageRecordScanBatchSize) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- limit concurrent point reads to one page.
         await Promise.all(
@@ -103,57 +140,64 @@ export class AdmissionHistory {
           }),
         );
       }
-      // A write during hydration may have changed the set itself. Fall back before
-      // contributing anything to the caller's usage or access list.
+      // Contribute nothing until concurrent invalidation has been ruled out.
       if (revision === this.revision) {
-        // Verified costs may contain fractional cents. Round in canonical storage
-        // order, not in two groups of settled and current records.
-        const keys = new Set([...history.charges.keys(), ...ids]);
-        for (const id of [...keys].toSorted()) {
-          const charge = history.charges.get(id);
+        hit = true;
+        if (counters) counters.hits++;
+        // Merge the small sorted reread set into the already ordered settled
+        // charges. A reread replaces the old charge even on deletion. Never
+        // mutate the committed snapshot while refreshing inside a transaction.
+        const accountCurrent = (id: string) => {
           const lease = current.get(id);
-          if (lease) visit(lease);
-          else if (charge && !current.has(id)) addCommittedCost(usage, charge, charge.committedUSD);
-        }
-        if (publishable && this.canPublish(storage)) {
-          for (const [id, lease] of current) {
-            if (!history.reread.has(id) || overrides.has(id)) continue;
-            if (lease && lease.id !== id) {
-              this.history = undefined;
-              break;
-            }
-            history.charges.delete(id);
-            history.reread.delete(id);
-            if (lease) this.remember(history, lease, now, ownsAccess);
+          if (lease) account(id, lease);
+        };
+        let i = 0;
+        for (const charge of history.charges) {
+          while (i < keysToRead.length && keysToRead[i]! < charge.id) {
+            accountCurrent(keysToRead[i++]!);
           }
-          if (history.charges.size > maxCharges) this.history = undefined;
+          if (keysToRead[i] === charge.id) {
+            accountCurrent(keysToRead[i++]!);
+            continue;
+          }
+          addCommittedCost(usage, charge, charge.committedUSD);
+          next?.charges.push(charge);
+          checkBounds();
         }
-        return;
+        while (i < keysToRead.length) accountCurrent(keysToRead[i++]!);
       }
     }
-
-    let next: History | undefined =
-      publishable || stage
-        ? { month: usage.month, charges: new Map(), reread: new Set() }
-        : undefined;
-    for await (const [key, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
-      prefix: "lease:",
-      limit: storageRecordScanBatchSize,
-      noCache: true,
-    })) {
-      visit(lease);
-      if (!next) continue;
-      if (key !== `lease:${lease.id}`) {
-        next = undefined;
-        continue;
+    if (!hit) {
+      if (counters) {
+        counters.scans++;
+        if (!history) counters.reason(this.miss);
+        else if (history.month !== usage.month) counters.reason("month");
+        else if (ids.size > maxRereads) counters.reason("rereadLimit");
+        if (!publishable && !stage && revision === this.revision)
+          counters.reason("concurrentWrite");
       }
-      if (overrides.has(lease.id)) next.reread.add(lease.id);
-      else this.remember(next, lease, now, ownsAccess);
-      // Bound memory and point reads even when history or active capacity grows.
-      if (next.charges.size > maxCharges || next.reread.size > maxRereads) next = undefined;
+      for await (const page of coordinatorStoragePages<LeaseRecord>(storage, {
+        prefix: "lease:",
+        limit: storageRecordScanBatchSize,
+        noCache: true,
+      })) {
+        if (counters) {
+          counters.pages++;
+          counters.rows += page.size;
+        }
+        for (const [key, lease] of page) account(key.slice("lease:".length), lease);
+      }
     }
-    if (!next || revision !== this.revision) return;
+    if (revision !== this.revision) {
+      counters?.reason("concurrentWrite");
+      return;
+    }
+    if (!next) return;
+    if (counters) {
+      counters.settled += next.charges.length;
+      counters.rereads += next.reread.size;
+    }
     if (stage && stage === this.staged) stage.history = next;
-    else if (publishable && this.canPublish(storage)) this.history = next;
+    else if (publishable && this.canPublish(storage)) this.publish(next);
   }
 }

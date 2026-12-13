@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   CloudflareCoordinatorRuntime,
   type CoordinatorStorageView,
 } from "../src/coordinator-runtime";
+import { withHistoryDiagnostics } from "../src/history-diagnostics";
 import { completeLeaseProviderCleanup } from "../src/lease-cleanup";
 import {
   InvalidOrgLabelError,
@@ -1129,17 +1130,84 @@ describe("Durable Object admission history", () => {
       await runtime.admissionHistory.visit(
         view,
         usage,
-        now,
         overrides,
         () => false,
-        (lease) => {
-          if (!overrides.has(lease.id)) addLeaseToCostLimitUsage(usage, lease, now);
-        },
+        (lease) =>
+          overrides.has(lease.id) ? undefined : addLeaseToCostLimitUsage(usage, lease, now),
       );
       return usage;
     };
     return { storage, runtime, read };
   }
+
+  it.each([
+    ["POST", "/v1/leases"],
+    ["PUT", "/v1/leases/private"],
+    ["PUT", "/v1/leases/private/resource-constrained"],
+  ])(
+    "reports bounded scan and refresh counts without request or lease data for %s %s",
+    async (method, path) => {
+      const { storage, runtime, read } = fixture();
+      storage.values.set("lease:private", { ...settled, id: "private" });
+      storage.values.set("lease:live", testLease({ id: "live" }));
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await withHistoryDiagnostics(
+          new Request("https://example.test" + path + "?owner=private", { method }),
+          async () => {
+            await runtime.storage.transaction((tx) => read(may, tx));
+            await read();
+            return new Response();
+          },
+        );
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(log.mock.calls[0]![0] as string)).toEqual({
+          event: "coordinator.history",
+          route: "admission",
+          hits: 1,
+          scans: 1,
+          pages: 1,
+          rows: 2,
+          pointReads: 1,
+          eligible: 2,
+          published: 2,
+          settled: 2,
+          rereads: 2,
+          changed: 0,
+          overrides: 0,
+          reasons: { cold: 1 },
+        });
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("merges changed, added and deleted charges in order and retires committed rereads", async () => {
+    const { storage, runtime, read } = fixture();
+    for (const id of ["b", "d", "f", "g"]) storage.values.set("lease:" + id, { ...settled, id });
+    await read();
+    storage.listOptions.length = 0;
+    await runtime.storage.transaction(async (tx) => {
+      await tx.delete("lease:d");
+      await Promise.all(
+        ["a", "c", "f", "z"].map((id) =>
+          tx.put("lease:" + id, { ...settled, id, estimatedHourlyUSD: 1.23 }),
+        ),
+      );
+    });
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    const expected = await cold.read();
+    expect(await runtime.storage.transaction((tx) => read(may, tx))).toEqual(expected);
+    let reads = 0;
+    storage.beforeGet = async () => {
+      reads++;
+    };
+    expect(await read()).toEqual(expected);
+    expect(reads).toBe(0);
+    expect(storage.listOptions).toEqual([]);
+  });
 
   it("decodes only live and unresolved records after the first 10,008-row admission", async () => {
     const { storage, read } = fixture();
@@ -1262,11 +1330,30 @@ describe("Durable Object admission history", () => {
   it("keeps the exact accounting scan when unsettled records exceed the cache bound", async () => {
     const { storage, runtime, read } = fixture();
     for (let i = 0; i < 513; i++) storage.values.set("lease:" + i, testLease({ id: String(i) }));
-    const cold = await runtime.storage.transaction((tx) => read(may, tx));
-    expect(cold.activeLeases).toBe(513);
-    storage.listOptions.length = 0;
-    expect(await read()).toEqual(cold);
-    expect(storage.listOptions).toHaveLength(5);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await withHistoryDiagnostics(
+        new Request("https://example.test/v1/leases", { method: "POST" }),
+        async () => {
+          const cold = await runtime.storage.transaction((tx) => read(may, tx));
+          expect(cold.activeLeases).toBe(513);
+          storage.listOptions.length = 0;
+          expect(await read()).toEqual(cold);
+          expect(storage.listOptions).toHaveLength(5);
+          return new Response();
+        },
+      );
+      expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({
+        scans: 2,
+        pages: 10,
+        rows: 1026,
+        hits: 0,
+        published: 0,
+        reasons: { rereadLimit: 2 },
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("rereads changed charges, respects exclusions, rollback, deletion and UTC month rollover", async () => {

@@ -316,10 +316,16 @@ another changed path matches the workflow filters. A missing `coordinator`
 environment API token fails the job.
 Each upload is tagged with the full commit SHA. After all deployment steps,
 verification requires one Cloudflare version receiving 100% of traffic and
-an uncached public `/v1/health` response with that version ID and SHA tag.
-Health verification polls every five seconds for up to three minutes to allow
-edge propagation. If it expires, the error includes the last reported version ID
-and tag. Each request still has a timeout of at most ten seconds.
+matching version IDs and SHA tags from the edge Worker and the default Fleet
+Durable Object. Ordinary `/v1/health` checks stay at the edge. An uncached
+`/v1/health?deployment=<full-commit-sha>` check asks Fleet for its own version
+once the edge tag matches. A missing or null `fleetVersion` leaves the
+deployment unconfirmed. This probe confirms code adoption. Lease readiness requires a separate check.
+
+Verification polls every five seconds for up to seven minutes to allow for
+deferred Durable Object updates. Each request has a timeout of at most ten
+seconds. On expiry, the error includes the last version ID and tag from each
+component.
 The deployment must remain unchanged across the check. A gradual rollout,
 stale route, unavailable API, or missing version metadata fails visibly.
 Verification only reads deployment metadata and health; it creates no lease.
