@@ -125,7 +125,7 @@ func TestRunRecorderOrdersEventsAcrossLeaseReplacementAndFinish(t *testing.T) {
 	<-started
 	rec.UseCoordinator(&CoordinatorClient{BaseURL: server.URL, Token: "new", Client: server.Client()})
 	attached := make(chan error, 1)
-	go func() { attached <- rec.AttachLease(t.Context(), "cbx_new", "new-slug", Config{}) }()
+	go func() { attached <- rec.AttachLease(t.Context(), "cbx_new", "new-slug", Config{}, time.Time{}) }()
 	select {
 	case <-attached:
 		t.Error("replacement admitted before its authoritative lease attachment")
@@ -188,13 +188,13 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 	defer rec.Failed(nil)
 	defer close(release)
 	cfg := Config{Provider: "aws"}
-	if err := rec.AttachLease(t.Context(), first, first, cfg); err != nil {
+	if err := rec.AttachLease(t.Context(), first, first, cfg, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	<-started
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := rec.AttachLease(ctx, next, next, cfg); err != nil {
+	if err := rec.AttachLease(ctx, next, next, cfg, time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.requireHandle(); err != nil {
@@ -206,11 +206,15 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 }
 
 func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
+	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, false) })
+	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, true) })
+}
+
+func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
 		var retryAt time.Time
-		overloads := 4
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			if req.URL.Path == "/v1/runs/"+run.ID+"/events" {
@@ -231,6 +235,10 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
+			} else if timeout {
+				timeout = false
+				<-req.Context().Done()
+				return nil, req.Context().Err()
 			} else {
 				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, "first", "aws"
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
@@ -240,8 +248,30 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 		rec := &runRecorder{coord: client, command: run.Command, stderr: io.Discard}
 		rec.attachRun(run)
 		defer rec.Failed(nil)
-		if err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}); err != nil || rec.leaseID != id {
+		if err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, time.Now().Add(time.Minute)); err != nil || rec.leaseID != id {
 			t.Fatalf("lease=%q, err=%v", rec.leaseID, err)
+		}
+	})
+}
+
+func TestRunRecorderRejectsLateLeaseConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "cbx_000000000001"
+		run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+		expires := time.Now().Add(time.Second)
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			run.LeaseID, run.LeaseIDs = id, []string{id}
+			w := httptest.NewRecorder()
+			json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+			return w.Result(), nil
+		})}}
+		rec := &runRecorder{coord: client, stderr: io.Discard}
+		rec.attachRun(run)
+		defer rec.Failed(nil)
+		err := rec.AttachLease(t.Context(), id, "", Config{}, expires)
+		if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" || !time.Now().Equal(expires) {
+			t.Fatalf("late confirmation: lease=%q, now=%v, err=%v", rec.leaseID, time.Now(), err)
 		}
 	})
 }
@@ -280,7 +310,7 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: admissionTestRunID, runOwner: "alice", runOrg: "example", command: []string{"true"}, leaseBinding: true, stderr: io.Discard}
-			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"})
+			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, time.Now().Add(time.Minute))
 			if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
 				t.Fatalf("admitted mismatched binding: %v", err)
 			}
@@ -307,7 +337,7 @@ func TestRunRecorderExistingLeaseCreateDoesNotWaitForDiagnostic(t *testing.T) {
 	cfg := Config{Provider: "aws"}
 	rec := newRunRecorder(context.Background(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, cfg, []string{"true"}, "", io.Discard, true, admissionTestRunID)
 	attached := make(chan error, 1)
-	go func() { attached <- rec.AttachLease(t.Context(), "cbx_existing", "existing", cfg) }()
+	go func() { attached <- rec.AttachLease(t.Context(), "cbx_existing", "existing", cfg, time.Time{}) }()
 	<-started
 	select {
 	case err := <-attached:
@@ -369,7 +399,7 @@ func TestRunRecorderBindingIgnoresDiagnosticBacklog(t *testing.T) {
 						rec.Event("sync.finished", "synced", "")
 					}
 				}
-				if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "aws"}); err != nil {
+				if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "aws"}, time.Time{}); err != nil {
 					t.Errorf("healthy binding rejected by diagnostic backlog: %v", err)
 				}
 				rec.Failed(nil)
@@ -388,7 +418,7 @@ func TestRunRecorderMissingBindingEndpointFailsAdmission(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: "run_123", leaseID: oldLease, stderr: io.Discard}
-			err := rec.AttachLease(t.Context(), "cbx_next", "next", Config{Provider: "aws"})
+			err := rec.AttachLease(t.Context(), "cbx_next", "next", Config{Provider: "aws"}, time.Time{})
 			if ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), "lease attribution") {
 				t.Fatalf("unbound run was admitted without a valid binding: %v", err)
 			}

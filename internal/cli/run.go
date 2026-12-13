@@ -1752,6 +1752,19 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			recorder.CaptureTelemetryEnd(context.WithoutCancel(ctx), target)
 		}
 	}()
+	attachLease := func() error {
+		expires, _ := parseLeaseLabelTime(server.Labels["expires_at"])
+		if *syncOnly {
+			// Optional history must not hold up sync for the lifetime of a lease.
+			expires = time.Now().Add(runAdmissionBudget)
+		}
+		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, expires)
+		if err != nil && *syncOnly {
+			recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			return nil
+		}
+		return err
+	}
 	admitLease := func(lease *LeaseTarget) error {
 		defer timeline.section("history.admit")()
 		server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
@@ -1782,12 +1795,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return Exit(2, "profile doctor is not supported for native Windows targets")
 		}
 		if useCoordinator {
-			if err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg); err != nil {
-				if !*syncOnly {
-					return err
-				}
-				// Sync-only has no signed command receipt and permits unavailable history.
-				recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			if err := attachLease(); err != nil {
+				return err
 			}
 		}
 		if recorder.runID != "" {
@@ -2439,11 +2448,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return true, Exit(2, "profile doctor is not supported for native Windows targets")
 		}
 		if useCoordinator {
-			if err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg); err != nil {
-				if !*syncOnly {
-					return true, err
-				}
-				recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			if err := attachLease(); err != nil {
+				return true, err
 			}
 			startRunHeartbeat(nil)
 		}

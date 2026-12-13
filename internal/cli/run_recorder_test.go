@@ -668,7 +668,7 @@ func TestRunRecorderDoesNotRetryUnsupportedAdmissionAfterLease(t *testing.T) {
 	}))
 	defer server.Close()
 	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID)
-	err := rec.AttachLease(t.Context(), "cbx_target", "target", Config{})
+	err := rec.AttachLease(t.Context(), "cbx_target", "target", Config{}, time.Time{})
 	if calls != 1 || rec.createPending || err == nil || !strings.Contains(err.Error(), "upgrade the coordinator") || !strings.Contains(err.Error(), admissionTestRunID) {
 		t.Fatalf("unsupported admission was retried or lost diagnosis: calls=%d pending=%v err=%v", calls, rec.createPending, err)
 	}
@@ -804,7 +804,7 @@ func TestRunRecorderDefersCreateForExplicitLeaseRuns(t *testing.T) {
 		t.Fatalf("create requests before lease=%d want 0", len(createBodies))
 	}
 
-	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config)
+	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config, time.Time{})
 	createBodies, _ = harness.snapshot(t)
 
 	if len(createBodies) != 1 {
@@ -836,7 +836,7 @@ func TestRunRecorderRecoversTransientCreateBeforeLease(t *testing.T) {
 	)
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
 	rec.Event("leasing.started", "leasing", "")
-	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config)
+	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config, time.Time{})
 	createBodies, _ := harness.snapshot(t)
 
 	if len(createBodies) != 2 {
@@ -875,7 +875,7 @@ func TestRunRecorderMarksHistoryUnavailableAfterPersistentCreateFailure(t *testi
 		return runRecorderTestResponse{status: http.StatusServiceUnavailable, body: `{"error":"still_unavailable"}`}
 	})
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
-	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config)
+	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config, time.Time{})
 	createBodies, _ := harness.snapshot(t)
 
 	if len(createBodies) != 2*runAdmissionAttempts {
@@ -911,12 +911,12 @@ func TestRunRecorderRetriesFailedLeaseCreateOnReplacementLease(t *testing.T) {
 		},
 	)
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
-	rec.AttachLease(t.Context(), "cbx_initial123456", "blue-lobster", harness.config)
+	rec.AttachLease(t.Context(), "cbx_initial123456", "blue-lobster", harness.config, time.Time{})
 	if rec.runID != "" || !rec.createPending || !rec.historyUnavailable {
 		t.Fatalf("after failed attach runID=%q createPending=%v historyUnavailable=%v", rec.runID, rec.createPending, rec.historyUnavailable)
 	}
 
-	rec.AttachLease(t.Context(), "cbx_replacement123", "green-lobster", harness.config)
+	rec.AttachLease(t.Context(), "cbx_replacement123", "green-lobster", harness.config, time.Time{})
 	createBodies, _ := harness.snapshot(t)
 
 	if len(createBodies) != 2*runAdmissionAttempts+1 {
@@ -973,7 +973,7 @@ func TestRunRecorderAttachLeaseUsesResolvedCoordinator(t *testing.T) {
 		Provider:   "aws",
 		Class:      "standard",
 		ServerType: "t3.small",
-	})
+	}, time.Time{})
 
 	if authorization != "Bearer admin-token" {
 		t.Fatalf("authorization=%q, want resolved admin token", authorization)
@@ -1013,7 +1013,7 @@ func TestRunRecorderSuppressesMissingEventEndpoint(t *testing.T) {
 		Provider:   "aws",
 		Class:      "standard",
 		ServerType: "t3.small",
-	})
+	}, time.Time{})
 	if err != nil {
 		t.Fatalf("existing authoritative binding needs no event endpoint: %v", err)
 	}

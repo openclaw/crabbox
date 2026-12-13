@@ -2656,11 +2656,14 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	return res.Run, err
 }
 
-func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string) (CoordinatorRun, error) {
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, expires time.Time) (CoordinatorRun, error) {
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
-	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
+	if !guestExpiryTimeValid(expires) {
+		return CoordinatorRun{}, errors.New("missing or invalid lease expiry")
+	}
+	ctx, cancel := context.WithDeadline(ctx, expires)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(ctx context.Context) error {
@@ -2668,14 +2671,21 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		return c.do(ctx, http.MethodPut, path, nil, &res)
 	}, func(attempt int, err error) (time.Duration, bool) {
 		delay := coordinatorReadDelay(attempt, err)
-		if attempt >= runAdmissionAttempts {
-			// Replay the same binding only if the coordinator is overloaded and another attempt fits.
-			overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
-			return delay, overloaded && delay < time.Until(deadline)
+		if attempt < runAdmissionAttempts {
+			retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+			return delay, retry
 		}
-		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
-		return delay, retry
+		// Use the initial backoff near expiry without undercutting Retry-After.
+		if delay >= time.Until(deadline) {
+			delay = coordinatorReadDelay(1, err)
+		}
+		overloaded := coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded"
+		return delay, overloaded || errors.Is(err, context.DeadlineExceeded)
 	})
+	// A response can race the deadline timer even if the transport succeeds.
+	if err == nil && !time.Now().Before(deadline) {
+		return CoordinatorRun{}, context.DeadlineExceeded
+	}
 	return res.Run, err
 }
 

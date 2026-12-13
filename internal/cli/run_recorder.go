@@ -182,7 +182,7 @@ func (r *runRecorder) appendEvent(kind string, input CoordinatorRunEventInput) {
 	r.publisher.append(r.coord, r.runID, input)
 }
 
-func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config) error {
+func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config, expires time.Time) error {
 	if r == nil || r.finished {
 		return nil
 	}
@@ -220,7 +220,7 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 			return Exit(7, "missing or invalid lease identity for %s", r.runID)
 		}
 		if r.leaseID != leaseID {
-			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID)
+			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID, expires)
 			if err != nil {
 				detail := r.redactDiagnostic(err.Error())
 				var response CoordinatorHTTPError

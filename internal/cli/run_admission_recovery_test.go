@@ -32,7 +32,7 @@ func TestRunAdmissionUsesReplaySafeRoute(t *testing.T) {
 	defer server.Close()
 	client := &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}
 	rec := newRunRecorder(t.Context(), client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
-	if err := rec.AttachLease(t.Context(), "cbx_test", "", Config{}); err != nil {
+	if err := rec.AttachLease(t.Context(), "cbx_test", "", Config{}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.requireHandle(); err != nil {
@@ -48,7 +48,7 @@ func TestRunAdmissionRejectsTerminalAndAdvancedRecords(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
-			_ = rec.AttachLease(t.Context(), "cbx_test", "", Config{})
+			_ = rec.AttachLease(t.Context(), "cbx_test", "", Config{}, time.Time{})
 			if rec.requireHandle() == nil {
 				t.Fatal("historical or advanced record authorized fresh execution")
 			}
@@ -66,7 +66,7 @@ func TestRunAdmissionRetainsInvocationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	rec := newRunRecorder(ctx, &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
 	cancel()
-	_ = rec.AttachLease(ctx, "cbx_test", "", Config{})
+	_ = rec.AttachLease(ctx, "cbx_test", "", Config{}, time.Time{})
 	if calls != 0 || rec.requireHandle() == nil {
 		t.Fatalf("canceled invocation admitted: calls=%d idPresent=%t", calls, strings.TrimSpace(rec.runID) != "")
 	}
@@ -110,7 +110,7 @@ func TestRunAdmissionRecoversCommittedResponseWithoutChangingBinding(t *testing.
 	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{Provider: "aws"}, original, "label", io.Discard, false, admissionTestRunID)
 	defer rec.Failed(nil)
 	original[0] = "changed"
-	if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "gcp"}); err != nil {
+	if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "gcp"}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.requireHandle(); err != nil {
@@ -170,7 +170,7 @@ func TestRunAdmissionRejectsMismatchedRepliesWithoutRetry(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID)
-			err := rec.AttachLease(t.Context(), "cbx_test", "", Config{})
+			err := rec.AttachLease(t.Context(), "cbx_test", "", Config{}, time.Time{})
 			if calls != 1 || rec.createPending || rec.runID != "" || err == nil || !strings.Contains(err.Error(), "mismatched") {
 				t.Fatalf("mismatched reply recovered: calls=%d pending=%v err=%v", calls, rec.createPending, err)
 			}
@@ -187,7 +187,7 @@ func TestRunAdmissionRejectsResponseAfterCancellation(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
 	rec := newRunRecorder(ctx, client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
-	if rec.AttachLease(ctx, "cbx_test", "", Config{}) == nil || rec.runID != "" || rec.createPending {
+	if rec.AttachLease(ctx, "cbx_test", "", Config{}, time.Time{}) == nil || rec.runID != "" || rec.createPending {
 		t.Fatal("late response admitted canceled invocation")
 	}
 }
@@ -384,7 +384,7 @@ func TestRunAdmissionFailureRetainsEffectiveAuthenticationAndRedactsWarning(t *t
 	var log bytes.Buffer
 	rec := newRunRecorder(t.Context(), client, Config{CoordToken: "configured-diagnostic-marker"}, []string{"true"}, "", &log, false, admissionTestRunID)
 	primary := rec.requireHandle()
-	attachErr := rec.AttachLease(t.Context(), "cbx_test", "", Config{})
+	attachErr := rec.AttachLease(t.Context(), "cbx_test", "", Config{}, time.Time{})
 	for _, presented := range []error{primary, attachErr} {
 		var exitErr ExitError
 		if !AsExitError(presented, &exitErr) || exitErr.Code != 7 {
