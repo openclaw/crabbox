@@ -181,11 +181,22 @@ PostgreSQL workers or persisted. Eviction or rollback requires no data migration
   can seed the snapshot only after the final attempt commits without overlapping
   writes. Changes after its scan are marked for rereading, including reservations
   created by that same transaction. Live, changed and unresolved leases require
-  fresh reads in batches of 128. More than 512 such IDs or 16,384 settled
-  charges exceed the snapshot bounds and require a full scan. A change in UTC
-  month also requires rebuilding the snapshot. The initial walk prices each
-  record once. Later visits merge rereads into the ordered charges to preserve
-  per-record rounding, including when a lease changes or disappears.
+  fresh reads in batches of 128. More than 512 such IDs or a change in UTC
+  month require a full scan. The initial walk prices each record once. Later
+  visits merge rereads into the ordered charges to preserve per-record rounding
+  for fleet, owner and organization budgets, including corrections and deletions.
+
+Each monthly snapshot holds up to 131,072 settled charges. The index allocates
+20 KiB per 1,024 charges, up to 2.5 MiB of numeric arrays. Each row stores a
+48-bit lease ID, the original cost and references to its owner and organization.
+A separate table shares up to 8,192 distinct strings totaling at most 262,144
+UTF-16 code units, including any nonstandard lease IDs stored verbatim. Visits
+that only refresh live records reuse the arrays. Changes to settled charges
+can temporarily keep both the committed and replacement indexes in memory.
+
+Exceeding a bound prevents publication of the incomplete snapshot. The request
+still accounts for every record. Later requests use the previous snapshot with
+its pending rereads if still valid, or scan history again.
 
 ### Reading history diagnostics
 
@@ -199,11 +210,14 @@ an exact hit rate.
   visited. `hits` counts visits answered from an index plus any `pointReads`.
 - For admission, `eligible` counts visits allowed to build a snapshot and
   `published` counts snapshots installed after the write checks. `settled`
-  and `rereads` count entries in completed candidate snapshots. `overrides`
-  counts request-specific exclusions and access reservations.
+  and `rereads` count records even when a size limit blocks publication.
+  `overrides` counts request-specific exclusions and access reservations.
+  `chargeBufferBytes`, `chargeStrings` and `chargeStringCharacters` sum the
+  numeric buffer sizes, distinct strings and UTF-16 code units across candidate
+  visits. These counts can include reused storage and exclude runtime overhead.
 - `changed` counts run IDs refreshed. `reasons` distinguishes an empty index
   (`cold`), a UTC month change, overlapping writes, invalid records, size
-  limits (`rereadLimit`, `chargeLimit`, `candidateLimit`) and queries that
+  limits (`rereadLimit`, `chargeLimit`, `stringLimit`, `candidateLimit`) and queries that
   may need older runs (`sparse`). Several reasons can apply to one request.
 
 Compare high-CPU requests with their scan counts and reasons on the same

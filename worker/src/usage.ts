@@ -306,20 +306,26 @@ export function addLeaseToCostLimitUsage(
     if (lease.owner === usage.owner) add("owner");
     if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
   }
-  addCommittedCost(usage, lease, committedUSD);
+  addCommittedCost(
+    usage,
+    committedUSD,
+    lease.owner === usage.owner,
+    orgMatchesForAccounting(lease.org, usage.org),
+  );
   return committedUSD;
 }
 
 export function addCommittedCost(
   usage: CostLimitUsage,
-  lease: Pick<LeaseRecord, "owner" | "org">,
   committedUSD: number,
+  matchesOwner: boolean,
+  matchesOrg: boolean,
 ): void {
   usage.committedUSD = roundUSD(usage.committedUSD + committedUSD);
-  if (lease.owner === usage.owner) {
+  if (matchesOwner) {
     usage.ownerCommittedUSD = roundUSD(usage.ownerCommittedUSD + committedUSD);
   }
-  if (orgMatchesForAccounting(lease.org, usage.org)) {
+  if (matchesOrg) {
     usage.orgCommittedUSD = roundUSD(usage.orgCommittedUSD + committedUSD);
   }
 }
