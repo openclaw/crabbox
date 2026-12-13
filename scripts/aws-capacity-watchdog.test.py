@@ -21,7 +21,7 @@ SCAN = RESOURCES["Scan"]["Properties"]
 NOW = 1_800_000_000
 FILTERS = [
     {"Name": "tag:crabbox", "Values": ["true"]},
-    {"Name": "instance-state-name", "Values": ["running"]},
+    {"Name": "instance-state-name", "Values": ["running", "stopped"]},
 ]
 
 
@@ -30,6 +30,7 @@ def instance(expires=None, keep="false", cores=2, uptime=86400):
     if expires is not None:
         tags.append({"Key": "expires_at", "Value": str(expires)})
     return {
+        "State": {"Name": "running"},
         "LaunchTime": dt.datetime.fromtimestamp(NOW - uptime, dt.UTC),
         "CpuOptions": {"CoreCount": cores, "ThreadsPerCore": 2},
         "Tags": tags,
@@ -104,6 +105,7 @@ class WatchdogTest(unittest.TestCase):
             counts,
             {
                 "RunningVCPUs": 32,
+                "StoppedEBSAttachments": 0,
                 "UnknownExpiryInstances": 2,
                 "UnknownCPUInstances": 0,
                 "CandidateInstances": 3,
@@ -142,6 +144,7 @@ class WatchdogTest(unittest.TestCase):
         )
         expected = {
             "UnknownCPUInstances": 4,
+            "StoppedEBSAttachments": 0,
             "UnknownExpiryInstances": 0,
             "CandidateInstances": 5,
             "OldestCandidateSeconds": 3600,
@@ -165,6 +168,36 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(counts["ScanComplete"], 1)
         self.assertNotIn("OldestCandidateSeconds", counts)
         self.assertNotIn("CandidateVCPUHours", counts)
+
+    def test_stopped_storage_is_separate_from_running_capacity(self):
+        stopped = instance(NOW - 7200, "true")
+        stopped["State"]["Name"] = "stopped"
+        del stopped["CpuOptions"]
+        stopped["BlockDeviceMappings"] = [
+            {"Ebs": {"Status": status}}
+            for status in ("attached", "attached", "detached")
+        ]
+        stopped["BlockDeviceMappings"].append({"DeviceName": "/dev/example"})
+        diskless = {"State": {"Name": "stopped"}}
+        running = instance(NOW - 900)
+        running["BlockDeviceMappings"] = [{"Ebs": {"Status": "attached"}}]
+        self.stub.add_response(
+            "describe_instances",
+            {"Reservations": [{"Instances": [running]}], "NextToken": "more"},
+            {"Filters": FILTERS, "MaxResults": 500},
+        )
+        self.stub.add_response(
+            "describe_instances",
+            {"Reservations": [{"Instances": [stopped, diskless]}]},
+            {"Filters": FILTERS, "MaxResults": 500, "NextToken": "more"},
+        )
+        counts = self.run_scan()
+        self.assertEqual(counts["StoppedEBSAttachments"], 2)
+        self.assertEqual(counts["RunningVCPUs"], 4)
+        self.assertEqual(counts["CandidateInstances"], 1)
+        self.assertEqual(counts["KeptCandidateVCPUs"], 0)
+        self.assertEqual(counts["UnknownExpiryInstances"], 0)
+        self.assertEqual(counts["OldestCandidateSeconds"], 900)
 
     def test_empty_region_resets_counts(self):
         self.stub.add_response(
