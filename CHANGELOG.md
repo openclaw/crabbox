@@ -4,7 +4,7 @@
 
 ### Added
 
-- AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog.
+- AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog. [PR 3368](https://github.com/openclaw/crabbox/pull/3368).
 
 ### Fixed
 
