@@ -71,7 +71,11 @@ function report(rows) {
     if (
       row.provider !== "aws" ||
       row.target !== "linux" ||
-      row.lifecycle === "registered" ||
+      (row.lifecycle !== undefined && row.lifecycle !== "managed") ||
+      // Admission already assigns serverType. Require an allocation ID in
+      // the same form the AWS provider accepts for exact instance lookups.
+      !present(row.cloudID) ||
+      !/^i-[a-f0-9]{8,17}$/.test(row.cloudID) ||
       !Number.isFinite(timestamp(row.createdAt)) ||
       !["released", "expired"].includes(row.state) ||
       !present(row.serverType) ||

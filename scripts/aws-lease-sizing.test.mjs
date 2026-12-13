@@ -12,7 +12,7 @@ function run(input) {
 function report(rows) {
   const result = run(rows);
   assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout + result.stderr, /private/);
+  assert.doesNotMatch(result.stdout + result.stderr, /private|i-[0-9a-f]{8}/);
   return JSON.parse(result.stdout);
 }
 
@@ -34,7 +34,7 @@ function lease(minute, patch = {}) {
     owner: "private-owner",
     profile: "private-profile",
     id: "private-lease-" + minute,
-    cloudID: "private-cloud-" + minute,
+    cloudID: "i-" + minute.toString(16).padStart(17, "0"),
     image: { id: "private-image" },
     region: "private-region",
     class: "standard",
@@ -116,6 +116,27 @@ test("groups by actual instance type across terminal states", () => {
       ["m7a.large", 1],
     ],
   );
+});
+
+test("counts allocated leases without telemetry but excludes canceled requests", () => {
+  const missing = { telemetry: undefined, telemetryHistory: undefined };
+  const rows = [
+    lease(0, { lifecycle: "managed" }),
+    lease(20, { ...missing, cloudID: "", releaseDeletesServer: true }),
+    lease(40, { ...missing, cloudID: undefined }),
+    lease(60, { cloudID: "0" }),
+    lease(80, { cloudID: "i-abcd1234", ...missing }),
+    lease(100, { lifecycle: "registered" }),
+    lease(120, { lifecycle: "other" }),
+    lease(140, { state: "provisioning" }),
+    lease(160, { state: "failed" }),
+  ];
+  const { inputLeases, groups } = report(rows);
+  assert.equal(inputLeases, rows.length);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].leases, 2);
+  assert.equal(groups[0].measuredLeases, 1);
+  assert.equal(groups[0].samples, 3);
 });
 
 test("filters unsupported rows and keeps parse failures private", () => {

@@ -131,9 +131,14 @@ EC2 instance type. It never contacts AWS or changes leases.
 crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
 ```
 
-`inputLeases` counts the supplied rows. Each group includes released and
-expired managed AWS Linux leases with a creation timestamp and a recognized
-instance size. A limited listing can miss earlier leases and their samples.
+`inputLeases` counts every supplied row. Groups count released or expired
+AWS Linux leases with a creation timestamp, a recognized instance size and
+an EC2 instance ID in `cloudID`. The report accepts managed leases, including
+older records without a lifecycle field. Registered machines and requests
+canceled before allocation stay outside the groups. An allocated lease with
+no telemetry still counts toward its group's `leases`. These are lease counts,
+so one instance can appear in multiple leases. A limited listing can miss
+earlier leases and their samples.
 
 - Compare `measuredLeases` with `leases` first. The script counts distinct
   complete Linux samples and needs three per lease with a consistent CPU count.
