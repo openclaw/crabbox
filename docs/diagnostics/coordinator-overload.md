@@ -189,10 +189,14 @@ PostgreSQL workers or persisted. Eviction or rollback requires no data migration
 Each monthly snapshot holds up to 131,072 settled charges. The index allocates
 20 KiB per 1,024 charges, up to 2.5 MiB of numeric arrays. Each row stores a
 48-bit lease ID, the original cost and references to its owner and organization.
-A separate table shares up to 8,192 distinct strings totaling at most 262,144
-UTF-16 code units, including any nonstandard lease IDs stored verbatim. Visits
-that only refresh live records reuse the arrays. Changes to settled charges
-can temporarily keep both the committed and replacement indexes in memory.
+A separate table shares strings, including nonstandard lease IDs stored
+verbatim. For the first 16,384 charges the index can keep all three strings
+per row, up to 8,388,608 UTF-16 code units in total. This preserves reuse for
+smaller fleets with many distinct owners and long organization labels.
+Larger snapshots require the complete table to fit within 8,192 distinct
+strings and 262,144 UTF-16 code units. Visits that only refresh live records
+reuse the arrays. Changes to settled charges can temporarily keep both the
+committed and replacement indexes in memory.
 
 Exceeding a bound prevents publication of the incomplete snapshot. The request
 still accounts for every record. Later requests use the previous snapshot with

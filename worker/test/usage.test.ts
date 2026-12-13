@@ -1190,7 +1190,11 @@ describe("Durable Object admission history", () => {
 
   // Generate only the requested storage page, so the boundary tests exercise
   // large histories without sorting a six-figure collection for every page.
-  function generatedHistory(size: number, owner: (i: number) => string = () => settled.owner) {
+  function generatedHistory(
+    size: number,
+    owner: (i: number) => string = () => settled.owner,
+    org: (i: number) => string = () => "example.com",
+  ) {
     const f = fixture();
     let scans = 0;
     f.storage.list = async <T>(
@@ -1201,7 +1205,7 @@ describe("Durable Object admission history", () => {
       const page = new Map<string, T>();
       for (let i = start; i < Math.min(size, start + options.limit!); i++) {
         const id = "cbx_" + i.toString(16).padStart(12, "0");
-        page.set("lease:" + id, { ...settled, id, owner: owner(i), org: "example.com" } as T);
+        page.set("lease:" + id, { ...settled, id, owner: owner(i), org: org(i) } as T);
       }
       return page;
     };
@@ -1245,10 +1249,25 @@ describe("Durable Object admission history", () => {
     expect(scans()).toBe(1);
   });
 
+  it.each([3100, 16384])("keeps %i distinct long organization keys warm", async (n) => {
+    const owner = (i: number) => String(i).padStart(320, "u");
+    const org = (i: number) => orgKeyForLabel(String(i).padStart(63, "g"));
+    const { read, scans, runtime } = generatedHistory(n, owner, org);
+    const candidate = { owner: owner(n - 1), org: org(0) };
+    const visit = () => read(may, runtime.storage, new Set(), candidate);
+    const cold = await visit();
+    expect(cold).toMatchObject({ committedUSD: n * 9, ownerCommittedUSD: 9, orgCommittedUSD: 9 });
+    expect(await visit()).toEqual(cold);
+    expect(scans()).toBe(1);
+  });
+
   it.each([
     ["chargeLimit", 131074, () => settled.owner],
-    ["stringLimit", 8200, (i: number) => "owner-" + i],
-    ["stringLimit", 300, (i: number) => "x".repeat(1024) + i],
+    ["stringLimit", 16385, (i: number) => "owner-" + (i % 8200)],
+    ["stringLimit", 16385, (i: number) => String(i % 1000).padStart(320, "u")],
+    ["stringLimit", 24576, (i: number) => "owner-" + Math.max(0, i - 16384)],
+    ["stringLimit", 17204, (i: number) => String(Math.max(0, i - 16384)).padStart(320, "u")],
+    ["stringLimit", 9000, (i: number) => "x".repeat(1024) + i],
   ] as const)(
     "falls back at %s and counts all %i settled charges without publishing a partial index",
     async (reason, n, owner) => {
@@ -1274,8 +1293,8 @@ describe("Durable Object admission history", () => {
           reasons: { [reason]: 2 },
         });
         expect(fields.chargeBufferBytes).toBeLessThanOrEqual(2 * 128 * 1024 * 20);
-        expect(fields.chargeStrings).toBeLessThanOrEqual(2 * 8192);
-        expect(fields.chargeStringCharacters).toBeLessThanOrEqual(2 * 256 * 1024);
+        expect(fields.chargeStrings).toBeLessThanOrEqual(2 * 3 * 16384);
+        expect(fields.chargeStringCharacters).toBeLessThanOrEqual(2 * 8 * 1024 * 1024);
       } finally {
         log.mockRestore();
       }

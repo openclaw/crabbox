@@ -6,8 +6,13 @@ import { addCommittedCost, type CostLimitUsage } from "./usage";
 // a time. The string table has independent bounds on entries and UTF-16 units.
 const pageSize = 1024;
 const maxPages = 128;
-const maxStrings = 8192;
-const maxCharacters = 256 * 1024;
+// The former cache retained up to three strings per charge. Keep that capacity
+// for smaller histories, including distinct 320-character owners and 87-character
+// encoded org keys. Cap total text even for unexpectedly long legacy records.
+const previousMaxCharges = 16_384;
+const smallMaxCharacters = previousMaxCharges * 512;
+const largeMaxStrings = 8192;
+const largeMaxCharacters = 256 * 1024;
 
 class ChargePage {
   readonly ids = new Float64Array(pageSize);
@@ -49,9 +54,11 @@ export class MonthlyCharges {
   private intern(value: string): number {
     const known = this.codes.get(value);
     if (known !== undefined) return known;
+    const large = this.length > previousMaxCharges;
+    const maxCharacters = large ? largeMaxCharacters : smallMaxCharacters;
     if (
       typeof value !== "string" ||
-      this.strings.length >= maxStrings ||
+      (large && this.strings.length >= largeMaxStrings) ||
       this.characters + value.length > maxCharacters
     ) {
       this.overflow = "stringLimit";
@@ -79,6 +86,15 @@ export class MonthlyCharges {
     if (this.overflow) return;
     if (i >= maxPages * pageSize) {
       this.overflow = "chargeLimit";
+      return;
+    }
+    // At the boundary the next row might reuse every string. Check the table
+    // built so far even when intern() would only return existing codes.
+    if (
+      i === previousMaxCharges &&
+      (this.strings.length > largeMaxStrings || this.characters > largeMaxCharacters)
+    ) {
+      this.overflow = "stringLimit";
       return;
     }
     const key = typeof id === "number" ? id : -1 - this.intern(id);
