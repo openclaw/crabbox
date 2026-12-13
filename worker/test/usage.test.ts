@@ -1125,8 +1125,9 @@ describe("Durable Object admission history", () => {
       now = may,
       view: CoordinatorStorageView = runtime.storage,
       overrides = new Set<string>(),
+      candidate: Pick<LeaseRecord, "owner" | "org"> = settled,
     ) => {
-      const usage = createCostLimitUsage(settled, now);
+      const usage = createCostLimitUsage(candidate, now);
       await runtime.admissionHistory.visit(
         view,
         usage,
@@ -1172,6 +1173,10 @@ describe("Durable Object admission history", () => {
           eligible: 2,
           published: 2,
           settled: 2,
+          chargeBufferBytes: 2 * 1024 * 20,
+          chargeStrings: 2 * 3,
+          chargeStringCharacters:
+            2 * ("private".length + settled.owner.length + settled.org.length),
           rereads: 2,
           changed: 0,
           overrides: 0,
@@ -1182,6 +1187,161 @@ describe("Durable Object admission history", () => {
       }
     },
   );
+
+  // Generate only the requested storage page, so the boundary tests exercise
+  // large histories without sorting a six-figure collection for every page.
+  function generatedHistory(
+    size: number,
+    owner: (i: number) => string = () => settled.owner,
+    org: (i: number) => string = () => "example.com",
+  ) {
+    const f = fixture();
+    let scans = 0;
+    f.storage.list = async <T>(
+      options: NonNullable<Parameters<CoordinatorStorageView["list"]>[0]> = {},
+    ) => {
+      if (!options.startAfter) scans++;
+      const start = options.startAfter ? Number.parseInt(options.startAfter.slice(-12), 16) + 1 : 0;
+      const page = new Map<string, T>();
+      for (let i = start; i < Math.min(size, start + options.limit!); i++) {
+        const id = "cbx_" + i.toString(16).padStart(12, "0");
+        page.set("lease:" + id, { ...settled, id, owner: owner(i), org: org(i) } as T);
+      }
+      return page;
+    };
+    return { ...f, scans: () => scans };
+  }
+
+  it("reuses a full 2.5 MiB charge index and preserves owner and legacy org budgets", async () => {
+    const n = 131072;
+    const { read, scans, runtime } = generatedHistory(n, (i) =>
+      i % 2 === 0 ? settled.owner : "other@example.com",
+    );
+    const cold = await read();
+    expect(cold).toMatchObject({
+      committedUSD: n * 9,
+      ownerCommittedUSD: (n / 2) * 9,
+      orgCommittedUSD: n * 9,
+    });
+    expect(await read()).toEqual(cold);
+    const unrelated = await read(may, runtime.storage, new Set(), {
+      owner: "other@example.com",
+      org: orgKeyForLabel("other"),
+    });
+    expect(unrelated).toMatchObject({
+      committedUSD: n * 9,
+      ownerCommittedUSD: (n / 2) * 9,
+      orgCommittedUSD: 0,
+    });
+    expect(scans()).toBe(1);
+  });
+
+  it("keeps rereading a new charge that exceeds a committed index until it is removed", async () => {
+    const n = 131072;
+    const { read, runtime, scans } = generatedHistory(n);
+    const cold = await read();
+    const id = "cbx_ffffffffffff";
+    await runtime.storage.put("lease:" + id, { ...settled, id });
+    expect((await read()).committedUSD).toBe(cold.committedUSD + 9);
+    expect((await read()).committedUSD).toBe(cold.committedUSD + 9);
+    await runtime.storage.delete("lease:" + id);
+    expect(await read()).toEqual(cold);
+    expect(scans()).toBe(1);
+  });
+
+  it.each([3100, 16384])("keeps %i distinct long organization keys warm", async (n) => {
+    const owner = (i: number) => String(i).padStart(320, "u");
+    const org = (i: number) => orgKeyForLabel(String(i).padStart(63, "g"));
+    const { read, scans, runtime } = generatedHistory(n, owner, org);
+    const candidate = { owner: owner(n - 1), org: org(0) };
+    const visit = () => read(may, runtime.storage, new Set(), candidate);
+    const cold = await visit();
+    expect(cold).toMatchObject({ committedUSD: n * 9, ownerCommittedUSD: 9, orgCommittedUSD: 9 });
+    expect(await visit()).toEqual(cold);
+    expect(scans()).toBe(1);
+  });
+
+  it.each([
+    ["chargeLimit", 131074, () => settled.owner],
+    ["stringLimit", 16385, (i: number) => "owner-" + (i % 8200)],
+    ["stringLimit", 16385, (i: number) => String(i % 1000).padStart(320, "u")],
+    ["stringLimit", 24576, (i: number) => "owner-" + Math.max(0, i - 16384)],
+    ["stringLimit", 17204, (i: number) => String(Math.max(0, i - 16384)).padStart(320, "u")],
+    ["stringLimit", 9000, (i: number) => "x".repeat(1024) + i],
+  ] as const)(
+    "falls back at %s and counts all %i settled charges without publishing a partial index",
+    async (reason, n, owner) => {
+      const { read, scans } = generatedHistory(n, owner);
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await withHistoryDiagnostics(
+          new Request("https://example.test/v1/leases", { method: "POST" }),
+          async () => {
+            const cold = await read();
+            expect(cold.committedUSD).toBe(n * 9);
+            expect(await read()).toEqual(cold);
+            return new Response();
+          },
+        );
+        expect(scans()).toBe(2);
+        const fields = JSON.parse(log.mock.calls[0]![0] as string);
+        expect(fields).toMatchObject({
+          settled: n * 2,
+          scans: 2,
+          hits: 0,
+          published: 0,
+          reasons: { [reason]: 2 },
+        });
+        expect(fields.chargeBufferBytes).toBeLessThanOrEqual(2 * 128 * 1024 * 20);
+        expect(fields.chargeStrings).toBeLessThanOrEqual(2 * 3 * 16384);
+        expect(fields.chargeStringCharacters).toBeLessThanOrEqual(2 * 8 * 1024 * 1024);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("replays interleaved corrections across pages and the full ID range in storage order", async () => {
+    const { storage, runtime, read } = fixture();
+    const key = (i: number) => "cbx_" + i.toString(16).padStart(12, "0");
+    const ids = [
+      "before",
+      ...Array.from({ length: 2050 }, (_, i) => key(i * 2)),
+      "cbx_ffffffffffff",
+      "legacy",
+    ];
+    for (const [i, id] of ids.entries()) {
+      storage.values.set("lease:" + id, {
+        ...settled,
+        id,
+        owner: i % 2 === 0 ? settled.owner : "other@example.com",
+        org: i % 3 === 0 ? "example.com" : orgKeyForLabel("other"),
+        accountingResolutions: [{ kind: "verified-cost", amountUSD: i % 2 === 0 ? 0.005 : 0.03 }],
+      });
+    }
+    const original = await read();
+    storage.listOptions.length = 0;
+    expect(await read()).toEqual(original);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.delete("lease:" + key(0));
+      await tx.put("lease:" + key(1), { ...settled, id: key(1) });
+      await tx.put("lease:" + key(2046), testLease({ id: key(2046) }));
+      await tx.delete("lease:" + key(2048));
+      await tx.put("lease:" + key(4095), { ...settled, id: key(4095) });
+      await tx.put("lease:cbx_ffffffffffff", {
+        ...settled,
+        id: "cbx_ffffffffffff",
+        estimatedHourlyUSD: 0.09,
+      });
+      await tx.delete("lease:legacy");
+    });
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    const expected = await cold.read();
+    expect(await runtime.storage.transaction((tx) => read(may, tx))).toEqual(expected);
+    expect(await read()).toEqual(expected);
+    expect(storage.listOptions).toEqual([]);
+  });
 
   it("merges changed, added and deleted charges in order and retires committed rereads", async () => {
     const { storage, runtime, read } = fixture();

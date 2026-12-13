@@ -1,24 +1,18 @@
 import type { CoordinatorStorageView } from "./coordinator-runtime";
 import { historyCounters } from "./history-diagnostics";
+import { MonthlyCharges } from "./monthly-charges";
 import { coordinatorStoragePages, storageRecordScanBatchSize } from "./storage-scan";
 import type { LeaseRecord } from "./types";
-import {
-  addCommittedCost,
-  type CostLimitUsage,
-  hasUnboundedPricingFallback,
-  leaseCostCanSettle,
-} from "./usage";
+import { type CostLimitUsage, hasUnboundedPricingFallback, leaseCostCanSettle } from "./usage";
 
 // Keep the index useful beyond one page of active leases, but cap both the
 // total number of live records and the number of outstanding storage reads.
 const maxRereads = 4 * storageRecordScanBatchSize;
-const maxCharges = 16_384;
 
-type Charge = Pick<LeaseRecord, "id" | "owner" | "org"> & { committedUSD: number };
 interface History {
   month: string;
   // Canonical storage order, retained across refreshes for per-row rounding.
-  charges: Charge[];
+  charges: MonthlyCharges;
   reread: Set<string>;
 }
 
@@ -72,22 +66,6 @@ export class AdmissionHistory {
     this.revision++;
   }
 
-  private remember(
-    history: History,
-    lease: LeaseRecord,
-    committedUSD: number,
-    ownsAccess: (lease: LeaseRecord) => boolean,
-  ): void {
-    if (!leaseCostCanSettle(lease) || ownsAccess(lease)) {
-      history.reread.add(lease.id);
-    } else if (committedUSD) {
-      // The accounting visitor already excluded registered and prior-month
-      // settled records. Do not price or parse timestamps a second time.
-      if (hasUnboundedPricingFallback(lease)) history.reread.add(lease.id);
-      else history.charges.push({ id: lease.id, owner: lease.owner, org: lease.org, committedUSD });
-    }
-  }
-
   async visit(
     storage: CoordinatorStorageView,
     usage: CostLimitUsage,
@@ -103,31 +81,37 @@ export class AdmissionHistory {
     for (const id of overrides) ids.add(id);
     const counters = historyCounters();
     if (counters) counters.overrides += overrides.size;
-    let next: History | undefined =
-      publishable || stage ? { month: usage.month, charges: [], reread: new Set() } : undefined;
-    if (next && counters) counters.eligible++;
-    const checkBounds = () => {
-      if (!next) return;
-      if (next.charges.length > maxCharges || next.reread.size > maxRereads) {
-        counters?.reason(next.charges.length > maxCharges ? "chargeLimit" : "rereadLimit");
-        next = undefined;
-      }
-    };
+    const eligible = publishable || !!stage;
+    if (eligible && counters) counters.eligible++;
+    const reread = new Set<string>();
+    let valid = eligible;
+    let rereadCount = 0;
     const account = (key: string, lease: LeaseRecord) => {
-      const charged = visit(lease);
-      if (!next) return;
+      const committedUSD = visit(lease);
+      if (!valid) return undefined;
       if (key !== lease.id) {
         counters?.reason("invalidKey");
-        next = undefined;
-        return;
+        valid = false;
+        return undefined;
       }
-      if (charged === undefined || overrides.has(key)) next.reread.add(key);
-      else this.remember(next, lease, charged, ownsAccess);
-      checkBounds();
+      // The visitor already priced the lease and excluded settled prior-month
+      // and registered records. Never cache a live or unresolved reservation.
+      if (
+        committedUSD === undefined ||
+        overrides.has(key) ||
+        !leaseCostCanSettle(lease) ||
+        ownsAccess(lease) ||
+        (committedUSD > 0 && hasUnboundedPricingFallback(lease))
+      ) {
+        if (++rereadCount <= maxRereads) reread.add(key);
+        return undefined;
+      }
+      return committedUSD ? { lease, committedUSD } : undefined;
     };
 
     const reusable = history?.month === usage.month && ids.size <= maxRereads;
-    let hit = false;
+    let charges: MonthlyCharges | undefined;
+    let settledCount = 0;
     if (history && reusable) {
       const current = new Map<string, LeaseRecord | undefined>();
       const keysToRead = [...ids].toSorted();
@@ -142,32 +126,16 @@ export class AdmissionHistory {
       }
       // Contribute nothing until concurrent invalidation has been ruled out.
       if (revision === this.revision) {
-        hit = true;
         if (counters) counters.hits++;
-        // Merge the small sorted reread set into the already ordered settled
-        // charges. A reread replaces the old charge even on deletion. Never
-        // mutate the committed snapshot while refreshing inside a transaction.
-        const accountCurrent = (id: string) => {
+        charges = history.charges.replay(usage, keysToRead, eligible, (id) => {
           const lease = current.get(id);
-          if (lease) account(id, lease);
-        };
-        let i = 0;
-        for (const charge of history.charges) {
-          while (i < keysToRead.length && keysToRead[i]! < charge.id) {
-            accountCurrent(keysToRead[i++]!);
-          }
-          if (keysToRead[i] === charge.id) {
-            accountCurrent(keysToRead[i++]!);
-            continue;
-          }
-          addCommittedCost(usage, charge, charge.committedUSD);
-          next?.charges.push(charge);
-          checkBounds();
-        }
-        while (i < keysToRead.length) accountCurrent(keysToRead[i++]!);
+          return lease && account(id, lease);
+        });
+        settledCount = charges.length;
       }
     }
-    if (!hit) {
+    if (!charges) {
+      charges = new MonthlyCharges();
       if (counters) {
         counters.scans++;
         if (!history) counters.reason(this.miss);
@@ -185,18 +153,32 @@ export class AdmissionHistory {
           counters.pages++;
           counters.rows += page.size;
         }
-        for (const [key, lease] of page) account(key.slice("lease:".length), lease);
+        for (const [key, lease] of page) {
+          const charge = account(key.slice("lease:".length), lease);
+          if (!charge) continue;
+          settledCount++;
+          // Keep pricing and counting after a limit, but stop packing rows.
+          if (rereadCount <= maxRereads && !charges.overflow)
+            charges.append(lease, charge.committedUSD);
+        }
       }
     }
     if (revision !== this.revision) {
       counters?.reason("concurrentWrite");
       return;
     }
-    if (!next) return;
+    if (!valid) return;
     if (counters) {
-      counters.settled += next.charges.length;
-      counters.rereads += next.reread.size;
+      counters.settled += settledCount;
+      counters.rereads += rereadCount;
+      counters.chargeBufferBytes += charges.bufferBytes;
+      counters.chargeStrings += charges.stringCount;
+      counters.chargeStringCharacters += charges.stringCharacters;
     }
+    if (charges.overflow) counters?.reason(charges.overflow);
+    if (rereadCount > maxRereads) counters?.reason("rereadLimit");
+    if (charges.overflow || rereadCount > maxRereads) return;
+    const next: History = { month: usage.month, charges, reread };
     if (stage && stage === this.staged) stage.history = next;
     else if (publishable && this.canPublish(storage)) this.publish(next);
   }

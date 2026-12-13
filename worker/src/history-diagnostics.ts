@@ -9,6 +9,7 @@ type Reason =
   | "untrackedWrite"
   | "invalidKey"
   | "chargeLimit"
+  | "stringLimit"
   | "rereadLimit"
   | "sparse"
   | "candidateLimit";
@@ -23,6 +24,9 @@ class HistoryCounters {
   eligible = 0;
   published = 0;
   settled = 0;
+  chargeBufferBytes = 0;
+  chargeStrings = 0;
+  chargeStringCharacters = 0;
   rereads = 0;
   changed = 0;
   reasons: Partial<Record<Reason, number>> = {};
