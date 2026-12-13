@@ -4,6 +4,7 @@
 
 ### Added
 
+- AWS: compare sampled lease load, memory usage and telemetry coverage by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
 - AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog. [PR 3368](https://github.com/openclaw/crabbox/pull/3368).
 
 ### Fixed
