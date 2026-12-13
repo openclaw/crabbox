@@ -1009,16 +1009,21 @@ See [Lifecycle and Cleanup](features/lifecycle-cleanup.md) for the full lease-ex
 Deploy `deploy/aws/capacity-watchdog.yaml` once per account and region for an
 independent check when coordinator cleanup stalls. Every 15 minutes EventBridge
 Scheduler invokes a Python Lambda. It requests up to 500 results per page for
-running EC2 instances tagged `crabbox=true`, including `keep=true`. It never
-contacts the coordinator and has no EC2 write permissions.
+running and stopped EC2 instances tagged `crabbox=true`, including `keep=true`.
+It never contacts the coordinator and has no EC2 write permissions.
 
-A candidate has an `expires_at` tag at least `GraceSeconds` past due (default
-900 seconds). A heartbeat can extend a live lease past that tag. Before acting,
+A running instance becomes a candidate when its `expires_at` tag is at least
+`GraceSeconds` past due (default 900 seconds). A heartbeat can extend a live
+lease past that tag. Before acting,
 check current lease and instance IDs, region, owner and ongoing work in the
 coordinator. Never use these metrics alone to authorize deletion.
 
-The `Crabbox/Capacity` namespace publishes up to nine gauges per `Stack`.
+The `Crabbox/Capacity` namespace publishes up to ten gauges per `Stack`.
 
+- `StoppedEBSAttachments` counts EBS mappings with status `attached` on stopped
+  instances. A shared volume can count more than once. Review the volume IDs,
+  sizes and retention decisions with the owners before cleanup. Stopped
+  instances contribute only to this gauge.
 - `RunningVCPUs` uses configured cores times threads per core.
 - `UnknownCPUInstances` counts missing or invalid CPU configurations. A nonzero
   value suppresses all four vCPU gauges for this scan. Do not substitute an
@@ -1088,10 +1093,14 @@ aws cloudformation wait stack-create-complete --stack-name "$stack"
 aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs'
 ```
 
+For an existing installation, use an UPDATE change set with the current stack
+ID and previous parameter values. Review it for unexpected changes before
+execution and wait for `stack-update-complete`.
+
 Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
-with EC2 inventory and inspect all three alarm states. Validate any notification
+and `StoppedEBSAttachments` with EC2 inventory and inspect all three alarm states. Validate any notification
 route separately. A typical day schedules 96 invocations plus retries. Budget
-for Scheduler, Lambda duration and requests, up to nine custom metrics, three alarms,
+for Scheduler, Lambda duration and requests, up to ten custom metrics, three alarms,
 metric API calls, logs (14-day retention) and any SNS delivery. Review regional
 pricing before deployment. To remove the watchdog, verify the account, region,
 stack ID and resources, then delete only this CloudFormation stack. This also

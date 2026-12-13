@@ -104,7 +104,7 @@ Resources:
           def handler(event, context):
               now = time.time()
               grace = float(os.environ["GRACE"])
-              counts = dict(UnknownExpiryInstances=0, UnknownCPUInstances=0,
+              counts = dict(StoppedEBSAttachments=0, UnknownExpiryInstances=0, UnknownCPUInstances=0,
                             CandidateInstances=0, OldestCandidateSeconds=0, ScanComplete=1)
               capacity = dict(RunningVCPUs=0, CandidateVCPUs=0, KeptCandidateVCPUs=0,
                               CandidateVCPUHours=0)
@@ -112,13 +112,20 @@ Resources:
               pages = paginator.paginate(
                   Filters=[
                       {"Name": "tag:crabbox", "Values": ["true"]},
-                      {"Name": "instance-state-name", "Values": ["running"]},
+                      {"Name": "instance-state-name", "Values": ["running", "stopped"]},
                   ],
                   PaginationConfig={"PageSize": 500},
               )
               for page in pages:
                   for reservation in page["Reservations"]:
                       for instance in reservation["Instances"]:
+                          # Stopped disks persist independently of running lease capacity.
+                          if instance["State"]["Name"] == "stopped":
+                              counts["StoppedEBSAttachments"] += sum(
+                                  mapping.get("Ebs", {}).get("Status") == "attached"
+                                  for mapping in instance.get("BlockDeviceMappings", [])
+                              )
+                              continue
                           cpu = instance.get("CpuOptions", {})
                           cores = cpu.get("CoreCount", 0)
                           threads = cpu.get("ThreadsPerCore", 0)
