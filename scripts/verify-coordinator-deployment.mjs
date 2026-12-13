@@ -8,7 +8,8 @@ export async function verifyCoordinatorDeployment({
   sha,
   expectedPolicySHA256,
   fetchImpl = fetch,
-  timeoutMs = 180_000,
+  // A busy Fleet can stay on the previous code for five minutes.
+  timeoutMs = 420_000,
   pollIntervalMs = 5_000,
   now = () => performance.now(),
   sleep = sleepFor,
@@ -81,7 +82,11 @@ export async function verifyCoordinatorDeployment({
   function lastVersion() {
     const redact = (value) =>
       typeof value === "string" ? value.replaceAll(apiToken, "[redacted]") : null;
-    return JSON.stringify({ id: redact(health?.version?.id), tag: redact(health?.version?.tag) });
+    const describe = (version) => ({ id: redact(version?.id), tag: redact(version?.tag) });
+    return JSON.stringify({
+      worker: describe(health?.version),
+      fleet: describe(health?.fleetVersion),
+    });
   }
   while (true) {
     try {
@@ -101,7 +106,9 @@ export async function verifyCoordinatorDeployment({
       health?.ok === true &&
       health.service === "crabbox-coordinator" &&
       health.version?.id === before.versionId &&
-      health.version?.tag === sha;
+      health.version?.tag === sha &&
+      health.fleetVersion?.id === before.versionId &&
+      health.fleetVersion?.tag === sha;
     if (confirmed) break;
     const remaining = deadline - now();
     if (remaining <= 0) break;
@@ -111,7 +118,7 @@ export async function verifyCoordinatorDeployment({
   }
   if (!confirmed) {
     throw new Error(
-      `Coordinator health did not confirm the active version and requested commit within ${timeoutMs}ms; last reported version: ${lastVersion()}; inspect the route and deployment.`,
+      `Coordinator health did not confirm the active version and requested commit on both Worker and Fleet within ${timeoutMs}ms; last reported version: ${lastVersion()}; inspect the route and deployment.`,
     );
   }
   if (expectedPolicySHA256 !== undefined) {

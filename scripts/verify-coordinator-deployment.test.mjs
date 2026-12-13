@@ -13,7 +13,12 @@ const deployment = {
   versions: [{ version_id: versionId, percentage: 100 }],
 };
 const api = (latest = deployment) => ({ success: true, result: { deployments: [latest] } });
-const health = { ok: true, service: "crabbox-coordinator", version: { id: versionId, tag: sha } };
+const health = {
+  ok: true,
+  service: "crabbox-coordinator",
+  version: { id: versionId, tag: sha },
+  fleetVersion: { id: versionId, tag: sha },
+};
 
 const scopedPolicy = {
   owners: { "github:1000000001": { maxTTLSeconds: 43200 } },
@@ -109,6 +114,31 @@ function pollingClock(timeoutMs = 15_000) {
     },
   };
 }
+
+test("waits for deferred Fleet adoption even after the Worker has switched", async () => {
+  const pending = { ...health, fleetVersion: { id: "old", tag: "f".repeat(40) } };
+  const f = fixture([api(), ...Array(61).fill(pending), health, api()]);
+  const clock = pollingClock();
+  const { now, sleep } = clock.options;
+  assert.deepEqual(await f.run({ timeoutMs: undefined, now, sleep }), {
+    sha,
+    deploymentId: deployment.id,
+    versionId,
+  });
+  assert.equal(now(), 305_000);
+});
+
+test("reports sanitized Fleet metadata when cutover stalls", async () => {
+  const f = fixture([
+    api(),
+    { ...health, fleetVersion: { id: config.apiToken, tag: "old-tag", secret: "unrelated" } },
+  ]);
+  await assert.rejects(f.run(), (error) => {
+    assert.match(error.message, /old-tag/);
+    assert.doesNotMatch(error.message, /synthetic-api-token|unrelated/);
+    return true;
+  });
+});
 
 test("waits for public health to propagate before confirming the deployment", async () => {
   const stale = { ...health, version: { id: "previous-version", tag: "c".repeat(40) } };
@@ -264,6 +294,10 @@ test("uses the latest deployment rather than a matching historical deployment", 
 });
 
 for (const [label, body] of [
+  ["edge-only health", { ...health, fleetVersion: undefined }],
+  ["Fleet resetting", { ...health, fleetVersion: null }],
+  ["stale Fleet version", { ...health, fleetVersion: { id: "old", tag: sha } }],
+  ["stale Fleet tag", { ...health, fleetVersion: { id: versionId, tag: "f".repeat(40) } }],
   ["stale commit", { ...health, version: { ...health.version, tag: "c".repeat(40) } }],
   ["wrong serving version", { ...health, version: { ...health.version, id: "previous-version" } }],
   ["untagged version after secret change", { ...health, version: { id: versionId } }],

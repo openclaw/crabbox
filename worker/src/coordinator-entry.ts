@@ -41,18 +41,38 @@ export async function routeCoordinatorRequest(
   authContext: AuthRequestContext = {},
 ): Promise<Response> {
   return withRunTiming(request, "coordinator", async () => {
-    const prepared = await prepareCoordinatorRequest(request, env, authContext);
-    if ("response" in prepared) {
-      return prepared.response;
-    }
+    const prepared = await prepareCoordinatorRequest(request, env, authContext, fleetFetch);
+    if ("response" in prepared) return prepared.response;
     return fleetFetch(prepared.request);
   });
+}
+
+async function readFleetVersion(fetchFleet: CoordinatorFetch) {
+  // Never forward client headers, cookies, query parameters or credentials.
+  // During cutover an older Fleet may be missing metadata or resetting.
+  const response = await fetchFleet(new Request("https://crabbox.internal/v1/health"));
+  if (!response.ok) return null;
+  const result = await response.json<{
+    ok?: boolean;
+    fleet?: string;
+    version?: { id?: string; tag?: string };
+  }>();
+  const version = result?.version;
+  if (
+    result?.ok !== true ||
+    result.fleet !== "default" ||
+    typeof version?.id !== "string" ||
+    typeof version.tag !== "string"
+  )
+    return null;
+  return { id: version.id, tag: version.tag };
 }
 
 export async function prepareCoordinatorRequest(
   request: Request,
   env: Env,
   authContext: AuthRequestContext = {},
+  fleetFetch?: CoordinatorFetch,
 ): Promise<PreparedCoordinatorRequest> {
   const url = new URL(request.url);
   // Host credentials never enter user/admin authentication, including proxy fallback.
@@ -69,6 +89,11 @@ export async function prepareCoordinatorRequest(
     };
   }
   if (request.method === "GET" && url.pathname === "/v1/health") {
+    // Ordinary health checks stay at the edge. Probe the actual Fleet only
+    // for a deployment check that has reached the requested Worker build.
+    const tag = env.CF_VERSION_METADATA?.tag;
+    const probe =
+      fleetFetch && tag && /^[0-9a-f]{40}$/.test(tag) && url.searchParams.get("deployment") === tag;
     return {
       response: json(
         {
@@ -77,6 +102,7 @@ export async function prepareCoordinatorRequest(
           ...(env.CF_VERSION_METADATA
             ? { version: { id: env.CF_VERSION_METADATA.id, tag: env.CF_VERSION_METADATA.tag } }
             : {}),
+          ...(probe ? { fleetVersion: await readFleetVersion(fleetFetch) } : {}),
         },
         { headers: { "cache-control": "no-store" } },
       ),

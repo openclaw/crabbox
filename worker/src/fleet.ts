@@ -266,6 +266,7 @@ import {
   hetznerDefiniteKeyOnlyFailure,
   hetznerKeyOnlyCleanupID,
 } from "./hetzner-cleanup";
+import { withHistoryDiagnostics, historyCounters } from "./history-diagnostics";
 import {
   clearHostReservations,
   logClearedHostReservations,
@@ -486,7 +487,11 @@ import {
   requestedLeaseSlug,
   slugWithCollisionSuffix,
 } from "./slug";
-import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
+import {
+  coordinatorStorageEntries,
+  coordinatorStoragePages,
+  storageRecordScanBatchSize,
+} from "./storage-scan";
 import {
   createTailscaleAuthKey,
   renderTailscaleHostname,
@@ -17032,20 +17037,25 @@ export class FleetCoordinator {
         !run.leaseOwners ||
         run.leaseOwners.some((entry) => entry.owner === viewer && entry.org === viewerOrg) ||
         (!run.leaseOwners.length && validLeaseID(run.leaseID)));
-    const runs = await this.recentRuns(limit, possible, async (run) => {
-      if (!matches(run)) return false;
-      if (admin && !leaseID) {
-        return true;
-      }
-      let currentLease = await this.ensureRunLeaseAttribution(run);
-      if (leaseID && !this.runReferencesLease(run, leaseID)) {
-        return false;
-      }
-      if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
-        currentLease = await this.getLease(run.leaseID);
-      }
-      return admin || this.runReadableToRequest(run, request, currentLease);
-    });
+    const runs = await this.recentRuns(
+      limit,
+      possible,
+      async (run) => {
+        if (!matches(run)) return false;
+        if (admin && !leaseID) {
+          return true;
+        }
+        let currentLease = await this.ensureRunLeaseAttribution(run);
+        if (leaseID && !this.runReferencesLease(run, leaseID)) {
+          return false;
+        }
+        if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
+          currentLease = await this.getLease(run.leaseID);
+        }
+        return admin || this.runReadableToRequest(run, request, currentLease);
+      },
+      state,
+    );
     return json({ runs: runs.map(publicRunRecord) });
   }
 
@@ -21108,21 +21118,21 @@ export class FleetCoordinator {
     const costUsage = createCostLimitUsage(candidate, now);
     const addLease = (lease: LeaseRecord) => {
       this.applyCurrentLeasePolicy(lease);
-      if (lease.id !== excludedLeaseID) {
-        addLeaseToCostLimitUsage(costUsage, lease, now);
-      }
       if (leaseIsLive(lease) || leaseOwnsAWSSSHAccess(lease)) {
         accessLeases.push(lease);
       }
+      return lease.id === excludedLeaseID
+        ? undefined
+        : addLeaseToCostLimitUsage(costUsage, lease, now);
     };
     const visit = (lease: LeaseRecord) => {
       const access = providerAccessByID.get(lease.id);
       if (access) {
         // Access reservations own capacity; the canonical lease owns accounting audit history.
         access.accountingResolutions = lease.accountingResolutions ?? [];
-      } else {
-        addLease(lease);
+        return undefined;
       }
+      return addLease(lease);
     };
     if (this.state.admissionHistory) {
       const overrides = new Set(providerAccessByID.keys());
@@ -21130,7 +21140,6 @@ export class FleetCoordinator {
       await this.state.admissionHistory.visit(
         storage,
         costUsage,
-        now,
         overrides,
         leaseOwnsAWSSSHAccess,
         visit,
@@ -21438,25 +21447,43 @@ export class FleetCoordinator {
     limit: number,
     possible: (run: RunHint) => boolean,
     accept: (run: RunRecord) => Promise<boolean>,
+    state = "",
   ): Promise<RunRecord[]> {
     const scan = async (observe?: (run: RunRecord, key: string) => void) => {
       const recent: RunRecord[] = [];
-      await this.visitStorageRecords<RunRecord>(
-        "run:",
-        async (run, key) => {
+      const counters = historyCounters();
+      if (counters) counters.scans++;
+      for await (const page of coordinatorStoragePages<RunRecord>(this.state.storage, {
+        prefix: "run:",
+        limit: storageRecordScanBatchSize,
+        noCache: true,
+        allowConcurrency: true,
+      })) {
+        if (counters) {
+          counters.pages++;
+          counters.rows += page.size;
+        }
+        for (const [key, run] of page) {
           observe?.(run, key);
+          // Pages arrive in canonical key order. Later ties cannot displace
+          // an already accepted row. Avoid attribution I/O for older rows.
+          if (recent.length === limit && recent.at(-1)!.startedAt.localeCompare(run.startedAt) >= 0)
+            continue;
+          if (!possible(run)) continue;
+          // oxlint-disable-next-line no-await-in-loop -- a legacy candidate can require attribution repair.
           if (await accept(run)) retainRecentRun(recent, run, limit);
-        },
-        { allowConcurrency: true },
-      );
+        }
+      }
       return recent;
     };
+    if (!limit) return [];
     const indexed = await this.state.runHistory?.recent(
       this.state.storage,
       limit,
       possible,
       accept,
       scan,
+      state,
     );
     return indexed ?? scan();
   }
@@ -22977,6 +23004,7 @@ export class FleetCoordinator {
 export class FleetDurableObject extends FleetCoordinator implements DurableObject {
   private readonly runtime: CloudflareCoordinatorRuntime;
   private readonly bodyRequests = new AsyncMutex();
+  private readonly deploymentVersion: Env["CF_VERSION_METADATA"];
 
   constructor(
     state: DurableObjectState,
@@ -22988,11 +23016,23 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     const runtime = new CloudflareCoordinatorRuntime(state);
     super(runtime, env, testProviders, {}, coordinatorGeneration, admissionDeadlineMs);
     this.runtime = runtime;
+    this.deploymentVersion = env.CF_VERSION_METADATA;
     this.startCapacityIndexRecovery();
   }
 
   override async fetch(request: Request): Promise<Response> {
-    return withRunTiming(request, "fleet", () => this.fetchQueued(request));
+    // Observe this object's binding before bridge preparation or maintenance.
+    if (request.method === "GET" && request.url === "https://crabbox.internal/v1/health") {
+      const version = this.deploymentVersion;
+      return json({
+        ok: true,
+        fleet: fleetID,
+        version: version && { id: version.id, tag: version.tag },
+      });
+    }
+    return withRunTiming(request, "fleet", () =>
+      withHistoryDiagnostics(request, () => this.fetchQueued(request)),
+    );
   }
 
   private async fetchQueued(request: Request): Promise<Response> {

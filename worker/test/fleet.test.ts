@@ -51923,6 +51923,46 @@ describe("fleet run history", () => {
     expect(storage.listOptions.filter((o) => o.prefix === "run:")).toEqual([]);
   });
 
+  it("reports the Fleet object's own version without a storage scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const version = { id: "version-id", tag: "b".repeat(40) };
+    const fleet = testFleet(
+      storage,
+      {},
+      { CF_VERSION_METADATA: { ...version, timestamp: "2026-10-13T00:00:00Z" } },
+    );
+    await fleet.ready();
+    storage.resetListOptions();
+    const result = await fleet.fetch(new Request("https://crabbox.internal/v1/health"));
+    expect(await result.json()).toEqual({ ok: true, fleet: "default", version });
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("skips legacy attribution for older rows and later ties during a cold run scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    for (const [index, time] of [2, 1, 2, 3].entries()) {
+      const run = testRun({
+        id: "run_" + String(index).padStart(12, "0"),
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseID: "",
+        leaseIDs: index === 1 || index === 2 ? undefined : [],
+        leaseOwners: [],
+        startedAt: new Date(1_000_000_000_000 + time).toISOString(),
+      });
+      storage.seed("run:" + run.id, run);
+    }
+    storage.resetListOptions();
+    const result = await fleet.fetch(request("GET", "/v1/runs?limit=1", { headers }));
+    expect(((await result.json()) as { runs: RunRecord[] }).runs.map((r) => r.id)).toEqual([
+      "run_000000000003",
+    ]);
+    expect(storage.listOptions.filter((o) => o.prefix?.startsWith("runevent:"))).toEqual([]);
+  });
+
   it("keeps recent results bounded and falls back for older matches beyond the index", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
@@ -51956,6 +51996,12 @@ describe("fleet run history", () => {
     await runtime.storage.put("run:" + row(0).id, row(0));
     expect(await list()).toEqual([row(8199).id]);
     expect(storage.listOptions).toHaveLength(0);
+    expect(await list("&state=running")).toEqual([]);
+    expect(storage.listOptions).toHaveLength(0);
+    await runtime.storage.put("run:" + row(0).id, { ...row(0), state: "running" });
+    expect(await list("&state=running")).toEqual([row(0).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    storage.resetListOptions();
     expect(await list("&state=failed")).toEqual([row(1).id]);
     expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
   });

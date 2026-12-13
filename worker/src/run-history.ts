@@ -1,5 +1,6 @@
 import { AsyncMutex } from "./async-mutex";
 import type { CoordinatorStorageView } from "./coordinator-runtime";
+import { historyCounters } from "./history-diagnostics";
 import { storageRecordScanBatchSize } from "./storage-scan";
 import type { RunRecord } from "./types";
 
@@ -55,22 +56,42 @@ function newestFirst(a: Position, b: Position): number {
   return b.startedAt.localeCompare(a.startedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+function stateBit(state: string): number {
+  switch (state) {
+    case "running":
+      return 1;
+    case "succeeded":
+      return 2;
+    case "failed":
+      return 4;
+    default:
+      return 7;
+  }
+}
+
 // Bound memory independently of retention. When the window fills, drop
 // its oldest half. Never insert rows beyond a known gap, even if a later
 // write touches an old run. Sparse queries can fall back to the full scan.
 class RecentWindow {
+  // Conservative across refreshes. Even an updated row older than the cutoff
+  // can introduce a new state outside the window.
+  omittedStates = 0;
   readonly rows: RunHint[] = [];
   private characters = 0;
   cutoff: Position | undefined;
 
   add(row: RunHint): void {
-    if (this.cutoff && newestFirst(row, this.cutoff) >= 0) return;
+    if (this.cutoff && newestFirst(row, this.cutoff) >= 0) {
+      this.omittedStates |= stateBit(row.state);
+      return;
+    }
     this.rows.push(row);
     this.characters += size(row);
     if (this.rows.length <= maxRows && this.characters <= maxCharacters) return;
     this.rows.sort(newestFirst);
     while (this.rows.length > maxRows / 2 || this.characters > maxCharacters / 2) {
       const removed = this.rows.pop()!;
+      this.omittedStates |= stateBit(removed.state);
       this.characters -= size(removed);
       this.cutoff = { id: removed.id, startedAt: removed.startedAt };
     }
@@ -102,7 +123,9 @@ export class RunHistory {
     possible: (row: RunHint) => boolean,
     accept: (run: RunRecord) => Promise<boolean>,
     scan: Scan,
+    state = "",
   ): Promise<RunRecord[] | undefined> {
+    const counters = historyCounters();
     const window = await this.refresh.run(() => this.snapshot(storage, scan));
     if (!window || Array.isArray(window)) return window;
     let reads = 0;
@@ -112,7 +135,11 @@ export class RunHistory {
       if (!possible(row)) continue;
       // Legacy rows may lack attribution. Avoid turning a scan into thousands
       // of individual reads when the index cannot narrow the candidates.
-      if (++reads > limit + storageRecordScanBatchSize) return undefined;
+      if (++reads > limit + storageRecordScanBatchSize) {
+        counters?.reason("candidateLimit");
+        return undefined;
+      }
+      if (counters) counters.pointReads++;
       // oxlint-disable-next-line no-await-in-loop -- stop reading at the requested number of matches.
       const run = await storage.get<RunRecord>(`run:${row.id}`, {
         noCache: true,
@@ -121,7 +148,12 @@ export class RunHistory {
       // oxlint-disable-next-line no-await-in-loop -- attribution repair may require transactional reads.
       if (run && (await accept(run))) recent.push(run);
     }
-    return window.cutoff && recent.length < limit ? undefined : recent;
+    if (window.omittedStates & stateBit(state) && recent.length < limit) {
+      counters?.reason("sparse");
+      return undefined;
+    }
+    if (counters) counters.hits++;
+    return recent;
   }
 
   private async snapshot(
@@ -133,6 +165,8 @@ export class RunHistory {
     // A transaction may have invalidated an ID before its commit. Retain
     // that invalidation until we can start a refresh free of pending writers.
     const publish = !this.writesPending();
+    const counters = historyCounters();
+    if (!previous) counters?.reason(publish ? "cold" : "concurrentWrite");
     if (!previous && !publish) return undefined;
     const changed = new Set(this.dirty);
     if (publish) this.dirty = new Set();
@@ -148,19 +182,26 @@ export class RunHistory {
           if (key !== `run:${run.id}`) valid = false;
           if (valid) next.add(hint(run));
         });
-        if (!valid) return cold;
+        if (!valid) {
+          counters?.reason("invalidKey");
+          return cold;
+        }
       } else {
         next.cutoff = previous.cutoff;
+        next.omittedStates = previous.omittedStates;
+        if (counters) counters.changed += changed.size;
         for (const row of previous.rows) {
           if (!changed.has(row.id)) next.add(row);
         }
         for (const id of changed) {
+          if (counters) counters.pointReads++;
           // oxlint-disable-next-line no-await-in-loop -- bound live record memory during refresh.
           const run = await storage.get<RunRecord>(`run:${id}`, {
             noCache: true,
             allowConcurrency: true,
           });
           if (run && run.id !== id) {
+            counters?.reason("invalidKey");
             this.invalidate();
             return undefined;
           }

@@ -285,15 +285,15 @@ export function addLeaseToCostLimitUsage(
   usage: CostLimitUsage,
   lease: LeaseRecord,
   now: Date,
-): void {
+): number {
   if (isRegisteredLease(lease)) {
-    return;
+    return 0;
   }
   addLeaseToActiveLimitUsage(usage, lease);
   // A live lease still reserves provider spend in the active budget window,
   // even when its creation month has rolled over.
   const reserved = leaseReservesBudget(lease);
-  if (!reserved && monthKey(new Date(lease.createdAt)) !== usage.month) return;
+  if (!reserved && monthKey(new Date(lease.createdAt)) !== usage.month) return 0;
   const committedUSD = leaseUsage(lease, now).committedUSD;
   if (hasUnboundedPricingFallback(lease) && (reserved || committedUSD > 0)) {
     const fallbacks = (usage.pricingFallbacks ??= { fleet: 0, owner: 0, org: 0 });
@@ -307,6 +307,7 @@ export function addLeaseToCostLimitUsage(
     if (orgMatchesForAccounting(lease.org, usage.org)) add("org");
   }
   addCommittedCost(usage, lease, committedUSD);
+  return committedUSD;
 }
 
 export function addCommittedCost(
