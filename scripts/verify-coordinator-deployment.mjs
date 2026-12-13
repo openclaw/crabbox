@@ -1,6 +1,22 @@
 import { setTimeout as sleepFor } from "node:timers/promises";
 import { policyDigest, readCoordinatorPolicySnapshot } from "./verify-coordinator-lease-policy.mjs";
 
+// Only the anonymous health poll retries these errors. Never include a
+// transport error's raw message or a response body in workflow output.
+class TransientRequestError extends Error {}
+
+function requestFailure(label, signal, error, fallback) {
+  if (signal.aborted || error?.name === "TimeoutError")
+    return new TransientRequestError(`${label} request timed out.`);
+  if (
+    ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"].includes(
+      error?.cause?.code ?? error?.code,
+    )
+  )
+    return new TransientRequestError(`${label} connection interrupted.`);
+  return new Error(`${label} ${fallback}`);
+}
+
 // Keep the API token on Cloudflare's API origin; the public health request is anonymous.
 export async function verifyCoordinatorDeployment({
   accountId,
@@ -32,24 +48,33 @@ export async function verifyCoordinatorDeployment({
   }
   const deploymentsURL = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/crabbox-coordinator/deployments`;
   async function readJSON(url, label, headers = {}, requestTimeoutMs = 10_000) {
+    const signal = AbortSignal.timeout(requestTimeoutMs);
     let response;
     try {
       response = await fetchImpl(url, {
         headers,
         redirect: "error",
         cache: "no-store",
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal,
       });
-    } catch {
-      throw new Error(`${label} request failed; check connectivity and retry verification.`);
+    } catch (error) {
+      throw requestFailure(
+        label,
+        signal,
+        error,
+        "request failed; check connectivity and retry verification.",
+      );
     }
     if (!response.ok) {
-      throw new Error(`${label} request failed (HTTP ${response.status}).`);
+      const Failure = [408, 502, 503, 504].includes(response.status)
+        ? TransientRequestError
+        : Error;
+      throw new Failure(`${label} request failed (HTTP ${response.status}).`);
     }
     try {
       return await response.json();
-    } catch {
-      throw new Error(`${label} returned invalid JSON.`);
+    } catch (error) {
+      throw requestFailure(label, signal, error, "returned invalid JSON.");
     }
   }
   async function activeDeployment() {
@@ -78,6 +103,7 @@ export async function verifyCoordinatorDeployment({
   const before = await activeDeployment();
   const deadline = now() + timeoutMs;
   let health;
+  let lastFailure;
   let confirmed = false;
   function lastVersion() {
     const redact = (value) =>
@@ -97,12 +123,17 @@ export async function verifyCoordinatorDeployment({
         {},
         Math.max(1, Math.min(10_000, Math.ceil(deadline - now()))),
       );
+      lastFailure = undefined;
     } catch (error) {
-      throw new Error(`${error.message} Last reported version: ${lastVersion()}.`, {
-        cause: error,
-      });
+      if (!(error instanceof TransientRequestError)) {
+        throw new Error(`${error.message} Last reported version: ${lastVersion()}.`, {
+          cause: error,
+        });
+      }
+      lastFailure = error;
     }
     confirmed =
+      !lastFailure &&
       health?.ok === true &&
       health.service === "crabbox-coordinator" &&
       health.version?.id === before.versionId &&
@@ -118,7 +149,8 @@ export async function verifyCoordinatorDeployment({
   }
   if (!confirmed) {
     throw new Error(
-      `Coordinator health did not confirm the active version and requested commit on both Worker and Fleet within ${timeoutMs}ms; last reported version: ${lastVersion()}; inspect the route and deployment.`,
+      (lastFailure ? lastFailure.message + " " : "") +
+        `Coordinator health did not confirm the active version and requested commit on both Worker and Fleet within ${timeoutMs}ms; last reported version: ${lastVersion()}; inspect the route and deployment.`,
     );
   }
   if (expectedPolicySHA256 !== undefined) {
