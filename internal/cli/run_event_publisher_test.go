@@ -125,7 +125,7 @@ func TestRunRecorderOrdersEventsAcrossLeaseReplacementAndFinish(t *testing.T) {
 	<-started
 	rec.UseCoordinator(&CoordinatorClient{BaseURL: server.URL, Token: "new", Client: server.Client()})
 	attached := make(chan error, 1)
-	go func() { attached <- rec.AttachLease(t.Context(), "cbx_new", "new-slug", Config{}, time.Time{}) }()
+	go func() { attached <- rec.AttachLease(t.Context(), "cbx_new", "new-slug", Config{}) }()
 	select {
 	case <-attached:
 		t.Error("replacement admitted before its authoritative lease attachment")
@@ -188,13 +188,13 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 	defer rec.Failed(nil)
 	defer close(release)
 	cfg := Config{Provider: "aws"}
-	if err := rec.AttachLease(t.Context(), first, first, cfg, time.Now().Add(time.Minute)); err != nil {
+	if err := rec.AttachLease(t.Context(), first, first, cfg, runLeaseGrant{expires: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	<-started
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := rec.AttachLease(ctx, next, next, cfg, time.Now().Add(time.Minute)); err != nil {
+	if err := rec.AttachLease(ctx, next, next, cfg, runLeaseGrant{expires: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.requireHandle(); err != nil {
@@ -261,7 +261,7 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 		if len(renewal) > 0 {
 			refresh = func(context.Context) (time.Time, error) { return current, nil }
 		}
-		err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, expires, refresh)
+		err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, runLeaseGrant{expires, refresh})
 		if wantOverload {
 			if ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), "coordinator_overloaded") || rec.leaseID != "" || !time.Now().Before(expires) {
 				t.Fatalf("expected overload before expiry, lease=%q, err=%v", rec.leaseID, err)
@@ -275,57 +275,64 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 }
 
 func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
-	for _, test := range []struct {
-		ttl         time.Duration
-		stalledRead bool
-	}{{time.Minute, false}, {12 * time.Second, false}, {14 * time.Second, true}} {
-		t.Run(test.ttl.String(), func(t *testing.T) {
-			ttl := test.ttl
+	for _, tc := range []struct {
+		name                       string
+		ttl, outage                time.Duration
+		stall, refuse, wantFailure bool
+	}{
+		{name: "shared outage", ttl: time.Minute, outage: 15 * time.Second},
+		{name: "expired", ttl: 12 * time.Second, outage: 15 * time.Second, wantFailure: true},
+		{name: "slow refresh", ttl: 14 * time.Second, outage: 5 * time.Second, stall: true},
+		{name: "initial timeout", ttl: time.Minute, stall: true},
+		{name: "initial expiry", ttl: time.Second, stall: true, wantFailure: true},
+		{name: "initial refusal", ttl: time.Minute, refuse: true, wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const id = "cbx_000000000001"
+				expires := time.Now().Add(tc.ttl)
 				run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
-				lease := CoordinatorLease{ID: id, Slug: "first", Provider: "aws", State: "active", ExpiresAt: time.Now().Add(ttl).Format(time.RFC3339Nano)}
+				lease := CoordinatorLease{ID: id, Slug: "first", Provider: "aws", State: "active", ExpiresAt: expires.Format(time.RFC3339Nano)}
 				server, _, _ := leaseToServerTarget(lease, Config{Provider: "aws"})
-				var outage time.Time
+				var recoverAt time.Time
 				client := &CoordinatorClient{BaseURL: "https://example.test", readRetryWriter: io.Discard, Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					w := httptest.NewRecorder()
 					if strings.HasSuffix(req.URL.Path, "/events") {
-						io.WriteString(w, `{"event":{"seq":2}}`)
-					} else if test.stalledRead && req.Method == http.MethodGet && !outage.IsZero() {
-						<-req.Context().Done()
-						return nil, req.Context().Err()
-					} else if !outage.IsZero() && time.Now().Before(outage) || req.Method == http.MethodPut && outage.IsZero() {
-						if outage.IsZero() {
-							outage = time.Now().Add(15 * time.Second)
-							if test.stalledRead {
-								outage = time.Now().Add(5 * time.Second)
-							}
-						}
-						w.Header().Set("Retry-After", "5")
-						w.WriteHeader(http.StatusServiceUnavailable)
-						io.WriteString(w, `{"error":"coordinator_overloaded"}`)
-					} else if req.Method == http.MethodGet {
-						json.NewEncoder(w).Encode(map[string]any{"lease": lease})
-					} else {
-						run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, lease.Slug, lease.Provider
-						json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+						return coordinatorAsyncResponse(200, map[string]any{"event": CoordinatorRunEvent{Seq: 2}})
 					}
-					return w.Result(), nil
+					if req.Method == http.MethodGet {
+						if tc.refuse {
+							return coordinatorAsyncResponse(403, nil)
+						}
+						if tc.stall && (tc.outage == 0 || !recoverAt.IsZero()) {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						if recoverAt.IsZero() || !time.Now().Before(recoverAt) {
+							return coordinatorAsyncResponse(200, map[string]any{"lease": lease})
+						}
+					} else if recoverAt.IsZero() {
+						recoverAt = time.Now().Add(tc.outage)
+					}
+					if time.Now().Before(recoverAt) {
+						res, err := coordinatorAsyncResponse(http.StatusServiceUnavailable, map[string]string{"error": "coordinator_overloaded"})
+						res.Header.Set("Retry-After", "5")
+						return res, err
+					}
+					run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, lease.Slug, lease.Provider
+					return coordinatorAsyncResponse(200, CoordinatorRunResponse{Run: run})
 				})}}
 				rec := &runRecorder{coord: client, stderr: io.Discard}
 				rec.attachRun(run)
 				defer rec.Failed(nil)
-				err := rec.AttachLease(t.Context(), id, lease.Slug, Config{Provider: "aws"}, time.Time{}, func(ctx context.Context) (time.Time, error) {
+				err := rec.AttachLease(t.Context(), id, lease.Slug, Config{Provider: "aws"}, runLeaseGrant{expires, func(ctx context.Context) (time.Time, error) {
 					return currentRunLeaseExpiry(ctx, client, id, "aws", server)
-				})
-				if ttl < 15*time.Second && !test.stalledRead {
-					if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
-						t.Fatalf("outage extended expired grant: lease=%q err=%v", rec.leaseID, err)
+				}})
+				if tc.wantFailure {
+					if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" || run.LeaseID != "" {
+						t.Fatalf("invalid grant admitted: lease=%q err=%v", rec.leaseID, err)
 					}
-					return
-				}
-				if err != nil || rec.leaseID != id {
-					t.Fatalf("shared outage lost confirmation: lease=%q err=%v", rec.leaseID, err)
+				} else if err != nil || rec.leaseID != id {
+					t.Fatalf("lost confirmation: lease=%q err=%v", rec.leaseID, err)
 				}
 			})
 		})
@@ -347,7 +354,7 @@ func TestRunRecorderRejectsLateLeaseConfirmation(t *testing.T) {
 		rec := &runRecorder{coord: client, stderr: io.Discard}
 		rec.attachRun(run)
 		defer rec.Failed(nil)
-		err := rec.AttachLease(t.Context(), id, "", Config{}, expires)
+		err := rec.AttachLease(t.Context(), id, "", Config{}, runLeaseGrant{expires: expires})
 		if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" || !time.Now().Equal(expires) {
 			t.Fatalf("late confirmation: lease=%q, now=%v, err=%v", rec.leaseID, time.Now(), err)
 		}
@@ -388,7 +395,7 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: admissionTestRunID, runOwner: "alice", runOrg: "example", command: []string{"true"}, leaseBinding: true, stderr: io.Discard}
-			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, time.Now().Add(time.Minute))
+			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, runLeaseGrant{expires: time.Now().Add(time.Minute)})
 			if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
 				t.Fatalf("admitted mismatched binding: %v", err)
 			}
@@ -415,7 +422,7 @@ func TestRunRecorderExistingLeaseCreateDoesNotWaitForDiagnostic(t *testing.T) {
 	cfg := Config{Provider: "aws"}
 	rec := newRunRecorder(context.Background(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, cfg, []string{"true"}, "", io.Discard, true, admissionTestRunID)
 	attached := make(chan error, 1)
-	go func() { attached <- rec.AttachLease(t.Context(), "cbx_existing", "existing", cfg, time.Time{}) }()
+	go func() { attached <- rec.AttachLease(t.Context(), "cbx_existing", "existing", cfg) }()
 	<-started
 	select {
 	case err := <-attached:
@@ -477,7 +484,7 @@ func TestRunRecorderBindingIgnoresDiagnosticBacklog(t *testing.T) {
 						rec.Event("sync.finished", "synced", "")
 					}
 				}
-				if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "aws"}, time.Time{}); err != nil {
+				if err := rec.AttachLease(t.Context(), "cbx_replacement", "replacement", Config{Provider: "aws"}); err != nil {
 					t.Errorf("healthy binding rejected by diagnostic backlog: %v", err)
 				}
 				rec.Failed(nil)
@@ -496,7 +503,7 @@ func TestRunRecorderMissingBindingEndpointFailsAdmission(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: "run_123", leaseID: oldLease, stderr: io.Discard}
-			err := rec.AttachLease(t.Context(), "cbx_next", "next", Config{Provider: "aws"}, time.Time{})
+			err := rec.AttachLease(t.Context(), "cbx_next", "next", Config{Provider: "aws"})
 			if ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), "lease attribution") {
 				t.Fatalf("unbound run was admitted without a valid binding: %v", err)
 			}

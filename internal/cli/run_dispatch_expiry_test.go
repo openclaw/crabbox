@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,26 +32,9 @@ case "$1" in *dispatch-marker*) printf 'executed\n' >> "$DISPATCH_MARKER"; print
 exit 0
 `)
 			if missingStart {
-				sshPath := filepath.Join(dir, "ssh")
-				wrapper, err := os.ReadFile(sshPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				before := wrapper
-				wrapper = bytes.ReplaceAll(wrapper, []byte("started\\n"), []byte("missing\\n"))
-				if bytes.Equal(before, wrapper) {
-					t.Fatal("startup marker fixture was not changed")
-				}
-				if err := os.WriteFile(sshPath, wrapper, 0o755); err != nil {
-					t.Fatal(err)
-				}
+				t.Setenv("CRABBOX_FAKE_NO_START", "1")
 			}
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			_, port, _ := net.SplitHostPort(listener.Addr().String())
+			port := startTCPReadinessFixture(t)
 			var mu sync.Mutex
 			var lease CoordinatorLease
 			var run CoordinatorRun
@@ -76,12 +59,11 @@ exit 0
 					}
 					expires = time.Now().Add(3 * time.Second)
 					lease = CoordinatorLease{ID: input.LeaseID, Slug: input.Slug, Provider: provider.Spec().Name, Owner: "alice", Org: "example", TargetOS: targetLinux, Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: port, SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc", WorkRoot: "/work", State: "active", ExpiresAt: expires.Format(time.RFC3339Nano)}
-					response = map[string]any{"lease": lease}
+					snapshot := lease
 					if bootstrap {
-						snapshot := lease
 						snapshot.ExpiresAt = time.Now().Add(-time.Second).Format(time.RFC3339Nano)
-						response = map[string]any{"lease": snapshot}
 					}
+					response = map[string]any{"lease": snapshot}
 				case len(parts) >= 3 && parts[1] == "leases":
 					if len(parts) == 4 && parts[3] == "release" {
 						released = true
@@ -127,8 +109,7 @@ exit 0
 				default:
 					t.Errorf("unexpected route: %s %s", req.Method, req.URL.Path)
 				}
-				body, err := json.Marshal(response)
-				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, err
+				return coordinatorAsyncResponse(http.StatusOK, response)
 			})}
 			provider.coord = coord
 			RegisterProvider(provider)
@@ -148,8 +129,8 @@ exit 0
 				}
 				t.Cleanup(func() { runEnvProfileTestEvidenceHook = nil })
 			}
-			var stdout, stderr bytes.Buffer
-			app := App{Stdout: &stdout, Stderr: &stderr}
+			var stderr bytes.Buffer
+			app := App{Stdout: io.Discard, Stderr: &stderr}
 			app.sshReadinessWaiter = func(ctx context.Context, target *SSHTarget, out io.Writer, phase string, timeout time.Duration) error {
 				mu.Lock()
 				end := expires
@@ -175,11 +156,7 @@ exit 0
 				return remote.acquire(ctx, target, id, out)
 			}
 			receiptPath := filepath.Join(dir, "receipt.json")
-			keep := "false"
-			if preparationFailure {
-				keep = "true"
-			}
-			err = app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--stop-after", "always", "--keep=" + keep, "--attest", receiptPath, "--", "dispatch-marker"})
+			err := app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--stop-after", "always", "--keep=" + strconv.FormatBool(preparationFailure), "--attest", receiptPath, "--", "dispatch-marker"})
 			contents, _ := os.ReadFile(marker)
 			mu.Lock()
 			defer mu.Unlock()
@@ -193,8 +170,7 @@ exit 0
 			if preparationFailure {
 				data, readErr := os.ReadFile(receiptPath)
 				var local terminalRunReceipt
-				json.Unmarshal(data, &local)
-				if readErr != nil || local != receipt || ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 || receipt.ExitCode != 7 || verifyTerminalRunReceiptSignature(receipt) != nil {
+				if readErr != nil || json.Unmarshal(data, &local) != nil || local != receipt || ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 || receipt.ExitCode != 7 || verifyTerminalRunReceiptSignature(receipt) != nil {
 					t.Fatalf("preparation failure lost status or receipt: receipt=%+v err=%v", receipt, err)
 				}
 			} else if renewed {
@@ -251,8 +227,7 @@ func TestCurrentRunLeaseExpiry(t *testing.T) {
 					case "read failure":
 						return nil, errors.New("offline")
 					}
-					body, _ := json.Marshal(map[string]any{"lease": lease})
-					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+					return coordinatorAsyncResponse(http.StatusOK, map[string]any{"lease": lease})
 				})}}
 				expires, err := currentRunLeaseExpiry(ctx, coord, "cbx_aaaaaaaaaaaa", "aws", server)
 				if name == "renewed" {

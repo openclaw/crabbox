@@ -2656,13 +2656,16 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	return res.Run, err
 }
 
-func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, expires time.Time, refresh func(context.Context) (time.Time, error)) (CoordinatorRun, error) {
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, grant runLeaseGrant) (CoordinatorRun, error) {
+	if err := grant.refresh(ctx); err != nil {
+		return CoordinatorRun{}, err
+	}
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
 	var validityErr error
 	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(attemptCtx context.Context) error {
-		attemptCtx, cancel := context.WithDeadline(attemptCtx, expires)
+		attemptCtx, cancel := context.WithDeadline(attemptCtx, grant.expires)
 		defer cancel()
 		res = CoordinatorRunResponse{}
 		err := c.do(attemptCtx, http.MethodPut, path, nil, &res)
@@ -2682,7 +2685,7 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		}
 		failedAt := time.Now()
 		delay := coordinatorReadDelay(attempt, err)
-		deadline := expires
+		deadline := grant.expires
 		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
 			deadline = callerDeadline
 		}
@@ -2692,22 +2695,20 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		retryAt := failedAt.Add(delay)
 		// Refresh during the backoff, not before a second full wait. A grant
 		// that expired during the PUT may already have a legitimate renewal.
-		if refresh != nil {
+		if grant.read != nil {
 			refreshDeadline := retryAt
-			if expires.After(failedAt) && expires.Before(refreshDeadline) {
-				refreshDeadline = expires
+			if grant.expires.After(failedAt) && grant.expires.Before(refreshDeadline) {
+				refreshDeadline = grant.expires
 			}
 			refreshCtx, cancel := context.WithDeadline(ctx, refreshDeadline)
-			current, refreshErr := refresh(refreshCtx)
+			refreshErr := grant.refresh(refreshCtx)
 			cancel()
-			if refreshErr == nil {
-				expires = current
-			} else if coordinatorReadRetryReason(refreshErr) == "" {
+			if refreshErr != nil {
 				validityErr = refreshErr
 				return 0, false
 			}
 		}
-		deadline = expires
+		deadline = grant.expires
 		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
 			deadline = callerDeadline
 		}

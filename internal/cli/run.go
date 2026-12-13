@@ -1784,18 +1784,21 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}()
 	managedLease := useCoordinator && portableReceiptPath == ""
 	attachLease := func() error {
-		expires, _ := parseLeaseLabelTime(server.Labels["expires_at"])
-		var currentExpiry func(context.Context) (time.Time, error)
-		if !*syncOnly && managedLease {
-			currentExpiry = func(ctx context.Context) (time.Time, error) {
-				return currentRunLeaseExpiry(ctx, coord, leaseID, cfg.Provider, server)
-			}
-		}
+		var grant runLeaseGrant
 		if *syncOnly {
 			// Optional history must not hold up sync for the lifetime of a lease.
-			expires = time.Now().Add(runAdmissionBudget)
+			grant.expires = time.Now().Add(runAdmissionBudget)
+		} else {
+			if !managedLease || server.Labels["lease"] == leaseID && server.Status == "active" && canonicalProvidersMatch(cfg.Provider, server.Provider) {
+				grant.expires, _ = parseLeaseLabelTime(server.Labels["expires_at"])
+			}
+			if managedLease {
+				grant.read = func(ctx context.Context) (time.Time, error) {
+					return currentRunLeaseExpiry(ctx, coord, leaseID, cfg.Provider, server)
+				}
+			}
 		}
-		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, expires, currentExpiry)
+		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, grant)
 		if err != nil && *syncOnly {
 			recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
 			return nil

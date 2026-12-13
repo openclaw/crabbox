@@ -1146,6 +1146,22 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	var started func()
+	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
+		if started != nil {
+			started()
+		}
+	})
+	beforeStart := func() error {
+		if p.beforeDispatch != nil {
+			var err error
+			started, err = p.beforeDispatch(ctx)
+			if err != nil {
+				return sshPreparationError{err}
+			}
+		}
+		return nil
+	}
 	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
 		input, err := p.reset()
 		if err != nil {
@@ -1161,19 +1177,9 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		if err != nil {
 			return false, err
 		}
-		var started func()
-		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
-			if started != nil {
-				started()
-			}
-		})
-		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic, func(ctx context.Context) error {
-			if p.beforeDispatch != nil {
-				var err error
-				started, err = p.beforeDispatch(ctx)
-				if err != nil {
-					return sshPreparationError{err}
-				}
+		err = s.call(ctx, p.command, input, size, p.native != nil, stdout, stderr, func(context.Context) error {
+			if err := beforeStart(); err != nil {
+				return err
 			}
 			p.dispatched, p.retirementUnconfirmed = true, true
 			return nil
@@ -1239,12 +1245,6 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 			p.retirementUnconfirmed = false
 		}
 	}()
-	var started func()
-	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
-		if started != nil {
-			started()
-		}
-	})
 	defer func() {
 		err = finish(err)
 		var setupErr *workspaceOwnerSetupError
@@ -1252,16 +1252,6 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 			muxFailure = false
 		}
 	}()
-	beforeStart := func() error {
-		if p.beforeDispatch != nil {
-			var err error
-			started, err = p.beforeDispatch(ctx)
-			if err != nil {
-				return sshPreparationError{err}
-			}
-		}
-		return nil
-	}
 	if captureLocalDiagnostics {
 		return runSSHCommandWithLocalDiagnostics(cmd, stdout, stderr, beforeStart)
 	}

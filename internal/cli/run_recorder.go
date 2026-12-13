@@ -182,7 +182,29 @@ func (r *runRecorder) appendEvent(kind string, input CoordinatorRunEventInput) {
 	r.publisher.append(r.coord, r.runID, input)
 }
 
-func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config, expires time.Time, currentExpiry ...func(context.Context) (time.Time, error)) error {
+type runLeaseGrant struct {
+	expires time.Time
+	read    func(context.Context) (time.Time, error)
+}
+
+// A transient refresh failure cannot extend the last grant. This fallback
+// applies to confirmation only; dispatch always requires a fresh read.
+func (g *runLeaseGrant) refresh(ctx context.Context) error {
+	if g.read != nil {
+		current, err := g.read(ctx)
+		if err == nil {
+			g.expires = current
+		} else if coordinatorReadRetryReason(err) == "" || !time.Now().Before(g.expires) {
+			return err
+		}
+	}
+	if !guestExpiryTimeValid(g.expires) {
+		return Exit(7, "The command did not start because Crabbox could not tell when the lease ends. Try again with a new lease.")
+	}
+	return nil
+}
+
+func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg Config, grants ...runLeaseGrant) error {
 	if r == nil || r.finished {
 		return nil
 	}
@@ -220,21 +242,11 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 			return Exit(7, "missing or invalid lease identity for %s", r.runID)
 		}
 		if r.leaseID != leaseID {
-			var refresh func(context.Context) (time.Time, error)
-			if len(currentExpiry) > 0 {
-				refresh = currentExpiry[0]
+			var grant runLeaseGrant
+			if len(grants) != 0 {
+				grant = grants[0]
 			}
-			if refresh != nil {
-				var err error
-				expires, err = refresh(ctx)
-				if err != nil {
-					return err
-				}
-			}
-			if !guestExpiryTimeValid(expires) {
-				return Exit(7, "The command did not start because Crabbox could not tell when the lease ends. Try again with a new lease.")
-			}
-			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID, expires, refresh)
+			run, err := r.coord.bindRunLease(ctx, r.runID, r.leaseID, leaseID, grant)
 			if err != nil {
 				var exitErr ExitError
 				if errors.As(err, &exitErr) {

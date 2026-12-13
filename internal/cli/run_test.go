@@ -474,7 +474,7 @@ case "$current" in
   *'CRABBOX_OWNER_SETUP_V1 '*' started'*)
     marker=${current#*'CRABBOX_OWNER_SETUP_V1 '}
     marker=$(printf '%.32s' "$marker")
-    printf 'CRABBOX_OWNER_SETUP_V1 %s started\n' "$marker" >&2
+    test -n "$CRABBOX_FAKE_NO_START" || printf 'CRABBOX_OWNER_SETUP_V1 %s started\n' "$marker" >&2
     ;;
 esac
 exec "$(dirname "$0")/ssh-command" "$current"
