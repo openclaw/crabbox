@@ -209,9 +209,8 @@ export class RunHistory {
       const entry = this.queries.get(query);
       return entry?.ready ? scan(undefined, [...entry.ids].toSorted()) : capture();
     };
-    // Prefer the shared newest-first window for a small page of a broad query.
-    const known = this.queries.get(query);
-    if (known?.ready && known.ids.size <= limit + storageRecordScanBatchSize) return fallback();
+    // The newest-first window can stop at the page limit. Read the complete
+    // candidate set only when the window would otherwise require a scan.
     const window = await this.refresh.run(() => this.snapshot(storage, capture));
     if (!window) return scan();
     if (Array.isArray(window)) return window;

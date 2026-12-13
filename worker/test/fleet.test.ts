@@ -52204,6 +52204,40 @@ describe("fleet run history", () => {
     expect(storage.listOptions.filter((o) => o.prefix?.startsWith("runevent:"))).toEqual([]);
   });
 
+  it("reads only the newest match when a warm run window can fill the page", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    for (let i = 0; i < 8193; i++) {
+      const run = testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i >= 8093 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+      storage.seed("run:" + run.id, run);
+    }
+    const latest = async () => {
+      const response = await fleet.fetch(
+        request("GET", "/v1/runs?state=failed&limit=1", { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const id = "run_000000008192";
+    expect(await latest()).toEqual([id]);
+    storage.resetListOptions();
+    const reads: string[] = [];
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) reads.push(key);
+    };
+    expect(await latest()).toEqual([id]);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toBe("run:" + id);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toEqual([]);
+  });
+
   it("reuses a complete filtered set beyond the recent window and rescans unknown filters", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
