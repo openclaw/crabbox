@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Coordinator: reject AWS Linux and Windows releases that would leave compute running without an enforced lifetime and verified stop readiness. Preserve retries of retained releases. [PR 3367](https://github.com/openclaw/crabbox/pull/3367).
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
 - Coordinator: avoid duplicate pricing during lease admission and skip unnecessary history reads for filtered run listings. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
 - Deployment: wait for the default Fleet Durable Object and the edge Worker to report the deployed version. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
