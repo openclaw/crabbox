@@ -27,8 +27,11 @@ func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseI
 		return time.Time{}, state
 	}
 	deadline, _ := readCtx.Deadline()
-	if err != nil || !time.Now().Before(deadline) {
-		return time.Time{}, Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working.")
+	if err == nil && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		return time.Time{}, errors.Join(Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working."), err)
 	}
 	if lease.ID != leaseID || !canonicalProvidersMatch(provider, lease.Provider) || lease.Slug != ServerSlug(server) ||
 		server.CloudID != "" && lease.CloudID != server.CloudID || server.ID != 0 && lease.ServerID != server.ID ||
@@ -3491,12 +3494,15 @@ afterSync:
 		phaseTracker.currentStart = commandStart
 	}
 	var beforeDispatch sshBeforeDispatch
+	dispatchRefused := false
 	if managedLease {
 		beforeDispatch = func(dispatchCtx context.Context) (func(), error) {
-			if _, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server); err != nil {
-				return nil, err
+			_, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
+			if err == nil {
+				err = dispatchCtx.Err()
 			}
-			if err := dispatchCtx.Err(); err != nil {
+			if err != nil {
+				dispatchRefused = true
 				return nil, err
 			}
 			startCommandTiming()
@@ -3508,8 +3514,7 @@ afterSync:
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
 	commandExecuting.Store(false)
-	var preparationErr sshPreparationError
-	if errors.As(streamErr, &preparationErr) {
+	if dispatchRefused {
 		return recordFailure(streamErr)
 	}
 	timeline.advance("command.complete")

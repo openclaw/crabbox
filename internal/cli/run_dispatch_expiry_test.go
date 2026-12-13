@@ -18,10 +18,11 @@ import (
 )
 
 func TestRunCommandLeaseValidityAtDispatch(t *testing.T) {
-	for _, name := range []string{"expired during setup", "renewed during setup", "renewed during bootstrap", "startup marker missing"} {
+	for _, name := range []string{"expired during setup", "renewed during setup", "renewed during bootstrap", "startup marker missing", "preparation failure"} {
 		renewed := name != "expired during setup"
 		bootstrap := name == "renewed during bootstrap"
 		missingStart := name == "startup marker missing"
+		preparationFailure := name == "preparation failure"
 		t.Run(name, func(t *testing.T) {
 			dir := setupRunCleanupWorkspaceOwnerTest(t)
 			marker := filepath.Join(dir, "executed")
@@ -132,6 +133,21 @@ exit 0
 			provider.coord = coord
 			RegisterProvider(provider)
 			t.Cleanup(func() { delete(providerRegistry, provider.Spec().Name) })
+			if preparationFailure {
+				runEnvProfileTestEvidenceHook = func(ctx context.Context, _ RunFailureEvidenceRequest) (RunFailureEvidenceCollector, error) {
+					owner := workspaceOwnerFromContext(ctx)
+					owner.mu.Lock()
+					owner.renewErr = errors.New("fixture workspace witness preparation failed")
+					owner.mu.Unlock()
+					return func(context.Context) (RunFailureEvidence, error) {
+						owner.mu.Lock()
+						owner.renewErr = nil
+						owner.mu.Unlock()
+						return RunFailureEvidence{}, nil
+					}, nil
+				}
+				t.Cleanup(func() { runEnvProfileTestEvidenceHook = nil })
+			}
 			var stdout, stderr bytes.Buffer
 			app := App{Stdout: &stdout, Stderr: &stderr}
 			app.sshReadinessWaiter = func(ctx context.Context, target *SSHTarget, out io.Writer, phase string, timeout time.Duration) error {
@@ -158,7 +174,12 @@ exit 0
 				remote.backendReturned.Store(true)
 				return remote.acquire(ctx, target, id, out)
 			}
-			err = app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--stop-after", "always", "--", "dispatch-marker"})
+			receiptPath := filepath.Join(dir, "receipt.json")
+			keep := "false"
+			if preparationFailure {
+				keep = "true"
+			}
+			err = app.runCommand(t.Context(), []string{"--provider", provider.Spec().Name, "--no-sync", "--no-hydrate", "--stop-after", "always", "--keep=" + keep, "--attest", receiptPath, "--", "dispatch-marker"})
 			contents, _ := os.ReadFile(marker)
 			mu.Lock()
 			defer mu.Unlock()
@@ -169,7 +190,14 @@ exit 0
 			if !released {
 				t.Fatalf("test lease not released: %v\n%s", err, stderr.String())
 			}
-			if renewed {
+			if preparationFailure {
+				data, readErr := os.ReadFile(receiptPath)
+				var local terminalRunReceipt
+				json.Unmarshal(data, &local)
+				if readErr != nil || local != receipt || ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 || receipt.ExitCode != 7 || verifyTerminalRunReceiptSignature(receipt) != nil {
+					t.Fatalf("preparation failure lost status or receipt: receipt=%+v err=%v", receipt, err)
+				}
+			} else if renewed {
 				wantStarts := 1
 				if missingStart {
 					wantStarts = 0

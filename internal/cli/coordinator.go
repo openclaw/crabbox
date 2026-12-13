@@ -2683,8 +2683,11 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		// Refresh the same admitted lease, not the caller's deadline. Heartbeats
 		// or explicit extensions may have renewed it while confirmation waited.
 		if refresh != nil {
-			expires, validityErr = refresh(ctx)
-			if validityErr != nil {
+			current, refreshErr := refresh(ctx)
+			if refreshErr == nil {
+				expires = current
+			} else if coordinatorReadRetryReason(refreshErr) == "" {
+				validityErr = refreshErr
 				return 0, false
 			}
 		}

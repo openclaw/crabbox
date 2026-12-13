@@ -274,6 +274,54 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 	})
 }
 
+func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
+	for _, ttl := range []time.Duration{time.Minute, 12 * time.Second} {
+		t.Run(ttl.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "cbx_000000000001"
+				run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+				lease := CoordinatorLease{ID: id, Slug: "first", Provider: "aws", State: "active", ExpiresAt: time.Now().Add(ttl).Format(time.RFC3339Nano)}
+				server, _, _ := leaseToServerTarget(lease, Config{Provider: "aws"})
+				var outage time.Time
+				client := &CoordinatorClient{BaseURL: "https://example.test", readRetryWriter: io.Discard, Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					if strings.HasSuffix(req.URL.Path, "/events") {
+						io.WriteString(w, `{"event":{"seq":2}}`)
+					} else if !outage.IsZero() && time.Now().Before(outage) || req.Method == http.MethodPut && outage.IsZero() {
+						if outage.IsZero() {
+							outage = time.Now().Add(15 * time.Second)
+						}
+						w.Header().Set("Retry-After", "5")
+						w.WriteHeader(http.StatusServiceUnavailable)
+						io.WriteString(w, `{"error":"coordinator_overloaded"}`)
+					} else if req.Method == http.MethodGet {
+						json.NewEncoder(w).Encode(map[string]any{"lease": lease})
+					} else {
+						run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, lease.Slug, lease.Provider
+						json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+					}
+					return w.Result(), nil
+				})}}
+				rec := &runRecorder{coord: client, stderr: io.Discard}
+				rec.attachRun(run)
+				defer rec.Failed(nil)
+				err := rec.AttachLease(t.Context(), id, lease.Slug, Config{Provider: "aws"}, time.Time{}, func(ctx context.Context) (time.Time, error) {
+					return currentRunLeaseExpiry(ctx, client, id, "aws", server)
+				})
+				if ttl < 15*time.Second {
+					if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
+						t.Fatalf("outage extended expired grant: lease=%q err=%v", rec.leaseID, err)
+					}
+					return
+				}
+				if err != nil || rec.leaseID != id {
+					t.Fatalf("shared outage lost confirmation: lease=%q err=%v", rec.leaseID, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRunRecorderRejectsLateLeaseConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
