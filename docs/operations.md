@@ -949,17 +949,19 @@ for Crabbox-tagged EC2 instances that the current coordinator can no longer see:
 scripts/aws-crabbox-orphan-audit.sh --profile old-crabbox-account
 ```
 
-The audit is read-only. It skips `keep=true` instances, protects active
-coordinator leases by lease tag or EC2 instance ID, and applies the same grace
-window as the broker sweep before reporting stale labels. The script
-intentionally refuses `--terminate`: a local AWS scan cannot atomically lock
-coordinator lease state before deleting an instance. For broker-owned accounts,
-restore the lease's original account and Region credentials and retry
-coordinator cleanup. For rotated legacy accounts, treat the JSON output as
-investigation evidence and delete through an explicit operator or infrastructure
-workflow only after confirming no active coordinator can still claim the
-instance. Do not clear the retained cleanup fields or local access evidence to
-force completion.
+The audit is read-only. It reports `keep=true` instances as `expired-kept` only
+after `expires_at` plus grace. A matching lease or instance ID in the active
+lease query suppresses the result. If the query fails, the script warns and uses
+expiry tags alone. A truncated list can also miss active leases. Check for
+live or intentionally retained machines before acting on any result. The script
+refuses `--terminate` because a local scan cannot lock coordinator lease state.
+
+For broker-owned accounts, restore the lease's original account and Region
+credentials and retry coordinator cleanup. For rotated legacy accounts, treat
+the JSON output as investigation evidence and delete through an explicit
+operator or infrastructure workflow only after confirming no active coordinator
+can still claim the instance. Do not clear the retained cleanup fields or local
+access evidence to force completion.
 
 Direct-provider cleanup is only for debug mode without a coordinator:
 
@@ -979,7 +981,14 @@ lease tags with active coordinator leases. Active matching leases always win,
 because provider `expires_at` tags are written at launch and can be older than a
 heartbeat-extended lease.
 
-The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It skips `keep=true` instances and applies the grace window before reporting missing or mismatched lease state. Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
+The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It applies the grace window before reporting missing or mismatched lease state.
+
+Instances tagged `keep=true` appear with `keep: true` and `action: "reported"`
+only after their expiry tag plus grace. A matching active lease or retained
+release still protects the instance. The sweep never quarantines or terminates
+kept instances, even in delete mode.
+
+Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
 
 Trusted admins can inspect or trigger the sweep:
 
@@ -992,6 +1001,97 @@ curl -X POST -H "Authorization: Bearer $CRABBOX_COORDINATOR_ADMIN_TOKEN" \
 ```
 
 See [Lifecycle and Cleanup](features/lifecycle-cleanup.md) for the full lease-expiry model.
+
+### AWS capacity watchdog
+
+Deploy `deploy/aws/capacity-watchdog.yaml` once per account and region for an
+independent check when coordinator cleanup stalls. Every 15 minutes EventBridge
+Scheduler invokes a Python Lambda. It requests up to 500 results per page for
+running EC2 instances tagged `crabbox=true`, including `keep=true`. It never
+contacts the coordinator and has no EC2 write permissions.
+
+A candidate has an `expires_at` tag at least `GraceSeconds` past due (default
+900 seconds). A heartbeat can extend a live lease past that tag. Before acting,
+check current lease and instance IDs, region, owner and ongoing work in the
+coordinator. Never use these metrics alone to authorize deletion.
+
+The `Crabbox/Capacity` namespace publishes up to nine gauges per `Stack`.
+
+- `RunningVCPUs` uses configured cores times threads per core.
+- `UnknownCPUInstances` counts missing or invalid CPU configurations. A nonzero
+  value suppresses all four vCPU gauges for this scan. Do not substitute an
+  earlier scan's value. Instance counts and alarms remain available.
+- `UnknownExpiryInstances` counts absent or unparseable deadlines separately.
+- `CandidateInstances`, `CandidateVCPUs` and `KeptCandidateVCPUs` describe
+  tag-expired capacity and its kept subset.
+- `OldestCandidateSeconds` and `CandidateVCPUHours` measure time since the later
+  of tag expiry or most recent launch. The latter sums each candidate's age in
+  hours times its current configured vCPUs. This snapshot estimates exposure.
+  It cannot establish continuous use, billed waste or abandonment. Use the
+  latest value rather than summing successive scans. If EC2 omits a candidate's
+  launch time, both age-based gauges are omitted for that scan.
+- `ScanComplete` accompanies a full inventory, including an empty region.
+  A failed page prevents the entire publication.
+
+One alarm watches for any candidates. Another watches for missing successful
+scans across two 15-minute periods. CloudWatch can evaluate older datapoints,
+so detection may take longer. An initial missing-data alarm can appear before
+the first scan. By default alarms are visible in CloudWatch only. To notify
+operators, include `ParameterKey=AlarmTopicName,ParameterValue=TOPIC_NAME` in
+the overrides below for an existing standard SNS topic in the same account and
+region that permits CloudWatch publishing.
+
+#### Install and verify
+
+Use a new stack name. Set `AWS_PROFILE` to the intended deployment profile and
+supply the expected account ID and region independently. This CREATE-only
+change set refuses to update an existing stack. Deployment needs CloudFormation
+permissions for two IAM roles and role passing, a log group, a Lambda, a
+Scheduler group and schedule, and two alarms. The Lambda role permits regional
+EC2 inventory reads (the tag filter is applied by code), writes to the one
+metrics namespace and logs to its own group. Scheduler can invoke only this
+function. No coordinator secrets are required.
+
+```sh
+set -eu
+: "${AWS_PROFILE:?}" "${EXPECTED_ACCOUNT_ID:?}" "${EXPECTED_REGION:?}"
+export AWS_PROFILE AWS_REGION="$EXPECTED_REGION"
+stack=crabbox-capacity-watchdog
+template=file://deploy/aws/capacity-watchdog.yaml
+aws cloudformation validate-template --template-body "$template"
+change=$(aws cloudformation create-change-set --stack-name "$stack" \
+  --change-set-name install --change-set-type CREATE --capabilities CAPABILITY_IAM \
+  --template-body "$template" --parameters \
+  ParameterKey=ExpectedAccountId,ParameterValue="$EXPECTED_ACCOUNT_ID" \
+  ParameterKey=ExpectedRegion,ParameterValue="$EXPECTED_REGION" \
+  --query Id --output text)
+aws cloudformation wait change-set-create-complete --change-set-name "$change"
+aws cloudformation describe-change-set --change-set-name "$change"
+```
+
+After reviewing the exact change set, apply it in the same shell:
+
+```sh
+aws cloudformation execute-change-set --change-set-name "$change"
+aws cloudformation wait stack-create-complete --stack-name "$stack"
+aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs'
+```
+
+Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
+with EC2 inventory and inspect both alarm states. Validate any notification
+route separately. A typical day schedules 96 invocations plus retries. Budget
+for Scheduler, Lambda duration and requests, up to nine custom metrics, two alarms,
+metric API calls, logs (14-day retention) and any SNS delivery. Review regional
+pricing before deployment. To remove the watchdog, verify the account, region,
+stack ID and resources, then delete only this CloudFormation stack. This also
+removes its log group.
+
+Local checks from the repository root:
+
+```sh
+uvx --python 3.13 cfn-lint -r eu-west-1 -t deploy/aws/capacity-watchdog.yaml
+uv run --no-project --python 3.13 scripts/aws-capacity-watchdog.test.py
+```
 
 ### Azure orphan sweep
 

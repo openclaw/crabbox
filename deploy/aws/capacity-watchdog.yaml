@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Regional Crabbox EC2 tag-expiry observations. No coordinator access or EC2 mutations.
+
+Parameters:
+  ExpectedAccountId:
+    Type: String
+    AllowedPattern: '[0-9]{12}'
+  ExpectedRegion:
+    Type: String
+  GraceSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 0
+  AlarmTopicName:
+    Type: String
+    Default: ""
+    AllowedPattern: '[a-zA-Z0-9_-]{0,256}'
+    Description: Optional existing standard SNS topic in this account and region.
+
+Rules:
+  DeploymentBoundary:
+    Assertions:
+      - Assert: !Equals [!Ref ExpectedAccountId, !Ref AWS::AccountId]
+        AssertDescription: ExpectedAccountId must match the active AWS account.
+      - Assert: !Equals [!Ref ExpectedRegion, !Ref AWS::Region]
+        AssertDescription: ExpectedRegion must match the active AWS region.
+
+Conditions:
+  Notify: !Not [!Equals [!Ref AlarmTopicName, ""]]
+
+Resources:
+  ScanLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  ScanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ObserveCapacity
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+                    cloudwatch:namespace: Crabbox/Capacity
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ScanLogs.Arn
+
+  Scan:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt ScanRole.Arn
+      MemorySize: 256
+      Timeout: 120
+      LoggingConfig:
+        LogGroup: !Ref ScanLogs
+      Environment:
+        Variables:
+          STACK: !Ref AWS::StackName
+          GRACE: !Ref GraceSeconds
+      Code:
+        ZipFile: |
+          import datetime as dt
+          import os
+          import time
+
+          import boto3
+
+
+          def expiry(raw):
+              raw = raw.strip()
+              if raw.isascii() and raw.isdigit():
+                  return int(raw)
+              try:
+                  parsed = dt.datetime.fromisoformat(raw)
+                  if parsed.tzinfo:
+                      return parsed.timestamp()
+              except ValueError:
+                  pass
+              return None
+
+
+          def handler(event, context):
+              now = time.time()
+              grace = float(os.environ["GRACE"])
+              counts = dict(UnknownExpiryInstances=0, UnknownCPUInstances=0,
+                            CandidateInstances=0, OldestCandidateSeconds=0, ScanComplete=1)
+              capacity = dict(RunningVCPUs=0, CandidateVCPUs=0, KeptCandidateVCPUs=0,
+                              CandidateVCPUHours=0)
+              paginator = boto3.client("ec2").get_paginator("describe_instances")
+              pages = paginator.paginate(
+                  Filters=[
+                      {"Name": "tag:crabbox", "Values": ["true"]},
+                      {"Name": "instance-state-name", "Values": ["running"]},
+                  ],
+                  PaginationConfig={"PageSize": 500},
+              )
+              for page in pages:
+                  for reservation in page["Reservations"]:
+                      for instance in reservation["Instances"]:
+                          cpu = instance.get("CpuOptions", {})
+                          cores = cpu.get("CoreCount", 0)
+                          threads = cpu.get("ThreadsPerCore", 0)
+                          if cores < 1 or threads < 1:
+                              counts["UnknownCPUInstances"] += 1
+                          vcpus = cores * threads
+                          capacity["RunningVCPUs"] += vcpus
+                          tags = {tag["Key"]: tag.get("Value", "") for tag in instance.get("Tags", [])}
+                          deadline = expiry(tags.get("expires_at", ""))
+                          if deadline is None:
+                              counts["UnknownExpiryInstances"] += 1
+                              continue
+                          if deadline + grace > now:
+                              continue
+                          counts["CandidateInstances"] += 1
+                          capacity["CandidateVCPUs"] += vcpus
+                          if tags.get("keep", "").strip().lower() in ("true", "1", "yes", "on"):
+                              capacity["KeptCandidateVCPUs"] += vcpus
+
+                          # Never count time before this launch or guess a missing launch time.
+                          if "LaunchTime" not in instance:
+                              counts.pop("OldestCandidateSeconds", None)
+                              capacity.pop("CandidateVCPUHours", None)
+                          elif "OldestCandidateSeconds" in counts:
+                              age = max(0, now - max(deadline, instance["LaunchTime"].timestamp()))
+                              counts["OldestCandidateSeconds"] = max(counts["OldestCandidateSeconds"], age)
+                              capacity["CandidateVCPUHours"] += vcpus * age / 3600
+
+              # EC2 can omit CPU options. Keep counts and alerts independent of
+              # capacity data without reporting partial vCPU totals as complete.
+              if not counts["UnknownCPUInstances"]:
+                  counts.update(capacity)
+
+              # Publish the heartbeat only with a complete regional inventory.
+              dimension = {"Name": "Stack", "Value": os.environ["STACK"]}
+              boto3.client("cloudwatch").put_metric_data(
+                  Namespace="Crabbox/Capacity",
+                  MetricData=[{"MetricName": key, "Value": value, "Dimensions": [dimension]}
+                              for key, value in counts.items()],
+              )
+              return counts
+
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn: !GetAtt ScheduleGroup.Arn
+      Policies:
+        - PolicyName: InvokeScan
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Scan.Arn
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: rate(15 minutes)
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Scan.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 600
+          MaximumRetryAttempts: 2
+
+  CandidateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Compare overdue Crabbox tags with current coordinator leases before acting.
+      Namespace: Crabbox/Capacity
+      Dimensions:
+        - Name: Stack
+          Value: !Ref AWS::StackName
+      MetricName: CandidateInstances
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: missing
+      AlarmActions:
+        - !If [Notify, !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AlarmTopicName}', !Ref AWS::NoValue]
+
+  MissedScanAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Missing complete Crabbox EC2 inventory. Check Scheduler, Lambda and CloudWatch.
+      Namespace: Crabbox/Capacity
+      Dimensions:
+        - Name: Stack
+          Value: !Ref AWS::StackName
+      MetricName: ScanComplete
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - !If [Notify, !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AlarmTopicName}', !Ref AWS::NoValue]
+
+Outputs:
+  ScanFunction:
+    Value: !Ref Scan
+  Candidates:
+    Value: !Ref CandidateAlarm
+  MissedScans:
+    Value: !Ref MissedScanAlarm
