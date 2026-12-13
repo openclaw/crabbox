@@ -261,8 +261,8 @@ for "what did the remote command actually see" — variables on the allowlist bu
 unset locally never appear.
 
 If you clear the allowlist with `CRABBOX_ENV_ALLOW=,` and use neither flag,
-SSH-backed providers still print the summary. Orgo, Cloudflare Dynamic Workers,
-and Blacksmith Testbox omit it.
+SSH-backed providers still print the summary. Providers such as Orgo,
+Cloudflare Dynamic Workers, and Blacksmith Testbox omit it.
 
 ## Examples
 
