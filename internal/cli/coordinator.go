@@ -1408,21 +1408,18 @@ func (c *CoordinatorClient) updateLeaseTailscaleForGeneration(ctx context.Contex
 }
 
 func (c *CoordinatorClient) GetLease(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, false)
+	return c.getLease(ctx, id, "")
 }
 
 func (c *CoordinatorClient) GetLeaseWithAuthoritativeProviderMetadata(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, true)
+	return c.getLease(ctx, id, "?providerMetadata=authoritative")
 }
 
-func (c *CoordinatorClient) getLease(ctx context.Context, id string, providerMetadata bool) (CoordinatorLease, error) {
+func (c *CoordinatorClient) getLease(ctx context.Context, id, query string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
 	}
-	path := "/v1/leases/" + url.PathEscape(id)
-	if providerMetadata {
-		path += "?providerMetadata=authoritative"
-	}
+	path := "/v1/leases/" + url.PathEscape(id) + query
 	err := c.doRead(ctx, path, &res)
 	return res.Lease, err
 }
@@ -2663,6 +2660,10 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
+	callerDeadline, bounded := ctx.Deadline()
+	fits := func(at time.Time) bool {
+		return at.Before(grant.expires) && (!bounded || at.Before(callerDeadline))
+	}
 	var validityErr error
 	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(attemptCtx context.Context) error {
 		attemptCtx, cancel := context.WithDeadline(attemptCtx, grant.expires)
@@ -2685,11 +2686,7 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		}
 		failedAt := time.Now()
 		delay := coordinatorReadDelay(attempt, err)
-		deadline := grant.expires
-		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
-			deadline = callerDeadline
-		}
-		if !failedAt.Add(delay).Before(deadline) {
+		if !fits(failedAt.Add(delay)) {
 			delay = coordinatorReadDelay(1, err)
 		}
 		retryAt := failedAt.Add(delay)
@@ -2708,12 +2705,8 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 				return 0, false
 			}
 		}
-		deadline = grant.expires
-		if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
-			deadline = callerDeadline
-		}
 		// Never shorten Retry-After or spend time on a PUT that cannot fit.
-		if !retryAt.Before(deadline) || !time.Now().Before(deadline) {
+		if !fits(retryAt) || !fits(time.Now()) {
 			return 0, false
 		}
 		return max(time.Until(retryAt), 0), true

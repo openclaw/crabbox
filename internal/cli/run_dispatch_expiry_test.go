@@ -189,7 +189,24 @@ exit 0
 }
 
 func TestCurrentRunLeaseExpiry(t *testing.T) {
-	for _, name := range []string{"renewed", "id", "provider", "slug", "cloud", "server", "generation", "ended", "cleanup", "invalid", "expired", "late response", "canceled", "read failure"} {
+	for name, change := range map[string]func(*CoordinatorLease){
+		"renewed":    nil,
+		"id":         func(l *CoordinatorLease) { l.ID = "cbx_bbbbbbbbbbbb" },
+		"provider":   func(l *CoordinatorLease) { l.Provider = "" },
+		"slug":       func(l *CoordinatorLease) { l.Slug = "other" },
+		"cloud":      func(l *CoordinatorLease) { l.CloudID = "other" },
+		"server":     func(l *CoordinatorLease) { l.ServerID++ },
+		"generation": func(l *CoordinatorLease) { l.CreatedAt = "other" },
+		"ended":      func(l *CoordinatorLease) { l.State = "released" },
+		"cleanup":    func(l *CoordinatorLease) { l.CleanupStartedAt = time.Now().Format(time.RFC3339Nano) },
+		"invalid":    func(l *CoordinatorLease) { l.ExpiresAt = "invalid" },
+		"expired":    func(l *CoordinatorLease) { l.ExpiresAt = time.Now().Format(time.RFC3339Nano) },
+		"late response": func(l *CoordinatorLease) {
+			l.ExpiresAt = time.Now().Add(time.Second).Format(time.RFC3339Nano)
+			time.Sleep(time.Second)
+		},
+		"canceled": nil, "read failure": nil,
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				lease := CoordinatorLease{ID: "cbx_aaaaaaaaaaaa", Provider: "aws", Slug: "fixture", State: "active", CloudID: "machine", ServerID: 1, CreatedAt: "created", ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339Nano)}
@@ -198,30 +215,10 @@ func TestCurrentRunLeaseExpiry(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				coord := &CoordinatorClient{BaseURL: "http://fixture.invalid", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if change != nil {
+						change(&lease)
+					}
 					switch name {
-					case "id":
-						lease.ID = "cbx_bbbbbbbbbbbb"
-					case "provider":
-						lease.Provider = ""
-					case "slug":
-						lease.Slug = "other"
-					case "cloud":
-						lease.CloudID = "other"
-					case "server":
-						lease.ServerID++
-					case "generation":
-						lease.CreatedAt = "other"
-					case "ended":
-						lease.State = "released"
-					case "cleanup":
-						lease.CleanupStartedAt = time.Now().Format(time.RFC3339Nano)
-					case "invalid":
-						lease.ExpiresAt = "invalid"
-					case "expired":
-						lease.ExpiresAt = time.Now().Format(time.RFC3339Nano)
-					case "late response":
-						lease.ExpiresAt = time.Now().Add(time.Second).Format(time.RFC3339Nano)
-						time.Sleep(time.Second)
 					case "canceled":
 						cancel()
 					case "read failure":

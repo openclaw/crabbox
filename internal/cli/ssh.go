@@ -1320,7 +1320,18 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 	if input != nil {
 		inputSize = &size
 	}
-	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize, len(beforeDispatch) > 0 && beforeDispatch[0] != nil)
+	// POSIX workspace witnesses already signal startup. For other workloads
+	// add the marker to the payload, not to the launcher that stages it.
+	var marker string
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && (workspaceOwnerFromContext(ctx) == nil || isWindowsNativeTarget(*target)) {
+		nonce, err := randomHex(16)
+		if err != nil {
+			return false, sshPreparationError{err}
+		}
+		marker = workspaceOwnerSetupPrefix + nonce
+		remote = commandWithStartupMarker(*target, remote, marker)
+	}
+	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
@@ -1331,19 +1342,11 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && prepared.setupMarker == "" {
-		nonce, err := randomHex(16)
-		if err != nil {
-			return false, sshPreparationError{err}
-		}
-		prepared.setupMarker = workspaceOwnerSetupPrefix + nonce
-		prepared.command = commandWithStartupMarker(*target, prepared.command, prepared.setupMarker)
-	}
 	transport, err := prepareSSHTransport(ctx, *target, prepared.command, input, size, limit)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
-	transport.setupMarker = prepared.setupMarker
+	transport.setupMarker = blank(prepared.setupMarker, marker)
 	if len(beforeDispatch) > 0 {
 		transport.beforeDispatch = beforeDispatch[0]
 	}

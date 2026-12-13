@@ -22,7 +22,7 @@ var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
 func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseID, provider string, server Server) (time.Time, error) {
 	readCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
 	defer cancel()
-	lease, err := coord.GetLease(readCtx, leaseID)
+	lease, err := coord.getLease(readCtx, leaseID, "?projection=summary")
 	if state := ctx.Err(); state != nil {
 		return time.Time{}, state
 	}
