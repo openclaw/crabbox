@@ -17175,6 +17175,88 @@ describe("fleet lease identity and idle", () => {
     });
   });
 
+  it("reports expired kept AWS machines without quarantine or release in delete mode", async () => {
+    const storage = new MemoryStorage();
+    const now = Math.floor(Date.now() / 1000);
+    const past = String(now - 3600);
+    const kept = (cloudID: string, lease: string, expiresAt = past) =>
+      testMachine({
+        cloudID,
+        labels: {
+          crabbox: "true",
+          created_by: "crabbox",
+          provider: "aws",
+          lease,
+          slug: "blue-lobster",
+          owner: "alice_example.com",
+          keep: "true",
+          created_at: past,
+          expires_at: expiresAt,
+        },
+      });
+    const owned = kept("i-owned", "cbx_000000000001");
+    for (const [cloudID, id, state] of [
+      ["i-owned", "cbx_000000000001", "expired"],
+      ["i-live", "cbx_000000000002", "active"],
+      ["i-retained", "cbx_000000000003", "released"],
+    ] as const) {
+      storage.seed(
+        `lease:${id}`,
+        testLease({
+          id,
+          cloudID,
+          state,
+          provider: "aws",
+          region: "eu-west-1",
+          owner: "alice@example.com",
+          keep: false,
+          ...(state === "active"
+            ? { expiresAt: new Date(Date.now() + 3600_000).toISOString() }
+            : {}),
+          ...(state === "released" ? { releaseDeletesServer: false } : {}),
+        }),
+      );
+    }
+    // Even a prior eligible observation cannot turn a newly kept instance into a deletion.
+    seedProviderReconciliationEligible(storage, "aws", "eu-west-1", owned);
+    const release = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const fleet = testFleet(
+      storage,
+      {
+        aws: fakeProvider(
+          undefined,
+          {
+            provider: "aws",
+            servers: [
+              owned,
+              kept("i-missing", "cbx_missing"),
+              kept("i-grace", "cbx_grace", String(now - 5)),
+              kept("i-unknown", "cbx_unknown", ""),
+              kept("i-live", "cbx_stale"),
+              kept("i-mismatch", "cbx_000000000002"),
+              kept("i-retained", "cbx_000000000003"),
+            ],
+          },
+          release,
+        ),
+      },
+      {
+        AWS_ACCESS_KEY_ID: "test",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        CRABBOX_AWS_ORPHAN_SWEEP_DELETE: "1",
+      },
+    );
+    await fleet.alarm();
+    expect(release).not.toHaveBeenCalled();
+    expect(storage.value("aws-orphan-sweep:last")).toMatchObject({
+      terminated: 0,
+      candidates: [
+        { cloudID: "i-owned", ownership: "coordinator-lease", action: "reported", keep: true },
+        { cloudID: "i-missing", ownership: "provider-tags-only", action: "reported", keep: true },
+      ],
+    });
+  });
+
   it("quarantines an exactly owned AWS candidate before releasing it", async () => {
     const storage = new MemoryStorage();
     const deleted: string[] = [];
