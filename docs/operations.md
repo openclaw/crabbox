@@ -1033,10 +1033,19 @@ The `Crabbox/Capacity` namespace publishes up to nine gauges per `Stack`.
 - `ScanComplete` accompanies a full inventory, including an empty region.
   A failed page prevents the entire publication.
 
-One alarm watches for any candidates. Another watches for missing successful
-scans across two 15-minute periods. CloudWatch can evaluate older datapoints,
-so detection may take longer. An initial missing-data alarm can appear before
-the first scan. By default alarms are visible in CloudWatch only. To notify
+The three CloudWatch alarms evaluate independently.
+
+- `CandidateAlarm` watches for any candidates.
+- `OldestCandidateAlarm` can enter ALARM even while `CandidateAlarm` stays in
+  ALARM. It checks the maximum `OldestCandidateSeconds` in one 15-minute period
+  against an inclusive 86,400-second threshold. A candidate reaches that age
+  24 hours after the later of tag expiry or the latest launch. A live lease
+  can still have a stale tag. Check the coordinator before acting.
+- `MissedScanAlarm` watches for missing successful scans across two 15-minute
+  periods. CloudWatch can evaluate older datapoints, so detection may take
+  longer. An initial missing-data alarm can appear before the first scan.
+
+By default alarms are visible in CloudWatch only. To notify
 operators, include `ParameterKey=AlarmTopicName,ParameterValue=TOPIC_NAME` in
 the overrides below for an existing standard SNS topic in the same account and
 region that permits CloudWatch publishing.
@@ -1047,7 +1056,7 @@ Use a new stack name. Set `AWS_PROFILE` to the intended deployment profile and
 supply the expected account ID and region independently. This CREATE-only
 change set refuses to update an existing stack. Deployment needs CloudFormation
 permissions for two IAM roles and role passing, a log group, a Lambda, a
-Scheduler group and schedule, and two alarms. The Lambda role permits regional
+Scheduler group and schedule, and three alarms. The Lambda role permits regional
 EC2 inventory reads (the tag filter is applied by code), writes to the one
 metrics namespace and logs to its own group. Scheduler can invoke only this
 function. No coordinator secrets are required.
@@ -1078,9 +1087,9 @@ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outp
 ```
 
 Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
-with EC2 inventory and inspect both alarm states. Validate any notification
+with EC2 inventory and inspect all three alarm states. Validate any notification
 route separately. A typical day schedules 96 invocations plus retries. Budget
-for Scheduler, Lambda duration and requests, up to nine custom metrics, two alarms,
+for Scheduler, Lambda duration and requests, up to nine custom metrics, three alarms,
 metric API calls, logs (14-day retention) and any SNS delivery. Review regional
 pricing before deployment. To remove the watchdog, verify the account, region,
 stack ID and resources, then delete only this CloudFormation stack. This also

@@ -191,6 +191,39 @@ class WatchdogTest(unittest.TestCase):
             self.run_scan()
         self.cloudwatch.put_metric_data.assert_not_called()
 
+    def test_oldest_candidate_alarm_is_independent_of_candidate_count(self):
+        alarm = RESOURCES["OldestCandidateAlarm"]
+        self.assertEqual(alarm["Type"], "AWS::CloudWatch::Alarm")
+        props = alarm["Properties"]
+        self.assertEqual(props["Namespace"], "Crabbox/Capacity")
+        self.assertEqual(
+            props["Dimensions"], [{"Name": "Stack", "Value": "AWS::StackName"}]
+        )
+        self.assertEqual(props["MetricName"], "OldestCandidateSeconds")
+        self.assertEqual(props["ComparisonOperator"], "GreaterThanOrEqualToThreshold")
+        self.assertEqual(props["Threshold"], "86400")
+        self.assertEqual(props["Statistic"], "Maximum")
+        self.assertEqual(props["Period"], "900")
+        self.assertEqual(props["EvaluationPeriods"], "1")
+        self.assertEqual(props["TreatMissingData"], "missing")
+        self.assertNotIn("Unit", props)
+        count = RESOURCES["CandidateAlarm"]["Properties"]
+        self.assertEqual(count["MetricName"], "CandidateInstances")
+        self.assertEqual(props["AlarmActions"], count["AlarmActions"])
+
+        # Both scans have a candidate. A recent restart delays the age threshold.
+        for uptime, age in [(86399, 86399), (90000, 86400)]:
+            with self.subTest(uptime=uptime):
+                candidate = instance(NOW - 86400, "true", uptime=uptime)
+                self.stub.add_response(
+                    "describe_instances",
+                    {"Reservations": [{"Instances": [candidate]}]},
+                    {"Filters": FILTERS, "MaxResults": 500},
+                )
+                counts = self.run_scan()
+                self.assertEqual(counts["CandidateInstances"], 1)
+                self.assertEqual(counts[props["MetricName"]], age)
+
     def test_permissions_and_missed_scans(self):
         def statements(role):
             props = RESOURCES[role]["Properties"]

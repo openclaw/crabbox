@@ -217,6 +217,24 @@ Resources:
       AlarmActions:
         - !If [Notify, !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AlarmTopicName}', !Ref AWS::NoValue]
 
+  OldestCandidateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Crabbox candidate age reached 24 hours. Verify live leases and work before acting.
+      Namespace: Crabbox/Capacity
+      Dimensions:
+        - Name: Stack
+          Value: !Ref AWS::StackName
+      MetricName: OldestCandidateSeconds
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 86400
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+      AlarmActions:
+        - !If [Notify, !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AlarmTopicName}', !Ref AWS::NoValue]
+
   MissedScanAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
