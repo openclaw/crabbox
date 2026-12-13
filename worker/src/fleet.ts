@@ -9117,6 +9117,15 @@ export class FleetCoordinator {
     return undefined;
   }
 
+  private blocksRetainedRelease(lease: LeaseRecord): boolean {
+    if (lease.pricingFallback?.maxHourlyUSD) return true;
+    const provider = managedLeaseProvider(lease);
+    return Boolean(
+      provider &&
+      this.provider(provider, lease.region, lease.providerProject).blocksRetainedRelease?.(lease),
+    );
+  }
+
   private async releaseLease(request: Request, leaseID: string, admin: boolean): Promise<Response> {
     const body = await optionalJson<{
       expectedProvider?: unknown;
@@ -9270,16 +9279,13 @@ export class FleetCoordinator {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
     }
     const shouldDelete = body.delete ?? !lease.keep;
-    const provider = !shouldDelete && managedLeaseProvider(lease);
-    if (
-      !shouldDelete &&
-      (lease.pricingFallback?.maxHourlyUSD ||
-        (provider &&
-          this.provider(provider, lease.region, lease.providerProject).blocksRetainedRelease?.(
-            lease,
-          )))
-    ) {
-      if (leaseProviderCleanupConfirmed(lease))
+    if (!shouldDelete && this.blocksRetainedRelease(lease)) {
+      // A replay consumes no new retention authority. Keep the original
+      // release time and result even when today's policy would refuse it.
+      if (
+        leaseProviderCleanupConfirmed(lease) ||
+        (leaseID === lease.id && lease.state === "released" && lease.releaseDeletesServer === false)
+      )
         return json({ lease: this.leaseForRequest(lease, request, admin) });
       // Retention would remove the machine from expiry cleanup without ending billing.
       return json(
@@ -22757,6 +22763,9 @@ export class FleetCoordinator {
       const released = await this.state.provisioning.commitAndWake(async (transaction) => {
         const latest = await this.getLeaseFrom(transaction, current.id);
         if (!latest || !sameLeaseReleaseIdentity(latest, current)) return undefined;
+        // Retention eligibility can change while waiting for either commit path.
+        if (!options.deleteServer && this.blocksRetainedRelease(latest))
+          throw new LeaseReleaseResolutionConflictError();
         return cancelProvisioningOperation(transaction, latest, Date.now(), options);
       });
       if (released) {
@@ -22840,6 +22849,8 @@ export class FleetCoordinator {
         throw new LeaseReleaseResolutionConflictError();
       }
       const current = stored ?? structuredClone(lease);
+      if (!options.deleteServer && this.blocksRetainedRelease(current))
+        throw new LeaseReleaseResolutionConflictError();
       if (current.runtimeAdapterDeleteRequestedAt) {
         return { cleanup: false as const, blocked: true as const, lease: current };
       }
@@ -32109,11 +32120,40 @@ export class AWSProvider implements CloudProvider {
     // lose TTL cleanup on release, including when provisioning finishes later.
     if (lease.target === "macos") return false;
     const policy = lease.lifetimePolicy;
+    const disk = lease.awsOriginalRootDisk;
+    // An enforcement setting alone cannot stop Spot or unverified compute.
+    // Only transfer expiry to a successful stop check for the original disk.
     return (
+      lease.state !== "active" ||
+      leaseNeedsCleanup(lease, Date.now()) ||
+      Boolean(this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) ||
+      lease.market === "spot" ||
+      Boolean(
+        lease.provisioningRequestStartedAt ||
+        lease.provisioningResourceMayExist ||
+        lease.cleanupError,
+      ) ||
       !policy ||
-      policy.status === "complete" ||
+      policy.status !== undefined ||
       !lifetimeEnforced(policy, this.env) ||
-      !Number.isFinite(lifetimeDeadline(policy))
+      !Number.isFinite(lifetimeDeadline(policy)) ||
+      policy.readiness?.status !== "ready" ||
+      !disk ||
+      !this.originalDiskMatchesLease(lease, disk) ||
+      policy.readiness.identity !== [disk.instanceID, disk.volumeID, disk.deviceName].join(":")
+    );
+  }
+
+  private originalDiskMatchesLease(
+    lease: LeaseRecord,
+    disk: NonNullable<LeaseRecord["awsOriginalRootDisk"]>,
+  ): boolean {
+    return (
+      validAWSRootDiskIdentity(disk) &&
+      disk.leaseID === lease.id &&
+      disk.instanceID === lease.cloudID &&
+      disk.region === lease.region &&
+      disk.providerScope === lease.providerScope
     );
   }
 
@@ -33348,14 +33388,7 @@ export class AWSProvider implements CloudProvider {
         lease = { ...lease, cloudID: server.cloudID };
       }
       const disk = lease.awsOriginalRootDisk;
-      if (
-        disk &&
-        (!validAWSRootDiskIdentity(disk) ||
-          disk.leaseID !== lease.id ||
-          disk.instanceID !== lease.cloudID ||
-          disk.region !== lease.region ||
-          disk.providerScope !== lease.providerScope)
-      ) {
+      if (disk && !this.originalDiskMatchesLease(lease, disk)) {
         throw new ProviderResourceUnresolvedError(
           "original AWS root disk binding does not match lease",
         );
@@ -33476,14 +33509,7 @@ export class AWSProvider implements CloudProvider {
     await this.withLeaseOperation(async (session) => {
       const recordedAccount = await this.verifyLeaseOperationAuthority(lease, session);
       const disk = lease.awsOriginalRootDisk;
-      if (
-        disk &&
-        (!validAWSRootDiskIdentity(disk) ||
-          disk.leaseID !== lease.id ||
-          disk.instanceID !== lease.cloudID ||
-          disk.region !== lease.region ||
-          disk.providerScope !== lease.providerScope)
-      )
+      if (disk && !this.originalDiskMatchesLease(lease, disk))
         throw new ProviderResourceUnresolvedError(
           "original AWS root disk binding does not match lease",
         );

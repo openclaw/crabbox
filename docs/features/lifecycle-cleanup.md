@@ -502,11 +502,13 @@ resolution; never backfill them from current configuration.
 
 For coordinator-managed AWS Linux and Windows instances, `--keep` allows reuse
 until the active lease expires. Releasing without deletion would remove that
-expiry. Unless an enforced lifetime policy covers the lease, the coordinator
-returns `409 lease_retention_not_allowed` for `delete: false` or an omitted
-delete choice on a kept lease, including during provisioning. Leave the lease
-active for reuse or run `crabbox stop` to delete the instance. Existing retained
-releases are unchanged.
+expiry. To release without deletion, the lease must still be active and have
+an enforced lifetime policy with a successful stop readiness check for the
+original instance and root disk. Until then, `delete: false` or an omitted
+delete choice on a kept lease returns `409 lease_retention_not_allowed`.
+This also protects provisioning and Spot instances. Leave the lease active for
+reuse or run `crabbox stop` to delete the instance. Retrying a previously
+successful retained release by exact lease ID returns the existing record.
 
 The coordinator can cap newly admitted resources that would otherwise remain
 running after a retained release. This uses its existing alarm/cron, not a
