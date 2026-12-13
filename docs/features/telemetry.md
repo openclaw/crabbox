@@ -148,6 +148,17 @@ earlier leases and their samples.
   interval times its logical CPU count. The ring can omit early work and
   include idle gaps. Use this to prioritize benchmarks. Billing and CPU
   utilization require separate measurements.
+- `halfSizeBenchmarkLeases` counts measured leases worth testing at half the
+  CPU and memory. Both peaks must stay at or below 37.5% of the original
+  capacity (load divided by logical CPUs, and memory percentage). This leaves
+  a nominal 25% margin at half size. The screen requires at least two CPUs,
+  two minutes of samples, no gaps over 90 seconds, and samples within three
+  minutes of both creation and recorded cleanup. Invalid samples and conflicting
+  snapshots at the same timestamp disqualify the lease.
+- Sort by `halfSizeBenchmarkSpanVCPUHours` to prioritize instance types.
+  This is the original sample span for those candidates. It cannot predict
+  savings, shorter runtimes or the availability of an equivalent smaller type.
+  Benchmark the same work on both sizes before changing a default.
 
 The report does not infer repeat requests or safe reuse. The admin listing
 can give different organizations the same display label, and `createdAt`
