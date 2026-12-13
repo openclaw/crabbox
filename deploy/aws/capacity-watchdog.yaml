@@ -104,39 +104,53 @@ Resources:
           def handler(event, context):
               now = time.time()
               grace = float(os.environ["GRACE"])
-              counts = dict(RunningVCPUs=0, UnknownExpiryInstances=0,
-                            CandidateInstances=0, CandidateVCPUs=0,
-                            KeptCandidateVCPUs=0, OldestCandidateSeconds=0,
-                            CandidateVCPUHours=0, ScanComplete=1)
+              counts = dict(UnknownExpiryInstances=0, UnknownCPUInstances=0,
+                            CandidateInstances=0, OldestCandidateSeconds=0, ScanComplete=1)
+              capacity = dict(RunningVCPUs=0, CandidateVCPUs=0, KeptCandidateVCPUs=0,
+                              CandidateVCPUHours=0)
               paginator = boto3.client("ec2").get_paginator("describe_instances")
-              pages = paginator.paginate(Filters=[
-                  {"Name": "tag:crabbox", "Values": ["true"]},
-                  {"Name": "instance-state-name", "Values": ["running"]},
-              ])
+              pages = paginator.paginate(
+                  Filters=[
+                      {"Name": "tag:crabbox", "Values": ["true"]},
+                      {"Name": "instance-state-name", "Values": ["running"]},
+                  ],
+                  PaginationConfig={"PageSize": 500},
+              )
               for page in pages:
                   for reservation in page["Reservations"]:
                       for instance in reservation["Instances"]:
-                          cpu = instance["CpuOptions"]
-                          vcpus = cpu["CoreCount"] * cpu["ThreadsPerCore"]
-                          if vcpus < 1:
-                              raise ValueError("invalid EC2 CPU count")
-                          counts["RunningVCPUs"] += vcpus
-                          tags = {tag["Key"]: tag["Value"] for tag in instance["Tags"]}
+                          cpu = instance.get("CpuOptions", {})
+                          cores = cpu.get("CoreCount", 0)
+                          threads = cpu.get("ThreadsPerCore", 0)
+                          if cores < 1 or threads < 1:
+                              counts["UnknownCPUInstances"] += 1
+                          vcpus = cores * threads
+                          capacity["RunningVCPUs"] += vcpus
+                          tags = {tag["Key"]: tag.get("Value", "") for tag in instance.get("Tags", [])}
                           deadline = expiry(tags.get("expires_at", ""))
                           if deadline is None:
                               counts["UnknownExpiryInstances"] += 1
                               continue
                           if deadline + grace > now:
                               continue
-                          # A restart can be newer than the expired tag. Never count
-                          # time before this launch toward potential running hours.
-                          age = max(0, now - max(deadline, instance["LaunchTime"].timestamp()))
                           counts["CandidateInstances"] += 1
-                          counts["CandidateVCPUs"] += vcpus
-                          counts["CandidateVCPUHours"] += vcpus * age / 3600
-                          counts["OldestCandidateSeconds"] = max(counts["OldestCandidateSeconds"], age)
+                          capacity["CandidateVCPUs"] += vcpus
                           if tags.get("keep", "").strip().lower() in ("true", "1", "yes", "on"):
-                              counts["KeptCandidateVCPUs"] += vcpus
+                              capacity["KeptCandidateVCPUs"] += vcpus
+
+                          # Never count time before this launch or guess a missing launch time.
+                          if "LaunchTime" not in instance:
+                              counts.pop("OldestCandidateSeconds", None)
+                              capacity.pop("CandidateVCPUHours", None)
+                          elif "OldestCandidateSeconds" in counts:
+                              age = max(0, now - max(deadline, instance["LaunchTime"].timestamp()))
+                              counts["OldestCandidateSeconds"] = max(counts["OldestCandidateSeconds"], age)
+                              capacity["CandidateVCPUHours"] += vcpus * age / 3600
+
+              # EC2 can omit CPU options. Keep counts and alerts independent of
+              # capacity data without reporting partial vCPU totals as complete.
+              if not counts["UnknownCPUInstances"]:
+                  counts.update(capacity)
 
               # Publish the heartbeat only with a complete regional inventory.
               dimension = {"Name": "Stack", "Value": os.environ["STACK"]}

@@ -997,18 +997,21 @@ See [Lifecycle and Cleanup](features/lifecycle-cleanup.md) for the full lease-ex
 
 Deploy `deploy/aws/capacity-watchdog.yaml` once per account and region for an
 independent check when coordinator cleanup stalls. Every 15 minutes EventBridge
-Scheduler invokes a Python Lambda. It pages through running EC2 instances tagged
-`crabbox=true`, including `keep=true`. It never contacts the coordinator and has
-no EC2 write permissions.
+Scheduler invokes a Python Lambda. It requests up to 500 results per page for
+running EC2 instances tagged `crabbox=true`, including `keep=true`. It never
+contacts the coordinator and has no EC2 write permissions.
 
 A candidate has an `expires_at` tag at least `GraceSeconds` past due (default
 900 seconds). A heartbeat can extend a live lease past that tag. Before acting,
 check current lease and instance IDs, region, owner and ongoing work in the
 coordinator. Never use these metrics alone to authorize deletion.
 
-CloudWatch namespace `Crabbox/Capacity`, dimension `Stack`, contains eight gauges:
+The `Crabbox/Capacity` namespace publishes up to nine gauges per `Stack`.
 
 - `RunningVCPUs` uses configured cores times threads per core.
+- `UnknownCPUInstances` counts missing or invalid CPU configurations. A nonzero
+  value suppresses all four vCPU gauges for this scan. Do not substitute an
+  earlier scan's value. Instance counts and alarms remain available.
 - `UnknownExpiryInstances` counts absent or unparseable deadlines separately.
 - `CandidateInstances`, `CandidateVCPUs` and `KeptCandidateVCPUs` describe
   tag-expired capacity and its kept subset.
@@ -1016,7 +1019,8 @@ CloudWatch namespace `Crabbox/Capacity`, dimension `Stack`, contains eight gauge
   of tag expiry or most recent launch. The latter sums each candidate's age in
   hours times its current configured vCPUs. This snapshot estimates exposure.
   It cannot establish continuous use, billed waste or abandonment. Use the
-  latest value rather than summing successive scans.
+  latest value rather than summing successive scans. If EC2 omits a candidate's
+  launch time, both age-based gauges are omitted for that scan.
 - `ScanComplete` accompanies a full inventory, including an empty region.
   A failed page prevents the entire publication.
 
@@ -1067,7 +1071,7 @@ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outp
 Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
 with EC2 inventory and inspect both alarm states. Validate any notification
 route separately. A typical day schedules 96 invocations plus retries. Budget
-for Scheduler, Lambda duration and requests, eight custom metrics, two alarms,
+for Scheduler, Lambda duration and requests, up to nine custom metrics, two alarms,
 metric API calls, logs (14-day retention) and any SNS delivery. Review regional
 pricing before deployment. To remove the watchdog, verify the account, region,
 stack ID and resources, then delete only this CloudFormation stack. This also

@@ -71,7 +71,7 @@ class WatchdogTest(unittest.TestCase):
                 ],
                 "NextToken": "more",
             },
-            {"Filters": FILTERS},
+            {"Filters": FILTERS, "MaxResults": 500},
         )
 
     def test_complete_inventory(self):
@@ -97,7 +97,7 @@ class WatchdogTest(unittest.TestCase):
                     },
                 ]
             },
-            {"Filters": FILTERS, "NextToken": "more"},
+            {"Filters": FILTERS, "MaxResults": 500, "NextToken": "more"},
         )
         counts = self.run_scan()
         self.assertEqual(
@@ -105,6 +105,7 @@ class WatchdogTest(unittest.TestCase):
             {
                 "RunningVCPUs": 32,
                 "UnknownExpiryInstances": 2,
+                "UnknownCPUInstances": 0,
                 "CandidateInstances": 3,
                 "CandidateVCPUs": 16,
                 "KeptCandidateVCPUs": 12,
@@ -125,9 +126,51 @@ class WatchdogTest(unittest.TestCase):
             ],
         )
 
+    def test_incomplete_cpu_options_preserve_counts_but_suppress_capacity(self):
+        missing, no_cores, no_threads, invalid = [
+            instance(NOW - 3600, "true") for _ in range(4)
+        ]
+        del missing["CpuOptions"]
+        del no_cores["CpuOptions"]["CoreCount"]
+        del no_threads["CpuOptions"]["ThreadsPerCore"]
+        invalid["CpuOptions"]["CoreCount"] = 0
+        self.first_page()
+        self.stub.add_response(
+            "describe_instances",
+            {"Reservations": [{"Instances": [missing, no_cores, no_threads, invalid]}]},
+            {"Filters": FILTERS, "MaxResults": 500, "NextToken": "more"},
+        )
+        expected = {
+            "UnknownCPUInstances": 4,
+            "UnknownExpiryInstances": 0,
+            "CandidateInstances": 5,
+            "OldestCandidateSeconds": 3600,
+            "ScanComplete": 1,
+        }
+        self.assertEqual(self.run_scan(), expected)
+        sent = self.cloudwatch.put_metric_data.call_args.kwargs["MetricData"]
+        self.assertEqual({item["MetricName"]: item["Value"] for item in sent}, expected)
+
+    def test_missing_launch_time_suppresses_only_age_based_gauges(self):
+        missing = instance(NOW - 3600)
+        del missing["LaunchTime"]
+        self.stub.add_response(
+            "describe_instances",
+            {"Reservations": [{"Instances": [missing, instance(NOW - 7200)]}]},
+            {"Filters": FILTERS, "MaxResults": 500},
+        )
+        counts = self.run_scan()
+        self.assertEqual(counts["CandidateInstances"], 2)
+        self.assertEqual(counts["CandidateVCPUs"], 8)
+        self.assertEqual(counts["ScanComplete"], 1)
+        self.assertNotIn("OldestCandidateSeconds", counts)
+        self.assertNotIn("CandidateVCPUHours", counts)
+
     def test_empty_region_resets_counts(self):
         self.stub.add_response(
-            "describe_instances", {"Reservations": []}, {"Filters": FILTERS}
+            "describe_instances",
+            {"Reservations": []},
+            {"Filters": FILTERS, "MaxResults": 500},
         )
         counts = self.run_scan()
         self.assertEqual(counts.pop("ScanComplete"), 1)
@@ -138,7 +181,11 @@ class WatchdogTest(unittest.TestCase):
         self.stub.add_client_error(
             "describe_instances",
             "UnauthorizedOperation",
-            expected_params={"Filters": FILTERS, "NextToken": "more"},
+            expected_params={
+                "Filters": FILTERS,
+                "MaxResults": 500,
+                "NextToken": "more",
+            },
         )
         with self.assertRaises(ClientError):
             self.run_scan()
