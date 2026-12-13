@@ -26657,6 +26657,105 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<LeaseRecord>(`lease:${owned.id}`)).toEqual(owned);
   });
 
+  it.each([
+    { keep: true, body: {}, state: "active" },
+    { keep: false, body: { delete: false }, state: "active" },
+    { keep: true, body: { delete: false }, state: "provisioning" },
+  ] as const)(
+    "blocks unbounded AWS retention for $state with keep=$keep",
+    async ({ keep, body, state }) => {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "aws",
+        cloudID: state === "active" ? "i-test" : "",
+        keep,
+        state,
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const fleet = testFleet(storage);
+      const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+      const release = await fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/release`, { headers, body }),
+      );
+      expect(release.status).toBe(409);
+      expect(await release.json()).toMatchObject({ error: "lease_retention_not_allowed" });
+      const current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(current.state).toBe(state);
+      expect(current.releaseDeletesServer).toBeUndefined();
+      expect(leaseNeedsCleanup(current, Date.parse(lease.expiresAt))).toBe(true);
+    },
+  );
+
+  it.each([
+    ["report", "enforce", 409],
+    ["enforce", "off", 409],
+    ["enforce", "enforce", 200],
+  ] as const)(
+    "checks AWS lifetime %s against runtime %s before retained release",
+    async (mode, runtime, status) => {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "aws",
+        target: "windows",
+        cloudID: "i-test",
+        keep: true,
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        lifetimePolicy: {
+          mode,
+          workload: "batch",
+          deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+          retainSeconds: 300,
+        },
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const fleet = testFleet(storage, {}, { CRABBOX_LEASE_LIFETIME_MODE: runtime });
+      const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+      const release = await fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/release`, { headers, body: { delete: false } }),
+      );
+      expect(release.status).toBe(status);
+      expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.state).toBe(
+        status === 200 ? "released" : "active",
+      );
+    },
+  );
+
+  it("expires a kept AWS instance after refusing unbounded release", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const terminated: Array<string | null> = [];
+    const { fleet, storage, headers, activeID, requests } = awsIngressTestFleet(
+      async (action, params) => {
+        if (action === "TerminateInstances") {
+          terminated.push(params.get("InstanceId.1"));
+        }
+        if (action !== "DescribeInstances") return undefined;
+        return terminated.length
+          ? awsEmptyDescribeInstancesResponse()
+          : awsOwnedInstanceResponse("i-active-instance");
+      },
+    );
+    const key = `lease:${activeID}`;
+    const lease = storage.value<LeaseRecord>(key)!;
+    expect(lease.keep).toBe(true);
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${activeID}/release`, { headers, body: {} }),
+    );
+    expect(response.status).toBe(409);
+    expect(requests).toHaveLength(0);
+    vi.setSystemTime(Date.parse(lease.expiresAt));
+    await fleet.alarm();
+    expect(terminated).toEqual([lease.cloudID]);
+    expect(storage.value<LeaseRecord>(key)?.state).toBe("expired");
+  });
+
   it("does not queue provider cleanup for a no-delete release", async () => {
     const storage = new MemoryStorage();
     const lease = testLease({
@@ -29632,52 +29731,55 @@ describe("fleet lease identity and idle", () => {
       let terminated = false;
       const terminations: Array<{ id: string | null; region: string }> = [];
       let fixture: ReturnType<typeof awsIngressTestFleet>;
-      fixture = awsIngressTestFleet(async (operation, params, region) => {
-        if (fallback && region === "eu-west-1" && operation === "RunInstances") {
+      fixture = awsIngressTestFleet(
+        async (operation, params, region) => {
+          if (fallback && region === "eu-west-1" && operation === "RunInstances") {
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              400,
+            );
+          }
+          if (operation === "TerminateInstances") {
+            terminations.push({ id: params.get("InstanceId.1"), region });
+            terminated = true;
+            deleting.resolve();
+            if (cleanupPending) await finishDelete.promise;
+            return ec2XMLResponse(
+              `<Response><instancesSet><item><instanceId>${params.get("InstanceId.1")}</instanceId></item></instancesSet></Response>`,
+            );
+          }
+          if (operation !== "DescribeInstances") return undefined;
+          const heldRead = firstRead;
+          firstRead = false;
+          if (heldRead) {
+            readingAddress.resolve();
+            await finishAddress.promise;
+            if (lateError) throw new Error("address read failed after release");
+          } else if (terminated) {
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
+              400,
+            );
+          }
           return ec2XMLResponse(
-            "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
-            400,
+            `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>${Object.entries(
+              {
+                crabbox: "true",
+                created_by: "crabbox",
+                lease: fixture.creatingID,
+                owner: "alice_example.com",
+                provider: "aws",
+                slug: "allocation-custody",
+              },
+            )
+              .map(([key, value]) => `<item><key>${key}</key><value>${value}</value></item>`)
+              .join(
+                "",
+              )}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
           );
-        }
-        if (operation === "TerminateInstances") {
-          terminations.push({ id: params.get("InstanceId.1"), region });
-          terminated = true;
-          deleting.resolve();
-          if (cleanupPending) await finishDelete.promise;
-          return ec2XMLResponse(
-            `<Response><instancesSet><item><instanceId>${params.get("InstanceId.1")}</instanceId></item></instancesSet></Response>`,
-          );
-        }
-        if (operation !== "DescribeInstances") return undefined;
-        const heldRead = firstRead;
-        firstRead = false;
-        if (heldRead) {
-          readingAddress.resolve();
-          await finishAddress.promise;
-          if (lateError) throw new Error("address read failed after release");
-        } else if (terminated) {
-          return ec2XMLResponse(
-            "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
-            400,
-          );
-        }
-        return ec2XMLResponse(
-          `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>${Object.entries(
-            {
-              crabbox: "true",
-              created_by: "crabbox",
-              lease: fixture.creatingID,
-              owner: "alice_example.com",
-              provider: "aws",
-              slug: "allocation-custody",
-            },
-          )
-            .map(([key, value]) => `<item><key>${key}</key><value>${value}</value></item>`)
-            .join(
-              "",
-            )}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
-        );
-      });
+        },
+        action === "retain" ? { CRABBOX_LEASE_LIFETIME_MODE: "enforce" } : {},
+      );
       const { fleet, storage, creatingID, createAttemptID, headers, requests } = fixture;
       const creating = fixture.create({
         slug: "allocation-custody",

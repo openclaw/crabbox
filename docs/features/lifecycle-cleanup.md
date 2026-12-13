@@ -500,6 +500,14 @@ resolution; never backfill them from current configuration.
 
 ### Maximum-age safety net for retained compute
 
+For coordinator-managed AWS Linux and Windows instances, `--keep` allows reuse
+until the active lease expires. Releasing without deletion would remove that
+expiry. Unless an enforced lifetime policy covers the lease, the coordinator
+returns `409 lease_retention_not_allowed` for `delete: false` or an omitted
+delete choice on a kept lease, including during provisioning. Leave the lease
+active for reuse or run `crabbox stop` to delete the instance. Existing retained
+releases are unchanged.
+
 The coordinator can cap newly admitted resources that would otherwise remain
 running after a retained release. This uses its existing alarm/cron, not a
 separate cleanup service. It does not replace the shorter ordinary idle/TTL

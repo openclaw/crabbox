@@ -9270,7 +9270,15 @@ export class FleetCoordinator {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
     }
     const shouldDelete = body.delete ?? !lease.keep;
-    if (!shouldDelete && lease.pricingFallback?.maxHourlyUSD) {
+    const provider = !shouldDelete && managedLeaseProvider(lease);
+    if (
+      !shouldDelete &&
+      (lease.pricingFallback?.maxHourlyUSD ||
+        (provider &&
+          this.provider(provider, lease.region, lease.providerProject).blocksRetainedRelease?.(
+            lease,
+          )))
+    ) {
       if (leaseProviderCleanupConfirmed(lease))
         return json({ lease: this.leaseForRequest(lease, request, admin) });
       // Retention would remove the machine from expiry cleanup without ending billing.
@@ -30134,6 +30142,7 @@ interface ProviderProvisioningFailureEvidence {
 }
 
 export interface CloudProvider {
+  blocksRetainedRelease?(lease: LeaseRecord): boolean;
   // No I/O or state mutation.
   provisioningFailureEvidence?(
     context: ProviderProvisioningFailureContext,
@@ -32095,6 +32104,19 @@ async function recordAWSMacHostAllocations(
 }
 
 export class AWSProvider implements CloudProvider {
+  blocksRetainedRelease(lease: LeaseRecord): boolean {
+    // Dedicated Mac hosts have a separate release contract. Ordinary instances
+    // lose TTL cleanup on release, including when provisioning finishes later.
+    if (lease.target === "macos") return false;
+    const policy = lease.lifetimePolicy;
+    return (
+      !policy ||
+      policy.status === "complete" ||
+      !lifetimeEnforced(policy, this.env) ||
+      !Number.isFinite(lifetimeDeadline(policy))
+    );
+  }
+
   readonly recoveryIsAuthoritative = true;
   readonly supportsCleanupScopeRecovery = true;
 
