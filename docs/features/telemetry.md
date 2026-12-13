@@ -131,6 +131,13 @@ EC2 instance type. It never contacts AWS or changes leases.
 crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
 ```
 
+Add `--by-outcome` to the Node command to split each instance type by terminal
+`state` and recorded `keep`. Compare released and expired leases separately
+before prioritizing smaller machines. A missing or non-boolean `keep` appears
+as `null`. Warmup defaults to keeping a lease, and release can update the flag.
+The final value cannot identify who requested retention or prove that a
+machine was abandoned. An expired lease can still have cleanup pending.
+
 `inputLeases` counts every supplied row. Groups count released or expired
 AWS Linux leases with a creation timestamp, a recognized instance size and
 an EC2 instance ID in `cloudID`. The report accepts managed leases, including
