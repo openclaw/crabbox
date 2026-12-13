@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- AWS: compare sampled lease load, memory usage and repeat launches by EC2 instance type with the offline sizing report.
+
 ### Fixed
 
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).

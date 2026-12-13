@@ -121,6 +121,34 @@ compute, and a terminal summary can include samples uploaded only at finish.
 - **`/portal/runs/{run-id}`** renders a compact load/memory/disk panel from the
   current snapshot, memory and disk deltas, and the sample count.
 
+## Compare AWS Linux lease sizes
+
+From a source checkout, pipe a bounded admin listing into the offline report.
+Keep the raw listing private. The script reads stdin and emits JSON totals by
+EC2 instance type. It never contacts AWS or changes leases.
+
+```sh
+crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
+```
+
+`inputLeases` counts the supplied rows. Each group includes released and
+expired managed AWS Linux leases with a creation timestamp and a recognized
+instance size. A limited listing can miss earlier leases and repeat launches.
+
+- Compare `measuredLeases` with `leases` first. The script counts distinct
+  complete Linux samples and needs three per lease with a consistent CPU count.
+  It reports the nearest-rank 90th percentile of each lease's highest sampled
+  one-minute load and memory percentage. Load includes tasks waiting on I/O.
+- `sampleSpanVCPUHours` sums each measured lease's first-to-last sample
+  interval times its logical CPU count. The ring can omit early work and
+  include idle gaps. Use this to prioritize benchmarks. Billing and CPU
+  utilization require separate measurements.
+- `closeRepeats` counts starts within ten minutes after recorded cleanup of a
+  different instance. Both leases need cleanup timestamps and matching owner,
+  organization, profile, region, architecture, image ID, class and instance
+  type. `comparableLeases` gives coverage for this separate check. Verify
+  workload compatibility and isolation before considering reuse.
+
 ## Limits and thresholds
 
 - Sampler timeout: 5 seconds per collection.
