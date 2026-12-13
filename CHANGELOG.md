@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog. [PR 3368](https://github.com/openclaw/crabbox/pull/3368).
+
 ### Fixed
 
 - Coordinator: reject AWS Linux and Windows releases that would leave compute running without an enforced lifetime and verified stop readiness. Preserve retries of retained releases. [PR 3367](https://github.com/openclaw/crabbox/pull/3367).
