@@ -949,17 +949,19 @@ for Crabbox-tagged EC2 instances that the current coordinator can no longer see:
 scripts/aws-crabbox-orphan-audit.sh --profile old-crabbox-account
 ```
 
-The audit is read-only. It skips `keep=true` instances, protects active
-coordinator leases by lease tag or EC2 instance ID, and applies the same grace
-window as the broker sweep before reporting stale labels. The script
-intentionally refuses `--terminate`: a local AWS scan cannot atomically lock
-coordinator lease state before deleting an instance. For broker-owned accounts,
-restore the lease's original account and Region credentials and retry
-coordinator cleanup. For rotated legacy accounts, treat the JSON output as
-investigation evidence and delete through an explicit operator or infrastructure
-workflow only after confirming no active coordinator can still claim the
-instance. Do not clear the retained cleanup fields or local access evidence to
-force completion.
+The audit is read-only. It reports `keep=true` instances as `expired-kept` only
+after `expires_at` plus grace. A matching lease or instance ID in the active
+lease query suppresses the result. If the query fails, the script warns and uses
+expiry tags alone. A truncated list can also miss active leases. Check for
+live or intentionally retained machines before acting on any result. The script
+refuses `--terminate` because a local scan cannot lock coordinator lease state.
+
+For broker-owned accounts, restore the lease's original account and Region
+credentials and retry coordinator cleanup. For rotated legacy accounts, treat
+the JSON output as investigation evidence and delete through an explicit
+operator or infrastructure workflow only after confirming no active coordinator
+can still claim the instance. Do not clear the retained cleanup fields or local
+access evidence to force completion.
 
 Direct-provider cleanup is only for debug mode without a coordinator:
 
@@ -979,7 +981,14 @@ lease tags with active coordinator leases. Active matching leases always win,
 because provider `expires_at` tags are written at launch and can be older than a
 heartbeat-extended lease.
 
-The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It skips `keep=true` instances and applies the grace window before reporting missing or mismatched lease state. Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
+The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It applies the grace window before reporting missing or mismatched lease state.
+
+Instances tagged `keep=true` appear with `keep: true` and `action: "reported"`
+only after their expiry tag plus grace. A matching active lease or retained
+release still protects the instance. The sweep never quarantines or terminates
+kept instances, even in delete mode.
+
+Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
 
 Trusted admins can inspect or trigger the sweep:
 

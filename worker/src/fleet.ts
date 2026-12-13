@@ -1066,6 +1066,7 @@ interface LegacyAWSIngressReconcileRecord {
 type StoredAWSIngressReconcileRecord = AWSIngressReconcileRecord | LegacyAWSIngressReconcileRecord;
 
 interface CloudOrphanSweepCandidate {
+  keep?: true;
   region: string;
   cloudID: string;
   name: string;
@@ -20456,6 +20457,7 @@ export class FleetCoordinator {
         activeCloudIDs,
         region,
         config.graceSeconds,
+        "report-expired",
       );
       if (!candidate) {
         continue;
@@ -20565,7 +20567,9 @@ export class FleetCoordinator {
   ): Promise<void> {
     const { provider, machine, cloudID, region, now, config, lease, observedKeys } = input;
     recordCloudOrphanSweepOwnership(candidate, lease);
-    if (!lease || !observedKeys) return;
+    // A kept machine may be visible for review, but must never enter destructive
+    // reconciliation, even with a prior observation and exact ownership.
+    if (candidate.keep || !lease || !observedKeys) return;
     const observation = await this.observeStoredProviderReconciliationCandidate({
       provider,
       scope: region,
@@ -29962,15 +29966,14 @@ function cloudOrphanSweepCandidate(
   activeCloudIDs: Set<string>,
   region: string,
   graceSeconds: number,
+  keptPolicy: "skip" | "report-expired" = "skip",
 ): CloudOrphanSweepCandidate | undefined {
   const cloudID = machine.cloudID || String(machine.id);
   if (activeCloudIDs.has(cloudID)) {
     return undefined;
   }
   const labels = machine.labels ?? {};
-  if (envFlagEnabled(labels["keep"])) {
-    return undefined;
-  }
+  const keep = envFlagEnabled(labels["keep"]);
   const leaseID = (labels["lease"] ?? "").trim();
   const activeLease = leaseID ? activeLeases.get(leaseID) : undefined;
   if (
@@ -29986,6 +29989,7 @@ function cloudOrphanSweepCandidate(
   const expiresAt = parseProviderLabelTime(labels["expires_at"]);
   const oldEnough = Number.isFinite(createdAt) && createdAt + graceMs <= now;
   const expired = Number.isFinite(expiresAt) && expiresAt + graceMs <= now;
+  if (keep && (keptPolicy === "skip" || !expired || activeLease)) return undefined;
   let reason = "";
   if (activeLease && oldEnough) {
     reason = "lease-cloud-mismatch";
@@ -30009,6 +30013,7 @@ function cloudOrphanSweepCandidate(
     ownership: "provider-tags-only",
     action: "reported",
   };
+  if (keep) candidate.keep = true;
   if (machine.host) {
     candidate.host = machine.host;
   }
