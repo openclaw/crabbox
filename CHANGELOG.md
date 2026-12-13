@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog.
+
 ### Fixed
 
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
