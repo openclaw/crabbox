@@ -155,6 +155,20 @@ atomically rotated token is never pinned in the relay process. Coordinator
 authentication may be a static login token or the normal shell-free
 token-command configuration.
 
+For unattended connectors, the coordinator can instead enable a dedicated
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` bound to one
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID` and the explicit
+`CRABBOX_RUNTIME_ADAPTER_OWNER` / `CRABBOX_RUNTIME_ADAPTER_ORG` service identity.
+Generate a fresh random 32-byte token encoded as 64 lowercase hexadecimal
+characters; inject it as a coordinator secret and supply it to this connector
+through its own normal config or token command. It authorizes only the exact
+ticket POST for that ID, without query parameters, and never grants admin,
+workspace, proxy, or direct WebSocket access. The returned one-use ticket still
+opens the agent WebSocket. Keep the connector's config separate from lifecycle
+CLI credentials and the local `--token-file`; none of these credentials are
+interchangeable. See [Operational security](../security.md#coordinator-secrets-and-config)
+for configuration failures and rotation behavior.
+
 The first ticket for a previously unused adapter ID creates a ten-minute
 provisional owner/org claim. A successful agent connection or registered lease
 binding makes that claim durable. Another normally authenticated owner may

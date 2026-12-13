@@ -23,7 +23,11 @@ import {
   pairingRequestBodyBytes,
 } from "./pairing";
 import { withRunTiming } from "./run-timing";
-import { runtimeAdapterProxyPath, runtimeAdapterRelayMethodAllowed } from "./runtime-adapter-relay";
+import {
+  runtimeAdapterProxyPath,
+  runtimeAdapterRelayMethodAllowed,
+  validRuntimeAdapterID,
+} from "./runtime-adapter-relay";
 import { serveDisabledResponse, serveBodyLimit } from "./serve";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
 import { timingSafeEqual } from "./timing-safe";
@@ -75,6 +79,26 @@ export async function prepareCoordinatorRequest(
   fleetFetch?: CoordinatorFetch,
 ): Promise<PreparedCoordinatorRequest> {
   const url = new URL(request.url);
+  // Reserve this bearer before public, ticket, and fallback authentication paths.
+  // Invalid connector configuration must never turn it into a broader credential.
+  if (runtimeAdapterConnectorAuthorization(request.headers.get("authorization"), env)) {
+    const auth = runtimeAdapterConnectorAuth(request, env, url);
+    if (!auth) {
+      return {
+        response: json({ error: "adapter_connector_scope_forbidden" }, { status: 403 }),
+        authenticated: false,
+      };
+    }
+    const clean = requestWithoutCoordinatorAuthContext(request);
+    const headers = new Headers(clean.headers);
+    headers.delete("authorization");
+    headers.delete("cookie");
+    const trustedHeader = env.CRABBOX_TRUSTED_USER_HEADER?.trim().toLowerCase();
+    for (const name of headers.keys()) {
+      if (name === trustedHeader) headers.delete(name);
+    }
+    return authenticatedCoordinatorRequest(new Request(clean, { headers }), auth, env);
+  }
   // Host credentials never enter user/admin authentication, including proxy fallback.
   if (hostCredentialRequest(request)) {
     if (!hostCredentialRouteAllowed(request))
@@ -402,6 +426,64 @@ function runtimeAdapterServiceAuth(
     owner: env.CRABBOX_RUNTIME_ADAPTER_OWNER || "service@openclaw.org",
     org: env.CRABBOX_RUNTIME_ADAPTER_ORG || env.CRABBOX_DEFAULT_ORG || "openclaw",
   };
+}
+
+export function runtimeAdapterConnectorAuthorization(
+  authorization: string | null | undefined,
+  env: Pick<Env, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN">,
+): boolean {
+  const expected = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN?.trim();
+  if (!expected || !authorization) return false;
+  // Reserve malformed and joined fields too, so another authentication method
+  // cannot widen a connector request. Admission below requires one complete field.
+  for (const match of authorization.matchAll(/(?:^|,)\s*Bearer\s+/gi)) {
+    const start = match.index + match[0].length;
+    const token = authorization.slice(start, start + expected.length);
+    const next = authorization[start + expected.length];
+    if (timingSafeEqual(token, expected) && (next === undefined || /[\s,]/.test(next))) return true;
+  }
+  return false;
+}
+
+function runtimeAdapterConnectorAuth(
+  request: Request,
+  env: Env,
+  url: URL,
+): AuthContext | undefined {
+  const token = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN ?? "";
+  const adapterID = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
+  const owner = env.CRABBOX_RUNTIME_ADAPTER_OWNER ?? "";
+  const org = env.CRABBOX_RUNTIME_ADAPTER_ORG ?? "";
+  const authorization = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "");
+  if (
+    !/^[a-f0-9]{64}$/.test(token) ||
+    !authorization ||
+    !timingSafeEqual(authorization[1]!, token) ||
+    !validRuntimeAdapterID(adapterID) ||
+    request.method !== "POST" ||
+    request.headers.has("upgrade") ||
+    url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket` ||
+    !owner ||
+    owner.length > 254 ||
+    owner !== owner.trim() ||
+    /[^\x20-\x7e]/.test(owner) ||
+    [
+      env.CRABBOX_ADMIN_TOKEN,
+      env.CRABBOX_SHARED_TOKEN,
+      env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
+      env.CRABBOX_SESSION_SECRET,
+      env.CRABBOX_TRUSTED_PROXY_SECRET,
+    ].some((other) => other && timingSafeEqual(token, other.trim()))
+  ) {
+    return undefined;
+  }
+  try {
+    orgKeyForLabel(org);
+  } catch (error) {
+    if (!(error instanceof InvalidOrgLabelError)) throw error;
+    return undefined;
+  }
+  return { authorized: true, admin: false, auth: "bearer", owner, org };
 }
 
 function configuredCoordinatorBearer(
