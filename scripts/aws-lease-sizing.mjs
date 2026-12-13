@@ -9,11 +9,15 @@ function measurements(lease) {
   const byTime = new Map();
   const start = timestamp(lease.createdAt);
   const end = timestamp(lease.cleanupCompletedAt);
-  if (lease.cleanupCompletedAt && !Number.isFinite(end)) return byTime;
+  let complete = Number.isFinite(end);
+  if (lease.cleanupCompletedAt && !Number.isFinite(end)) return { byTime, complete: false };
   for (const point of [...(lease.telemetryHistory ?? []), lease.telemetry]) {
+    if (point === undefined) continue;
     const at = timestamp(point?.capturedAt);
-    if (!(at >= start) || at > end || point.source !== "ssh-linux") continue;
     if (
+      !(at >= start) ||
+      at > end ||
+      point.source !== "ssh-linux" ||
       !Number.isSafeInteger(point.cpuCount) ||
       point.cpuCount < 1 ||
       !Number.isFinite(point.load1) ||
@@ -21,11 +25,22 @@ function measurements(lease) {
       !Number.isFinite(point.memoryPercent) ||
       point.memoryPercent < 0 ||
       point.memoryPercent > 100
-    )
+    ) {
+      complete = false;
       continue;
+    }
+    const prior = byTime.get(at);
+    if (
+      prior &&
+      (prior.cpuCount !== point.cpuCount ||
+        prior.load1 !== point.load1 ||
+        prior.memoryPercent !== point.memoryPercent)
+    ) {
+      complete = false;
+    }
     byTime.set(at, point);
   }
-  return byTime;
+  return { byTime, complete };
 }
 
 function p90(values) {
@@ -35,19 +50,41 @@ function p90(values) {
 function summarize(serverType, rows) {
   let hours = 0;
   let samples = 0;
+  let halfSizeBenchmarkLeases = 0;
+  let benchmarkHours = 0;
   const loads = [];
   const memory = [];
 
   for (const lease of rows) {
-    const points = measurements(lease);
+    const { byTime: points, complete } = measurements(lease);
     samples += points.size;
     const values = [...points.values()];
     if (points.size >= 3 && values.every((p) => p.cpuCount === values[0].cpuCount)) {
-      hours +=
-        ((Math.max(...points.keys()) - Math.min(...points.keys())) * values[0].cpuCount) /
-        3_600_000;
-      loads.push(Math.max(...values.map((p) => p.load1)));
-      memory.push(Math.max(...values.map((p) => p.memoryPercent)));
+      const times = [...points.keys()].sort((a, b) => a - b);
+      const span = times.at(-1) - times[0];
+      const cpus = values[0].cpuCount;
+      const spanHours = (span * cpus) / 3_600_000;
+      const peakLoad = Math.max(...values.map((p) => p.load1));
+      const peakMemory = Math.max(...values.map((p) => p.memoryPercent));
+      hours += spanHours;
+      loads.push(peakLoad);
+      memory.push(peakMemory);
+
+      // Require coverage at both edges of the bounded ring. Leave 25% headroom
+      // against half the current capacity on both dimensions of the same lease.
+      if (
+        complete &&
+        cpus >= 2 &&
+        (peakLoad / cpus) * 100 <= 37.5 &&
+        peakMemory <= 37.5 &&
+        span >= 120_000 &&
+        times[0] - timestamp(lease.createdAt) <= 180_000 &&
+        timestamp(lease.cleanupCompletedAt) - times.at(-1) <= 180_000 &&
+        times.every((at, i) => i === 0 || at - times[i - 1] <= 90_000)
+      ) {
+        halfSizeBenchmarkLeases++;
+        benchmarkHours += spanHours;
+      }
     }
   }
   return {
@@ -56,6 +93,8 @@ function summarize(serverType, rows) {
     samples,
     measuredLeases: loads.length,
     sampleSpanVCPUHours: Number(hours.toFixed(3)),
+    halfSizeBenchmarkLeases,
+    halfSizeBenchmarkSpanVCPUHours: Number(benchmarkHours.toFixed(3)),
     p90PeakLoad1: p90(loads),
     p90PeakMemoryPercent: p90(memory),
   };

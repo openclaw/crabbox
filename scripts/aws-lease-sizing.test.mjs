@@ -60,6 +60,8 @@ test("weights leases equally, deduplicates snapshots and counts only observed sp
       samples: 30,
       measuredLeases: 10,
       sampleSpanVCPUHours: 10,
+      halfSizeBenchmarkLeases: 0,
+      halfSizeBenchmarkSpanVCPUHours: 0,
       p90PeakLoad1: 10,
       p90PeakMemoryPercent: 30,
     },
@@ -85,6 +87,8 @@ test("keeps identical legacy and current organization labels in sizing totals on
       samples: 9,
       measuredLeases: 3,
       sampleSpanVCPUHours: 3,
+      halfSizeBenchmarkLeases: 0,
+      halfSizeBenchmarkSpanVCPUHours: 0,
       p90PeakLoad1: 10,
       p90PeakMemoryPercent: 30,
     },
@@ -154,4 +158,51 @@ test("filters unsupported rows and keeps parse failures private", () => {
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stderr, /private/);
   }
+});
+
+test("screens load and memory together on densely sampled leases only", () => {
+  function measured(minute, patch = {}) {
+    const telemetryHistory = [3, 1.5, 0].map((offset) => ({
+      source: "ssh-linux",
+      capturedAt: new Date(Date.parse(time(minute)) + offset * 60_000).toISOString(),
+      cpuCount: 8,
+      load1: 3,
+      memoryPercent: 37.5,
+    }));
+    return lease(minute, {
+      telemetryHistory,
+      telemetry: telemetryHistory[0],
+      cleanupCompletedAt: time(minute + 6),
+      ...patch,
+    });
+  }
+  const busy = measured(10);
+  busy.telemetryHistory[1].load1 = 3.01;
+  const full = measured(20);
+  full.telemetryHistory[1].memoryPercent = 37.51;
+  const gap = measured(30);
+  gap.telemetryHistory[1].capturedAt = time(31);
+  const conflict = measured(70);
+  conflict.telemetry = { ...conflict.telemetry, load1: 1 };
+  const incomplete = measured(80);
+  incomplete.telemetryHistory.push({ ...incomplete.telemetry, load1: null });
+  const short = measured(90);
+  short.telemetryHistory[0].capturedAt = time(91);
+  short.cleanupCompletedAt = time(93);
+  const rows = [
+    measured(0),
+    busy,
+    full,
+    gap,
+    conflict,
+    incomplete,
+    short,
+    measured(40, { createdAt: time(36) }),
+    measured(50, { cleanupCompletedAt: time(57) }),
+    measured(60, { cleanupCompletedAt: undefined }),
+  ];
+  const [group] = report(rows).groups;
+  assert.equal(group.measuredLeases, rows.length);
+  assert.equal(group.halfSizeBenchmarkLeases, 1);
+  assert.equal(group.halfSizeBenchmarkSpanVCPUHours, 0.4);
 });
