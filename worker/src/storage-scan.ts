@@ -3,11 +3,11 @@ import type { CoordinatorStorageView } from "./coordinator-runtime";
 export const storageRecordScanBatchSize = 128;
 
 // Local Durable Object reads can resolve entirely in microtasks. Return to
-// the event loop between listing pages so other requests can enter Fleet.
-export function listingPageYield() {
+// the event loop between storage pages so other requests can enter Fleet.
+export function storagePageYield(interval = 4) {
   let pages = 0;
   return () =>
-    ++pages % 4 === 0 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined;
+    ++pages % interval === 0 ? new Promise<void>((resolve) => setImmediate(resolve)) : undefined;
 }
 
 // Read ordered, bounded pages lazily. Callers own transactions, record policy,
