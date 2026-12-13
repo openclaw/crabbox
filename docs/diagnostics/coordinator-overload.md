@@ -174,8 +174,13 @@ PostgreSQL workers or persisted. Eviction or rollback requires no data migration
   candidate still undergoes the normal visibility checks on the stored record.
   The window records which states may occur among omitted runs. A state filter
   can return fewer than the requested limit when no omitted run could match.
-  Otherwise, if the window cannot prove the complete result, the reader scans
-  history. Once the result is full, older rows and later ties still populate
+  When the window cannot prove the complete result, the reader can reuse a
+  complete set of candidate IDs from an earlier scan for the same viewer and
+  filters. Fleet holds at most eight sets of up to 1,024 IDs each. Every run
+  write adds its ID to each set, including writes during a scan. Overflows and
+  untracked writes discard the affected sets. Fleet rereads candidates in
+  batches of 32 and checks current filters and visibility. The fallback is a
+  full scan. Once the result is full, older rows and later ties still populate
   the index but skip legacy attribution lookups.
 - Admission reuses settled monthly charges in canonical order. A transaction
   can seed the snapshot only after the final attempt commits without overlapping
@@ -202,16 +207,27 @@ Exceeding a bound prevents publication of the incomplete snapshot. The request
 still accounts for every record. Later requests use the previous snapshot with
 its pending rereads if still valid, or scan history again.
 
+Long run and recent lease listings yield to the event loop after every four
+128-record pages. This lets the coordinator process other requests, including
+lease attachments, even when local storage reads resolve immediately. Cold
+listings still perform the full walk and can take longer when interleaved.
+
 ### Reading history diagnostics
 
-Look for `coordinator.history` in stored Fleet logs for lease creation and
-`GET /v1/runs`. Fleet logs each request that scans history or records a
-fallback reason and samples one in 32 other requests that use the indexes.
+Look for `coordinator.history` in stored Fleet logs for lease creation,
+`GET /v1/runs` and `GET /v1/admin/leases`. Fleet logs each request that scans
+history or records a fallback reason and samples one in 32 other requests
+that use the indexes or read an administrative lease page.
 Counts include retried transaction attempts. Sampled hits alone cannot give
 an exact hit rate.
 
 - `scans`, `pages` and `rows` count full walks, nonempty pages and records
   visited. `hits` counts visits answered from an index plus any `pointReads`.
+- For `adminLeases`, `listing.mode` distinguishes a newest-first walk
+  (`recent`) from a single cursor page (`page`). `listing.source` identifies
+  the actual storage source after readiness and cursor checks, either `raw`,
+  `maintenance` or `current`. An indexed listing counts each lease hydration
+  in `pointReads`. A single page counts one list call even when empty.
 - For admission, `eligible` counts visits allowed to build a snapshot and
   `published` counts snapshots installed after the write checks. `settled`
   and `rereads` count records even when a size limit blocks publication.

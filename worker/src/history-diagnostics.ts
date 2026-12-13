@@ -29,6 +29,7 @@ class HistoryCounters {
   chargeStringCharacters = 0;
   rereads = 0;
   changed = 0;
+  declare listing?: { mode: "recent" | "page"; source: "raw" | "maintenance" | "current" };
   reasons: Partial<Record<Reason, number>> = {};
 
   reason(reason: Reason) {
@@ -45,6 +46,7 @@ export function historyCounters() {
 function historyRoute(request: Request) {
   const path = new URL(request.url).pathname;
   if (request.method === "GET" && path === "/v1/runs") return "runs";
+  if (request.method === "GET" && path === "/v1/admin/leases") return "adminLeases";
   if (
     request.method === "POST" &&
     /^\/v1\/leases(?:\/(?:capability-aware|resource-constrained|from-checkpoint))?$/.test(path)
@@ -73,7 +75,7 @@ export function withHistoryDiagnostics(
       if (
         counts.scans ||
         Object.keys(counts.reasons).length ||
-        (counts.hits && Math.random() < 1 / 32)
+        ((counts.hits || counts.listing) && Math.random() < 1 / 32)
       ) {
         console.log(JSON.stringify({ event: "coordinator.history", route, ...counts }));
       }

@@ -57,7 +57,7 @@ import {
   retainedReconcileDue,
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
-import type { RunHint } from "./run-history";
+import { runCandidatePages, type RunHint } from "./run-history";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
@@ -491,6 +491,7 @@ import {
   coordinatorStorageEntries,
   coordinatorStoragePages,
   storageRecordScanBatchSize,
+  listingPageYield,
 } from "./storage-scan";
 import {
   createTailscaleAuthKey,
@@ -15393,12 +15394,19 @@ export class FleetCoordinator {
       Math.min(clampLimit(params.get("limit"), leaseListPageSize), leaseListPageSize),
     );
     // One storage page per request bounds both CPU and memory even when no rows are visible.
+    const counters = historyCounters();
+    if (counters) counters.listing = { mode: "page", source: index?.name ?? "raw" };
     const page = await this.state.storage.list<LeaseRecord | number>({
       prefix: index?.prefix ?? "lease:",
       limit,
       noCache: true,
       ...(startAfter ? { startAfter } : {}),
     });
+    if (counters) {
+      counters.pages++;
+      counters.rows += page.size;
+      if (index) counters.pointReads += page.size;
+    }
     const matches = this.leaseListFilter(request);
     const leases = [];
     for (const [key, value] of page) {
@@ -15437,11 +15445,44 @@ export class FleetCoordinator {
     const matches = this.leaseListFilter(request);
     const leases: LeaseRecord[] = [];
     if (limit === 0) return leases;
-    await this.visitIndexedLeaseRecords(this.leaseListIndex(request), (lease) => {
-      if ((admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
-        retainRecentLease(leases, summary ? leaseListSummary(lease) : lease, limit);
+    const selected = this.leaseListIndex(request);
+    const index = selected && (await this.leaseIndexReady(selected)) ? selected : undefined;
+    const counters = historyCounters();
+    if (counters) {
+      counters.listing = { mode: "recent", source: index?.name ?? "raw" };
+      counters.scans++;
+    }
+    const read = { noCache: true, allowConcurrency: true };
+    for await (const page of coordinatorStoragePages<LeaseRecord | number>(
+      this.state.storage,
+      { prefix: index?.prefix ?? "lease:", limit: storageRecordScanBatchSize, ...read },
+      listingPageYield(),
+    )) {
+      if (counters) {
+        counters.pages++;
+        counters.rows += page.size;
+        if (index) counters.pointReads += page.size;
       }
-    });
+      for (const [key, value] of page) {
+        const raw = index
+          ? // oxlint-disable-next-line no-await-in-loop -- hydrate one index entry at a time.
+            await this.state.storage.get<LeaseRecord>(
+              leaseKey(key.slice(index.prefix.length)),
+              read,
+            )
+          : (value as LeaseRecord);
+        // Key order breaks ties. Older records and later ties cannot enter a full result.
+        if (
+          !raw ||
+          (leases.length === limit && leases.at(-1)!.createdAt.localeCompare(raw.createdAt) >= 0)
+        )
+          continue;
+        const lease = this.applyCurrentLeasePolicy(raw);
+        if ((admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
+          retainRecentLease(leases, summary ? leaseListSummary(lease) : lease, limit);
+        }
+      }
+    }
     return leases;
   }
 
@@ -17070,6 +17111,7 @@ export class FleetCoordinator {
         return admin || this.runReadableToRequest(run, request, currentLease);
       },
       state,
+      JSON.stringify([admin, viewer, viewerOrg, owner, org, state, leaseID]),
     );
     return json({ runs: runs.map(publicRunRecord) });
   }
@@ -21466,18 +21508,29 @@ export class FleetCoordinator {
     possible: (run: RunHint) => boolean,
     accept: (run: RunRecord) => Promise<boolean>,
     state = "",
+    query = "",
   ): Promise<RunRecord[]> {
-    const scan = async (observe?: (run: RunRecord, key: string) => void) => {
+    if (!limit) return [];
+    const history = this.state.runHistory;
+    type Observe = (run: RunRecord, key: string) => void;
+    const walk = async (observe?: Observe, ids?: string[]) => {
       const recent: RunRecord[] = [];
       const counters = historyCounters();
-      if (counters) counters.scans++;
-      for await (const page of coordinatorStoragePages<RunRecord>(this.state.storage, {
-        prefix: "run:",
-        limit: storageRecordScanBatchSize,
-        noCache: true,
-        allowConcurrency: true,
-      })) {
-        if (counters) {
+      if (counters && !ids) counters.scans++;
+      const pages = ids
+        ? runCandidatePages(this.state.storage, ids)
+        : coordinatorStoragePages<RunRecord>(
+            this.state.storage,
+            {
+              prefix: "run:",
+              limit: storageRecordScanBatchSize,
+              noCache: true,
+              allowConcurrency: true,
+            },
+            listingPageYield(),
+          );
+      for await (const page of pages) {
+        if (counters && !ids) {
           counters.pages++;
           counters.rows += page.size;
         }
@@ -21494,16 +21547,9 @@ export class FleetCoordinator {
       }
       return recent;
     };
-    if (!limit) return [];
-    const indexed = await this.state.runHistory?.recent(
-      this.state.storage,
-      limit,
-      possible,
-      accept,
-      scan,
-      state,
-    );
-    return indexed ?? scan();
+    return history
+      ? history.recent(this.state.storage, limit, possible, accept, walk, state, query)
+      : walk();
   }
 
   private async pruneTerminalRuns(): Promise<void> {
