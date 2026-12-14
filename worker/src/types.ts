@@ -408,6 +408,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -416,6 +417,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -424,6 +426,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["HETZNER_TOKEN"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -432,6 +435,8 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
     adminAudit: true,
     supportsCapacityMarket: true,
+    // Key-only cleanup can finish without observing an instance. Recover its identity first.
+    keyCleanupRequiresProvisioningRecovery: true,
   },
   {
     runtimeExtension: true,
@@ -445,6 +450,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: true,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -453,6 +459,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["GCP_CLIENT_EMAIL", "GCP_PRIVATE_KEY"],
     adminAudit: false,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: false,
@@ -461,6 +468,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["DAYTONA_CRABBOX_KEY"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -475,6 +483,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
 ] as const satisfies readonly {
   runtimeExtension: boolean;
@@ -483,6 +492,7 @@ export const coordinatorProviderRegistry = [
   requiredSecrets: readonly (keyof Env)[];
   adminAudit: boolean;
   supportsCapacityMarket: boolean;
+  keyCleanupRequiresProvisioningRecovery: boolean;
 }[];
 
 export type CoordinatorProviderSpec = (typeof coordinatorProviderRegistry)[number];
