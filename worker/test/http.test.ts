@@ -106,6 +106,14 @@ describe("coordinator health", () => {
 });
 
 describe("coordinator auth", () => {
+  it("requires authentication for an exact admin lease read", async () => {
+    const result = await prepareCoordinatorRequest(
+      new Request("https://example.test/v1/admin/leases/cbx_abcdef123456"),
+      { CRABBOX_ADMIN_TOKEN: "fixture-admin" } as Env,
+    );
+    expect(result).toMatchObject({ authenticated: false, response: { status: 401 } });
+  });
+
   it.each(["/v1/admin/leases", "/v1/pool", "/v1/usage?scope=all"])(
     "keeps %s bearer-only for signed-in portal admins",
     async (path) => {
@@ -843,6 +851,7 @@ describe("coordinator auth", () => {
 
   it.each([
     ["GET", "/v1/admin/leases", "admin-secret", "true"],
+    ["GET", "/v1/admin/leases/cbx_abcdef123456", "admin-secret", "true"],
     ["GET", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
     ["POST", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
   ])(

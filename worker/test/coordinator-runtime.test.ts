@@ -751,6 +751,7 @@ describe("coordinator runtimes", () => {
       ["GET", "/v1/whoami"],
       ["GET", "/v1/leases"],
       ["GET", "/v1/admin/leases"],
+      ["GET", "/v1/admin/leases/cbx_abcdef123456"],
       ["GET", "/v1/native-vnc/handoff"],
       ["GET", "/v1/leases/cbx_abcdef123456"],
       ["PUT", "/v1/leases/cbx_abcdef123456"],

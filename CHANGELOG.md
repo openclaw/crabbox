@@ -4,6 +4,7 @@
 
 ### Added
 
+- Coordinator: read an exact lease with `crabbox admin leases --id`, without scanning lease history. [PR 3393](https://github.com/openclaw/crabbox/pull/3393).
 - Run one-shot Linux commands on Google Colab with optional GPU selection and verified runtime cleanup. [PR 3392](https://github.com/openclaw/crabbox/pull/3392). Thanks @VACInc.
 
 - Fresh PR runs: skip the initial default branch checkout before checking out the requested PR on Linux and Windows. [PR 3385](https://github.com/openclaw/crabbox/pull/3385).

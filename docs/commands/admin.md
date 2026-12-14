@@ -12,6 +12,7 @@ Coordinator-backed `admin` commands require server-authorized admin access. An e
 crabbox admin leases
 crabbox admin retained-reconcile --json
 crabbox admin leases --state active --json
+crabbox admin leases --id cbx_abcdef123456 --json
 crabbox admin lease-audit --state expired --provider aws
 crabbox admin lease-audit --fail-on-live
 crabbox admin extend-lifetime --id cbx_abcdef123456 --owner alice@example.com --reason 'finish test' --expires-at 2026-10-12T12:00:00Z
@@ -31,6 +32,14 @@ crabbox admin delete cbx_... --force
 ```
 
 `release` and `delete` accept either a canonical `cbx_...` lease ID or an active slug, given positionally or via `--id`. Prefer the canonical ID when a slug lookup could be ambiguous. Add `--json` to any subcommand to print the structured record instead of the human-readable line.
+
+## Exact lease lookup
+
+Use `admin leases --id` with a canonical lease ID to read the recorded
+owner, provider identity, lifecycle state, and retention policy where available.
+The broker reads that record by ID without scanning lease history or contacting
+the provider. With `--json`, the command returns a one-element array. A missing
+record returns an error. Use the list filters separately.
 
 ## retire-create
 
