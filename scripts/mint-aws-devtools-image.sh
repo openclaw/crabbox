@@ -816,11 +816,8 @@ assert_selected_image() {
 capture_selection() {
   local lease="$1" out="$2"
   local -a statuses
-  local -a args=(admin leases --limit 100 --json)
-  [[ -z "${CRABBOX_OWNER:-}" ]] || args+=(--owner "$CRABBOX_OWNER")
-  [[ -z "${CRABBOX_ORG:-}" ]] || args+=(--org "$CRABBOX_ORG")
-  # Do not log the owner/org filter or persist the complete administrative listing.
-  "$CRABBOX_BIN" "${args[@]}" 2>"$out.error" |
+  # Fetch only the newly allocated lease. The protected relay denies collection reads.
+  "$CRABBOX_BIN" admin leases --id "$lease" --json 2>"$out.error" |
     node "$ROOT/scripts/devtools-image-proof.mjs" select "$lease" >"$out" 2>>"$out.error" &&
     statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
   [[ "${statuses[0]}" == "0" ]] || return "${statuses[0]}"
