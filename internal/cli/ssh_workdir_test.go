@@ -382,6 +382,8 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 	}
 	fixture := newGitCoherenceFixture(t)
 	runGit(t, fixture.origin, "update-ref", "refs/pull/1/head", fixture.b)
+	runGit(t, fixture.origin, "config", "uploadpack.allowFilter", "true")
+	mainOnlyBlob := gitOutput(fixture.origin, "rev-parse", fixture.c+":tracked.txt")
 	spec := FreshPRSpec{Owner: "example", Repo: "repo", Number: 1}
 	for _, mode := range []string{"dash", "absolute"} {
 		t.Run(mode, func(t *testing.T) {
@@ -399,12 +401,18 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 			mustWriteTestFile(t, filepath.Join(root, "keep"), "retained")
 			// Use Git's URL rewrite; clone, fetch, and checkout remain native and local.
 			gitConfig := filepath.Join(root, "gitconfig")
-			runGit(t, root, "config", "--file", gitConfig, "url."+fixture.origin+".insteadOf", "https://github.com/example/repo.git")
+			runGit(t, root, "config", "--file", gitConfig, "url.file://"+filepath.ToSlash(fixture.origin)+".insteadOf", "https://github.com/example/repo.git")
 			out, err := runWorkspacePathCommand(t, root, remoteFreshPRCheckoutCommand(workdir, spec), "", "GIT_CONFIG_GLOBAL="+gitConfig)
 			if err != nil {
 				t.Errorf("fresh PR checkout: %v (%d diagnostic bytes)", err, len(out))
 			}
 			requireGitOutput(t, selected, fixture.b, "rev-parse", "HEAD")
+			requireGitOutput(t, selected, fixture.c, "rev-parse", "origin/main")
+			requireGitOutput(t, selected, fixture.b, "merge-base", "HEAD", "origin/main")
+			localObjects := gitOutput(selected, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+			if strings.Contains(localObjects, mainOnlyBlob) {
+				t.Fatal("fresh PR checkout fetched a blob only needed by the default branch")
+			}
 			requireWorkspaceFile(t, filepath.Join(selected, "tracked.txt"), "B\n")
 			requireWorkspaceFile(t, filepath.Join(root, "keep"), "retained")
 		})
