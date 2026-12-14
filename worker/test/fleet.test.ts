@@ -26891,19 +26891,21 @@ describe("fleet lease identity and idle", () => {
         lease: { keep: false, state: "active" },
       });
       expect(keepTags).toEqual(["false", "false"]);
-      if (method === "PUT") {
-        const changedIntent = await fixture.create({ keep: false }, method);
-        expect(changedIntent.status).toBe(409);
-      }
-
       const releasePath = `/v1/leases/${fixture.creatingID}/release`;
-      for (const body of [{}, { delete: null }, { delete: "false" }]) {
-        const release = await fixture.fleet.fetch(
-          request("POST", releasePath, { headers: fixture.headers, body }),
-        );
-        expect(release.status).toBe(409);
-        await expect(release.json()).resolves.toMatchObject({ error: "explicit_release_required" });
-      }
+      const invalidReleases = await Promise.all(
+        [{}, { delete: null }, { delete: "false" }].map(async (body) => {
+          const release = await fixture.fleet.fetch(
+            request("POST", releasePath, { headers: fixture.headers, body }),
+          );
+          return { status: release.status, body: await release.json() };
+        }),
+      );
+      expect(invalidReleases).toMatchObject(
+        Array.from({ length: 3 }, () => ({
+          status: 409,
+          body: { error: "explicit_release_required" },
+        })),
+      );
       const retain = await fixture.fleet.fetch(
         request("POST", releasePath, { headers: fixture.headers, body: { delete: false } }),
       );
@@ -26924,6 +26926,13 @@ describe("fleet lease identity and idle", () => {
       });
     },
   );
+
+  it("rejects changing a suppressed keep flag when replaying a fixed AWS lease", async () => {
+    const fixture = awsIngressTestFleet();
+    expect((await fixture.create({ keep: true }, "PUT")).status).toBe(201);
+    expect((await fixture.create({ keep: false }, "PUT")).status).toBe(409);
+    expect(fixture.requests.filter(({ action }) => action === "RunInstances")).toHaveLength(1);
+  });
 
   it.each([
     { keep: true, body: {}, state: "active" },
