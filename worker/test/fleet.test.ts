@@ -1374,23 +1374,15 @@ describe("fleet cleanup inspection", () => {
         [`${pinned}/`, { ...body, awsRegion: "" }],
         [`${pinned}/`, { ...body, provider: "azure" }],
         [ordinary, { ...body, awsRegionOnly: true }],
+        [ordinary, { ...body, awsPreservePromotedRoot: true }],
       ] as const;
       const invalidResponses = await Promise.all(
         invalidRequests.map(([path, input]) =>
           fleet.fetch(request("PUT", path, { headers, body: input })),
         ),
       );
-      expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400]);
+      expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400, 400]);
       expect(create).not.toHaveBeenCalled();
-      if (refresh) {
-        expect((await fleet.fetch(request("PUT", pinned, { headers: caller, body }))).status).toBe(
-          403,
-        );
-        const directIntent = { ...body, awsPreservePromotedRoot: true };
-        expect(
-          (await fleet.fetch(request("PUT", ordinary, { headers, body: directIntent }))).status,
-        ).toBe(400);
-      }
       expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
       expect(create).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -1401,11 +1393,8 @@ describe("fleet cleanup inspection", () => {
       );
       const restarted = testFleet(storage, providers);
       expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
-      if (refresh) {
-        expect(
-          (await restarted.fetch(request("PUT", pinned, { headers: caller, body }))).status,
-        ).toBe(403);
-      }
+      const callerReplay = await restarted.fetch(request("PUT", pinned, { headers: caller, body }));
+      expect(callerReplay.status).toBe(refresh ? 403 : 200);
       expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
       expect(
         (
