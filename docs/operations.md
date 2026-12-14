@@ -797,8 +797,13 @@ for `main`. The environment policy governs eligible manual dispatch refs.
 Read back its selected rules before adding or updating the secret.
 [GitHub deployment ref policy](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
 
-Use the `coordinator` environment secret. Coordinate activation and rotation
-with other writers of this Worker, including the admin-token rotation job.
+The GitHub deployment and admin-token rotation jobs share a concurrency
+group. Each workflow also keeps a separate group, so at most one job from
+each workflow can contend for the shared group. Before activating or
+rotating credentials, coordinate with direct Cloudflare writers and drain
+runs started from revisions that predate the shared group. Dispatch fresh
+runs from `main` instead of rerunning older revisions during the change.
+
 The deployment workflow writes a private temporary file, passes it through
 Wrangler's `--secrets-file`, and removes it on success or failure. All supplied
 bindings ship in the same coordinator version used by Worker and Fleet,

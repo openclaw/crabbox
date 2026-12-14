@@ -8,6 +8,10 @@ const workflow = fs.readFileSync(
   path.join(repoRoot, ".github", "workflows", "coordinator-admin-token-rotate.yml"),
   "utf8",
 );
+const deployWorkflow = fs.readFileSync(
+  path.join(repoRoot, ".github", "workflows", "coordinator-deploy.yml"),
+  "utf8",
+);
 
 test("coordinator admin-token rotation is protected and manual", () => {
   assert.match(workflow, /^  workflow_dispatch:$/m);
@@ -22,7 +26,23 @@ test("coordinator admin-token rotation is protected and manual", () => {
   assert.match(workflow, /\[\[ "\$WORKFLOW_SHA" == "\$RUN_SHA" \]\]/);
   assert.match(workflow, /ref: \$\{\{ github\.workflow_sha \}\}/);
   assert.match(workflow, /persist-credentials: false/);
-  assert.match(workflow, /cancel-in-progress: false/);
+});
+
+test("deployment and rotation share a writer slot without cancelling one another", () => {
+  assert.match(
+    deployWorkflow,
+    /^concurrency:\n  group: coordinator-deploy\n  cancel-in-progress: false$/m,
+  );
+  assert.match(
+    workflow,
+    /^concurrency:\n  group: coordinator-admin-token-rotate\n  cancel-in-progress: false$/m,
+  );
+  const writerSlot =
+    /^    concurrency:\n      group: coordinator-production-write\n      cancel-in-progress: false$/m;
+  const deployJob = deployWorkflow.split(/^  deploy:\n/m)[1];
+  const rotateJob = workflow.split(/^  rotate:\n/m)[1];
+  assert.match(deployJob.split(/^  [\w-]+:\n/m)[0], writerSlot);
+  assert.match(rotateJob.split(/^  [\w-]+:\n/m)[0], writerSlot);
 });
 
 test("rotation keeps both credentials environment-scoped and off argv", () => {
