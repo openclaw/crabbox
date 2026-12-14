@@ -1,0 +1,91 @@
+{
+  "claim": {
+    "leaseID": "cbx_abcdef123456",
+    "revision": "9b43ccf82a1898a012fd74fc89136cdf",
+    "slug": "build-linux",
+    "provider": "tenki",
+    "cloudID": "session-1",
+    "cloudImmutableID": "session-1",
+    "providerScope": "endpoint:default|workspace:|project:",
+    "targetOS": "linux",
+    "repoRoot": "/fixture/repo",
+    "claimedAt": "2026-12-10T16:46:00Z",
+    "lastUsedAt": "2026-12-10T16:46:00Z",
+    "idleTimeoutSeconds": 1800,
+    "sshHost": "sandbox",
+    "sshPort": 22,
+    "labels": {
+      "class": "unknown",
+      "crabbox": "true",
+      "created_at": "1796921160",
+      "created_by": "crabbox",
+      "expires_at": "1796922960",
+      "fixed_intent_sha256": "646374e05ab78eafe0239de9a8c6861a8d9381685a31547a80c20529e4a649fe",
+      "idle_timeout": "1800",
+      "idle_timeout_secs": "1800",
+      "keep": "true",
+      "last_touched_at": "1796921160",
+      "lease": "cbx_abcdef123456",
+      "max_ttl_secs": "14400",
+      "name": "crabbox-build-linux-c80c2195",
+      "profile": "unknown",
+      "project_id": "project-owned",
+      "provider": "tenki",
+      "provider_key": "unknown",
+      "server_type": "example/image:latest",
+      "slug": "build-linux",
+      "state": "ready",
+      "target": "linux",
+      "tenki_fixed_route": "2ad15b244b3cd92f79cc4b24b440f5f1e337d43c3112e67e961e68a0473a5215",
+      "tenki_session_id": "session-1",
+      "ttl_secs": "3600",
+      "work_root": "/home/tenki/crabbox"
+    },
+    "fixedCreateIntent": {
+      "version": 1,
+      "fingerprint": "646374e05ab78eafe0239de9a8c6861a8d9381685a31547a80c20529e4a649fe",
+      "providerScope": "endpoint:default|workspace:|project:",
+      "slug": "build-linux",
+      "createdAt": "2026-12-10T16:46:00.578386Z",
+      "state": "acquired",
+      "attempt": {
+        "tenki": "{\"cpus\":2,\"diskGB\":20,\"image\":\"example/image:latest\",\"keep\":true,\"memoryMB\":4096,\"name\":\"crabbox-build-linux-c80c2195\",\"route\":\"2ad15b244b3cd92f79cc4b24b440f5f1e337d43c3112e67e961e68a0473a5215\",\"sessionId\":\"session-1\",\"token\":\"e463deb5ced9ba0b5c7ef2696b62a69c8aeefb2db79fe9909c605c9f8e5119e9\"}"
+      },
+      "journal": {
+        "version": 1,
+        "phase": "acquired",
+        "revision": 5
+      }
+    }
+  },
+  "session": {
+    "id": "session-1",
+    "name": "crabbox-build-linux-c80c2195",
+    "state": "RUNNING",
+    "project_id": "project-owned",
+    "cpu_cores": 2,
+    "memory_mb": 4096,
+    "disk_size_gb": 20,
+    "sticky": true,
+    "source_image_ref": "example/image:latest",
+    "source_snapshot_id": "",
+    "last_resume_error": "",
+    "metadata": {
+      "crabbox_create_attempt": "e463deb5ced9ba0b5c7ef2696b62a69c8aeefb2db79fe9909c605c9f8e5119e9",
+      "crabbox_created_at": "1796921160",
+      "crabbox_expires_at": "1796922960",
+      "crabbox_idle_timeout": "1800",
+      "crabbox_idle_timeout_secs": "1800",
+      "crabbox_intent_sha256": "646374e05ab78eafe0239de9a8c6861a8d9381685a31547a80c20529e4a649fe",
+      "crabbox_keep": "true",
+      "crabbox_last_touched_at": "1796921160",
+      "crabbox_lease_id": "cbx_abcdef123456",
+      "crabbox_provider": "tenki",
+      "crabbox_server_type": "example/image:latest",
+      "crabbox_slug": "build-linux",
+      "crabbox_target": "linux",
+      "crabbox_ttl_secs": "3600"
+    },
+    "tags": null
+  }
+}
