@@ -91,10 +91,6 @@ func coordinatorReadRetryReason(err error) string {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return ""
 	}
-	var decode coordinatorResponseDecodeError
-	if errors.As(err, &decode) {
-		return ""
-	}
 	var response CoordinatorHTTPError
 	if errors.As(err, &response) {
 		return coordinatorTransientUnavailableReason(err)
