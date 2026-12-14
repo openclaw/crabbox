@@ -634,7 +634,17 @@ func syncIncludes(cfg Config) []string {
 	return out
 }
 
-type gitCoherencePlan struct{ RemoteURL, Target, Tree, Branch string }
+type gitCoherencePlan struct {
+	RemoteURL, Target, Tree, Branch string
+	privateSeed                     bool
+}
+
+func (plan gitCoherencePlan) seedUmask() string {
+	if plan.privateSeed {
+		return "077"
+	}
+	return "022"
+}
 
 func (p gitCoherencePlan) seedEnabled() bool {
 	return p.RemoteURL != "" && normalizeGitRemoteURL(p.RemoteURL) == p.RemoteURL && p.Target != "" && (p.Branch != "" || p.Tree != "")
@@ -940,6 +950,7 @@ func syncFingerprintPathsAndSize(ctx context.Context, h hash.Hash, root string, 
 }
 
 type SyncManifest struct {
+	privateSeed              bool
 	seededExtraFiles         []string
 	hasSymlinks              bool
 	hasSpecialFiles          bool
@@ -1116,6 +1127,7 @@ func projectSyncManifest(root string, excludes SyncExcludeRules, includes, paths
 	trackedRegular, gitlinkPaths := scope.trackedRegular, scope.gitlinkPaths
 	seen := map[string]bool{}
 	manifest := SyncManifest{}
+	var regular, private int
 	for _, rel := range paths {
 		rel = filepath.ToSlash(rel)
 		protected, err := managed.contains(rel)
@@ -1138,8 +1150,15 @@ func projectSyncManifest(root string, excludes SyncExcludeRules, includes, paths
 		seen[rel] = true
 		manifest.Files = append(manifest.Files, rel)
 		manifest.Bytes += info.Size()
-		if info.Mode().IsRegular() && (info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || info.Mode().Perm() != 0o644 && info.Mode().Perm() != 0o755) {
-			manifest.seededExtraFiles = append(manifest.seededExtraFiles, rel)
+		if mode := info.Mode(); mode.IsRegular() {
+			regular++
+			special := mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0
+			if !special && (mode.Perm() == 0o600 || mode.Perm() == 0o700) {
+				private++
+			}
+			if special || (mode.Perm() != 0o644 && mode.Perm() != 0o755) {
+				manifest.seededExtraFiles = append(manifest.seededExtraFiles, rel)
+			}
 		}
 		manifest.hasSymlinks = manifest.hasSymlinks || info.Mode()&os.ModeSymlink != 0
 		manifest.hasSpecialFiles = manifest.hasSpecialFiles || (!info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0)
@@ -1150,11 +1169,31 @@ func projectSyncManifest(root string, excludes SyncExcludeRules, includes, paths
 			})
 		}
 	}
+	// A uniformly private checkout can be seeded with the same regular-file
+	// modes. Mixed modes still need the normal per-file repair.
+	if regular > 0 && private == regular && privateSeedDirectories(root, manifest.Files) {
+		manifest.privateSeed = true
+		manifest.seededExtraFiles = nil
+	}
 	sort.Strings(manifest.Files)
 	sort.Slice(manifest.ProtectedTrackedExcludes, func(i, j int) bool {
 		return manifest.ProtectedTrackedExcludes[i].Path < manifest.ProtectedTrackedExcludes[j].Path
 	})
 	return manifest, seen, nil
+}
+
+func privateSeedDirectories(root string, files []string) bool {
+	checked := map[string]bool{}
+	for _, file := range files {
+		for dir := filepath.Dir(file); dir != "." && !checked[dir]; dir = filepath.Dir(dir) {
+			info, err := os.Lstat(filepath.Join(root, dir))
+			if err != nil || info.Mode() != os.ModeDir|0o700 {
+				return false
+			}
+			checked[dir] = true
+		}
+	}
+	return true
 }
 
 type syncManifestScope struct {

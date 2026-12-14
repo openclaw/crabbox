@@ -17,7 +17,7 @@
 
 ### Fixed
 
-- Serialize coordinator deployments and admin-token rotations in GitHub Actions. [PR 3389](https://github.com/openclaw/crabbox/pull/3389).
+- Sync: skip redundant rsync work after seeding a Git checkout with matching private file and directory modes. [PR 3387](https://github.com/openclaw/crabbox/pull/3387).
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
 - Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
 - Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).
@@ -25,6 +25,7 @@
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
 - Coordinator: avoid duplicate pricing during lease admission and skip unnecessary history reads for filtered run listings. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
 - Deployment: wait for the default Fleet Durable Object and the edge Worker to report the deployed version. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
+- Serialize coordinator deployments and admin-token rotations in GitHub Actions. [PR 3389](https://github.com/openclaw/crabbox/pull/3389).
 - AWS: show expired kept instances in the coordinator sweep and read-only orphan audit without making them eligible for deletion. [PR 3369](https://github.com/openclaw/crabbox/pull/3369).
 - CLI: group matching SSH exit 255 warnings during guest cleanup and show a short reason while release continues. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
 - Coordinator: reduce repeated run history and lease admission scans on Cloudflare while preserving access checks and monthly budgets. [PR 3364](https://github.com/openclaw/crabbox/pull/3364).
