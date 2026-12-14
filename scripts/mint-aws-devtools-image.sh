@@ -923,10 +923,10 @@ warmup() {
   local request_file="" requested_lease=""
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
   if [[ "$region_bound" == "1" ]]; then
-    requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')"
-    mkdir -p "$warmup_handle_dir"
+    requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')" || return 1
+    mkdir -p "$warmup_handle_dir" || return 1
     request_file="$warmup_handle_dir/$label.request"
-    printf '%s\n%s\n' "$requested_lease" "$log" >"$request_file"
+    printf '%s\n%s\n' "$requested_lease" "$log" >"$request_file" || return 1
     printf 'region-bound %s request lease=%s region=%s\n' "$label" "$requested_lease" "$region" >&2
     args+=(--lease-id "$requested_lease" --aws-region-only "$region" --keep=false)
   fi
@@ -955,8 +955,8 @@ warmup() {
     lease="$(accepted_regional_lease "$request_file" || true)"
   fi
   if [[ -n "$lease" ]]; then
-    mkdir -p "$warmup_handle_dir"
-    printf '%s\n' "$lease" >"$(warmup_handle_path "$label")"
+    mkdir -p "$warmup_handle_dir" || return 1
+    printf '%s\n' "$lease" >"$(warmup_handle_path "$label")" || return 1
     [[ -z "$request_file" ]] || rm -f "$request_file"
   fi
   if [[ "$warmup_status" -ne 0 ]]; then

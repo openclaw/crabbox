@@ -759,8 +759,13 @@ func (b *coordinatorLeaseBackend) validateCoordinatorLeaseCreateResult(cfg Confi
 	if err := b.validateCoordinatorLeaseProviderIdentity(lease); err != nil {
 		return err
 	}
-	if cfg.awsRegionOnly && !strings.EqualFold(lease.Region, cfg.AWSRegion) {
-		return Exit(4, "coordinator lease region mismatch: requested=%s returned=%s lease=%s", cfg.AWSRegion, lease.Region, lease.ID)
+	if cfg.awsRegionOnly {
+		if lease.Provider != "aws" {
+			return Exit(4, "region-bound lease %s must return an explicit AWS provider", lease.ID)
+		}
+		if !strings.EqualFold(lease.Region, cfg.AWSRegion) {
+			return Exit(4, "coordinator lease region mismatch: requested=%s returned=%s lease=%s", cfg.AWSRegion, lease.Region, lease.ID)
+		}
 	}
 	if lease.TargetOS != "" && cfg.TargetOS != "" && !strings.EqualFold(lease.TargetOS, cfg.TargetOS) {
 		return Exit(4, "coordinator lease target mismatch: requested=%s returned=%s lease=%s", cfg.TargetOS, lease.TargetOS, lease.ID)
