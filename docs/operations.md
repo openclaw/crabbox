@@ -307,6 +307,12 @@ deployment; complete the Node deployment-proof checklist in
 [Portable Coordinator Runtime](plan/portable-coordinator.md) before production
 cutover.
 
+**Upgrade the coordinator before the CLI.** Older coordinators ignore
+`projection=summary` on single-lease reads and can wait for the provider.
+If that takes ten seconds, `crabbox run` can exit 7 before starting a command
+even when its lease is valid. Update all coordinator instances before rolling
+out the new CLI. Older clients can keep using the updated coordinator.
+
 ### Cloudflare Worker
 
 The `Deploy Coordinator` workflow deploys Worker runtime, configuration, and
