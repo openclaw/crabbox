@@ -28,6 +28,13 @@ const userTokenVersion = 3;
 const accessKeySetCache = new Map<string, AccessKeySetCacheEntry>();
 const accessKeySetLoads = new Map<string, Promise<AccessKeySetCacheEntry>>();
 
+type ScopedAdapterSecrets = Pick<
+  Env,
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN" | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
+>;
+type SessionAuthEnv = Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET"> &
+  ScopedAdapterSecrets;
+
 export interface AuthContext {
   authorized: boolean;
   admin: boolean;
@@ -38,6 +45,7 @@ export interface AuthContext {
   portalSession?: boolean;
   tokenExpiresAt?: string;
   githubGrant?: GitHubUserGrant;
+  runtimeAdapterLifecycleID?: string;
 }
 
 export interface GitHubUserGrant {
@@ -78,6 +86,8 @@ export async function authenticateRequest(
     | "CRABBOX_SHARED_OWNER"
     | "CRABBOX_ADMIN_TOKEN"
     | "CRABBOX_SESSION_SECRET"
+    | "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN"
+    | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
     | "CRABBOX_DEFAULT_ORG"
     | "CRABBOX_ACCESS_TEAM_DOMAIN"
     | "CRABBOX_ACCESS_AUD"
@@ -96,6 +106,9 @@ export async function authenticateRequest(
   portalCookieToken?: string,
 ): Promise<AuthContext | undefined> {
   const token = bearerToken(request);
+  // Browser sessions can become bearers after ingress reservation. Recheck at
+  // the authority owner so a scoped secret cannot acquire ordinary privileges.
+  if (token && scopedAdapterSecretOverlap(token, env)) return undefined;
   const trustedIdentity = context.trustedProxy ? trustedProxyIdentity(request, env) : undefined;
   if (portalCookieToken) {
     const payload = await verifyPortalToken(portalCookieToken, env).catch(() => undefined);
@@ -221,6 +234,11 @@ export function requestWithAuthContext(request: Request, auth: AuthContext): Req
   headers.set("x-crabbox-admin", auth.admin ? "true" : "false");
   headers.set("x-crabbox-owner", auth.owner);
   headers.set("x-crabbox-org", auth.org);
+  if (auth.runtimeAdapterLifecycleID) {
+    headers.set("x-crabbox-adapter-lifecycle-id", auth.runtimeAdapterLifecycleID);
+  } else {
+    headers.delete("x-crabbox-adapter-lifecycle-id");
+  }
   if (auth.login) {
     headers.set("x-crabbox-github-login", auth.login);
   } else {
@@ -269,6 +287,7 @@ export function requestWithoutTrustedHeaders(request: Request): Request {
   if (
     !request.headers.has("x-crabbox-internal") &&
     !request.headers.has("x-crabbox-proxy-secret") &&
+    !request.headers.has("x-crabbox-adapter-lifecycle-id") &&
     !request.headers.has("x-crabbox-admin-grant-version") &&
     !request.headers.has("x-crabbox-github-token-id") &&
     !request.headers.has("x-crabbox-github-sealed-credential") &&
@@ -280,6 +299,7 @@ export function requestWithoutTrustedHeaders(request: Request): Request {
   const headers = new Headers(request.headers);
   headers.delete("x-crabbox-internal");
   headers.delete("x-crabbox-proxy-secret");
+  headers.delete("x-crabbox-adapter-lifecycle-id");
   headers.delete("x-crabbox-admin-grant-version");
   headers.delete("x-crabbox-github-token-id");
   headers.delete("x-crabbox-github-sealed-credential");
@@ -303,21 +323,21 @@ interface SignedUserTokenInput {
 }
 
 export async function issueUserToken(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   input: SignedUserTokenInput,
 ): Promise<string> {
   return issueSignedUserToken(env, input, "crabbox-user", userTokenPrefix);
 }
 
 export async function issuePortalToken(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   input: SignedUserTokenInput,
 ): Promise<string> {
   return issueSignedUserToken(env, input, "crabbox-portal", portalTokenPrefix);
 }
 
 export async function sealPendingGitHubCredential(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   accessToken: string,
 ): Promise<string> {
   if (!accessToken || accessToken.length > githubAccessTokenMaxChars) {
@@ -327,14 +347,14 @@ export async function sealPendingGitHubCredential(
 }
 
 export async function openPendingGitHubCredential(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   credential: string,
 ): Promise<string | undefined> {
   return openGitHubCredential(credential, sessionSecret(env));
 }
 
 async function issueSignedUserToken(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   input: SignedUserTokenInput,
   typ: UserTokenPayload["typ"],
   prefix: string,
@@ -382,7 +402,7 @@ export function portalTokenExpiresAt(token: string): string | undefined {
 // Logout must revoke local sessions even when GitHub membership revalidation is unavailable.
 export async function verifiedUserTokenExpiresAtForRevocation(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
 ): Promise<string | undefined> {
   const payload = await verifyUserToken(token, env).catch(() => undefined);
   return payload ? new Date(payload.exp * 1000).toISOString() : undefined;
@@ -390,7 +410,7 @@ export async function verifiedUserTokenExpiresAtForRevocation(
 
 export async function verifiedPortalTokenExpiresAtForRevocation(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
 ): Promise<string | undefined> {
   const payload = await verifyPortalToken(token, env).catch(() => undefined);
   return payload ? new Date(payload.exp * 1000).toISOString() : undefined;
@@ -431,7 +451,7 @@ export async function authenticatePortalTokenForRevocation(
 export async function githubUserGrantIsCurrent(
   grant: GitHubUserGrant,
   identity: Pick<GitHubMembershipIdentity, "owner" | "org" | "login">,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET"> & GitHubMembershipEnv,
+  env: SessionAuthEnv & GitHubMembershipEnv,
   context: AuthRequestContext = {},
 ): Promise<boolean> {
   return (await githubUserGrantStatus(grant, identity, env, context)) === "current";
@@ -440,7 +460,7 @@ export async function githubUserGrantIsCurrent(
 export async function githubUserGrantStatus(
   grant: GitHubUserGrant,
   identity: Pick<GitHubMembershipIdentity, "owner" | "org" | "login">,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET"> & GitHubMembershipEnv,
+  env: SessionAuthEnv & GitHubMembershipEnv,
   context: AuthRequestContext = {},
 ): Promise<GitHubUserGrantStatus> {
   if (
@@ -470,21 +490,21 @@ export async function githubUserGrantStatus(
 
 async function verifyUserToken(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
 ): Promise<UserTokenPayload | undefined> {
   return verifySignedUserToken(token, env, userTokenPrefix, "crabbox-user");
 }
 
 async function verifyPortalToken(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
 ): Promise<UserTokenPayload | undefined> {
   return verifySignedUserToken(token, env, portalTokenPrefix, "crabbox-portal");
 }
 
 async function verifySignedUserToken(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
+  env: SessionAuthEnv,
   prefix: string,
   typ: UserTokenPayload["typ"],
 ): Promise<UserTokenPayload | undefined> {
@@ -549,7 +569,7 @@ function signedUserTokenParts(
   return { encodedPayload: parts[0], signature: parts[1] };
 }
 
-function sessionSecret(env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">): string {
+function sessionSecret(env: SessionAuthEnv): string {
   const error = userTokenSigningConfigurationError(env);
   if (error) {
     throw new Error(error);
@@ -557,9 +577,7 @@ function sessionSecret(env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_
   return env.CRABBOX_SESSION_SECRET!;
 }
 
-export function userTokenSigningConfigurationError(
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET">,
-): string | undefined {
+export function userTokenSigningConfigurationError(env: SessionAuthEnv): string | undefined {
   if (!env.CRABBOX_SESSION_SECRET) {
     return "CRABBOX_SESSION_SECRET is required for signed user tokens";
   }
@@ -569,7 +587,17 @@ export function userTokenSigningConfigurationError(
   ) {
     return "CRABBOX_SESSION_SECRET must differ from CRABBOX_SHARED_TOKEN";
   }
+  if (scopedAdapterSecretOverlap(env.CRABBOX_SESSION_SECRET, env)) {
+    return "CRABBOX_SESSION_SECRET must differ from scoped adapter credentials";
+  }
   return undefined;
+}
+
+function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): boolean {
+  return [
+    env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
+    env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN,
+  ].some((token) => token?.trim() && timingSafeEqual(value.trim(), token.trim()));
 }
 
 interface AccessIdentity {
@@ -582,9 +610,13 @@ function trustedProxyIdentity(
   env: Pick<
     Env,
     "CRABBOX_TRUSTED_USER_HEADER" | "CRABBOX_TRUSTED_USER_ORG" | "CRABBOX_TRUSTED_PROXY_SECRET"
-  >,
+  > &
+    ScopedAdapterSecrets,
 ): AuthContext | undefined {
   const requiredSecret = env.CRABBOX_TRUSTED_PROXY_SECRET;
+  // Possession of a scoped token must not become arbitrary proxy identity through
+  // another header when deployment secrets accidentally overlap.
+  if (requiredSecret && scopedAdapterSecretOverlap(requiredSecret, env)) return undefined;
   if (
     requiredSecret !== undefined &&
     (!requiredSecret ||
