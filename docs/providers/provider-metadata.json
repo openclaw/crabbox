@@ -292,6 +292,21 @@
     "auth": "API key via CRABBOX_CODESANDBOX_API_KEY or CodeSandbox env auth; env-only remote sandbox auth",
     "docs": "codesandbox.md"
   },
+  "colab": {
+    "status": "built-in",
+    "category": "delegated-sandbox",
+    "substrate": "Google Colab runtime",
+    "location": "cloud",
+    "ssh": "no",
+    "sync": "archive-sync",
+    "gpu": "optional",
+    "lifecycle": "One runtime per command",
+    "cleanup": "stop after run",
+    "bestFit": "One-shot Linux commands on CPU or GPU",
+    "caveat": "GPU availability and usage limits depend on the Colab account; no reuse",
+    "auth": "Local Colab CLI login",
+    "docs": "colab.md"
+  },
   "crownest": {
     "status": "built-in",
     "category": "delegated-sandbox",

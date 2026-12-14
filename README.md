@@ -239,7 +239,7 @@ access; discover them with `crabbox providers --feature url-bridge`.
 
 ## Providers
 
-**85 built-in providers plus the `external` plugin contract: 86 catalog entries.**
+**86 built-in providers plus the `external` plugin contract: 87 catalog entries.**
 The groups below follow the compiled catalog and link to each provider's setup
 and limitations. Some adapters delegate execution; service-control adapters do
 not run arbitrary commands. SSH, desktops, snapshots, and cleanup are not uniform.
@@ -303,6 +303,7 @@ Catalog category: `delegated-sandbox`.
 | [cloudflare-dynamic-workers](docs/providers/cloudflare-dynamic-workers.md) | Hosted Worker modules; no shell or filesystem sync. |
 | [cloudflare-sandbox](docs/providers/cloudflare-sandbox.md) | Cloudflare Sandbox Linux command execution through a bridge. |
 | [codesandbox](docs/providers/codesandbox.md) | Managed Linux development environments through a local Node SDK bridge. |
+| [colab](docs/providers/colab.md) | One-shot Google Colab Linux commands with optional GPU acceleration. |
 | [crownest](docs/providers/crownest.md) | Hosted Workspace Runs with archive sync and durable evidence; no downloads yet. |
 | [cubesandbox](docs/providers/cubesandbox.md) | Self-hosted E2B-compatible MicroVM command execution. |
 | [e2b](docs/providers/e2b.md) | Hosted ephemeral code sandbox. |

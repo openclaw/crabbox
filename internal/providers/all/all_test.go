@@ -1528,6 +1528,7 @@ func allBuiltInProviderNames() []string {
 		"cloudflare-sandbox",
 		"codesandbox",
 		"coder",
+		"colab",
 		"crownest",
 		"cua",
 		"cubesandbox",
