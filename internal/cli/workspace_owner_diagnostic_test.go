@@ -83,6 +83,7 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 	}{
 		{"setup", failure, "", "registration"},
 		{"lease", marker + " failed lease\n", "", "lease"},
+		{"clock", marker + " failed clock\n", "", "clock"},
 		{"first-failure", failure + marker + " failed handoff\n", "", "registration"},
 		{"workload", started + failure, failure, ""},
 		{"silent-start", started, "", ""},
@@ -175,5 +176,20 @@ func TestCommandStartupAfterEnvironment(t *testing.T) {
 	var setup *workspaceOwnerSetupError
 	if _, statErr := os.Stat(file); !os.IsNotExist(statErr) || !errors.As(err, &setup) || setup.phase != "lease" || starts != 0 {
 		t.Fatalf("setup crossed expiry: starts=%d output=%q error=%v", starts, output.String(), err)
+	}
+}
+
+func TestCommandStartupPreservesRestrictedPath(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("POSIX shell unavailable")
+	}
+	path := t.TempDir()
+	startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "restricted-path", expires: time.Now().Add(time.Minute)}
+	command := "PATH=" + shellQuote(path) + "; export PATH; " + commandWithStartup(SSHTarget{TargetOS: targetLinux}, `/bin/true && printf '%s' "$PATH"`, startup)
+	var output, diagnostic bytes.Buffer
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Stdout, cmd.Stderr = &output, &diagnostic
+	if err := cmd.Run(); err != nil || output.String() != path {
+		t.Fatalf("restricted PATH changed or blocked workload: output=%q error=%v diagnostic=%q", output.String(), err, diagnostic.String())
 	}
 }

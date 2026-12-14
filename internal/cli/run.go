@@ -3475,7 +3475,10 @@ afterSync:
 		if script == nil && witnessShell {
 			witnessCommand = []string{runCommandShellStringWithLiteralArgs(command, *shellMode, expansion.LiteralArgs)}
 		}
-		remote = witness.command(workdir, runEnv, envFiles, witnessCommand, witnessShell, script)
+		buildRemote = func(startup ...sshCommandStartup) string {
+			return witness.command(workdir, runEnv, envFiles, witnessCommand, witnessShell, script, startup...)
+		}
+		remote = buildRemote()
 		stderr = witness
 		// A transport failure is ambiguous after dispatch. Do not replay this
 		// observed workload on another port; readiness already selected the port.
@@ -3522,6 +3525,7 @@ afterSync:
 	if managedLease {
 		beforeDispatch = &sshBeforeDispatch{
 			command: func(startup sshCommandStartup) string { return buildRemote(startup) },
+			retry:   witness.discardRefusedSetup,
 			readExpiry: func(dispatchCtx context.Context) (time.Time, error) {
 				expires, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
 				if err == nil {
@@ -3548,7 +3552,7 @@ afterSync:
 	}
 	timeline.advance("command.complete")
 	var setupErr *workspaceOwnerSetupError
-	if errors.As(streamErr, &setupErr) && (setupErr.phase == "lease" || commandSetup != "" && setupErr.phase == "workspace") {
+	if errors.As(streamErr, &setupErr) && (setupErr.phase == "lease" || setupErr.phase == "clock" || commandSetup != "" && setupErr.phase == "workspace") {
 		return recordFailure(Exit(7, "%v", streamErr))
 	}
 	failureDownloadEligible := false

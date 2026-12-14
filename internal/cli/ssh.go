@@ -1021,6 +1021,7 @@ type sshBeforeDispatch struct {
 	readExpiry func(context.Context) (time.Time, error)
 	admit      func(context.Context) (started, done func(), err error)
 	command    func(sshCommandStartup) string
+	retry      func() error
 }
 
 var errSSHDispatchGrantChanged = errors.New("SSH dispatch grant changed during preparation")
@@ -1180,7 +1181,7 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 				if !isWindowsNativeTarget(target) {
 					expires = expires.Truncate(time.Second)
 				}
-				if expires.Before(p.startup.expires) || !time.Now().Before(p.startup.expires) {
+				if !expires.Equal(p.startup.expires) || !time.Now().Before(p.startup.expires) {
 					return sshPreparationError{errSSHDispatchGrantChanged}
 				}
 			}
@@ -1409,6 +1410,21 @@ func executeSSHDispatch(ctx context.Context, target *SSHTarget, remote string, i
 		transport.beforeDispatch = beforeDispatch[0]
 	}
 	err = transport.execute(ctx, target, limit, connectTimeout, attempts, stdout, stderr)
+	var setup *workspaceOwnerSetupError
+	if !transport.retirementUnconfirmed && errors.As(err, &setup) && setup.phase == "lease" && transport.beforeDispatch != nil && transport.beforeDispatch.readExpiry != nil {
+		expires, readErr := transport.beforeDispatch.readExpiry(ctx)
+		if !isWindowsNativeTarget(*target) {
+			expires = expires.Truncate(time.Second)
+		}
+		if readErr == nil && expires.After(startup.expires) && time.Now().Before(expires) {
+			if transport.beforeDispatch.retry != nil {
+				if retryErr := transport.beforeDispatch.retry(); retryErr != nil {
+					return false, errors.Join(err, retryErr)
+				}
+			}
+			err = sshPreparationError{errSSHDispatchGrantChanged}
+		}
+	}
 	return transport.retirementUnconfirmed, err
 }
 

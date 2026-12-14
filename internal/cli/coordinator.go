@@ -2678,9 +2678,6 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		return err
 	}, func(attempt int, err error) (time.Duration, bool) {
 		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
-		if attempt >= runAdmissionAttempts {
-			retry = coordinatorResponseErrorCode(err, http.StatusServiceUnavailable) == "coordinator_overloaded" || errors.Is(err, context.DeadlineExceeded)
-		}
 		if !retry || ctx.Err() != nil {
 			return 0, false
 		}

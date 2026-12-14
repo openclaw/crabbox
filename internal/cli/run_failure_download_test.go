@@ -35,11 +35,13 @@ func TestRunExitWitnessCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("sh", "-c", w.command(t.TempDir(), nil, nil, []string{tc.script}, true, nil))
+			startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "witness", expires: time.Now().Add(time.Minute)}
+			cmd := exec.Command("sh", "-c", w.command(t.TempDir(), nil, nil, []string{tc.script}, true, nil, startup))
 			cmd.Stdout = &out
-			cmd.Stderr = w
+			_, diagnostic, finish := workspaceOwnerSetupStreams(startup.marker, nil, w)
+			cmd.Stderr = diagnostic
 			cmd.Stdin = strings.NewReader("input\n")
-			runErr := cmd.Run()
+			runErr := finish(cmd.Run())
 			if runErr != nil {
 				t.Fatalf("transport did not normalize completed exit: %v stderr=%s", runErr, stderr.String())
 			}
@@ -165,6 +167,22 @@ func TestRunExitWitnessScriptAndDeadline(t *testing.T) {
 	defer cancel()
 	if _, err, eligible := w.finish(ctx, 0, nil); !errors.Is(err, context.DeadlineExceeded) || eligible {
 		t.Fatalf("deadline eligible=%t err=%v", eligible, err)
+	}
+}
+
+func TestRunExitWitnessRefusedSetupRetry(t *testing.T) {
+	w, err := newRunExitWitness(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := string(w.prefix)
+	w.Write(append(append([]byte{}, w.prefix...), []byte("exit:7\x1f")...))
+	if err := w.discardRefusedSetup(); err != nil || string(w.prefix) == old || w.exited {
+		t.Fatalf("refused setup was not reset: %v", err)
+	}
+	w.Write(append(append([]byte{}, w.prefix...), []byte("start\x1f")...))
+	if err := w.discardRefusedSetup(); err == nil {
+		t.Fatal("started workload became retryable")
 	}
 }
 

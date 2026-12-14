@@ -274,6 +274,32 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 	})
 }
 
+func TestRunLeaseRetriesRemainGrantBounded(t *testing.T) {
+	for _, status := range []int{429, 502, 504, 424} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					w := httptest.NewRecorder()
+					if attempts <= 5 {
+						w.Header().Set("Retry-After", "1")
+						w.WriteHeader(status)
+						io.WriteString(w, `{"error":"github_verification_unavailable","retryable":true}`)
+					} else {
+						io.WriteString(w, `{"run":{"id":"accepted"}}`)
+					}
+					return w.Result(), nil
+				})}}
+				run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: time.Now().Add(time.Minute)})
+				if err != nil || run.ID != "accepted" || attempts != 6 {
+					t.Fatalf("retryable confirmation stopped early: attempts=%d error=%v", attempts, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
