@@ -231,7 +231,10 @@ test("executor proves auth denial, FSR denial, three launches, rollback, and har
   assert.match(executor, /stale-cas-response\.json/);
   assert.match(executor, /"fastSnapshotRestore":true/);
   assert.match(executor, /mint_status" -ne 86/);
-  assert.match(executor, /promoted-selection[\s\S]*source-selection\.json.*seed-readback\.json/);
+  assert.match(
+    executor,
+    /promoted-selection[\s\S]*source-selection\.json.*seed-readback\.json.*selection-proof\.json/,
+  );
   assert.match(executor, /expected_launches=3/);
   assert.match(executor, /launch-count.*-eq "\$expected_launches"/);
   assert.match(executor, /kill -KILL "\$\$"/);
@@ -631,11 +634,29 @@ test("attestation gate requires FSR denial and exact mint or retained launch evi
       injectedAfterPromotedSmoke: true,
       launchCount: 3,
       smokeCount: 3,
+      normalSelection: true,
+      exactPromotedRevision: true,
+      selectedImageDigest: "a".repeat(64),
+      selectedRevisionDigest: "b".repeat(64),
     },
     hardKill: { executorKilled: true, cloudCredentialsPresent: false },
     log: "supplemental log can be empty of rollback assertions",
   };
   assert.doesNotThrow(() => module.verifyQualificationEvidence(attestation, proof));
+  for (const invalidSelection of [
+    { normalSelection: undefined, exactPromotedRevision: undefined },
+    { selectedImageDigest: "0".repeat(64) },
+    { selectedRevisionDigest: "0".repeat(64) },
+  ]) {
+    assert.throws(
+      () =>
+        module.verifyQualificationEvidence(attestation, {
+          ...proof,
+          execution: { ...proof.execution, ...invalidSelection },
+        }),
+      /does not prove the mint source used the seeded promotion/,
+    );
+  }
   assert.throws(
     () =>
       module.verifyQualificationEvidence(

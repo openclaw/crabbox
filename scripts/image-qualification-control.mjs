@@ -2193,6 +2193,15 @@ export function verifyQualificationEvidence(attestation, proof, retainedImage) {
   ) {
     throw new Error("attestation does not prove source/image/candidate/promoted launch order");
   }
+  if (
+    !retainedImage &&
+    (proof?.execution?.normalSelection !== true ||
+      proof?.execution?.exactPromotedRevision !== true ||
+      proof?.execution?.selectedImageDigest !== proof?.catalog?.priorImageDigest ||
+      proof?.execution?.selectedRevisionDigest !== proof?.catalog?.priorRevisionDigest)
+  ) {
+    throw new Error("attestation does not prove the mint source used the seeded promotion");
+  }
   const receipt = attestation.finalReceipt;
   if (
     !attestation.finalized ||

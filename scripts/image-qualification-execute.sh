@@ -253,7 +253,7 @@ process.stdout.write(leaseId);
   curl --fail --silent --show-error --max-time 30 -H "@$relay_headers" \
     "$QUALIFICATION_RELAY_URL/v1/admin/leases/$source_lease" >"$raw/source-selection.json"
   node "$ROOT/scripts/image-qualification-control.mjs" promoted-selection \
-    "$raw/source-selection.json" "$raw/seed-readback.json" "$raw/source-selection-proof.json"
+    "$raw/source-selection.json" "$raw/seed-readback.json" "$raw/selection-proof.json"
 fi
 [[ -f "$QUALIFICATION_ADAPTER_STATE/injected" ]]
 [[ -f "$QUALIFICATION_ADAPTER_STATE/promotion-receipt.json" ]]
@@ -319,7 +319,7 @@ node "$ROOT/scripts/image-qualification-control.mjs" verify-catalog \
 release_retained_lease
 node -e '
 const fs = require("node:fs");
-const selection = Number(process.argv[2]) === 1 ? JSON.parse(fs.readFileSync(process.argv[1])) : {};
+const selection = JSON.parse(fs.readFileSync(process.argv[1]));
 console.log(JSON.stringify({
   mintExit: 86, injectedAfterPromotedSmoke: true,
   launchCount: Number(process.argv[2]), smokeCount: Number(process.argv[3]), ...selection,
