@@ -187,11 +187,11 @@ func TestCommandStartupPreservesRestrictedPath(t *testing.T) {
 	}
 	path := t.TempDir()
 	startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "restricted-path", expires: time.Now().Add(time.Minute)}
-	command := "PATH=" + shellQuote(path) + "; export PATH; " + commandWithStartup(SSHTarget{TargetOS: targetLinux}, `/bin/true && printf '%s' "$PATH"`, startup)
+	command := "PATH=" + shellQuote(path) + "; cbx_start_now=keep; export PATH cbx_start_now; " + commandWithStartup(SSHTarget{TargetOS: targetLinux}, `/bin/true && printf '%s|%s' "$PATH" "$cbx_start_now"`, startup)
 	var output, diagnostic bytes.Buffer
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Stdout, cmd.Stderr = &output, &diagnostic
-	if err := cmd.Run(); err != nil || output.String() != path {
+	if err := cmd.Run(); err != nil || output.String() != path+"|keep" {
 		t.Fatalf("restricted PATH changed or blocked workload: output=%q error=%v diagnostic=%q", output.String(), err, diagnostic.String())
 	}
 }
