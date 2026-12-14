@@ -190,7 +190,8 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
     (path.join("/") === "v1/leases" ||
       path.join("/") === "v1/leases/capability-aware" ||
       path.join("/") === "v1/leases/resource-constrained" ||
-      path.join("/") === "v1/leases/from-checkpoint")
+      path.join("/") === "v1/leases/from-checkpoint" ||
+      path.join("/") === "v1/leases/aws-image-refresh")
   ) {
     return "direct";
   }
@@ -204,7 +205,9 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
     path[2] &&
     (path.length === 3 ||
       (path.length === 4 &&
-        ["from-checkpoint", "resource-constrained", "region-bound"].includes(path[3] ?? "")))
+        ["from-checkpoint", "resource-constrained", "region-bound", "aws-image-refresh"].includes(
+          path[3] ?? "",
+        )))
   ) {
     return "direct";
   }

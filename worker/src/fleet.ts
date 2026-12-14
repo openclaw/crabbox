@@ -1689,7 +1689,11 @@ export class FleetCoordinator {
       if (method === "POST" && parts.join("/") === "v1/leases/capability-aware") {
         return await this.createLease(request);
       }
-      if (method === "POST" && parts.join("/") === "v1/leases/resource-constrained") {
+      if (
+        method === "POST" &&
+        (parts.join("/") === "v1/leases/resource-constrained" ||
+          parts.join("/") === "v1/leases/aws-image-refresh")
+      ) {
         return await this.createLease(request);
       }
       if (
@@ -1697,7 +1701,7 @@ export class FleetCoordinator {
         parts[0] === "v1" &&
         parts[1] === "leases" &&
         parts[2] &&
-        (parts[3] === "resource-constrained" || parts[3] === "region-bound") &&
+        ["resource-constrained", "region-bound", "aws-image-refresh"].includes(parts[3] ?? "") &&
         parts.length === 4
       ) {
         return await this.createLease(request, undefined, undefined, undefined, parts[2]);
@@ -4333,7 +4337,45 @@ export class FleetCoordinator {
     if (input.awsRegionOnly !== undefined) {
       return json({ error: "region_binding_requires_qualified_route" }, { status: 400 });
     }
-    if (fixedLeaseID && pathParts(request)[3] === "region-bound") {
+    if (input.awsPreservePromotedRoot !== undefined) {
+      return json({ error: "image_refresh_requires_qualified_route" }, { status: 400 });
+    }
+    const route = pathParts(request)[fixedLeaseID ? 3 : 2];
+    const awsImageRefresh = route === "aws-image-refresh";
+    if (awsImageRefresh) {
+      if (!isAdminRequest(request)) {
+        return json(
+          { error: "forbidden", message: "AWS image refresh requires admin authentication" },
+          { status: 403 },
+        );
+      }
+      if (
+        input.provider !== "aws" ||
+        (input.target ?? input.targetOS ?? "linux") !== "linux" ||
+        input.awsUseStockImage ||
+        input.awsAMI ||
+        input.awsSnapshot ||
+        input.awsPrivate ||
+        (input.awsRootGB !== undefined && input.awsRootGB !== 0) ||
+        input.imageRequirements !== undefined ||
+        input.capacity?.minVCPUs !== undefined ||
+        input.capacity?.minMemoryMiB !== undefined ||
+        workspaceID ||
+        checkpointAuthorization ||
+        this.env.CRABBOX_AWS_AMI?.trim()
+      ) {
+        return json(
+          {
+            error: "invalid_aws_image_refresh",
+            message:
+              "AWS image refresh requires automatic promoted image selection and root size on a managed Linux lease",
+          },
+          { status: 400 },
+        );
+      }
+      input.awsPreservePromotedRoot = true;
+    }
+    if (fixedLeaseID && (route === "region-bound" || awsImageRefresh)) {
       if (input.provider !== "aws" || !sanitizeAWSRegion(input.awsRegion)) {
         return json(
           {

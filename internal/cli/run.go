@@ -115,6 +115,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	leaseFlags := registerLeaseCreateFlags(fs, defaults)
 	requestedLeaseID := fs.String("lease-id", "", "fixed lease ID for idempotent external-provider orchestration")
 	awsRegionOnly := fs.String("aws-region-only", "", "require this AWS region for a coordinator-managed fixed lease")
+	preservePromotedRoot := fs.Bool("aws-preserve-promoted-root", false, "size an AWS Linux image build lease to the selected promoted image root")
 	keep := fs.Bool("keep", defaults.WarmupKeep, "retain server across runs; recorded idle/TTL expiry still applies (config: warmup.keep)")
 	actionsRunner := fs.Bool("actions-runner", false, "register this box as an ephemeral GitHub Actions runner")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
@@ -144,6 +145,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 		}
 		cfg.awsRegionOnly = true
 	}
+	cfg.awsPreservePromotedRoot = *preservePromotedRoot
 	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
@@ -158,6 +160,11 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	if cfg.awsRegionOnly {
 		if _, managed := backend.(*coordinatorLeaseBackend); !managed {
 			return Exit(2, "--aws-region-only requires an AWS coordinator connection")
+		}
+	}
+	if cfg.awsPreservePromotedRoot {
+		if _, managed := backend.(*coordinatorLeaseBackend); !managed || cfg.Provider != "aws" || cfg.TargetOS != targetLinux {
+			return Exit(2, "--aws-preserve-promoted-root requires a managed AWS Linux lease")
 		}
 	}
 	if strings.TrimSpace(*requestedLeaseID) != "" {

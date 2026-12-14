@@ -816,11 +816,8 @@ assert_selected_image() {
 capture_selection() {
   local lease="$1" out="$2"
   local -a statuses
-  local -a args=(admin leases --limit 100 --json)
-  [[ -z "${CRABBOX_OWNER:-}" ]] || args+=(--owner "$CRABBOX_OWNER")
-  [[ -z "${CRABBOX_ORG:-}" ]] || args+=(--org "$CRABBOX_ORG")
-  # Do not log the owner/org filter or persist the complete administrative listing.
-  "$CRABBOX_BIN" "${args[@]}" 2>"$out.error" |
+  # Fetch only the newly allocated lease. The protected relay denies collection reads.
+  "$CRABBOX_BIN" admin leases --id "$lease" --json 2>"$out.error" |
     node "$ROOT/scripts/devtools-image-proof.mjs" select "$lease" >"$out" 2>>"$out.error" &&
     statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
   [[ "${statuses[0]}" == "0" ]] || return "${statuses[0]}"
@@ -844,17 +841,15 @@ assert_region() {
 capacity_rejected() {
   node - "$@" <<'NODE'
 const fs = require("node:fs");
-const [log, handle, store, offset, request] = process.argv.slice(2);
+const [log, handle, store, offset, request, expectedRoute] = process.argv.slice(2);
 if (handle && fs.existsSync(handle)) process.exit(1);
 const text = fs.readFileSync(log, "utf8");
-let expectedRoute = "POST /v1/leases";
 let requested;
 if (request) {
   const lines = fs.readFileSync(request, "utf8").split("\n");
   requested = lines[0];
   if (!/^cbx_[a-f0-9]{12}$/.test(requested) || lines[1] !== log ||
       text.includes("region-bound allocation accepted:")) process.exit(1);
-  expectedRoute = `PUT /v1/leases/${requested}/region-bound`;
 }
 const hasLease = value => value && typeof value === "object" &&
   (value.leaseId || Object.values(value).some(hasLease));
@@ -901,8 +896,8 @@ NODE
 }
 
 run_with_capacity_wait() {
-  local label="$1" log="$2" handle="$3" store="$4" request="$5"
-  shift 5
+  local label="$1" log="$2" handle="$3" store="$4" request="$5" route="$6"
+  shift 6
   local deadline="" attempt=1 remaining delay store_size command_status
   local -a statuses
   while true; do
@@ -914,7 +909,7 @@ run_with_capacity_wait() {
     [[ "$command_status" != 0 ]] || return "${statuses[1]}"
     # Never retry an output failure or any evidence of an allocated lease.
     [[ "${statuses[1]}" == 0 ]] || return "$command_status"
-    capacity_rejected "$log" "$handle" "$store" "$store_size" "$request" || return "$command_status"
+    capacity_rejected "$log" "$handle" "$store" "$store_size" "$request" "$route" || return "$command_status"
     [[ -n "$deadline" ]] || deadline=$((SECONDS + $(duration_seconds "$capacity_wait")))
     remaining=$((deadline - SECONDS))
     if ((remaining <= 0)); then
@@ -947,7 +942,7 @@ warmup() {
   mkdir -p "$log_dir"
   log="$(mktemp "$log_dir/image-mint-${log_image_name}-${label}-${log_id}.log.XXXXXX")"
   local -a args
-  local request_file="" requested_lease=""
+  local request_file="" requested_lease="" route="POST /v1/leases"
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
   if [[ "$region_bound" == "1" ]]; then
     requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')" || return 1
@@ -956,10 +951,15 @@ warmup() {
     printf '%s\n%s\n' "$requested_lease" "$log" >"$request_file" || return 1
     printf 'region-bound %s request lease=%s region=%s\n' "$label" "$requested_lease" "$region" >&2
     args+=(--lease-id "$requested_lease" --aws-region-only "$region" --keep=false)
+    route="PUT /v1/leases/$requested_lease/region-bound"
   fi
   local -a env_args=()
   [[ -n "$region" ]] && env_args+=(CRABBOX_AWS_REGION="$region" AWS_REGION="$region")
   if [[ "$label" == "source" ]]; then
+    if [[ "$target" == "linux" && "$stock_source" == "0" ]]; then
+      args+=(--aws-preserve-promoted-root)
+      route="${route%/region-bound}/aws-image-refresh"
+    fi
     env_args+=(CRABBOX_AWS_STOCK_IMAGE="$stock_source" CRABBOX_AWS_ROOT_GB="${source_root_gb:-0}")
     [[ -z "$windows_source_os" ]] || env_args+=(CRABBOX_OS="$windows_source_os")
   fi
@@ -967,9 +967,9 @@ warmup() {
   printf 'warming %s lease log=%s\n' "$label" "$log" >&2
   local warmup_status=0
   if [[ "${#env_args[@]}" -gt 0 ]]; then
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" "$route" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   else
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" "$route" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   fi
   local lease ready_lease
   ready_lease="$(lease_from_log "$log" || true)"
@@ -1066,7 +1066,7 @@ measure_cohort() {
     selection="$measurement_dir/$phase-$sample.selection.json"
     # Fresh acquisition with a durable cleanup handle; this wrapper owns stop on every outcome.
     run_status=0
-    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" "" \
+    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" "" "POST /v1/leases" \
       "${env_args[@]}" "$CRABBOX_BIN" run --provider aws --target linux \
       --arch x86_64 --class "$server_class" --type "$server_type" --market on-demand \
       --ttl "$ttl" --idle-timeout "$idle_timeout" --desktop --browser \

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,6 +35,8 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 		{name: "fixed AWS", provider: "aws", wantRejected: true},
 		{name: "region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, wantRejected: true},
 		{name: "ambiguous region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, ambiguousFirst: true},
+		{name: "region-bound image refresh", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1", "--aws-preserve-promoted-root"}, wantRejected: true},
+		{name: "ambiguous region-bound image refresh", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1", "--aws-preserve-promoted-root"}, ambiguousFirst: true},
 		{name: "fixed Azure", provider: "azure", wantRejected: true},
 		{name: "resource constrained", provider: "aws", flags: []string{"--min-vcpus", "4"}, wantRejected: true},
 		{name: "timing opt out", provider: "aws", withoutTiming: true},
@@ -63,7 +66,9 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 			var creates, reads, redirects atomic.Int32
 			path := "/v1/leases/" + leaseID
 			method := http.MethodPut
-			if len(tc.flags) > 0 && tc.flags[0] == "--aws-region-only" {
+			if slices.Contains(tc.flags, "--aws-preserve-promoted-root") {
+				path += "/aws-image-refresh"
+			} else if len(tc.flags) > 0 && tc.flags[0] == "--aws-region-only" {
 				path += "/region-bound"
 			} else if len(tc.flags) > 0 {
 				path += "/resource-constrained"

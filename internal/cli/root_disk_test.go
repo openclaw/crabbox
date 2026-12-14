@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 )
 
@@ -108,6 +109,34 @@ func TestCoordinatorAWSRootSizeIntent(t *testing.T) {
 			}
 			if body["awsRootGB"] != float64(size) {
 				t.Fatalf("sent root %v, want %d", body["awsRootGB"], size)
+			}
+		})
+	}
+}
+
+func TestCoordinatorAWSImageRefreshRequiresQualifiedRoute(t *testing.T) {
+	const leaseID = "cbx_abcdef123456"
+	for _, fixed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixed=%t", fixed), func(t *testing.T) {
+			method, path := http.MethodPost, "/v1/leases/aws-image-refresh"
+			if fixed {
+				method, path = http.MethodPut, "/v1/leases/"+leaseID+"/aws-image-refresh"
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != method || r.URL.Path != path {
+					t.Errorf("unexpected create %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer server.Close()
+			cfg := BaseConfig()
+			cfg.Provider, cfg.TargetOS, cfg.AWSRegion = "aws", targetLinux, "eu-west-1"
+			cfg.awsPreservePromotedRoot, cfg.awsRegionOnly = true, fixed
+			client := CoordinatorClient{BaseURL: server.URL, Client: server.Client()}
+			if _, err := client.createLease(t.Context(), cfg, "ssh-ed25519 test", false, leaseID, "test", "", fixed); err == nil || calls.Load() != 1 {
+				t.Fatalf("expected unsupported route to fail without alternate create, calls=%d err=%v", calls.Load(), err)
 			}
 		})
 	}

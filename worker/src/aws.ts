@@ -3322,7 +3322,9 @@ export class EC2SpotClient {
     });
     let rootGB = config.awsRootGB || positiveInt(this.env.CRABBOX_AWS_ROOT_GB);
     let rootDevice = "/dev/sda1";
-    if (!rootGB) {
+    const preservePromotedRoot =
+      config.awsPreservePromotedRoot && launchConfig.selectedImage?.source === "promoted";
+    if (!rootGB || preservePromotedRoot) {
       const root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
       const images = items(record(root["imagesSet"])["item"]).map(record);
       if (images.length === 0 && Object.hasOwn(root, "imagesSet")) {
@@ -3344,7 +3346,8 @@ export class EC2SpotClient {
           `resolve AWS root disk minimum: AMI ${imageID} has no root EBS volume size`,
         );
       }
-      rootGB = Math.max(defaultRootGB(config.class), minimum);
+      // A bake snapshots its source disk, so class sizing would become the next AMI minimum.
+      rootGB = preservePromotedRoot ? minimum : Math.max(defaultRootGB(config.class), minimum);
     }
     const instanceProfile = config.awsProfile || this.env.CRABBOX_AWS_INSTANCE_PROFILE || "";
     const subnetID = config.awsSubnetID || this.env.CRABBOX_AWS_SUBNET_ID || "";

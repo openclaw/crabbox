@@ -1321,46 +1321,91 @@ describe("fleet cleanup inspection", () => {
     };
   }
 
-  it("binds an explicit AWS region to the fixed create intent and its replay", async () => {
-    const storage = new MemoryStorage();
+  it("admits the on-demand AWS publisher source through the image refresh POST", async () => {
     const create = vi.fn<(config: LeaseConfig) => void>();
-    const providers = {
-      aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
-    };
-    const fleet = testFleet(storage, providers);
-    const leaseID = "cbx_abcdef123456";
-    const ordinary = `/v1/leases/${leaseID}`;
-    const pinned = `${ordinary}/region-bound`;
-    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
-    const body = { provider: "aws", awsRegion: "eu-west-1", sshPublicKey: "ssh-ed25519 test" };
-    const invalidRequests = [
-      [`${pinned}/`, { ...body, awsRegion: "" }],
-      [`${pinned}/`, { ...body, provider: "azure" }],
-      [ordinary, { ...body, awsRegionOnly: true }],
-    ] as const;
-    const invalidResponses = await Promise.all(
-      invalidRequests.map(([path, input]) =>
-        fleet.fetch(request("PUT", path, { headers, body: input })),
-      ),
+    const fleet = testFleet(new MemoryStorage(), {
+      aws: fakeProvider(create, {
+        provider: "aws",
+        cloudID: "i-image-source",
+        region: "eu-west-1",
+      }),
+    });
+    const response = await fleet.fetch(
+      request("POST", "/v1/leases/aws-image-refresh", {
+        headers: { "x-crabbox-admin": "true" },
+        body: {
+          provider: "aws",
+          target: "linux",
+          awsRootGB: 0,
+          capacity: { market: "on-demand" },
+          sshPublicKey: "ssh-ed25519 test",
+        },
+      }),
     );
-    expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400]);
-    expect(create).not.toHaveBeenCalled();
-    expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
+    expect(response.status).toBe(201);
     expect(create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ awsRegion: "eu-west-1", awsRegionOnly: true }),
+      expect.objectContaining({ awsPreservePromotedRoot: true, capacityMarket: "on-demand" }),
     );
-    const restarted = testFleet(storage, providers);
-    expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
-    expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
-    expect(
-      (
-        await restarted.fetch(
-          request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
-        )
-      ).status,
-    ).toBe(409);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0]?.[0].awsRegionOnly).toBeUndefined();
   });
+
+  it.each(["region-bound", "aws-image-refresh"])(
+    "binds the %s AWS fixed create intent and replay",
+    async (route) => {
+      const storage = new MemoryStorage();
+      const create = vi.fn<(config: LeaseConfig) => void>();
+      const providers = {
+        aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
+      };
+      const fleet = testFleet(storage, providers);
+      const leaseID = "cbx_abcdef123456";
+      const ordinary = `/v1/leases/${leaseID}`;
+      const pinned = `${ordinary}/${route}`;
+      const refresh = route === "aws-image-refresh";
+      const caller = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+      const headers = { ...caller, ...(refresh ? { "x-crabbox-admin": "true" } : {}) };
+      const body = {
+        provider: "aws",
+        awsRegion: "eu-west-1",
+        sshPublicKey: "ssh-ed25519 test",
+        capacity: { market: "on-demand" },
+      };
+      const invalidRequests = [
+        [`${pinned}/`, { ...body, awsRegion: "" }],
+        [`${pinned}/`, { ...body, provider: "azure" }],
+        [ordinary, { ...body, awsRegionOnly: true }],
+        [ordinary, { ...body, awsPreservePromotedRoot: true }],
+      ] as const;
+      const invalidResponses = await Promise.all(
+        invalidRequests.map(([path, input]) =>
+          fleet.fetch(request("PUT", path, { headers, body: input })),
+        ),
+      );
+      expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400, 400]);
+      expect(create).not.toHaveBeenCalled();
+      expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          awsRegion: "eu-west-1",
+          awsRegionOnly: true,
+          ...(refresh ? { awsPreservePromotedRoot: true } : {}),
+        }),
+      );
+      const restarted = testFleet(storage, providers);
+      expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
+      const callerReplay = await restarted.fetch(request("PUT", pinned, { headers: caller, body }));
+      expect(callerReplay.status).toBe(refresh ? 403 : 200);
+      expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
+      expect(
+        (
+          await restarted.fetch(
+            request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
+          )
+        ).status,
+      ).toBe(409);
+      expect(create).toHaveBeenCalledTimes(1);
+    },
+  );
 
   describe("missing public IP recovery route", () => {
     it.each(["POST", "PUT"])(
