@@ -1193,6 +1193,9 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 				return sshPreparationError{err}
 			}
 		}
+		if quiescent, _ := ctx.Value(workspaceOwnerSettlementKey{}).(*bool); quiescent != nil {
+			*quiescent = false
+		}
 		return nil
 	}
 	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
@@ -1381,7 +1384,7 @@ func executeSSHDispatch(ctx context.Context, target *SSHTarget, remote string, i
 				startup.expires = startup.expires.Truncate(time.Second)
 			}
 			if !time.Now().Before(startup.expires) {
-				return false, sshPreparationError{Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")}
+				return false, sshPreparationError{&workspaceOwnerSetupError{phase: "lease", cause: Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")}}
 			}
 		}
 	}

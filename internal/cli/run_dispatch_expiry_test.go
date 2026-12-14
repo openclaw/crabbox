@@ -214,6 +214,20 @@ exit 0
 	}
 }
 
+func TestRunLeaseFractionalCutoffIsNoStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(200 * time.Millisecond)
+		expires := time.Now().Truncate(time.Second).Add(900 * time.Millisecond)
+		admitted := false
+		before := &sshBeforeDispatch{readExpiry: func(context.Context) (time.Time, error) { return expires, nil }, admit: func(context.Context) (func(), func(), error) { admitted = true; return nil, nil, nil }}
+		code, err := runSSHStreamResult(t.Context(), SSHTarget{TargetOS: targetLinux}, "unexpected", io.Discard, io.Discard, before)
+		var setup *workspaceOwnerSetupError
+		if code != 7 || admitted || !errors.As(err, &setup) || setup.phase != "lease" {
+			t.Fatalf("fractional cutoff lost no-start outcome: code=%d admitted=%t error=%v", code, admitted, err)
+		}
+	})
+}
+
 func TestCurrentRunLeaseExpiry(t *testing.T) {
 	for name, change := range map[string]func(*CoordinatorLease){
 		"renewed":              nil,
