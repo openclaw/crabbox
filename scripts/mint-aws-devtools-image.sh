@@ -376,6 +376,14 @@ cleanup() {
         lease="$(cat "$handle")"
         [[ -n "$lease" ]] && cleanup_leases+=("$lease")
       done
+      for handle in "$warmup_handle_dir"/*.request; do
+        [[ -f "$handle" ]] || continue
+        if lease="$(accepted_regional_lease "$handle")"; then
+          cleanup_leases+=("$lease")
+        else
+          printf 'verify the unacknowledged region-bound request recorded in %s before retrying\n' "$handle" >&2
+        fi
+      done
     fi
     for lease in "${cleanup_leases[@]}"; do
       [[ -n "$lease" ]] || continue
@@ -780,7 +788,17 @@ warmup_handle_path() {
 }
 
 clear_warmup_handle() {
-  rm -f "$(warmup_handle_path "$1")"
+  local handle
+  handle="$(warmup_handle_path "$1")"
+  rm -f "$handle" "${handle%.lease}.request"
+}
+
+accepted_regional_lease() {
+  local requested log
+  { IFS= read -r requested && IFS= read -r log; } <"$1" || return 1
+  [[ "$requested" =~ ^cbx_[a-f0-9]{12}$ ]] || return 1
+  grep -Fxq "region-bound allocation accepted: lease=$requested region=$region" "$log" || return 1
+  printf '%s\n' "$requested"
 }
 
 assert_selected_image() {
@@ -902,10 +920,13 @@ warmup() {
   mkdir -p "$log_dir"
   log="$(mktemp "$log_dir/image-mint-${log_image_name}-${label}-${log_id}.log.XXXXXX")"
   local -a args
+  local request_file="" requested_lease=""
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
   if [[ "$region_bound" == "1" ]]; then
-    local requested_lease
     requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')"
+    mkdir -p "$warmup_handle_dir"
+    request_file="$warmup_handle_dir/$label.request"
+    printf '%s\n%s\n' "$requested_lease" "$log" >"$request_file"
     printf 'region-bound %s request lease=%s region=%s\n' "$label" "$requested_lease" "$region" >&2
     args+=(--lease-id "$requested_lease" --aws-region-only "$region" --keep=false)
   fi
@@ -923,11 +944,20 @@ warmup() {
   else
     run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   fi
-  local lease
-  lease="$(lease_from_log "$log" || true)"
+  local lease ready_lease
+  ready_lease="$(lease_from_log "$log" || true)"
+  lease="$ready_lease"
+  if [[ -n "$request_file" ]]; then
+    if [[ -n "$ready_lease" && "$ready_lease" != "$requested_lease" ]]; then
+      printf 'region-bound warmup returned a different lease ID; refusing to adopt it\n' >&2
+      return 1
+    fi
+    lease="$(accepted_regional_lease "$request_file" || true)"
+  fi
   if [[ -n "$lease" ]]; then
     mkdir -p "$warmup_handle_dir"
     printf '%s\n' "$lease" >"$(warmup_handle_path "$label")"
+    [[ -z "$request_file" ]] || rm -f "$request_file"
   fi
   if [[ "$warmup_status" -ne 0 ]]; then
     if [[ -n "$lease" && "$keep_lease" != "1" ]]; then
@@ -937,7 +967,7 @@ warmup() {
     fi
     return "$warmup_status"
   fi
-  if [[ -z "$lease" ]]; then
+  if [[ -z "$lease" || -z "$ready_lease" ]]; then
     printf 'warmup did not return a lease id for %s\n' "$label" >&2
     return 1
   fi

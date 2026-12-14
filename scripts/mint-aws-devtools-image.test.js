@@ -143,6 +143,18 @@ case "$1" in
     if [[ "$count" == "\${CRABBOX_FAKE_ROUTED_WARMUP:-1}" ]]; then
       CRABBOX_AWS_REGION="\${CRABBOX_FAKE_IMAGE_REGION-\${CRABBOX_AWS_REGION:-eu-west-1}}"
     fi
+    requested=""
+    prior=""
+    for arg in "$@"; do
+      if [[ "$prior" == --lease-id ]]; then requested="$arg"; fi
+      prior="$arg"
+    done
+    if [[ -n "$requested" ]]; then
+      printf '%s\\n' "$requested" >"\${CRABBOX_FAKE_LOG}.lease-id"
+      [[ "\${CRABBOX_FAKE_REGION_BOUND_FAIL:-0}" != unacknowledged ]] || exit 23
+      printf 'region-bound allocation accepted: lease=%s region=%s\\n' "$requested" "\${CRABBOX_AWS_REGION:-eu-west-1}"
+      [[ "\${CRABBOX_FAKE_REGION_BOUND_FAIL:-0}" != 1 ]] || exit 23
+    fi
     case "$count" in
       1)
         if [[ "\${CRABBOX_AWS_STOCK_IMAGE:-0}" == 1 && "\${CRABBOX_FAKE_STOCK_SOURCE_IGNORED:-0}" != 1 ]]; then
@@ -150,11 +162,11 @@ case "$1" in
         else
           printf 'image selected id=ami-previous source=promoted kind=aws-ami region=%s promoted_at=2026-09-01T00:00:00Z\\n' "\${CRABBOX_AWS_REGION-eu-west-1}"
         fi
-        printf '{"leaseId":"cbx_source"}\\n'
+        printf '{"leaseId":"%s"}\\n' "\${requested:-cbx_source}"
         ;;
       2)
         printf 'image selected id=%s source=explicit kind=aws-ami region=%s promoted_at=-\\n' "\${CRABBOX_AWS_AMI:-}" "\${CRABBOX_AWS_REGION:-eu-west-1}"
-        printf '{"leaseId":"cbx_candidate"}\\n'
+        printf '{"leaseId":"%s"}\\n' "\${requested:-cbx_candidate}"
         ;;
       *)
         printf 'image selected id=ami-devtools source=promoted kind=aws-ami region=%s promoted_at=2026-07-31T00:00:00Z\\n' "\${CRABBOX_AWS_REGION:-eu-west-1}"
@@ -171,6 +183,7 @@ case "$1" in
     lease=cbx_source
     [[ "$count" != 2 ]] || lease=cbx_candidate
     [[ "$count" != 3 ]] || lease=cbx_promoted
+    if [[ -f "\${CRABBOX_FAKE_LOG}.lease-id" ]]; then lease="$(cat "\${CRABBOX_FAKE_LOG}.lease-id")"; fi
     printf '[{"id":"%s","provider":"aws","target":"linux","region":"%s","serverType":"m7i.large","cloudID":"i-fixture","image":{"id":"ami-fixture","source":"stock","kind":"aws-ami","region":"%s"}}]\\n' "$lease" "\${CRABBOX_FAKE_LEASE_REGION-$observed_region}" "$observed_region"
     ;;
   run)
@@ -1777,6 +1790,37 @@ test("candidate-only mint binds both warmups to one region with unique lease IDs
   assert.equal(ids.length, 2);
   assert.notEqual(ids[0][1], ids[1][1]);
   assert.doesNotMatch(log, /args image promote|args checkpoint delete/);
+});
+
+test("region-bound mint stops an accepted lease after warmup fails before final JSON", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"], {
+    CRABBOX_BIN: fake.fake,
+    CRABBOX_FAKE_LOG: fake.log,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    CRABBOX_FAKE_REGION_BOUND_FAIL: "1",
+  });
+  assert.equal(result.code, 23, result.stderr);
+  const log = await readFile(fake.log, "utf8");
+  const id = log.match(/--lease-id (cbx_[a-f0-9]{12})/)?.[1];
+  assert.ok(id);
+  assert.ok(log.includes("args stop --provider aws --target linux " + id));
+  assert.doesNotMatch(log, /args checkpoint create|args image promote/);
+});
+
+test("region-bound mint preserves the request when no allocation was acknowledged", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"], {
+    CRABBOX_BIN: fake.fake,
+    CRABBOX_FAKE_LOG: fake.log,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    CRABBOX_FAKE_REGION_BOUND_FAIL: "unacknowledged",
+  });
+  assert.equal(result.code, 23, result.stderr);
+  assert.match(result.stderr, /verify the unacknowledged region-bound request/);
+  assert.doesNotMatch(await readFile(fake.log, "utf8"), /args stop|args checkpoint create/);
 });
 
 test("AWS mint rejects routed candidate and promoted warmups before smoke", async (t) => {

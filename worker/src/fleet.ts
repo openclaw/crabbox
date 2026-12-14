@@ -4328,7 +4328,7 @@ export class FleetCoordinator {
     if (input.awsRegionOnly !== undefined) {
       return json({ error: "region_binding_requires_qualified_route" }, { status: 400 });
     }
-    if (fixedLeaseID && new URL(request.url).pathname.endsWith("/region-bound")) {
+    if (fixedLeaseID && pathParts(request)[3] === "region-bound") {
       if (input.provider !== "aws" || !sanitizeAWSRegion(input.awsRegion)) {
         return json(
           {

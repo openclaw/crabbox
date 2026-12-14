@@ -402,6 +402,8 @@ For a candidate-only qualification, pair `--region-bound` with an explicit
 `--region` and `--no-promote`. The source and candidate each use a fixed AWS
 lease ID bound to that region before allocation. Both the CLI and coordinator
 must support this route. Older versions reject it before creating a lease.
+The launcher records each request before warmup and cleans up an acknowledged
+allocation even if warmup fails. Inspect any unacknowledged request before retrying.
 
 ### Bake Windows Server 2025 from stock
 
