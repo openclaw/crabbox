@@ -72,6 +72,7 @@ export interface LeaseConfig {
   selectedImage?: LeaseImageIdentity;
   awsRegion: string;
   awsRegionOnly?: true;
+  awsPreservePromotedRoot?: true;
   awsSpotMaxPriceUSD?: number;
   awsAMI: string;
   awsUseStockImage?: boolean;
@@ -451,6 +452,7 @@ export function leaseConfig(input: LeaseRequest, defaults: LeaseConfigDefaults =
     image: input.image ?? linuxOSImage?.hetznerImage ?? "ubuntu-24.04",
     awsRegion,
     ...(input.awsRegionOnly === true ? { awsRegionOnly: true } : {}),
+    ...(input.awsPreservePromotedRoot === true ? { awsPreservePromotedRoot: true } : {}),
     awsAMI: input.awsAMI ?? "",
     awsUseStockImage,
     ...(awsNestedVirtualization ? { awsNestedVirtualization } : {}),

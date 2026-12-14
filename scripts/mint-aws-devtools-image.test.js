@@ -2085,15 +2085,16 @@ if (key) {
   const failure = ${JSON.stringify(failures)}[key];
   if (failure && attempts[key].length <= (failure.count ?? 1)) {
     const diagnostic = failure.error ?? ${JSON.stringify(fleetCapacityError)};
+    const refresh = args.includes("--aws-preserve-promoted-root");
     if (args.includes("--aws-region-only")) {
       const id = option("--lease-id");
       if (!failure.noReceipt) console.log(JSON.stringify({provider: "aws", exitCode: 1, creationRejected: {
         version: 1, requestedLeaseId: failure.receiptId ?? id, code: "cost_limit_exceeded",
       }}));
       if (failure.accepted) console.error("region-bound allocation accepted: lease=" + id + " region=" + option("--aws-region-only"));
-      console.error(diagnostic.replace("POST /v1/leases", "PUT /v1/leases/" + id + "/region-bound"));
+      console.error(diagnostic.replace("POST /v1/leases", "PUT /v1/leases/" + id + (refresh ? "/aws-image-refresh" : "/region-bound")));
     } else {
-      console.error(diagnostic);
+      console.error(refresh ? diagnostic.replace("POST /v1/leases:", "POST /v1/leases/aws-image-refresh:") : diagnostic);
     }
     if (failure.leaseId) console.log(JSON.stringify({leaseId: failure.leaseId}));
     if (args.includes("--timing-record")) {
@@ -2172,6 +2173,7 @@ test("capacity wait retries source, candidate and promoted warmups with identica
   for (const phase of ["source", "candidate", "promoted"]) {
     assert.equal(attempts[phase].length, 2);
     assert.deepEqual(attempts[phase][0], attempts[phase][1]);
+    assert.equal(attempts[phase][0].includes("--aws-preserve-promoted-root"), phase === "source");
     assert.match(result.stderr, new RegExp(`capacity.*${phase}.*retrying in 120s`));
   }
   const log = await readFile(fake.log, "utf8");
@@ -3144,6 +3146,7 @@ test("stock-source overrides only the source lease and records requested source 
       "source-options stock=0 root=0 command=warmup",
     ],
   );
+  assert.doesNotMatch(log, /--aws-preserve-promoted-root/);
   const sourceFile = (await readdir(fake.dir)).find((name) => name.endsWith("-source.json"));
   assert.ok(sourceFile);
   assert.deepEqual(JSON.parse(await readFile(path.join(fake.dir, sourceFile), "utf8")), {
