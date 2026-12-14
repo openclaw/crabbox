@@ -127,7 +127,7 @@ func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
 	return nil
 }
 
-// requireShareFlagValues rejects a value flag without its own value before the flags are reordered, so it never takes the lease, another flag or --help as its value. An explicit --user=<value> stays literal.
+// requireShareFlagValues rejects a value flag without its own value before the flags are reordered, so it never takes the lease, another of its flags or --help as its value; other dash-prefixed values such as owner -build-bot still work.
 func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
 	for i, arg := range args {
 		if arg == "--" {
@@ -140,11 +140,23 @@ func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
 		if fs.Lookup(name) == nil || isBoolFlag(fs, name) {
 			continue
 		}
-		if i+1 >= len(args) || (strings.HasPrefix(args[i+1], "-") && args[i+1] != "-") {
+		if i+1 >= len(args) || isShareFlagToken(fs, args[i+1]) {
 			return Exit(2, "flag needs an argument: -%s", name)
 		}
 	}
 	return nil
+}
+
+func isShareFlagToken(fs *flag.FlagSet, arg string) bool {
+	switch arg {
+	case "--", "-h", "-help", "--help":
+		return true
+	}
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+	return fs.Lookup(name) != nil
 }
 
 func shareCoordinator() (*CoordinatorClient, error) {
