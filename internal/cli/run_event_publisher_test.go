@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -384,19 +385,39 @@ func TestRunLeaseRenewalReadCrossesOldExpiry(t *testing.T) {
 }
 
 func TestRunLeaseMalformedAcknowledgementStopsEarly(t *testing.T) {
+	for _, body := range []string{"{invalid", "{", ""} {
+		t.Run(fmt.Sprintf("body=%q", body), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				puts := 0
+				client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					puts++
+					w := httptest.NewRecorder()
+					io.WriteString(w, body)
+					return w.Result(), nil
+				})}}
+				_, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: began.Add(time.Hour)})
+				if err == nil || puts != runAdmissionAttempts || time.Since(began) >= time.Minute {
+					t.Fatalf("malformed acknowledgement retained lease: puts=%d elapsed=%s error=%v", puts, time.Since(began), err)
+				}
+			})
+		})
+	}
+}
+
+func TestRunLeaseInterruptedSuccessBodyRecovers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		began := time.Now()
 		puts := 0
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			puts++
-			w := httptest.NewRecorder()
-			io.WriteString(w, "{invalid")
-			return w.Result(), nil
+			if puts <= 5 {
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(io.MultiReader(strings.NewReader("{"), iotest.ErrReader(io.ErrUnexpectedEOF))), Request: req}, nil
+			}
+			return coordinatorAsyncResponse(200, map[string]any{"run": CoordinatorRun{ID: "accepted"}})
 		})}}
-		_, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: began.Add(time.Hour)})
-		var syntax *json.SyntaxError
-		if !errors.As(err, &syntax) || puts != runAdmissionAttempts || time.Since(began) >= time.Minute {
-			t.Fatalf("malformed acknowledgement retained lease: puts=%d elapsed=%s error=%v", puts, time.Since(began), err)
+		run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: time.Now().Add(time.Minute)})
+		if err != nil || run.ID != "accepted" || puts != 6 {
+			t.Fatalf("interrupted response did not recover: puts=%d error=%v", puts, err)
 		}
 	})
 }

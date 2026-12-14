@@ -2983,6 +2983,23 @@ func (c *CoordinatorClient) addAccessHeaders(header http.Header) {
 	}
 }
 
+type coordinatorResponseDecodeError struct{ error }
+
+func (e coordinatorResponseDecodeError) Unwrap() error { return e.error }
+
+type coordinatorResponseReader struct {
+	io.Reader
+	err error
+}
+
+func (r *coordinatorResponseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
 func decodeCoordinatorResponse(method, path string, statusCode int, body io.Reader, out any) error {
 	if statusCode < 200 || statusCode >= 300 {
 		// Do not wait beyond the existing diagnostic cap. Reaching it cannot
@@ -3003,8 +3020,12 @@ func decodeCoordinatorResponse(method, path string, statusCode int, body io.Read
 			_, err := io.Copy(buf, body)
 			return err
 		}
-		if err := json.NewDecoder(body).Decode(out); err != nil {
-			return err
+		reader := coordinatorResponseReader{Reader: body}
+		if err := json.NewDecoder(&reader).Decode(out); err != nil {
+			if reader.err != nil {
+				return reader.err
+			}
+			return coordinatorResponseDecodeError{err}
 		}
 	}
 	return nil
