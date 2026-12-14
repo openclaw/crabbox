@@ -1020,6 +1020,7 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 type sshBeforeDispatch struct {
 	readExpiry func(context.Context) (time.Time, error)
 	admit      func(context.Context) (started, done func(), err error)
+	command    func(sshCommandStartup) string
 }
 
 var errSSHDispatchGrantChanged = errors.New("SSH dispatch grant changed during preparation")
@@ -1027,6 +1028,7 @@ var errSSHDispatchGrantChanged = errors.New("SSH dispatch grant changed during p
 type sshCommandStartup struct {
 	marker  string
 	expires time.Time
+	guarded bool
 }
 
 type sshTransportPreparation struct {
@@ -1381,6 +1383,10 @@ func executeSSHDispatch(ctx context.Context, target *SSHTarget, remote string, i
 				return false, sshPreparationError{Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")}
 			}
 		}
+	}
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && beforeDispatch[0].command != nil {
+		remote = beforeDispatch[0].command(startup)
+		startup.guarded = true
 	}
 	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize, startup)
 	if err != nil {
@@ -2482,11 +2488,14 @@ func remoteCommand(workdir string, env map[string]string, command []string) stri
 	return remoteCommandWithEnvFiles(workdir, env, nil, command)
 }
 
-func remoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string) string {
-	return remotePortableWorkloadCommand(workdir, env, envFiles, `exec "$@"`, command)
+func remoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string, startup ...sshCommandStartup) string {
+	return remotePortableWorkloadCommand(workdir, env, envFiles, `exec "$@"`, command, startup...)
 }
 
-func remotePortableWorkloadCommand(workdir string, env map[string]string, envFiles []string, body string, arguments []string) string {
+func remotePortableWorkloadCommand(workdir string, env map[string]string, envFiles []string, body string, arguments []string, startup ...sshCommandStartup) string {
+	if len(startup) > 0 {
+		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
+	}
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
 	b.WriteString(remotePortableShellInvocation(remoteBashLoginScript(body), nil))
@@ -2526,7 +2535,10 @@ func remoteShellCommand(workdir string, env map[string]string, script string) st
 	return remoteShellCommandWithEnvFiles(workdir, env, nil, script)
 }
 
-func remoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string) string {
+func remoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string, startup ...sshCommandStartup) string {
+	if len(startup) > 0 {
+		script = commandWithStartup(SSHTarget{TargetOS: targetLinux}, script, startup[0])
+	}
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
 	fmt.Fprintf(&b, "bash -lc %s bash \"$1\")", shellQuote(remoteBashLoginScript(script)))

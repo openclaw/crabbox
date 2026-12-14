@@ -259,3 +259,19 @@ func TestCurrentRunLeaseExpiry(t *testing.T) {
 		})
 	}
 }
+
+func TestCurrentRunLeaseExpiryRedactsDisplay(t *testing.T) {
+	const secret = "private-coordinator-response"
+	cause := CoordinatorHTTPError{Method: "GET", Path: "/v1/leases/fixture", StatusCode: http.StatusServiceUnavailable, Message: secret}
+	wrapped := runLeaseReadError{Exit(7, "safe display"), cause}
+	var response CoordinatorHTTPError
+	if wrapped.Error() != "safe display" || ExitCodeForError(wrapped, 0) != 7 || !errors.As(wrapped, &response) || coordinatorReadRetryReason(wrapped) == "" {
+		t.Fatal("safe display lost the typed retry cause")
+	}
+	cause.StatusCode = http.StatusForbidden
+	coord := &CoordinatorClient{BaseURL: "http://fixture.invalid", Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}}
+	_, err := currentRunLeaseExpiry(t.Context(), coord, "cbx_aaaaaaaaaaaa", "aws", Server{})
+	if err == nil || strings.Contains(err.Error(), secret) || ExitCodeForError(err, 0) != 7 || !errors.As(err, &response) || response.StatusCode != http.StatusForbidden {
+		t.Fatalf("lease read lost safe display or retry type: %v", err)
+	}
+}

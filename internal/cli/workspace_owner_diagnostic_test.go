@@ -133,7 +133,7 @@ func TestCommandStartupExpiry(t *testing.T) {
 			if expired {
 				expires = time.Now().Add(-time.Second)
 			}
-			startup := sshCommandStartup{workspaceOwnerSetupPrefix + "fixture", expires}
+			startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "fixture", expires: expires}
 			command := commandWithStartup(SSHTarget{TargetOS: targetLinux}, "sleep 2; printf done > "+shellQuote(file), startup)
 			var output bytes.Buffer
 			starts := 0
@@ -151,5 +151,29 @@ func TestCommandStartupExpiry(t *testing.T) {
 				t.Fatalf("started command did not outlive expiry: starts=%d file=%q error=%v", starts, data, err)
 			}
 		})
+	}
+}
+
+func TestCommandStartupAfterEnvironment(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("Bash unavailable")
+	}
+	root := t.TempDir()
+	env := filepath.Join(root, "environment")
+	file := filepath.Join(root, "executed")
+	if err := os.WriteFile(env, []byte("sleep 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "environment", expires: time.Now().Add(time.Second)}
+	command := remoteCommandWithEnvFiles(root, nil, []string{env}, []string{"sh", "-c", "printf done > " + shellQuote(file)}, startup)
+	var output bytes.Buffer
+	starts := 0
+	out, diagnostic, finish := workspaceOwnerSetupStreams(startup.marker, &output, &output, func() { starts++ })
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Stdout, cmd.Stderr = out, diagnostic
+	err := finish(cmd.Run())
+	var setup *workspaceOwnerSetupError
+	if _, statErr := os.Stat(file); !os.IsNotExist(statErr) || !errors.As(err, &setup) || setup.phase != "lease" || starts != 0 {
+		t.Fatalf("setup crossed expiry: starts=%d output=%q error=%v", starts, output.String(), err)
 	}
 }

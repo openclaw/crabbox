@@ -348,7 +348,9 @@ func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote s
 	var commandStartup sshCommandStartup
 	if len(startup) > 0 {
 		commandStartup = startup[0]
-		remote = commandWithStartup(target, remote, commandStartup)
+		if !commandStartup.guarded {
+			remote = commandWithStartup(target, remote, commandStartup)
+		}
 	}
 	owner := workspaceOwnerFromContext(ctx)
 	if owner == nil {

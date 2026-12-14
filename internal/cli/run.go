@@ -20,6 +20,14 @@ import (
 
 var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
 
+type runLeaseReadError struct {
+	display ExitError
+	cause   error
+}
+
+func (e runLeaseReadError) Error() string   { return e.display.Error() }
+func (e runLeaseReadError) Unwrap() []error { return []error{e.display, e.cause} }
+
 func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseID, provider string, server Server) (time.Time, error) {
 	readCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
 	defer cancel()
@@ -34,9 +42,9 @@ func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseI
 	if err != nil {
 		var response CoordinatorHTTPError
 		if errors.As(err, &response) && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) {
-			return time.Time{}, errors.Join(Exit(7, "The command did not start because the lease is missing or you cannot access it. Check your access or try again with a new lease."), err)
+			return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because the lease is missing or you cannot access it. Check your access or try again with a new lease."), err}
 		}
-		return time.Time{}, errors.Join(Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working."), err)
+		return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working."), err}
 	}
 	if lease.ID != leaseID || validateCoordinatorProviderIdentity(provider, leaseID, lease.Provider, server.legacyProvider) != nil || lease.Slug != ServerSlug(server) ||
 		server.CloudID != "" && lease.CloudID != server.CloudID || server.ID != 0 && lease.ServerID != server.ID ||
@@ -3264,7 +3272,7 @@ afterSync:
 		if !isWindowsNativeTarget(target) {
 			mkdirCommand += " && " + remoteInvalidateSyncFingerprintForTarget(target, workdir, plainManifestMode)
 		}
-		if !managedLease && canPrepareNoSyncWithCommand(target, lifecycleOwner, script, cfg, *preflight, expansion.Profile.Doctor.Enabled, envSelection, requiredArtifactChanges) {
+		if canPrepareNoSyncWithCommand(target, lifecycleOwner, script, cfg, *preflight, expansion.Profile.Doctor.Enabled, envSelection, requiredArtifactChanges) {
 			commandSetup = mkdirCommand
 		} else if script != nil && !isWindowsNativeTarget(target) && !*preflight && !expansion.Profile.Doctor.Enabled && len(envSelection.Profile) == 0 {
 			if err := uploadRunScriptAfter(ctx, target, workdir, script, mkdirCommand); err != nil {
@@ -3385,24 +3393,31 @@ afterSync:
 	runEnv = runExecutionMetadata(leaseID, executionRunID, ServerSlug(server))
 	envFiles := remoteRunEnvFiles(actionsEnvFile, profileEnvFile, commandEnv.File)
 	useShell := shouldUseShellWithLiteralArgs(command, expansion.LiteralArgs)
-	remote := remoteCommandWithEnvFiles(workdir, runEnv, envFiles, command)
-	if script != nil {
-		remote = remoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command)
-	} else if *shellMode {
-		remote = remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "))
-	} else if useShell {
-		remote = remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs))
-	}
-	if isWindowsNativeTarget(target) {
-		remote = windowsRemoteCommandWithEnvFiles(workdir, runEnv, envFiles, command)
-		if script != nil {
-			remote = windowsRemoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command)
-		} else if *shellMode {
-			remote = windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "))
-		} else if useShell {
-			remote = windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs))
+	buildRemote := func(startup ...sshCommandStartup) string {
+		if isWindowsNativeTarget(target) {
+			if script != nil {
+				return windowsRemoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command, startup...)
+			}
+			if *shellMode {
+				return windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "), startup...)
+			}
+			if useShell {
+				return windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs), startup...)
+			}
+			return windowsRemoteCommandWithEnvFiles(workdir, runEnv, envFiles, command, startup...)
 		}
+		if script != nil {
+			return remoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command, startup...)
+		}
+		if *shellMode {
+			return remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "), startup...)
+		}
+		if useShell {
+			return remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs), startup...)
+		}
+		return remoteCommandWithEnvFiles(workdir, runEnv, envFiles, command, startup...)
 	}
+	remote := buildRemote()
 	var logBuffer runLogBuffer
 	stdoutEvents := recorder.StreamWriter("stdout")
 	stderrEvents := recorder.StreamWriter("stderr")
@@ -3506,6 +3521,7 @@ afterSync:
 	dispatchRefused := false
 	if managedLease {
 		beforeDispatch = &sshBeforeDispatch{
+			command: func(startup sshCommandStartup) string { return buildRemote(startup) },
 			readExpiry: func(dispatchCtx context.Context) (time.Time, error) {
 				expires, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
 				if err == nil {

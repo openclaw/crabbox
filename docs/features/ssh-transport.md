@@ -142,8 +142,9 @@ credentials documented by that command.
 ## Managed command startup
 
 Coordinator-backed runs carry the confirmed lease expiry in the ordinary
-command payload. The remote handoff checks it before starting user code, so a
-slow SSH sign-in or staged setup cannot use an already-ended grant. POSIX
+command payload. The remote handoff checks it after workdir, environment and
+login-shell setup, immediately before invoking user code, so slow SSH sign-in
+or staged setup cannot use an already-ended grant. POSIX
 targets conservatively use whole seconds; a command may be refused during the
 last fractional second. Native Windows uses UTC milliseconds. This assumes
 the coordinator and guest clocks agree. The check does not limit the lifetime
