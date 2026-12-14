@@ -20,6 +20,9 @@ func (a App) share(ctx context.Context, args []string) error {
 	role := fs.String("role", string(CoordinatorShareUse), "role: use or manage")
 	list := fs.Bool("list", false, "list current sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
+	if err := requireShareFlagValues(fs, args); err != nil {
+		return err
+	}
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
@@ -69,6 +72,9 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	org := fs.Bool("org", false, "remove org sharing")
 	all := fs.Bool("all", false, "remove all sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
+	if err := requireShareFlagValues(fs, args); err != nil {
+		return err
+	}
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
@@ -117,6 +123,26 @@ func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
 	setIDFromFirstArg(fs, id)
 	if *id == "" {
 		return Exit(2, "%s", usage)
+	}
+	return nil
+}
+
+// requireShareFlagValues rejects a value flag without its own value before the flags are reordered, so it never takes the lease, another flag or --help as its value. An explicit --user=<value> stays literal.
+func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" || strings.Contains(arg, "=") {
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		if fs.Lookup(name) == nil || isBoolFlag(fs, name) {
+			continue
+		}
+		if i+1 >= len(args) || (strings.HasPrefix(args[i+1], "-") && args[i+1] != "-") {
+			return Exit(2, "flag needs an argument: -%s", name)
+		}
 	}
 	return nil
 }

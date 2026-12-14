@@ -33,6 +33,7 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		{name: "unshare two positional leases", args: []string{"unshare", "swift-crab", "blue-crab", "--all"}, wantErr: "usage: crabbox unshare"},
 		{name: "share two positional leases", args: []string{"share", "swift-crab", "blue-crab", "--user", "github:12345"}, wantErr: "usage: crabbox share"},
 		{name: "share user followed by another flag", args: []string{"share", "swift-crab", "--user", "--json"}, wantErr: "flag needs an argument: -user"},
+		{name: "share user followed by help", args: []string{"share", "swift-crab", "--user", "--help"}, wantErr: "flag needs an argument: -user"},
 		{name: "share explicit user value starting with a dash", args: []string{"share", "swift-crab", "--user=--json"}, requests: "GET PUT", body: `"--json":"use"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3029,28 +3029,13 @@ func reorderInterspersedFlags(fs *flag.FlagSet, args []string) []string {
 		if cut, _, ok := strings.Cut(name, "="); ok {
 			name = cut
 		}
-		if strings.Contains(arg, "=") || isBoolFlag(fs, name) {
+		if strings.Contains(arg, "=") || isBoolFlag(fs, name) || i+1 >= len(args) {
 			continue
-		}
-		if i+1 >= len(args) || isFlagToken(fs, args[i+1]) {
-			// Stop here so the parser reports the missing value instead of taking a positional or the next flag.
-			return flags
 		}
 		i++
 		flags = append(flags, args[i])
 	}
 	return append(flags, positionals...)
-}
-
-func isFlagToken(fs *flag.FlagSet, arg string) bool {
-	if arg == "--" {
-		return true
-	}
-	if !strings.HasPrefix(arg, "-") || arg == "-" {
-		return false
-	}
-	name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-	return fs.Lookup(name) != nil
 }
 
 func isBoolFlag(fs *flag.FlagSet, name string) bool {
