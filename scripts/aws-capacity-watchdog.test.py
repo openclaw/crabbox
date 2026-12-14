@@ -106,6 +106,7 @@ class WatchdogTest(unittest.TestCase):
             {
                 "RunningVCPUs": 32,
                 "StoppedEBSAttachments": 0,
+                "StoppedEBSGiB": 0,
                 "UnknownExpiryInstances": 2,
                 "UnknownCPUInstances": 0,
                 "CandidateInstances": 3,
@@ -145,6 +146,7 @@ class WatchdogTest(unittest.TestCase):
         expected = {
             "UnknownCPUInstances": 4,
             "StoppedEBSAttachments": 0,
+            "StoppedEBSGiB": 0,
             "UnknownExpiryInstances": 0,
             "CandidateInstances": 5,
             "OldestCandidateSeconds": 3600,
@@ -174,8 +176,13 @@ class WatchdogTest(unittest.TestCase):
         stopped["State"]["Name"] = "stopped"
         del stopped["CpuOptions"]
         stopped["BlockDeviceMappings"] = [
-            {"Ebs": {"Status": status}}
-            for status in ("attached", "attached", "detached")
+            {"Ebs": {"Status": status, "VolumeId": volume_id}}
+            for status, volume_id in (
+                ("attached", "vol-first"),
+                ("attached", "vol-second"),
+                ("attached", "vol-first"),
+                ("detached", "vol-unattached"),
+            )
         ]
         stopped["BlockDeviceMappings"].append({"DeviceName": "/dev/example"})
         diskless = {"State": {"Name": "stopped"}}
@@ -191,13 +198,62 @@ class WatchdogTest(unittest.TestCase):
             {"Reservations": [{"Instances": [stopped, diskless]}]},
             {"Filters": FILTERS, "MaxResults": 500, "NextToken": "more"},
         )
+        volume_params = {
+            "Filters": [{"Name": "volume-id", "Values": ["vol-first", "vol-second"]}],
+            "MaxResults": 100,
+        }
+        self.stub.add_response(
+            "describe_volumes",
+            {"Volumes": [{"VolumeId": "vol-second", "Size": 80}], "NextToken": "more"},
+            volume_params,
+        )
+        self.stub.add_response(
+            "describe_volumes",
+            {"Volumes": [{"VolumeId": "vol-first", "Size": 400}]},
+            {**volume_params, "NextToken": "more"},
+        )
         counts = self.run_scan()
-        self.assertEqual(counts["StoppedEBSAttachments"], 2)
+        self.assertEqual(counts["StoppedEBSAttachments"], 3)
+        self.assertEqual(counts["StoppedEBSGiB"], 480)
         self.assertEqual(counts["RunningVCPUs"], 4)
         self.assertEqual(counts["CandidateInstances"], 1)
         self.assertEqual(counts["KeptCandidateVCPUs"], 0)
         self.assertEqual(counts["UnknownExpiryInstances"], 0)
         self.assertEqual(counts["OldestCandidateSeconds"], 900)
+
+    def test_incomplete_volume_inventory_preserves_instance_metrics(self):
+        for failure in ("absent", "missing-size", "read-denied", "missing-id"):
+            with self.subTest(failure=failure):
+                self.cloudwatch.reset_mock()
+                ebs = {"Status": "attached"}
+                if failure != "missing-id":
+                    ebs["VolumeId"] = "vol-expected"
+                stopped = {
+                    "State": {"Name": "stopped"},
+                    "BlockDeviceMappings": [{"Ebs": ebs}],
+                }
+                self.stub.add_response(
+                    "describe_instances",
+                    {"Reservations": [{"Instances": [stopped, instance(NOW - 3600)]}]},
+                    {"Filters": FILTERS, "MaxResults": 500},
+                )
+                params = {
+                    "Filters": [{"Name": "volume-id", "Values": ["vol-expected"]}],
+                    "MaxResults": 100,
+                }
+                if failure == "read-denied":
+                    self.stub.add_client_error(
+                        "describe_volumes", "UnauthorizedOperation", expected_params=params
+                    )
+                elif failure != "missing-id":
+                    volumes = [] if failure == "absent" else [{"VolumeId": "vol-expected"}]
+                    self.stub.add_response("describe_volumes", {"Volumes": volumes}, params)
+                counts = self.run_scan()
+                self.assertNotIn("StoppedEBSGiB", counts)
+                self.assertEqual(counts["StoppedEBSAttachments"], 1)
+                self.assertEqual(counts["CandidateInstances"], 1)
+                self.assertEqual(counts["ScanComplete"], 1)
+                self.cloudwatch.put_metric_data.assert_called_once()
 
     def test_empty_region_resets_counts(self):
         self.stub.add_response(
@@ -266,7 +322,7 @@ class WatchdogTest(unittest.TestCase):
             ]
 
         ec2, metrics, logs = statements("ScanRole")
-        self.assertEqual(ec2["Action"], "ec2:DescribeInstances")
+        self.assertEqual(ec2["Action"], ["ec2:DescribeInstances", "ec2:DescribeVolumes"])
         self.assertEqual(
             ec2["Condition"]["StringEquals"]["aws:RequestedRegion"], "AWS::Region"
         )
