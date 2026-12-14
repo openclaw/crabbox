@@ -15,12 +15,24 @@ const artifactPair = {
   CRABBOX_ARTIFACTS_ACCESS_KEY_ID: "synthetic-artifact-access-id",
   CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY: "synthetic-artifact-secret-key",
 };
+const connectorConfig = {
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: "ab".repeat(32),
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "synthetic-adapter",
+  CRABBOX_RUNTIME_ADAPTER_OWNER: "synthetic-owner@example.com",
+  CRABBOX_RUNTIME_ADAPTER_ORG: "synthetic-org",
+};
+const lifecycleConfig = {
+  ...connectorConfig,
+  CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32),
+};
 const snapshot = 'synthetic-snapshot-"quoted"\nvalue';
 const sha = "a".repeat(40);
 const invalidBundleMessage =
   "::error::CRABBOX_ARTIFACTS_CREDENTIALS_JSON must be a JSON object containing exactly CRABBOX_ARTIFACTS_ACCESS_KEY_ID and CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY as nonempty strings.\n";
 const snapshotConflictMessage =
   "::error::Remove CRABBOX_DAYTONA_SNAPSHOT from the coordinator GitHub environment before clearing the Worker binding.\n";
+const invalidAdapterMessage =
+  "::error::CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON requires the connector token, adapter ID, runtime owner and runtime organization, with only an optional distinct lifecycle token, in their supported formats.\n";
 
 function fixture(t, overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "coordinator-deploy-test-"));
@@ -41,12 +53,18 @@ function fixture(t, overrides = {}) {
       TMPDIR: runnerTemp,
       RUNNER_TEMP: runnerTemp,
       CRABBOX_ARTIFACTS_CREDENTIALS_JSON: "",
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: "",
       CRABBOX_DAYTONA_SNAPSHOT: "",
       CLEAR_DAYTONA_SNAPSHOT: "",
       GITHUB_SHA: sha,
       CRABBOX_ARTIFACTS_ACCESS_KEY_ID: "synthetic-ignored-direct-access-id",
       CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY: "synthetic-ignored-direct-secret-key",
       CRABBOX_ARTIFACTS_SESSION_TOKEN: "synthetic-ignored-session-token",
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: "synthetic-ignored-connector-token",
+      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "synthetic-ignored-lifecycle-token",
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "synthetic-ignored-adapter-id",
+      CRABBOX_RUNTIME_ADAPTER_OWNER: "synthetic-ignored-owner",
+      CRABBOX_RUNTIME_ADAPTER_ORG: "synthetic-ignored-org",
       ...overrides,
     },
   };
@@ -128,6 +146,10 @@ if (event.command === "npm") process.exit(Number(process.env.DEPLOY_EXIT_CODE ||
   }
   assert.doesNotMatch(result.stdout + result.stderr, /synthetic-/);
   assert.doesNotMatch(JSON.stringify(events.map((event) => event.args)), /synthetic-/);
+  for (const token of [connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN, lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN]) {
+    assert.ok(!(result.stdout + result.stderr).includes(token));
+    assert.ok(!JSON.stringify(events.map((event) => event.args)).includes(token));
+  }
   return { ...result, events };
 }
 
@@ -148,6 +170,8 @@ function runPrepare(t, overrides = {}) {
   assert.ifError(result.error);
   assert.equal(result.stdout, "");
   assert.doesNotMatch(result.stderr, /synthetic-/);
+  assert.ok(!result.stderr.includes(connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN));
+  assert.ok(!result.stderr.includes(lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN));
   return {
     ...result,
     contents: fs.readFileSync(file, "utf8"),
@@ -273,6 +297,15 @@ test("coordinator deploy keeps optional credentials with the serialized environm
   );
   assert.match(
     workflow,
+    /CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: \$\{\{ secrets\.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON \}\}/,
+  );
+  assert.doesNotMatch(
+    workflow,
+    /secrets\.CRABBOX_RUNTIME_ADAPTER_(?:CONNECTOR_TOKEN|LIFECYCLE_TOKEN|CONNECTOR_ID|OWNER|ORG)/,
+  );
+  assert.doesNotMatch(workflow, /(?:vars|inputs)\.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON/);
+  assert.match(
+    workflow,
     /paths:\n(?:      - .*\n)*      - "scripts\/prepare-coordinator-deploy-secrets\.mjs"/,
   );
   assert.doesNotMatch(workflow, /secrets\.CRABBOX_ARTIFACTS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)/);
@@ -297,6 +330,34 @@ for (const [label, env, expected] of [
       CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
     },
     { ...artifactPair, CRABBOX_DAYTONA_SNAPSHOT: snapshot },
+  ],
+  [
+    "connector only",
+    { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(connectorConfig) },
+    connectorConfig,
+  ],
+  [
+    "connector and lifecycle",
+    { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig) },
+    lifecycleConfig,
+  ],
+  [
+    "all optional inputs",
+    {
+      CRABBOX_DAYTONA_SNAPSHOT: snapshot,
+      CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(connectorConfig),
+    },
+    { ...artifactPair, ...connectorConfig, CRABBOX_DAYTONA_SNAPSHOT: snapshot },
+  ],
+  [
+    "all optional inputs with lifecycle",
+    {
+      CRABBOX_DAYTONA_SNAPSHOT: snapshot,
+      CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
+    },
+    { ...artifactPair, ...lifecycleConfig, CRABBOX_DAYTONA_SNAPSHOT: snapshot },
   ],
 ]) {
   test(`secrets preparation and deploy preserve exact bindings: ${label}`, (t) => {
@@ -356,6 +417,108 @@ for (const [label, bundle] of invalidBundles) {
     assert.equal(deployed.stdout, "");
     assert.equal(deployed.stderr, invalidBundleMessage);
     assert.deepEqual(deployed.events, []);
+  });
+}
+
+const invalidAdapterBundles = [
+  ["invalid JSON", '{"synthetic-invalid-json'],
+  ["whitespace JSON", " "],
+  ["null", "null"],
+  ["array", "[]"],
+  ["string", '"synthetic-nonobject"'],
+  ["number", "42"],
+  ["boolean", "true"],
+  ["empty object", "{}"],
+  ["extra key", JSON.stringify({ ...connectorConfig, CRABBOX_ADMIN_TOKEN: "synthetic-extra" })],
+  ["prototype key", JSON.stringify({ ...connectorConfig, ["__proto__"]: "synthetic-extra" })],
+  ["lifecycle without required fields", JSON.stringify({ CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN })],
+  ["extra lifecycle ID", JSON.stringify({ ...lifecycleConfig, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_ID: "synthetic-extra" })],
+];
+for (const value of [null, 1, false, [], {}, "", " ", "a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), ` ${lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN}`, connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN]) {
+  invalidAdapterBundles.push([
+    `optional lifecycle token ${JSON.stringify(value)}`,
+    JSON.stringify({ ...connectorConfig, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: value }),
+  ]);
+}
+for (const key of Object.keys(connectorConfig)) {
+  const partial = { ...connectorConfig };
+  delete partial[key];
+  invalidAdapterBundles.push([`missing ${key}`, JSON.stringify(partial)]);
+  for (const value of [null, 1, false, [], {}, "", " ", "\t\r\n"]) {
+    invalidAdapterBundles.push([
+      `${key} is ${JSON.stringify(value)}`,
+      JSON.stringify({ ...connectorConfig, [key]: value }),
+    ]);
+  }
+}
+for (const [key, values] of [
+  [
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+    ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), ` ${connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN}`],
+  ],
+  [
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID",
+    ["Uppercase", "-leading", "trailing-", "x".repeat(64), "example.org", "id/path", "id?query", "é"],
+  ],
+  [
+    "CRABBOX_RUNTIME_ADAPTER_OWNER",
+    [" leading", "trailing ", "x".repeat(255), "owner\nvalue", "owner\u007f", "é"],
+  ],
+  [
+    "CRABBOX_RUNTIME_ADAPTER_ORG",
+    [" leading", "trailing ", "x".repeat(64), "org\nvalue", "org\u007f", "é"],
+  ],
+]) {
+  for (const value of values) {
+    invalidAdapterBundles.push([
+      `${key} domain ${JSON.stringify(value)}`,
+      JSON.stringify({ ...connectorConfig, [key]: value }),
+    ]);
+  }
+}
+for (const [label, bundle] of invalidAdapterBundles) {
+  test(`invalid adapter bundle stops before file writes and deployment: ${label}`, (t) => {
+    const env = {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: bundle,
+      CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
+      CRABBOX_DAYTONA_SNAPSHOT: snapshot,
+    };
+    const prepared = runPrepare(t, env);
+    assert.equal(prepared.status, 1);
+    assert.equal(prepared.stderr, invalidAdapterMessage);
+    assert.equal(prepared.contents, "");
+    assert.equal(prepared.mode, 0o644);
+    const deployed = runDeploy(t, env);
+    assert.equal(deployed.status, 1);
+    assert.equal(deployed.stderr, invalidAdapterMessage);
+    assert.equal(deployed.stdout, "");
+    assert.deepEqual(deployed.events, []);
+  });
+}
+
+test("connector identity boundary values are preserved exactly", (t) => {
+  const expected = {
+    ...connectorConfig,
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "a".repeat(63),
+    CRABBOX_RUNTIME_ADAPTER_OWNER: "x".repeat(254),
+    CRABBOX_RUNTIME_ADAPTER_ORG: "x".repeat(63),
+  };
+  const prepared = runPrepare(t, {
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(expected),
+  });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.deepEqual(JSON.parse(prepared.contents), expected);
+});
+
+for (const [label, config] of [["connector", connectorConfig], ["connector and lifecycle", lifecycleConfig]]) {
+  test(`${label} deployment failure retains status and removes the private file`, (t) => {
+    const result = runDeploy(t, {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(config),
+      DEPLOY_EXIT_CODE: "17",
+    });
+    assert.equal(result.status, 17);
+    assert.equal(result.events.length, 1);
+    assertDeploy(result.events[0], config);
   });
 }
 
