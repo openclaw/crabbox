@@ -6906,6 +6906,37 @@ func TestRunCommandPreflightsLocalOutputOptions(t *testing.T) {
 	}
 }
 
+func TestFailureStreamCapturesCloseOnCleanup(t *testing.T) {
+	root := t.TempDir()
+	captures, err := openFailureStreamCaptures(filepath.Join(root, "stdout"), filepath.Join(root, "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []*os.File
+	for _, capture := range []*failureStreamCapture{captures.stdout, captures.stderr} {
+		writer, _, err := capture.writer(io.Discard, &phaseMarkerWriter{}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte("retained")); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, capture.capture.WriteCloser.(*os.File))
+	}
+	captures.cleanup()
+	for i, file := range files {
+		if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("capture %d remains open: %v", i, err)
+		}
+	}
+	for _, capture := range []*failureStreamCapture{captures.stdout, captures.stderr} {
+		data, err := os.ReadFile(capture.explicitPath)
+		if err != nil || string(data) != "retained" {
+			t.Fatalf("capture lost: %q %v", data, err)
+		}
+	}
+}
+
 func TestFailureStreamCaptureRetainsMetadataAfterClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stdout.bin")
 	capture := &failureStreamCapture{label: "stdout", explicitPath: path}
