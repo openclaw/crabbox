@@ -12,7 +12,7 @@ import {
   digest,
   retainedImageFromEnv,
   verifyManifest,
-  verifyRetainedSelection,
+  verifyPromotedSelection,
 } from "./image-qualification-control.mjs";
 import relay from "./image-qualification-relay-worker.mjs";
 
@@ -347,7 +347,7 @@ test("selection requires the actual AMI, region, promoted source, and exact revi
     serverType: "t3.small",
     image: { ...image, kind: "aws-ami", source: "promoted", region: "us-east-1" },
   };
-  assert.equal(verifyRetainedSelection(lease, { image }, "us-east-1").exactPromotedRevision, true);
+  assert.equal(verifyPromotedSelection(lease, { image }, "us-east-1").exactPromotedRevision, true);
   for (const change of [
     { id: "ami-22222222" },
     { revision: undefined },
@@ -357,7 +357,7 @@ test("selection requires the actual AMI, region, promoted source, and exact revi
   ]) {
     assert.throws(
       () =>
-        verifyRetainedSelection(
+        verifyPromotedSelection(
           { ...lease, image: { ...lease.image, ...change } },
           { image },
           "us-east-1",

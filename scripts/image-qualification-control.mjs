@@ -247,7 +247,7 @@ export function verifyCatalogRollbackEvidence({
   };
 }
 
-export function verifyRetainedSelection(lease, promotion, region) {
+export function verifyPromotedSelection(lease, promotion, region) {
   const image = imageRecord(objectAt(promotion, "promotion receipt").image, "promotion image");
   if (
     !/^cbx_[A-Za-z0-9_-]+$/.test(lease?.id ?? "") ||
@@ -1068,7 +1068,9 @@ function candidateBindings(identity, adminToken, sharedToken, config) {
     CRABBOX_WORKSPACE_PREWARM_COUNT: "0",
     CRABBOX_AWS_REGION: config.region,
     CRABBOX_CAPACITY_REGIONS: config.region,
-    CRABBOX_AWS_AMI: config.retainedImage ? "" : config.baseAmiId,
+    // The executor seeds the fixed base in the isolated promotion catalog.
+    // The AWS authority still binds all image reads and launches to the run.
+    CRABBOX_AWS_AMI: "",
     CRABBOX_AWS_SUBNET_ID: config.subnetId,
     CRABBOX_AWS_SECURITY_GROUP_ID: config.securityGroupId,
     CRABBOX_AWS_ROOT_GB: String(config.rootGB),
@@ -2269,10 +2271,10 @@ async function main() {
     createRetainedCapsule(path.resolve(args[0]), path.resolve(args[1]), path.resolve(args[2]));
     return;
   }
-  if (command === "retained-selection") {
+  if (command === "promoted-selection") {
     writeJSON(
       args[2],
-      verifyRetainedSelection(
+      verifyPromotedSelection(
         readJSON(args[0]).lease,
         readJSON(args[1]),
         required("QUALIFICATION_AWS_REGION"),

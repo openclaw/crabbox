@@ -231,6 +231,7 @@ test("executor proves auth denial, FSR denial, three launches, rollback, and har
   assert.match(executor, /stale-cas-response\.json/);
   assert.match(executor, /"fastSnapshotRestore":true/);
   assert.match(executor, /mint_status" -ne 86/);
+  assert.match(executor, /promoted-selection[\s\S]*source-selection\.json.*seed\.json/);
   assert.match(executor, /expected_launches=3/);
   assert.match(executor, /launch-count.*-eq "\$expected_launches"/);
   assert.match(executor, /kill -KILL "\$\$"/);
@@ -1171,6 +1172,51 @@ test("relay rejects non-contract requests before invoking the private candidate"
     assert.ok(response.status >= 400);
   }
   assert.equal(calls.length, 3);
+  const refreshPath = "/v1/leases/aws-image-refresh";
+  const exactLeasePath = "/v1/admin/leases/cbx_0123456789ab";
+  const refreshBody = {
+    provider: "aws",
+    target: "linux",
+    class: "standard",
+    serverType: "t3.small",
+    awsRegion: "us-east-1",
+    desktop: false,
+    browser: false,
+    tailscale: false,
+    capacity: { market: "on-demand" },
+    awsRootGB: 0,
+  };
+  const refreshed = (pathname = refreshPath, changes = {}, method = "POST") =>
+    new Request(`https://relay.invalid${pathname}`, {
+      method,
+      headers: { ...authorization, "content-type": "application/json", prefer: "respond-async" },
+      body: JSON.stringify({ ...refreshBody, ...changes }),
+    });
+  assert.equal((await worker.fetch(refreshed(), env)).status, 200);
+  assert.equal(calls[3].url, `https://candidate.invalid${refreshPath}`);
+  assert.equal(calls[3].headers.get("prefer"), "respond-async");
+  assert.equal(calls[3].headers.get("authorization"), `Bearer ${env.CANDIDATE_ADMIN_TOKEN}`);
+  const readLease = (suffix = "") =>
+    new Request(`https://relay.invalid${exactLeasePath}${suffix}`, { headers: authorization });
+  assert.equal((await worker.fetch(readLease(), env)).status, 200);
+  assert.equal(calls[4].url, `https://candidate.invalid${exactLeasePath}`);
+  const retained = { ...env, QUALIFICATION_MODE: "retained" };
+  const denied = [
+    [refreshed(), retained],
+    [readLease(), retained],
+    [readLease("?limit=100"), env],
+    [refreshed(`/qualification/shared${refreshPath}`), env],
+    [refreshed(refreshPath, {}, "PUT"), env],
+    [refreshed(refreshPath, { awsAMI: "ami-0123456789ab" }), env],
+    [refreshed(refreshPath, { awsSnapshot: "ami-0123456789ab" }), env],
+    [refreshed(refreshPath, { awsUseStockImage: true }), env],
+    [refreshed(refreshPath, { awsRootGB: 400 }), env],
+    [refreshed(refreshPath, { awsPreservePromotedRoot: true }), env],
+  ];
+  for (const [request, bindings] of denied) {
+    assert.ok((await worker.fetch(request, bindings)).status >= 400);
+  }
+  assert.equal(calls.length, 5);
   assert.doesNotMatch(relaySource, /AUTHORITY|CONTROLLER|CLOUDFLARE|AWS_ACCESS_KEY/);
 });
 
