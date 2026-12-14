@@ -274,6 +274,18 @@ does not create or promote an AWS image. Actual publication is a successful
 `Publish Developer Image` workflow run, which executes the same source smoke,
 candidate smoke, promotion, and promoted-image smoke described below.
 
+For Linux, the wrapper also runs `scripts/prepare-aws-linux-boot.sh` before
+capturing the candidate. It configures cloud-init's temporary `dhcpcd` client
+to send its first DHCP request without a randomized delay. A systemd image
+preflight overlaps the builder capability probes with cloud-init so their cold
+disk reads can finish earlier. Per-lease bootstrap still performs the complete
+manifest and capability verification, including a pip-enabled virtual
+environment; the preflight supplies no reusable readiness attestation. SSH
+host-key generation, host trust, and the per-boot workspace marker keep their
+existing ordering and checks. These changes require rebuilding the image and
+any checkpoints that should inherit them; installing a newer CLI alone does
+not update an existing image or checkpoint.
+
 Configure the `image-publisher` GitHub environment with:
 
 - the `CRABBOX_COORDINATOR` environment variable;
@@ -385,6 +397,13 @@ coordinator root override still applies to normal sizing. Source settings and
 lease ID are written to the source JSON receipt beside the diagnostic logs;
 measured public proof includes the allowlisted requested source settings.
 Promotion and rollback receipts still bind the original baseline default.
+
+For a candidate-only qualification, pair `--region-bound` with an explicit
+`--region` and `--no-promote`. The source and candidate each use a fixed AWS
+lease ID bound to that region before allocation. Both the CLI and coordinator
+must support this route. Older versions reject it before creating a lease.
+The launcher records each request before warmup and cleans up an acknowledged
+allocation even if warmup fails. Inspect any unacknowledged request before retrying.
 
 ### Bake Windows Server 2025 from stock
 
@@ -737,7 +756,8 @@ Go 1.27.1 or another version does not satisfy the exact 1.27.4 cache slot.
 
 Before cache or network preparation, and again before changing the Go slot or
 marker, both public `go` and `gofmt` paths must be absent or exact same-name
-absolute symlinks into the Go 1.27.4 x64 slot or the preceding recipe's Go slot. Matching dangling links are
+absolute symlinks into the Go 1.27.4 x64 slot, the promoted image's Go 1.27.0
+slot, or the preceding recipe's Go 1.27.3 slot. Matching dangling links are
 allowed. Files, directories and other targets require operator resolution
 before rebaking; a conflict preserves the existing tree, marker and aliases.
 Publication uses the same private temporary-symlink replacement as Node,

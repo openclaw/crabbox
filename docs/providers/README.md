@@ -6,8 +6,8 @@ Read when:
 - debugging provider-specific provisioning, sync, or command execution;
 - changing provider registration, flags, config, or backend behavior.
 
-Crabbox's catalog contains **85 built-in providers plus the `external` plugin
-contract** (86 entries). The compiled target lists include Linux, macOS, native
+Crabbox's catalog contains **86 built-in providers plus the `external` plugin
+contract** (87 entries). The compiled target lists include Linux, macOS, native
 Windows, WSL2, and a Worker-module runtime. Support varies by provider: a catalog
 entry is not a promise of credentials, capacity, desktop access, or arbitrary
 shell execution. Start with `crabbox providers recommend`, then inspect the
@@ -52,7 +52,7 @@ Providers also differ by control plane and reachability:
 - **Delegated sandbox** — managed sandbox/proof runners that execute remotely
   without an SSH lease (e.g. `blaxel`, `e2b`, `modal`, `islo`, `cloudflare`,
   `cloudflare-sandbox`, `cloud-run-sandbox`, `azure-dynamic-sessions`,
-  `docker-sandbox`, `smolvm`).
+  `colab`, `docker-sandbox`, `smolvm`).
   `anthropic-sandbox-runtime` is the local macOS/Linux delegated-run exception:
   Anthropic's `srt` executes on the current machine while still owning sync/run
   policy end to end.
@@ -97,7 +97,7 @@ selection metadata. Regenerate it with `node scripts/generate-provider-matrix.mj
 `scripts/check-docs.sh` fails when provider registration, metadata, docs paths,
 stated counts, or this generated table drift.
 
-Current catalog: 86 entries, including `external` (49 SSH lease, 33 delegated run, 4 service control).
+Current catalog: 87 entries, including `external` (49 SSH lease, 34 delegated run, 4 service control).
 
 Access terms:
 
@@ -127,6 +127,7 @@ Access terms:
 | [cloudflare-sandbox](cloudflare-sandbox.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `run-session` | `linux`; Cloudflare Sandbox bridge | `cloud`; GPU: no | Cloudflare Sandbox bridge; sandbox delete | Cloudflare Sandbox Linux command execution through a bridge | Requires a configured bridge URL; no SSH, browser, Tailscale, URL sessions, mounts, or checkpoints |
 | [coder](coder.md) | built-in; `ssh-lease` · direct-cloud | Crabbox-managed SSH; `crabbox-sync` · direct only; features: `ssh`, `crabbox-sync`, `cleanup` | `linux`; Coder workspace | `provider-managed`; GPU: unknown | Coder CLI; workspace stop or delete | Coder-backed Linux workspace over SSH proxy | Requires the coder CLI, login, template access, and workspace quota |
 | [codesandbox](codesandbox.md) (`csb`, `code-sandbox`) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `pause-resume`, `run-session` | `linux`; CodeSandbox SDK sandbox | `provider-managed`; GPU: no | CodeSandbox; sandbox delete | Managed CodeSandbox Linux development environments | Requires env-only SDK auth and a local Node bridge |
+| [colab](colab.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `run-session` | `linux`; Google Colab runtime | `cloud`; GPU: optional | One runtime per command; stop after run | One-shot Linux commands on CPU or GPU | GPU availability and usage limits depend on the Colab account; no reuse |
 | [crownest](crownest.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `run-session` | `linux`; Crownest Workspace Run sandbox | `cloud`; GPU: no | Crownest; sandbox delete | Hosted agent-ready Workspace Runs with archive sync and durable evidence | No SSH, env forwarding, artifacts, proof, downloads, or custom Dockerfile templates yet |
 | [cua](cua.md) | built-in; `service-control` · service-control | No SSH; `none` · direct only; features: none | `linux`, `macos`, `windows/normal`; CUA cloud sandbox inventory | `provider-managed`; GPU: unknown | CUA read-only inventory; not exposed | Experimental CUA diagnostics and existing-sandbox inspection | Experimental and read-only; all remote lifecycle mutations fail closed until upstream exposes safe creation and deletion ownership primitives |
 | [cubesandbox](cubesandbox.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `run-session` | `linux`; CubeSandbox KVM MicroVM | `self-hosted`; GPU: unknown | Crabbox and Cube API; claimed sandbox delete | Self-hosted E2B-compatible MicroVM command execution | Requires a CubeSandbox deployment, ready template ID, and reachable CubeProxy data plane |
@@ -206,7 +207,7 @@ but also supports coordinator-managed leases.
 | `brokerable-cloud` | 4 | [aws](aws.md), [azure](azure.md), [gcp](gcp.md), [hetzner](hetzner.md) |
 | `byo-ssh` | 2 | [ssh](ssh.md), [ssh-host](ssh-host.md) |
 | `ci-proof-runner` | 2 | [blacksmith-testbox](blacksmith-testbox.md), [semaphore](semaphore.md) |
-| `delegated-sandbox` | 26 | [agent-sandbox](agent-sandbox.md), [aws-lambda-microvm](aws-lambda-microvm.md), [azure-dynamic-sessions](azure-dynamic-sessions.md), [azure-sandbox](azure-sandbox.md), [blaxel](blaxel.md), [cloud-run-sandbox](cloud-run-sandbox.md), [cloudflare](cloudflare.md), [cloudflare-dynamic-workers](cloudflare-dynamic-workers.md), [cloudflare-sandbox](cloudflare-sandbox.md), [codesandbox](codesandbox.md), [crownest](crownest.md), [cubesandbox](cubesandbox.md), [e2b](e2b.md), [freestyle](freestyle.md), [islo](islo.md), [modal](modal.md), [nomad](nomad.md), [opencomputer](opencomputer.md), [opensandbox](opensandbox.md), [orgo](orgo.md), [smolvm](smolvm.md), [superserve](superserve.md), [tensorlake](tensorlake.md), [upstash-box](upstash-box.md), [vercel-sandbox](vercel-sandbox.md), [warpbuild](warpbuild.md) |
+| `delegated-sandbox` | 27 | [agent-sandbox](agent-sandbox.md), [aws-lambda-microvm](aws-lambda-microvm.md), [azure-dynamic-sessions](azure-dynamic-sessions.md), [azure-sandbox](azure-sandbox.md), [blaxel](blaxel.md), [cloud-run-sandbox](cloud-run-sandbox.md), [cloudflare](cloudflare.md), [cloudflare-dynamic-workers](cloudflare-dynamic-workers.md), [cloudflare-sandbox](cloudflare-sandbox.md), [codesandbox](codesandbox.md), [colab](colab.md), [crownest](crownest.md), [cubesandbox](cubesandbox.md), [e2b](e2b.md), [freestyle](freestyle.md), [islo](islo.md), [modal](modal.md), [nomad](nomad.md), [opencomputer](opencomputer.md), [opensandbox](opensandbox.md), [orgo](orgo.md), [smolvm](smolvm.md), [superserve](superserve.md), [tensorlake](tensorlake.md), [upstash-box](upstash-box.md), [vercel-sandbox](vercel-sandbox.md), [warpbuild](warpbuild.md) |
 | `direct-cloud` | 22 | [ascii-box](ascii-box.md), [boxd](boxd.md), [coder](coder.md), [daytona](daytona.md), [digitalocean](digitalocean.md), [exe-dev](exe-dev.md), [github-codespaces](github-codespaces.md), [hostinger](hostinger.md), [linode](linode.md), [machine0](machine0.md), [morph](morph.md), [namespace-devbox](namespace-devbox.md), [namespace-instance](namespace-instance.md), [nebius](nebius.md), [ovh](ovh.md), [phala](phala.md), [scaleway](scaleway.md), [sealos-devbox](sealos-devbox.md), [sprites](sprites.md), [tencentcloud](tencentcloud.md), [tenki](tenki.md), [vultr](vultr.md) |
 | `external-provider` | 1 | [external](external.md) |
 | `gpu-cloud` | 5 | [lambda](lambda.md), [nvidia-brev](nvidia-brev.md), [runpod](runpod.md), [vast](vast.md), [wandb](wandb.md) |
@@ -218,7 +219,7 @@ but also supports coordinator-managed leases.
 
 <!-- END GENERATED PROVIDER MATRIX -->
 
-At this revision, target declarations cover Linux on 79 entries, macOS on 10,
+At this revision, target declarations cover Linux on 80 entries, macOS on 10,
 native Windows (`windows/normal`) on 10, and WSL2 (`windows/wsl2`) on 5. These
 overlap; they are not separate provider totals. Use `--target` filters to see
 the current binary's list. `cloudflare-dynamic-workers` supplies `worker-runtime`

@@ -5,7 +5,12 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 
 import { AsyncMutex } from "../src/async-mutex";
-import { prepareCoordinatorRequest, routeCoordinatorRequest } from "../src/coordinator-entry";
+import {
+  coordinatorFleetResponse,
+  prepareCoordinatorRequest,
+  routeCoordinatorRequest,
+  runtimeAdapterScopedAuthorization,
+} from "../src/coordinator-entry";
 import { FleetCoordinator } from "../src/fleet";
 import { LocalServeRelayBackend, upgradeServeRelay } from "../src/serve-relay";
 import { AsyncOperationTracker } from "./async-operation-tracker";
@@ -72,7 +77,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const requestContext = nodeRequestContext(request);
     const requestMetadata = webRequestFromNode(request, requestContext, cancellation.signal);
     const authContext = { trustedProxy: requestContext.trustedProxy };
-    if (new URL(requestMetadata.url).pathname === "/v1/ready") {
+    const scopedAdapterRequest = runtimeAdapterScopedAuthorization(
+      requestMetadata.headers.get("authorization"),
+      env,
+    );
+    if (!scopedAdapterRequest && new URL(requestMetadata.url).pathname === "/v1/ready") {
       let result: Response;
       if (isReadinessRequestMethod(requestMetadata.method)) {
         try {
@@ -97,7 +106,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       request.destroy();
       return;
     }
-    const asset = await staticAsset(requestMetadata);
+    const asset = !scopedAdapterRequest && (await staticAsset(requestMetadata));
     if (asset) {
       await writeResponse(response, asset);
       return;
@@ -133,7 +142,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       prepared.bodyLimit ?? requestBodyLimit(prepared.request, prepared.authenticated),
     );
     const result = await runFleetRequest(webRequest);
-    await writeResponse(response, result);
+    await writeResponse(response, coordinatorFleetResponse(prepared, result));
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
       response.setHeader("connection", "close");
@@ -278,6 +287,12 @@ function webRequestFromNode(
     } else if (value !== undefined) {
       headers.set(name, value);
     }
+  }
+  // Node normally discards duplicate Authorization fields. Preserve them only
+  // for scoped adapter denial; ordinary authentication keeps its existing parsing.
+  const authorization = request.headersDistinct["authorization"]?.join(", ");
+  if (runtimeAdapterScopedAuthorization(authorization, env)) {
+    headers.set("authorization", authorization!);
   }
   headers.delete("cf-connecting-ip");
   if (context.sourceIP) headers.set("cf-connecting-ip", context.sourceIP);

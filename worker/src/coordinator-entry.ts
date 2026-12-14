@@ -12,6 +12,7 @@ import { codeProxyRequestBodyBytes, isIsolatedCodeRequest } from "./code-origin"
 import { cookieValue, portalSessionCookieName } from "./cookies";
 import { GitHubTransientError } from "./github-request";
 import { bearerToken, json, pathParts } from "./http";
+import { validRegisteredLeaseID } from "./lease-state";
 import { InvalidOrgLabelError, orgKeyForLabel } from "./org-identity";
 import {
   coordinatorOriginStatus,
@@ -23,7 +24,11 @@ import {
   pairingRequestBodyBytes,
 } from "./pairing";
 import { withRunTiming } from "./run-timing";
-import { runtimeAdapterProxyPath, runtimeAdapterRelayMethodAllowed } from "./runtime-adapter-relay";
+import {
+  runtimeAdapterProxyPath,
+  runtimeAdapterRelayMethodAllowed,
+  validRuntimeAdapterID,
+} from "./runtime-adapter-relay";
 import { serveDisabledResponse, serveBodyLimit } from "./serve";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
 import { timingSafeEqual } from "./timing-safe";
@@ -32,7 +37,23 @@ import type { Env } from "./types";
 export type CoordinatorFetch = (request: Request) => Promise<Response>;
 export type PreparedCoordinatorRequest =
   | { response: Response; authenticated: false }
-  | { request: Request; authenticated: boolean; bodyLimit?: number };
+  | {
+      request: Request;
+      authenticated: boolean;
+      bodyLimit?: number;
+      scopedAdapterRelease?: true;
+    };
+
+export function coordinatorFleetResponse(
+  prepared: Extract<PreparedCoordinatorRequest, { request: Request }>,
+  response: Response,
+): Response {
+  // A scoped miss also covers an older Fleet without the internal route.
+  // The CLI retries a typed mismatch and treats 404 as completed cleanup.
+  if (prepared.scopedAdapterRelease && response.status === 404)
+    return json({ error: "runtime_adapter_delete_completion_mismatch" }, { status: 409 });
+  return response;
+}
 
 export async function routeCoordinatorRequest(
   request: Request,
@@ -41,20 +62,68 @@ export async function routeCoordinatorRequest(
   authContext: AuthRequestContext = {},
 ): Promise<Response> {
   return withRunTiming(request, "coordinator", async () => {
-    const prepared = await prepareCoordinatorRequest(request, env, authContext);
-    if ("response" in prepared) {
-      return prepared.response;
-    }
-    return fleetFetch(prepared.request);
+    const prepared = await prepareCoordinatorRequest(request, env, authContext, fleetFetch);
+    if ("response" in prepared) return prepared.response;
+    return coordinatorFleetResponse(prepared, await fleetFetch(prepared.request));
   });
+}
+
+async function readFleetVersion(fetchFleet: CoordinatorFetch) {
+  // Never forward client headers, cookies, query parameters or credentials.
+  // During cutover an older Fleet may be missing metadata or resetting.
+  const response = await fetchFleet(new Request("https://crabbox.internal/v1/health"));
+  if (!response.ok) return null;
+  const result = await response.json<{
+    ok?: boolean;
+    fleet?: string;
+    version?: { id?: string; tag?: string };
+  }>();
+  const version = result?.version;
+  if (
+    result?.ok !== true ||
+    result.fleet !== "default" ||
+    typeof version?.id !== "string" ||
+    typeof version.tag !== "string"
+  )
+    return null;
+  return { id: version.id, tag: version.tag };
 }
 
 export async function prepareCoordinatorRequest(
   request: Request,
   env: Env,
   authContext: AuthRequestContext = {},
+  fleetFetch?: CoordinatorFetch,
 ): Promise<PreparedCoordinatorRequest> {
   const url = new URL(request.url);
+  // Reserve scoped bearers before public, ticket, and fallback authentication.
+  // Invalid configuration must never turn either into a broader credential.
+  const adapterScope = runtimeAdapterScopedAuthorization(request.headers.get("authorization"), env);
+  if (adapterScope) {
+    const auth = runtimeAdapterScopedAuth(request, env, url, adapterScope);
+    if (!auth) {
+      return {
+        response: json({ error: `adapter_${adapterScope}_scope_forbidden` }, { status: 403 }),
+        authenticated: false,
+      };
+    }
+    const clean = requestWithoutCoordinatorAuthContext(request);
+    const headers = new Headers(clean.headers);
+    headers.delete("authorization");
+    headers.delete("cookie");
+    const trustedHeader = env.CRABBOX_TRUSTED_USER_HEADER?.trim().toLowerCase();
+    for (const name of headers.keys()) {
+      if (name === trustedHeader) headers.delete(name);
+    }
+    let forwarded = new Request(clean, { headers });
+    if (auth.runtimeAdapterLifecycleID) {
+      // Older Fleets cannot enforce this scope. A new internal-only route makes
+      // mixed-version deployments fail closed instead of granting ordinary lease access.
+      url.pathname = url.pathname.replace("/v1/leases/", "/v1/internal/adapter-lifecycle/leases/");
+      forwarded = new Request(url, forwarded);
+    }
+    return authenticatedCoordinatorRequest(forwarded, auth, env);
+  }
   // Host credentials never enter user/admin authentication, including proxy fallback.
   if (hostCredentialRequest(request)) {
     if (!hostCredentialRouteAllowed(request))
@@ -69,6 +138,11 @@ export async function prepareCoordinatorRequest(
     };
   }
   if (request.method === "GET" && url.pathname === "/v1/health") {
+    // Ordinary health checks stay at the edge. Probe the actual Fleet only
+    // for a deployment check that has reached the requested Worker build.
+    const tag = env.CF_VERSION_METADATA?.tag;
+    const probe =
+      fleetFetch && tag && /^[0-9a-f]{40}$/.test(tag) && url.searchParams.get("deployment") === tag;
     return {
       response: json(
         {
@@ -77,6 +151,7 @@ export async function prepareCoordinatorRequest(
           ...(env.CF_VERSION_METADATA
             ? { version: { id: env.CF_VERSION_METADATA.id, tag: env.CF_VERSION_METADATA.tag } }
             : {}),
+          ...(probe ? { fleetVersion: await readFleetVersion(fleetFetch) } : {}),
         },
         { headers: { "cache-control": "no-store" } },
       ),
@@ -286,6 +361,9 @@ async function authenticatedCoordinatorRequest(
     request: await requestWithAdminGrantVersion(requestWithAuthContext(request, auth), env),
     authenticated: true,
     ...(serveRoute ? { bodyLimit: serveBodyLimit } : {}),
+    ...(auth.runtimeAdapterLifecycleID && request.method === "POST"
+      ? { scopedAdapterRelease: true }
+      : {}),
   };
 }
 
@@ -375,6 +453,108 @@ function runtimeAdapterServiceAuth(
     auth: "bearer",
     owner: env.CRABBOX_RUNTIME_ADAPTER_OWNER || "service@openclaw.org",
     org: env.CRABBOX_RUNTIME_ADAPTER_ORG || env.CRABBOX_DEFAULT_ORG || "openclaw",
+  };
+}
+
+export function runtimeAdapterScopedAuthorization(
+  authorization: string | null | undefined,
+  env: Pick<
+    Env,
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN" | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
+  >,
+): "connector" | "lifecycle" | undefined {
+  if (scopedBearerMatches(authorization, env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN))
+    return "connector";
+  if (scopedBearerMatches(authorization, env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN))
+    return "lifecycle";
+  return undefined;
+}
+
+function scopedBearerMatches(
+  authorization: string | null | undefined,
+  configured?: string,
+): boolean {
+  const expected = configured?.trim();
+  if (!expected || !authorization) return false;
+  // Reserve malformed and joined fields too, so another authentication method
+  // cannot widen a scoped request. Admission below requires one complete field.
+  for (const match of authorization.matchAll(/(?:^|,)\s*Bearer\s+/gi)) {
+    const start = match.index + match[0].length;
+    const token = authorization.slice(start, start + expected.length);
+    const next = authorization[start + expected.length];
+    if (timingSafeEqual(token, expected) && (next === undefined || /[\s,]/.test(next))) return true;
+  }
+  return false;
+}
+
+function runtimeAdapterScopedAuth(
+  request: Request,
+  env: Env,
+  url: URL,
+  scope: "connector" | "lifecycle",
+): AuthContext | undefined {
+  const token =
+    (scope === "connector"
+      ? env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN
+      : env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN) ?? "";
+  const adapterID = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
+  const owner = env.CRABBOX_RUNTIME_ADAPTER_OWNER ?? "";
+  const org = env.CRABBOX_RUNTIME_ADAPTER_ORG ?? "";
+  const authorization = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "");
+  if (
+    !/^[a-f0-9]{64}$/.test(token) ||
+    !authorization ||
+    !timingSafeEqual(authorization[1]!, token) ||
+    !validRuntimeAdapterID(adapterID) ||
+    request.headers.has("upgrade") ||
+    !owner ||
+    owner.length > 254 ||
+    owner !== owner.trim() ||
+    /[^\x20-\x7e]/.test(owner) ||
+    [
+      env.CRABBOX_ADMIN_TOKEN,
+      env.CRABBOX_SHARED_TOKEN,
+      env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
+      env.CRABBOX_SESSION_SECRET,
+      env.CRABBOX_TRUSTED_PROXY_SECRET,
+      scope === "connector"
+        ? env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN
+        : env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
+    ].some((other) => other && timingSafeEqual(token, other.trim()))
+  ) {
+    return undefined;
+  }
+  if (scope === "connector") {
+    if (request.method !== "POST" || url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket`)
+      return undefined;
+  } else {
+    const parts = url.pathname.split("/");
+    if (
+      parts.length !== 5 ||
+      parts[1] !== "v1" ||
+      parts[2] !== "leases" ||
+      !validRegisteredLeaseID(parts[3]) ||
+      url.href !== `${url.origin}${url.pathname}` ||
+      !(
+        (request.method === "PUT" && parts[4] === "registration") ||
+        (request.method === "POST" && parts[4] === "release")
+      )
+    )
+      return undefined;
+  }
+  try {
+    orgKeyForLabel(org);
+  } catch (error) {
+    if (!(error instanceof InvalidOrgLabelError)) throw error;
+    return undefined;
+  }
+  return {
+    authorized: true,
+    admin: false,
+    auth: "bearer",
+    owner,
+    org,
+    ...(scope === "lifecycle" ? { runtimeAdapterLifecycleID: adapterID } : {}),
   };
 }
 

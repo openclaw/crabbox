@@ -278,6 +278,7 @@ func coordinatorCaptureEstablished(image CoordinatorImage) bool {
 func waitForCheckpointImage(ctx context.Context, coord *CoordinatorClient, checkpointID, imageID string, timeout time.Duration, stderr io.Writer) (result CoordinatorImage, err error) {
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	waitCtx = withCoordinatorPollReads(waitCtx)
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("waiting for checkpoint %s; inspect retained capture with crabbox checkpoint inspect %s --verify: %w", checkpointID, checkpointID, err)

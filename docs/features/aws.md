@@ -109,12 +109,16 @@ providers.
 
 ### Class candidates
 
+Instance-type spellings checked against the
+[AWS API contract](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html)
+on 2026-12-08.
+
 ```text
 AWS Linux
 standard  c7a.8xlarge, c7i.8xlarge, m7a.8xlarge, m7i.8xlarge, c7a.4xlarge
 fast      c7a.16xlarge, c7i.16xlarge, m7a.16xlarge, m7i.16xlarge, c7a.12xlarge, c7a.8xlarge
 large     c7a.24xlarge, c7i.24xlarge, m7a.24xlarge, m7i.24xlarge, r7a.24xlarge, c7a.16xlarge, c7a.12xlarge
-beast     c7a.48xlarge, c7i.48xlarge, m7a.48xlarge, m7i.48xlarge, r7a.48xlarge, c7a.32xlarge, c7i.32xlarge, m7a.32xlarge, c7a.24xlarge, c7a.16xlarge
+beast     c7a.48xlarge, c7i.48xlarge, m7a.48xlarge, m7i.48xlarge, r7a.48xlarge, c7a.32xlarge, m7a.32xlarge, c7a.24xlarge, c7a.16xlarge
 
 AWS Linux ARM64 (--arch arm64)
 standard  c7g.8xlarge, m7g.8xlarge, r7g.8xlarge, c7g.4xlarge

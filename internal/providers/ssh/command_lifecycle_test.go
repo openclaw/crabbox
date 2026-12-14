@@ -294,10 +294,10 @@ func (f staticCommandFixture) assertCleanup(t *testing.T, released, cleanupFails
 		t.Fatalf("claim after command: exists=%t err=%v released=%t", exists, err, released)
 	}
 	if cleanupFails {
-		for _, warning := range []string{"warning: could not stop GitHub Actions hydration", "warning: egress remote client cleanup failed"} {
-			if !strings.Contains(stderr, warning) {
-				t.Fatalf("missing cleanup warning %q:\n%s", warning, stderr)
-			}
+		// Both guest commands exit 255 without a more specific diagnostic.
+		want := "warning: guest cleanup failed for " + f.cfg.Static.ID + " (Actions stop marker and egress client): SSH exit status 255 (cause unknown)"
+		if strings.Count(stderr, want) != 1 || strings.Contains(stderr, "warning: could not stop GitHub Actions hydration") || strings.Contains(stderr, "warning: egress remote client cleanup failed") {
+			t.Fatalf("expected one warning covering both failed cleanup attempts:\n%s", stderr)
 		}
 	}
 	if got := readStaticCommandClaim(t, f.other.LeaseID); !reflect.DeepEqual(got, f.other) {

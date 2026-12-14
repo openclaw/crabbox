@@ -464,7 +464,9 @@ since been reverted locally and files changed by remote commands. Delta files
 use checksums so same-size edits with unchanged timestamps are repaired. Clean
 seeded files retain their checkout timestamps instead of being read by rsync
 solely because the local timestamps differ. Nonstandard file permissions also
-enter the delta. Ordinary `text=auto eol=lf` repositories are supported. Working files whose
+enter the delta. When all included regular files use `0600` or `0700` and their
+parent directories use `0700`, a fresh seed uses those modes so a clean private
+worktree can skip rsync. Ordinary `text=auto eol=lf` repositories are supported. Working files whose
 sizes differ from their Git blobs also enter the delta, including CRLF bytes
 that Git considers clean after normalization. Blob-size metadata avoids reading
 every working file to classify its line endings.
@@ -482,7 +484,10 @@ receiving files. Their witnessed lifetime ends with the receiver, including
 failed transfers, so an unrelated rsync process cannot keep a detached guard
 alive and block the next run. WSL2 retains its platform-specific phase guard.
 
-Origin seeding only installs a clone into an absent or empty destination. A
+Origin seeding only installs a clone into an absent or empty destination. On
+POSIX, it first removes empty reserved `.crabbox/runs/tmp`, `.crabbox/runs`, and
+`.crabbox` scaffold directories, without following symlinks. Retained scratch
+files and other nonempty data still prevent seed publication. A
 non-empty directory without Git metadata keeps its files and uses plain manifest
 sync, with Git coherence and reusable fingerprints disabled for that transfer.
 This preserves dependencies, build output, and unmanaged files when origin

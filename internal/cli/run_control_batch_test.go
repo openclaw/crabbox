@@ -196,7 +196,7 @@ esac
 				t.Fatal(err)
 			}
 			defer p.close()
-			quiescent := false
+			quiescent := true
 			ctx := context.WithValue(contextWithWorkspaceOwner(t.Context(), owner), workspaceOwnerSettlementKey{}, &quiescent)
 			err = p.runNative(ctx, target, "2", "1", io.Discard, io.Discard)
 			if (err == nil) != (kind == "quiescent") || quiescent != (kind == "quiescent") {

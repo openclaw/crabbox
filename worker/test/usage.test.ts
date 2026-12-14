@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import {
+  CloudflareCoordinatorRuntime,
+  type CoordinatorStorageView,
+} from "../src/coordinator-runtime";
+import { withHistoryDiagnostics } from "../src/history-diagnostics";
+import { completeLeaseProviderCleanup } from "../src/lease-cleanup";
 import {
   InvalidOrgLabelError,
   MISSING_ORG_KEY,
@@ -25,6 +31,7 @@ import {
   usageSummary,
   type CostLimits,
 } from "../src/usage";
+import { ProvisioningTestStorage } from "./provisioning-fixtures";
 
 function enforceCostLimits(
   leases: LeaseRecord[],
@@ -693,7 +700,7 @@ describe("usage accounting", () => {
     ["owner", { maxMonthlyUSDPerOwner: 10 }, "monthly budget for owner exceeded"],
     ["org", { maxMonthlyUSDPerOrg: 10 }, "monthly budget for org exceeded"],
   ] as const)(
-    "counts live prior-month reservations against the %s monthly budget",
+    "counts prior-month reservations against the %s monthly budget until cleanup completes",
     (_, limit, message) => {
       const now = new Date("2026-06-01T00:30:00Z");
       const existing = testLease({
@@ -708,9 +715,20 @@ describe("usage accounting", () => {
         maxEstimatedUSD: 2,
       });
 
-      expect(
-        enforceCostLimits([existing], candidate, { ...costLimits({} as never), ...limit }, now),
-      ).toContain(message);
+      const limits = { ...costLimits({} as never), ...limit };
+      const admit = () => enforceCostLimits([existing], candidate, limits, now);
+      expect(admit()).toContain(message);
+
+      existing.state = "released";
+      existing.releaseDeletesServer = true;
+      existing.cleanupStartedAt = now.toISOString();
+      existing.cleanupClaimExpiresAt = existing.cleanupStartedAt;
+      expect(admit()).toContain(message);
+
+      delete existing.cleanupStartedAt;
+      delete existing.cleanupClaimExpiresAt;
+      existing.cleanupCompletedAt = now.toISOString();
+      expect(admit()).toBe("");
     },
   );
 
@@ -926,6 +944,17 @@ describe("usage accounting", () => {
     ).toBe(expected);
   });
 
+  it.each(["maxMonthlyUSD", "maxMonthlyUSDPerOwner", "maxMonthlyUSDPerOrg"] as const)(
+    "admits a replacement that fills %s exactly",
+    (limit) => {
+      const now = new Date("2026-05-01T00:00:00Z");
+      const committed = testLease({ maxEstimatedUSD: 0.1 });
+      const candidate = testLease({ id: "replacement", maxEstimatedUSD: 0.2 });
+      const limits = { ...costLimits({}), [limit]: 0.3 };
+      expect(enforceCostLimits([committed], candidate, limits, now)).toBe("");
+    },
+  );
+
   it.each([0.07, 1.1])("admits an exact-cent reservation at its $%s budget", (hourlyUSD) => {
     const now = new Date("2026-05-01T00:00:00Z");
     const cost = leaseCost({}, "aws", "test", 3600, hourlyUSD);
@@ -1083,5 +1112,532 @@ describe("failed quote budget guard", () => {
         now,
       ),
     ).toBe("");
+  });
+});
+
+describe("Durable Object admission history", () => {
+  const may = new Date("2026-05-12T00:00Z");
+  const settled = testLease({ state: "expired", endedAt: "2026-05-01T01:00Z" });
+  function fixture() {
+    const storage = new ProvisioningTestStorage();
+    const runtime = new CloudflareCoordinatorRuntime({ storage } as unknown as DurableObjectState);
+    const read = async (
+      now = may,
+      view: CoordinatorStorageView = runtime.storage,
+      overrides = new Set<string>(),
+      candidate: Pick<LeaseRecord, "owner" | "org"> = settled,
+    ) => {
+      const usage = createCostLimitUsage(candidate, now);
+      await runtime.admissionHistory.visit(
+        view,
+        usage,
+        overrides,
+        () => false,
+        (lease) =>
+          overrides.has(lease.id) ? undefined : addLeaseToCostLimitUsage(usage, lease, now),
+      );
+      return usage;
+    };
+    return { storage, runtime, read };
+  }
+
+  it.each([
+    ["POST", "/v1/leases"],
+    ["PUT", "/v1/leases/private"],
+    ["PUT", "/v1/leases/private/resource-constrained"],
+  ])(
+    "reports bounded scan and refresh counts without request or lease data for %s %s",
+    async (method, path) => {
+      const { storage, runtime, read } = fixture();
+      storage.values.set("lease:private", { ...settled, id: "private" });
+      storage.values.set("lease:live", testLease({ id: "live" }));
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await withHistoryDiagnostics(
+          new Request("https://example.test" + path + "?owner=private", { method }),
+          async () => {
+            await runtime.storage.transaction((tx) => read(may, tx));
+            await read();
+            return new Response();
+          },
+        );
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(log.mock.calls[0]![0] as string)).toEqual({
+          event: "coordinator.history",
+          route: "admission",
+          hits: 1,
+          scans: 1,
+          pages: 1,
+          rows: 2,
+          pointReads: 1,
+          eligible: 2,
+          published: 2,
+          settled: 2,
+          chargeBufferBytes: 2 * 1024 * 20,
+          chargeStrings: 2 * 3,
+          chargeStringCharacters:
+            2 * ("private".length + settled.owner.length + settled.org.length),
+          rereads: 2,
+          changed: 0,
+          overrides: 0,
+          reasons: { cold: 1 },
+        });
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  // Generate only the requested storage page, so the boundary tests exercise
+  // large histories without sorting a six-figure collection for every page.
+  function generatedHistory(
+    size: number,
+    owner: (i: number) => string = () => settled.owner,
+    org: (i: number) => string = () => "example.com",
+  ) {
+    const f = fixture();
+    let scans = 0;
+    f.storage.list = async <T>(
+      options: NonNullable<Parameters<CoordinatorStorageView["list"]>[0]> = {},
+    ) => {
+      if (!options.startAfter) scans++;
+      const start = options.startAfter ? Number.parseInt(options.startAfter.slice(-12), 16) + 1 : 0;
+      const page = new Map<string, T>();
+      for (let i = start; i < Math.min(size, start + options.limit!); i++) {
+        const id = "cbx_" + i.toString(16).padStart(12, "0");
+        page.set("lease:" + id, { ...settled, id, owner: owner(i), org: org(i) } as T);
+      }
+      return page;
+    };
+    return { ...f, scans: () => scans };
+  }
+
+  it("reuses a full 2.5 MiB charge index and preserves owner and legacy org budgets", async () => {
+    const n = 131072;
+    const { read, scans, runtime } = generatedHistory(n, (i) =>
+      i % 2 === 0 ? settled.owner : "other@example.com",
+    );
+    const cold = await read();
+    expect(cold).toMatchObject({
+      committedUSD: n * 9,
+      ownerCommittedUSD: (n / 2) * 9,
+      orgCommittedUSD: n * 9,
+    });
+    expect(await read()).toEqual(cold);
+    const unrelated = await read(may, runtime.storage, new Set(), {
+      owner: "other@example.com",
+      org: orgKeyForLabel("other"),
+    });
+    expect(unrelated).toMatchObject({
+      committedUSD: n * 9,
+      ownerCommittedUSD: (n / 2) * 9,
+      orgCommittedUSD: 0,
+    });
+    expect(scans()).toBe(1);
+  });
+
+  it("keeps rereading a new charge that exceeds a committed index until it is removed", async () => {
+    const n = 131072;
+    const { read, runtime, scans } = generatedHistory(n);
+    const cold = await read();
+    const id = "cbx_ffffffffffff";
+    await runtime.storage.put("lease:" + id, { ...settled, id });
+    expect((await read()).committedUSD).toBe(cold.committedUSD + 9);
+    expect((await read()).committedUSD).toBe(cold.committedUSD + 9);
+    await runtime.storage.delete("lease:" + id);
+    expect(await read()).toEqual(cold);
+    expect(scans()).toBe(1);
+  });
+
+  it.each([3100, 16384])("keeps %i distinct long organization keys warm", async (n) => {
+    const owner = (i: number) => String(i).padStart(320, "u");
+    const org = (i: number) => orgKeyForLabel(String(i).padStart(63, "g"));
+    const { read, scans, runtime } = generatedHistory(n, owner, org);
+    const candidate = { owner: owner(n - 1), org: org(0) };
+    const visit = () => read(may, runtime.storage, new Set(), candidate);
+    const cold = await visit();
+    expect(cold).toMatchObject({ committedUSD: n * 9, ownerCommittedUSD: 9, orgCommittedUSD: 9 });
+    expect(await visit()).toEqual(cold);
+    expect(scans()).toBe(1);
+  });
+
+  it.each([
+    ["chargeLimit", 131074, () => settled.owner],
+    ["stringLimit", 16385, (i: number) => "owner-" + (i % 8200)],
+    ["stringLimit", 16385, (i: number) => String(i % 1000).padStart(320, "u")],
+    ["stringLimit", 24576, (i: number) => "owner-" + Math.max(0, i - 16384)],
+    ["stringLimit", 17204, (i: number) => String(Math.max(0, i - 16384)).padStart(320, "u")],
+    ["stringLimit", 9000, (i: number) => "x".repeat(1024) + i],
+  ] as const)(
+    "falls back at %s and counts all %i settled charges without publishing a partial index",
+    async (reason, n, owner) => {
+      const { read, scans } = generatedHistory(n, owner);
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await withHistoryDiagnostics(
+          new Request("https://example.test/v1/leases", { method: "POST" }),
+          async () => {
+            const cold = await read();
+            expect(cold.committedUSD).toBe(n * 9);
+            expect(await read()).toEqual(cold);
+            return new Response();
+          },
+        );
+        expect(scans()).toBe(2);
+        const fields = JSON.parse(log.mock.calls[0]![0] as string);
+        expect(fields).toMatchObject({
+          settled: n * 2,
+          scans: 2,
+          hits: 0,
+          published: 0,
+          reasons: { [reason]: 2 },
+        });
+        expect(fields.chargeBufferBytes).toBeLessThanOrEqual(2 * 128 * 1024 * 20);
+        expect(fields.chargeStrings).toBeLessThanOrEqual(2 * 3 * 16384);
+        expect(fields.chargeStringCharacters).toBeLessThanOrEqual(2 * 8 * 1024 * 1024);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it("replays interleaved corrections across pages and the full ID range in storage order", async () => {
+    const { storage, runtime, read } = fixture();
+    const key = (i: number) => "cbx_" + i.toString(16).padStart(12, "0");
+    const ids = [
+      "before",
+      ...Array.from({ length: 2050 }, (_, i) => key(i * 2)),
+      "cbx_ffffffffffff",
+      "legacy",
+    ];
+    for (const [i, id] of ids.entries()) {
+      storage.values.set("lease:" + id, {
+        ...settled,
+        id,
+        owner: i % 2 === 0 ? settled.owner : "other@example.com",
+        org: i % 3 === 0 ? "example.com" : orgKeyForLabel("other"),
+        accountingResolutions: [{ kind: "verified-cost", amountUSD: i % 2 === 0 ? 0.005 : 0.03 }],
+      });
+    }
+    const original = await read();
+    storage.listOptions.length = 0;
+    expect(await read()).toEqual(original);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.delete("lease:" + key(0));
+      await tx.put("lease:" + key(1), { ...settled, id: key(1) });
+      await tx.put("lease:" + key(2046), testLease({ id: key(2046) }));
+      await tx.delete("lease:" + key(2048));
+      await tx.put("lease:" + key(4095), { ...settled, id: key(4095) });
+      await tx.put("lease:cbx_ffffffffffff", {
+        ...settled,
+        id: "cbx_ffffffffffff",
+        estimatedHourlyUSD: 0.09,
+      });
+      await tx.delete("lease:legacy");
+    });
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    const expected = await cold.read();
+    expect(await runtime.storage.transaction((tx) => read(may, tx))).toEqual(expected);
+    expect(await read()).toEqual(expected);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("merges changed, added and deleted charges in order and retires committed rereads", async () => {
+    const { storage, runtime, read } = fixture();
+    for (const id of ["b", "d", "f", "g"]) storage.values.set("lease:" + id, { ...settled, id });
+    await read();
+    storage.listOptions.length = 0;
+    await runtime.storage.transaction(async (tx) => {
+      await tx.delete("lease:d");
+      await Promise.all(
+        ["a", "c", "f", "z"].map((id) =>
+          tx.put("lease:" + id, { ...settled, id, estimatedHourlyUSD: 1.23 }),
+        ),
+      );
+    });
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    const expected = await cold.read();
+    expect(await runtime.storage.transaction((tx) => read(may, tx))).toEqual(expected);
+    let reads = 0;
+    storage.beforeGet = async () => {
+      reads++;
+    };
+    expect(await read()).toEqual(expected);
+    expect(reads).toBe(0);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("decodes only live and unresolved records after the first 10,008-row admission", async () => {
+    const { storage, read } = fixture();
+    for (let i = 0; i < 10008; i++) {
+      const id = `cbx_${i.toString(16).padStart(12, "0")}`;
+      const lease =
+        i < 10000
+          ? { ...settled, id, createdAt: i % 5 === 0 ? settled.createdAt : "2026-04-01T00:00Z" }
+          : testLease({
+              id,
+              createdAt: "2026-04-30T23:00Z",
+              ...(i === 10000
+                ? { state: "failed" as const, provisioningResourceMayExist: true }
+                : {}),
+            });
+      storage.values.set(`lease:${id}`, lease);
+    }
+    const cold = await read();
+    expect(cold).toMatchObject({ activeLeases: 7, committedUSD: 18108 });
+    expect(storage.listOptions).toHaveLength(79);
+    storage.listOptions.length = 0;
+    let reads = 0;
+    storage.beforeGet = async () => {
+      reads++;
+    };
+    expect(await read()).toEqual(cold);
+    expect(reads).toBe(8);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("seeds history from committed admission, including reservations made after its scan", async () => {
+    const { storage, runtime, read } = fixture();
+    for (let i = 0; i < 1000; i++) {
+      const id = String(i);
+      storage.values.set("lease:" + id, i < 129 ? testLease({ id }) : { ...settled, id });
+    }
+    const before = await runtime.storage.transaction(async (tx) => {
+      const usage = await read(may, tx);
+      await tx.put("lease:new", testLease({ id: "new" }));
+      await tx.delete("lease:999");
+      return usage;
+    });
+    expect(before.activeLeases).toBe(129);
+    expect(storage.listOptions).toHaveLength(8);
+    storage.listOptions.length = 0;
+    let gets = 0;
+    storage.beforeGet = async () => {
+      gets++;
+    };
+    const after = await runtime.storage.transaction((tx) => read(may, tx));
+    expect(after.activeLeases).toBe(130);
+    expect(after.committedUSD).toBe(before.committedUSD + 13.5 - 9);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(gets).toBe(131);
+    const cold = fixture();
+    cold.storage.values = structuredClone(storage.values);
+    expect(after).toEqual(await cold.read());
+  });
+
+  it("never publishes a failed transaction's provisional charges", async () => {
+    const { storage, runtime, read } = fixture();
+    storage.values.set("lease:" + settled.id, settled);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put("lease:" + settled.id, { ...settled, estimatedHourlyUSD: 1 });
+        expect((await read(may, tx)).committedUSD).toBe(1);
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toHaveLength(1);
+  });
+
+  it("discards the first scan when native storage retries the admission callback", async () => {
+    const { storage, runtime, read } = fixture();
+    const key = "lease:" + settled.id;
+    storage.values.set(key, settled);
+    const transaction = storage.transaction.bind(storage);
+    storage.transaction = async (callback) => {
+      await expect(
+        transaction(async (tx) => {
+          await tx.put(key, { ...settled, estimatedHourlyUSD: 1 });
+          await callback(tx);
+          throw new Error("retry");
+        }),
+      ).rejects.toThrow("retry");
+      return transaction(callback);
+    };
+    const attempts: number[] = [];
+    await runtime.storage.transaction(async (tx) => {
+      attempts.push((await read(may, tx)).committedUSD);
+    });
+    expect(attempts).toEqual([1, 9]);
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("serializes concurrent reservations against the committed accounting snapshot", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set("lease:" + settled.id, settled);
+    await runtime.storage.transaction((tx) => read(may, tx));
+    storage.listOptions.length = 0;
+    const attempts = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        runtime.storage.transaction(async (tx) => {
+          const usage = await read(may, tx);
+          const id = "new" + i;
+          await tx.put("lease:" + id, testLease({ id }));
+          return usage.activeLeases;
+        }),
+      ),
+    );
+    expect(attempts).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect((await read()).committedUSD).toBe(9 + 8 * 13.5);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("keeps the exact accounting scan when unsettled records exceed the cache bound", async () => {
+    const { storage, runtime, read } = fixture();
+    for (let i = 0; i < 513; i++) storage.values.set("lease:" + i, testLease({ id: String(i) }));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await withHistoryDiagnostics(
+        new Request("https://example.test/v1/leases", { method: "POST" }),
+        async () => {
+          const cold = await runtime.storage.transaction((tx) => read(may, tx));
+          expect(cold.activeLeases).toBe(513);
+          storage.listOptions.length = 0;
+          expect(await read()).toEqual(cold);
+          expect(storage.listOptions).toHaveLength(5);
+          return new Response();
+        },
+      );
+      expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({
+        scans: 2,
+        pages: 10,
+        rows: 1026,
+        hits: 0,
+        published: 0,
+        reasons: { rereadLimit: 2 },
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("rereads changed charges, respects exclusions, rollback, deletion and UTC month rollover", async () => {
+    const { runtime, read, storage } = fixture();
+    const key = `lease:${settled.id}`;
+    storage.values.set(key, settled);
+    expect((await read()).committedUSD).toBe(9);
+    expect((await read(may, runtime.storage, new Set([settled.id]))).committedUSD).toBe(0);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put(key, { ...settled, estimatedHourlyUSD: 2 });
+        expect((await read(may, tx)).committedUSD).toBe(2);
+        throw new Error("rollback");
+      }),
+    ).rejects.toThrow("rollback");
+    expect((await read()).committedUSD).toBe(9);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.put(key, { ...settled, estimatedHourlyUSD: 3 });
+    });
+    expect((await read()).committedUSD).toBe(3);
+    const june = new Date("2026-06-01T00:00Z");
+    expect((await read(june)).committedUSD).toBe(0);
+    await runtime.storage.put(key, { ...settled, provisioningResourceMayExist: true });
+    expect((await read(june)).committedUSD).toBe(13.5);
+    await runtime.storage.delete(key);
+    expect((await read(june)).committedUSD).toBe(0);
+  });
+
+  it("preserves per-row rounding order for a verified sub-cent cost", async () => {
+    const { storage, read, runtime } = fixture();
+    storage.values.set("lease:a", {
+      ...settled,
+      id: "a",
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "verified-cost", amountUSD: 0.005 }],
+    });
+    storage.values.set("lease:b", { ...settled, id: "b", estimatedHourlyUSD: 0.03 });
+    const cold = await read();
+    expect(cold.committedUSD).toBe(0.04);
+    await runtime.storage.put("lease:a", storage.values.get("lease:a"));
+    expect(await read()).toEqual(cold);
+  });
+
+  it("retires resolved pricing fallbacks and reads later corrections exactly once", async () => {
+    const { runtime, storage, read } = fixture();
+    const resolved = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote" },
+      accountingResolutions: [{ kind: "accept-estimate", amountUSD: 9 }],
+    };
+    for (let i = 0; i < 129; i++) storage.values.set(`lease:${i}`, { ...resolved, id: String(i) });
+    expect((await read()).committedUSD).toBe(1161);
+    storage.listOptions.length = 0;
+    const reads: string[] = [];
+    storage.beforeGet = async (key) => {
+      reads.push(key);
+    };
+    expect((await read()).committedUSD).toBe(1161);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(reads).toHaveLength(0);
+    await runtime.storage.put("lease:1", {
+      ...resolved,
+      id: "1",
+      accountingResolutions: [
+        ...resolved.accountingResolutions,
+        { kind: "verified-cost", amountUSD: 3 },
+      ],
+    });
+    expect((await read()).committedUSD).toBe(1155);
+    expect((await read()).committedUSD).toBe(1155);
+    expect(reads).toEqual(["lease:1"]);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("keeps charging capped Spot through delayed cleanup without a lease write", async () => {
+    const { runtime, storage, read } = fixture();
+    const capped: LeaseRecord = {
+      ...settled,
+      pricingFallback: { reason: "permission_denied", message: "no quote", maxHourlyUSD: 1 },
+    };
+    const key = `lease:${settled.id}`;
+    storage.values.set(key, capped);
+    expect((await read()).committedUSD).toBe(264);
+    const later = new Date("2026-05-12T02:00Z");
+    const growing = await read(later);
+    expect(growing.committedUSD).toBe(266);
+    expect(growing.pricingFallbacks).toBeUndefined();
+    completeLeaseProviderCleanup(capped, later.toISOString());
+    await runtime.storage.put(key, capped);
+    const tomorrow = new Date("2026-05-13T00:00Z");
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    storage.listOptions.length = 0;
+    storage.beforeGet = async () => {
+      throw new Error("confirmed cleanup should not need a reread");
+    };
+    expect((await read(tomorrow)).committedUSD).toBe(266);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("stops fetching deleted and newly settled leases once a committed read verifies them", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set("lease:a", testLease({ id: "a" }));
+    storage.values.set("lease:b", testLease({ id: "b" }));
+    expect((await read()).activeLeases).toBe(2);
+    await runtime.storage.delete("lease:a");
+    await runtime.storage.put("lease:b", { ...settled, id: "b" });
+    expect((await read()).committedUSD).toBe(9);
+    storage.beforeGet = async () => {
+      throw new Error("unexpected reread");
+    };
+    storage.listOptions.length = 0;
+    expect((await read()).committedUSD).toBe(9);
+    expect(storage.listOptions).toHaveLength(0);
+  });
+
+  it("discards partial warm results when a new reservation arrives during hydration", async () => {
+    const { runtime, storage, read } = fixture();
+    storage.values.set(`lease:${settled.id}`, settled);
+    storage.values.set("lease:live", testLease({ id: "live" }));
+    expect((await read()).committedUSD).toBe(22.5);
+    storage.beforeGet = async () => {
+      storage.beforeGet = async () => {};
+      await runtime.storage.put("lease:new", testLease({ id: "new" }));
+    };
+    expect((await read()).committedUSD).toBe(36);
   });
 });

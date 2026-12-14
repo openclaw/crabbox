@@ -35,6 +35,7 @@ const capsulePaths = [
   "scripts/install-linux-developer-tools.sh",
   "scripts/linux-readiness.generated.sh",
   "scripts/mint-aws-devtools-image.sh",
+  "scripts/prepare-aws-linux-boot.sh",
 ];
 
 function installAPI(file) {

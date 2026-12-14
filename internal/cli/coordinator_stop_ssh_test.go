@@ -16,12 +16,14 @@ import (
 func TestCoordinatorStopGuestCleanupSSHIdentity(t *testing.T) {
 	for _, command := range []string{"stop", "release", "automatic"} {
 		for _, tc := range []struct {
-			name         string
-			missingKey   bool
-			malformedPin bool
+			name              string
+			missingKey        bool
+			differentFailures bool
+			malformedPin      bool
 		}{
 			{name: "stored lease key"},
 			{name: "missing local key", missingKey: true},
+			{name: "different cleanup failures", differentFailures: true},
 			{name: "invalid host pin", malformedPin: true},
 		} {
 			t.Run(command+"/"+tc.name, func(t *testing.T) {
@@ -29,7 +31,16 @@ func TestCoordinatorStopGuestCleanupSSHIdentity(t *testing.T) {
 				dir := t.TempDir()
 				argsPath := filepath.Join(dir, "ssh-args.log")
 				installRecordingSSH(t, dir, `printf '%s\n' "$@" "$match" '---' >> "$CRABBOX_TEST_SSH_ARGS"
-if [ "$CRABBOX_TEST_SSH_FAIL" = yes ]; then exit 255; fi`)
+if [ "$CRABBOX_TEST_SSH_FAIL" = different ]; then
+  case "$match" in
+    *.stop*) echo "private-test-detail: Connection timed out" >&2; exit 255 ;;
+    *"pkill -f"*) echo "private-test-detail: Connection refused" >&2; exit 255 ;;
+  esac
+fi
+if [ "$CRABBOX_TEST_SSH_FAIL" = yes ]; then
+  echo "private-test-detail: Permission denied (publickey)." >&2
+  exit 255
+fi`)
 				t.Setenv("CRABBOX_TEST_SSH_ARGS", argsPath)
 				t.Setenv("CRABBOX_TEST_SSH_FAIL", "no")
 				t.Setenv("CRABBOX_OWNER", "test@example.com")
@@ -52,6 +63,9 @@ if [ "$CRABBOX_TEST_SSH_FAIL" = yes ]; then exit 255; fi`)
 					if err := os.WriteFile(keyPath, []byte("synthetic lease key fixture\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if tc.differentFailures {
+					t.Setenv("CRABBOX_TEST_SSH_FAIL", "different")
 				}
 				knownHosts := filepath.Join(filepath.Dir(keyPath), "known_hosts")
 				alias, err := leaseHostKeyAlias(id)
@@ -148,8 +162,18 @@ if [ "$CRABBOX_TEST_SSH_FAIL" = yes ]; then exit 255; fi`)
 						}
 					}
 				}
-				if tc.missingKey {
-					if strings.Count(stderr.String(), "warning:") != 2 || !strings.Contains(stderr.String(), "could not stop GitHub Actions hydration") || !strings.Contains(stderr.String(), "egress remote client cleanup failed") {
+				if tc.differentFailures {
+					if strings.Count(stderr.String(), "warning:") != 2 ||
+						!strings.Contains(stderr.String(), "connection timed out") ||
+						!strings.Contains(stderr.String(), "connection refused") ||
+						strings.Contains(stderr.String(), "private-test-detail") {
+						t.Fatalf("distinct failures should warn separately: %s", stderr.String())
+					}
+				} else if tc.missingKey {
+					if strings.Count(stderr.String(), "warning:") != 1 ||
+						!strings.Contains(stderr.String(), "Actions stop marker and egress client") ||
+						!strings.Contains(stderr.String(), "SSH exit status 255 (authentication rejected)") ||
+						strings.Contains(stderr.String(), "private-test-detail") {
 						t.Fatalf("missing-key cleanup did not attempt SSH and warn: %s", stderr.String())
 					}
 				} else if strings.Contains(stderr.String(), "warning:") {
@@ -157,5 +181,42 @@ if [ "$CRABBOX_TEST_SSH_FAIL" = yes ]; then exit 255; fi`)
 				}
 			})
 		}
+	}
+}
+
+func TestGuestCleanupDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		code    string
+		want    string
+	}{
+		{"Host key verification failed.", "255", "host key verification failed"},
+		{"ssh: connect to host test.invalid port 22: Connection timed out", "255", "connection timed out"},
+		{"Connection refused", "255", "connection refused"},
+		{"unrecognized", "255", "cause unknown"},
+		{"Connection refused", "7", "exit status 7"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			clearConfigEnv(t)
+			dir := t.TempDir()
+			installRecordingSSH(t, dir, `echo "sensitive-test-value $TEST_CLEANUP_MESSAGE" >&2; exit "$TEST_CLEANUP_CODE"`)
+			t.Setenv("TEST_CLEANUP_MESSAGE", tc.message)
+			t.Setenv("TEST_CLEANUP_CODE", tc.code)
+			target := SSHTarget{Host: "192.0.2.70", Port: "22", User: "crabbox", TargetOS: targetLinux}
+			err := runGuestCleanupSSH(t.Context(), target, "true")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "sensitive-test-value") {
+				t.Fatalf("unexpected diagnostic: %v", err)
+			}
+		})
+	}
+}
+
+func TestGuestCleanupDiagnosticMatchesSplitOutput(t *testing.T) {
+	d := newCleanupDiagnostic()
+	for _, s := range []string{strings.Repeat("x", 1<<17), "Connection re", "set by peer"} {
+		_, _ = d.Write([]byte(s))
+	}
+	if err := d.terminalError(); err == nil || err.Error() != "connection reset" {
+		t.Fatalf("unexpected diagnostic: %v", err)
 	}
 }

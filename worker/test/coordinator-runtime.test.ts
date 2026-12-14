@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { adminGrantVersion } from "../src/auth";
+import { routeCoordinatorRequest } from "../src/coordinator-entry";
 import {
   CloudflareCoordinatorRuntime,
   coordinatorRequestQueue,
@@ -298,6 +299,56 @@ describe("Cloudflare storage failure provenance", () => {
 });
 
 describe("coordinator runtimes", () => {
+  it("keeps connector tickets on the existing owner-bound claim and one-use agent path", async () => {
+    const runtime = new MemoryRuntime();
+    const connector = "ab".repeat(32);
+    const env = {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: connector,
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "example-adapter",
+      CRABBOX_RUNTIME_ADAPTER_OWNER: "alice@example.com",
+      CRABBOX_RUNTIME_ADAPTER_ORG: "example-org",
+      CRABBOX_SHARED_TOKEN: "other-owner-token",
+      CRABBOX_SHARED_OWNER: "bob@example.com",
+      CRABBOX_DEFAULT_ORG: "example-org",
+    } as Env;
+    const coordinator = new FleetCoordinator(runtime, env);
+    const call = (path: string, token: string, method = "POST") =>
+      routeCoordinatorRequest(
+        new Request(`https://coordinator.test/v1/adapters/example-adapter/${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "x-crabbox-owner": "forged@example.com",
+            "x-crabbox-org": "forged-org",
+            ...(method === "POST"
+              ? { "content-type": "application/json" }
+              : { upgrade: "websocket" }),
+          },
+          ...(method === "POST" ? { body: "{}" } : {}),
+        }),
+        env,
+        (request) => coordinator.fetch(request),
+      );
+    const response = await call("ticket", connector);
+    expect(response.status).toBe(200);
+    const { ticket } = (await response.json()) as { ticket: string };
+    expect(runtime.storage.value("runtime-adapter-identity:example-adapter")).toMatchObject({
+      owner: "alice@example.com",
+      org: exampleOrgKey,
+      claimState: "provisional",
+    });
+    expect((await call("ticket", "other-owner-token")).status).toBe(409);
+    expect((await call("agent", ticket, "GET")).status).toBe(200);
+    expect(runtime.acceptedAttachment).toMatchObject({
+      owner: "alice@example.com",
+      org: exampleOrgKey,
+    });
+    expect((await call("agent", ticket, "GET")).status).toBe(401);
+    expect(runtime.storage.value("runtime-adapter-identity:example-adapter")).toMatchObject({
+      claimState: "confirmed",
+    });
+  });
+
   it("applies the protocol frame limit to runtime adapter upgrades", async () => {
     const runtime = new MemoryRuntime();
     const coordinator = new FleetCoordinator(runtime, {
@@ -700,11 +751,13 @@ describe("coordinator runtimes", () => {
       ["GET", "/v1/whoami"],
       ["GET", "/v1/leases"],
       ["GET", "/v1/admin/leases"],
+      ["GET", "/v1/admin/leases/cbx_abcdef123456"],
       ["GET", "/v1/native-vnc/handoff"],
       ["GET", "/v1/leases/cbx_abcdef123456"],
       ["PUT", "/v1/leases/cbx_abcdef123456"],
       ["PUT", "/v1/leases/cbx_abcdef123456/from-checkpoint"],
       ["PUT", "/v1/leases/cbx_abcdef123456/resource-constrained"],
+      ["PUT", "/v1/leases/cbx_abcdef123456/region-bound"],
       ["POST", "/v1/leases/resource-constrained"],
       ["POST", "/v1/leases/from-checkpoint"],
       ["POST", "/v1/checkpoints"],

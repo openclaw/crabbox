@@ -96,6 +96,7 @@ func (p *privateNet) UnmarshalJSON(data []byte) error {
 
 type Server struct {
 	coordinatorCreatedAt string
+	legacyProvider       bool
 	LifetimePolicy       *LeaseLifetimePolicy `json:"lifetimePolicy,omitempty"`
 	CloudID              string
 	Provider             string

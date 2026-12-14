@@ -578,6 +578,9 @@ jobs:
       - name: Test pond mesh cancellation
         run: go test ./internal/cli/ -run PondMeshCancel -count=1 -v
 
+      - name: Test temporary non-admin Windows execution
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/test-windows-non-admin.ps1
+
       - name: Test native Windows runtime prerequisite
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/test-windows-runtime.ps1
 
@@ -684,6 +687,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/setup-release-macos-architecture.sh
       - name: Bootstrap Intel verification tools
         run: bash scripts/setup-release-macos-architecture.sh x86_64 homebrew
       - name: Prove Intel execution context and Homebrew

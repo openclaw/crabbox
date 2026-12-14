@@ -105,6 +105,9 @@ func nativeRuntimeRouteKey(target SSHTarget) [32]byte {
 	h := sha256.New()
 	encoded, _ := json.Marshal(target)
 	h.Write(encoded)
+	if target.KEXPolicy != SSHKEXProviderDefault {
+		io.WriteString(h, "\x00"+sshKEXPolicyRevision+"\x00"+target.kexExecutable)
+	}
 	// ChildEnv is deliberately excluded from SSHTarget serialization. Hash it
 	// directly and never expose these transport-only values in diagnostics.
 	keys := make([]string, 0, len(target.ChildEnv))

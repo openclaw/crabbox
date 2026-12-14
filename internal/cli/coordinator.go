@@ -1325,6 +1325,9 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 	method := http.MethodPost
 	path := "/v1/leases"
 	checkpointClaim, checkpointBacked := checkpointLeaseClaimFromContext(ctx)
+	if cfg.awsRegionOnly && (!fixed || checkpointBacked || cfg.Provider != "aws" || cfg.AWSRegion == "") {
+		return CoordinatorLease{}, Exit(2, "regional binding requires an AWS region and a fixed non-checkpoint lease")
+	}
 	if fixed {
 		method = http.MethodPut
 		path = "/v1/leases/" + url.PathEscape(leaseID)
@@ -1363,6 +1366,10 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 		if fixed {
 			path = "/v1/leases/" + url.PathEscape(leaseID) + "/from-checkpoint"
 		}
+	}
+	if cfg.awsRegionOnly {
+		// Older coordinators reject this route before creating a lease.
+		path = "/v1/leases/" + url.PathEscape(leaseID) + "/region-bound"
 	}
 	err = c.doWithHeaders(ctx, method, path, req, &res, http.Header{"Prefer": {"respond-async"}})
 	if err == nil && checkpointBacked && checkpointClaim.LeaseCreated != nil {
@@ -1408,21 +1415,18 @@ func (c *CoordinatorClient) updateLeaseTailscaleForGeneration(ctx context.Contex
 }
 
 func (c *CoordinatorClient) GetLease(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, false)
+	return c.getLease(ctx, id, "")
 }
 
 func (c *CoordinatorClient) GetLeaseWithAuthoritativeProviderMetadata(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, true)
+	return c.getLease(ctx, id, "?providerMetadata=authoritative")
 }
 
-func (c *CoordinatorClient) getLease(ctx context.Context, id string, providerMetadata bool) (CoordinatorLease, error) {
+func (c *CoordinatorClient) getLease(ctx context.Context, id, query string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
 	}
-	path := "/v1/leases/" + url.PathEscape(id)
-	if providerMetadata {
-		path += "?providerMetadata=authoritative"
-	}
+	path := "/v1/leases/" + url.PathEscape(id) + query
 	err := c.doRead(ctx, path, &res)
 	return res.Lease, err
 }
@@ -2028,6 +2032,22 @@ func (c *CoordinatorClient) ActiveAdminLeases(ctx context.Context) ([]Coordinato
 		return nil, false, err
 	}
 	return leases, truncated, err
+}
+
+func (c *CoordinatorClient) AdminLease(ctx context.Context, id string) (CoordinatorLease, error) {
+	var res struct {
+		Lease CoordinatorLease `json:"lease"`
+	}
+	if err := c.doRead(ctx, "/v1/admin/leases/"+url.PathEscape(id), &res); err != nil {
+		if isCoordinatorNotFound(err) {
+			return CoordinatorLease{}, fmt.Errorf("verify the lease ID and coordinator version. The lease may be missing or the coordinator may not support exact lookup: %w", err)
+		}
+		return CoordinatorLease{}, err
+	}
+	if res.Lease.ID != id {
+		return CoordinatorLease{}, Exit(1, "coordinator returned a different lease ID")
+	}
+	return res.Lease, nil
 }
 
 func (c *CoordinatorClient) AdminLeases(ctx context.Context, state, owner, org string, limit int) ([]CoordinatorLease, error) {
@@ -2656,14 +2676,64 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	return res.Run, err
 }
 
-func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string) (CoordinatorRun, error) {
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, grant runLeaseGrant) (CoordinatorRun, error) {
+	if err := grant.refresh(ctx); err != nil {
+		return CoordinatorRun{}, err
+	}
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
-	err := retryRunWrite(ctx, runEventAppendAttempts, func(ctx context.Context) error {
+	callerDeadline, bounded := ctx.Deadline()
+	fits := func(at time.Time) bool {
+		return at.Before(grant.expires) && (!bounded || at.Before(callerDeadline))
+	}
+	var validityErr error
+	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(attemptCtx context.Context) error {
+		attemptCtx, cancel := context.WithDeadline(attemptCtx, grant.expires)
+		defer cancel()
 		res = CoordinatorRunResponse{}
-		return c.do(ctx, http.MethodPut, path, nil, &res)
+		err := c.do(attemptCtx, http.MethodPut, path, nil, &res)
+		deadline, _ := attemptCtx.Deadline()
+		// Even a successful transport can race the deadline timer.
+		if err == nil && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return err
+	}, func(attempt int, err error) (time.Duration, bool) {
+		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		if attempt >= runAdmissionAttempts {
+			var decode coordinatorResponseDecodeError
+			retry = !errors.As(err, &decode) && coordinatorReadRetryReason(err) != "" || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		}
+		if !retry || ctx.Err() != nil {
+			return 0, false
+		}
+		failedAt := time.Now()
+		delay := coordinatorReadDelay(attempt, err)
+		if !fits(failedAt.Add(delay)) {
+			delay = coordinatorReadDelay(1, err)
+		}
+		retryAt := failedAt.Add(delay)
+		// Refresh during the backoff, not before a second full wait. A grant
+		// that expired during the PUT may already have a legitimate renewal.
+		if grant.read != nil {
+			refreshCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
+			refreshErr := grant.refresh(refreshCtx)
+			cancel()
+			if refreshErr != nil {
+				validityErr = refreshErr
+				return 0, false
+			}
+		}
+		// Never shorten Retry-After or spend time on a PUT that cannot fit.
+		if !fits(retryAt) || !fits(time.Now()) {
+			return 0, false
+		}
+		return max(time.Until(retryAt), 0), true
 	})
+	if validityErr != nil {
+		return CoordinatorRun{}, validityErr
+	}
 	return res.Run, err
 }
 
@@ -2775,12 +2845,18 @@ func (c *CoordinatorClient) Health(ctx context.Context) error {
 // Control requests share one deadline across authentication and HTTP response bodies.
 // Provisioning and image operations keep their budget.
 func (c *CoordinatorClient) doControl(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	ctx, cancel := context.WithTimeout(ctx, coordinatorControlTimeout)
 	defer cancel()
 	return c.do(ctx, method, path, body, out)
 }
 
 func (c *CoordinatorClient) do(ctx context.Context, method, path string, body any, out any) error {
+	if method == http.MethodGet && coordinatorPollReads(ctx) {
+		return c.doRead(ctx, path, out)
+	}
 	return c.doWithHeaders(ctx, method, path, body, out, nil)
 }
 
@@ -2931,6 +3007,23 @@ func (c *CoordinatorClient) addAccessHeaders(header http.Header) {
 	}
 }
 
+type coordinatorResponseDecodeError struct{ error }
+
+func (e coordinatorResponseDecodeError) Unwrap() error { return e.error }
+
+type coordinatorResponseReader struct {
+	io.Reader
+	err error
+}
+
+func (r *coordinatorResponseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
 func decodeCoordinatorResponse(method, path string, statusCode int, body io.Reader, out any) error {
 	if statusCode < 200 || statusCode >= 300 {
 		// Do not wait beyond the existing diagnostic cap. Reaching it cannot
@@ -2951,8 +3044,12 @@ func decodeCoordinatorResponse(method, path string, statusCode int, body io.Read
 			_, err := io.Copy(buf, body)
 			return err
 		}
-		if err := json.NewDecoder(body).Decode(out); err != nil {
-			return err
+		reader := coordinatorResponseReader{Reader: body}
+		if err := json.NewDecoder(&reader).Decode(out); err != nil {
+			if reader.err != nil {
+				return reader.err
+			}
+			return coordinatorResponseDecodeError{err}
 		}
 	}
 	return nil
@@ -3027,6 +3124,7 @@ func leaseToServerTarget(lease CoordinatorLease, cfg Config) (Server, SSHTarget,
 	}
 	server := Server{
 		coordinatorCreatedAt: lease.CreatedAt,
+		legacyProvider:       strings.TrimSpace(lease.Provider) == "",
 		LifetimePolicy:       lease.LifetimePolicy,
 		ImageEvidence:        CloneImageEvidence(lease.ImageEvidence),
 		Provider:             provider,

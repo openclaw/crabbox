@@ -1,5 +1,6 @@
 import { leaseProviderCleanupCompleted } from "./lease-cleanup";
 import { publicLifetimePolicy } from "./lease-lifetime";
+import { leaseHasEffectiveKeep } from "./lease-state";
 import {
   MISSING_ORG_KEY,
   isCurrentOrgKey,
@@ -26,6 +27,7 @@ export type PortalExternalRunnerRecord = ExternalRunnerRecord & {
 export function publicLeaseRecord(record: LeaseRecord): PublicLeaseRecord {
   const publicRecord: PublicLeaseRecord = {
     ...record,
+    keep: leaseHasEffectiveKeep(record),
     org: orgLabelForDisplay(record.org),
   };
   if (record.lifetimePolicy)

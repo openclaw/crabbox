@@ -155,6 +155,60 @@ atomically rotated token is never pinned in the relay process. Coordinator
 authentication may be a static login token or the normal shell-free
 token-command configuration.
 
+For unattended connectors, the coordinator can instead enable a dedicated
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` bound to one
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID` and the explicit
+`CRABBOX_RUNTIME_ADAPTER_OWNER` / `CRABBOX_RUNTIME_ADAPTER_ORG` service identity.
+Generate a fresh random 32-byte token encoded as 64 lowercase hexadecimal
+characters; inject it as a coordinator secret and supply it to this connector
+through its own normal config or token command. It authorizes only the exact
+ticket POST for that ID, without query parameters, and never grants admin,
+workspace, proxy, or direct WebSocket access. The returned one-use ticket still
+opens the agent WebSocket. Keep the connector's config separate from lifecycle
+CLI credentials and the local `--token-file`; none of these credentials are
+interchangeable. See [Operational security](../security.md#coordinator-secrets-and-config)
+for configuration failures and rotation behavior.
+
+For a registered-adapter lifecycle pilot, a separate optional
+`CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` can use the same configured adapter ID
+and explicit service owner/org. Generate an independent 32-byte lowercase-hex
+secret and supply it only to the lifecycle process through its normal config
+or token command. Send requests to these exact URLs with no query or upgrade.
+
+- `PUT /v1/leases/{id}/registration` requires the configured `runtimeAdapterID`,
+  valid explicit `runtimeAdapterWorkspaceID` and `runtimeAdapterRegistrationID`,
+  and the existing matching adapter owner claim. The coordinator rejects
+  adoption of an unbound lease or another adapter or workspace binding.
+  Use a canonical provider name. A terminal binding needs a fresh generation,
+  and an active binding requires its current generation.
+- `POST /v1/leases/{id}/release` requires the exact lease ID, canonical
+  `expectedProvider`, and `runtimeAdapterDeleteCompletion` with the exact
+  `adapterID`, `workspaceID`, `registrationID`, and `status: "absent"`. Send this
+  only after the adapter has confirmed workspace deletion. The coordinator
+  records that completion for the matching generation. An unconfirmed release
+  returns a generation mismatch so the CLI can try an acknowledged generation
+  and retain its local retry state if completion still fails.
+
+Use the ordinary authenticated owner to inspect and recover the exact lease
+if a process loses its registration generation or cannot confirm deletion.
+Keep that recovery credential separate. Verify Worker and Fleet both support
+the new internal route before enabling the token. An older Fleet rejects
+that route, so release stays unconfirmed. Supply the token through the
+coordinator deployment owner.
+
+Switch an existing adapter in place only when its durable claim has the exact
+owner and organization configured for the connector. A mismatch returns
+`409 adapter_id_conflict` when the connector requests a ticket and persists
+across reconnects. If the claim differs or cannot be verified, keep the
+existing connection credential. Use a new adapter ID for a separate connector
+under the configured service identity. Keep the shared workspace service
+identity so existing workspaces remain accessible to their current owner.
+
+For `403 adapter_connector_scope_forbidden`, check that the connector's `--id`
+matches the configured ID and that the ticket URL has no query parameters.
+Verify the explicit service owner and organization, the connector token's
+format, and its separation from the coordinator's other secrets.
+
 The first ticket for a previously unused adapter ID creates a ten-minute
 provisional owner/org claim. A successful agent connection or registered lease
 binding makes that claim durable. Another normally authenticated owner may

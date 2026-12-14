@@ -162,6 +162,10 @@ their own established completion boundary, or omit the field if their existing
 contract supplies no evidence yet; an accepted pending image alone is insufficient.
 Native availability polling uses about three seconds; uncertain coordinator
 capture recovery retains its existing fifteen-second cadence.
+Retryable coordinator read failures, including HTTP 429/503 and interrupted
+connections, are retried within the existing `--wait-timeout`. Backoff honors
+`Retry-After` without shortening it; cancellation and the deadline still stop
+the wait. These observations never resubmit the checkpoint creation request.
 
 `--wait` results also include `captureEstablished: true` once capture is attested.
 Metadata-only recipes, retirement admission receipts, unresolved retirement

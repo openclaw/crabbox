@@ -38,6 +38,8 @@ previous_release_uv_version="0.13.9"
 go_toolcache_root="/opt/hostedtoolcache"
 go_link_dir="/usr/local/bin"
 pinned_go_version="1.27.4"
+# The promoted image predates the intervening recipe's Go upgrade.
+previous_pinned_go_version="1.27.0"
 bun_bin_dir="/usr/local/bin"
 bun_toolchain_root="/opt/crabbox/toolchains/bun"
 pinned_bun_version="1.4.5"
@@ -412,7 +414,7 @@ install_pinned_go() (
   umask 022
   local staging destination
   destination="$go_toolcache_root/go/$pinned_go_version/x64"
-  public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
+  public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$previous_pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
   staging="$(mktemp -d)" || return $?
   # shellcheck disable=SC2064
   trap "$(printf 'rm -rf -- %q' "$staging")" EXIT
@@ -421,18 +423,18 @@ install_pinned_go() (
   tar --no-same-owner -xzf "$staging/go$pinned_go_version.linux-amd64.tar.gz" -C "$staging/go" --strip-components=1 || return $?
   rm -f "$destination.complete" || return $?
   check_go_toolchain "$staging/go" "$staging/check" || return $?
-  public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
+  public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$previous_pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
   install -d -m 0755 "$(dirname "$destination")" "$go_link_dir" || return $?
   # This image-owned slot is always rebuilt from authenticated private bytes.
   rm -rf "$destination" || return $?
   mv "$staging/go" "$destination" || return $?
-  public_tool_links publish "$go_link_dir" "$destination/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
+  public_tool_links publish "$go_link_dir" "$destination/bin" --previous-bin-dir "$go_toolcache_root/go/$previous_pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
   touch "$destination.complete"
 )
 
 install_go_toolchain() {
   if linux_x64_supported; then
-    public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
+    public_tool_links check "$go_link_dir" "$go_toolcache_root/go/$pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$previous_pinned_go_version/x64/bin" --previous-bin-dir "$go_toolcache_root/go/$released_go_version/x64/bin" go gofmt || return $?
     cache_public_toolchain_archives "go$pinned_go_version.linux-amd64.tar.gz" || return $?
     install_pinned_go
   fi

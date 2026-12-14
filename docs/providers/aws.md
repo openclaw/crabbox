@@ -97,6 +97,14 @@ alongside active/provisioning leases. A released lease may still hold a kept
 instance; use the lease ID and `keep`/cleanup fields to distinguish it from a
 confirmed deletion. Listing is read-only.
 
+`inspect` and `status` validate active brokered leases against an exact AWS
+instance readback. Terminated, shutting-down, and verified missing instances
+report `failed`, with ordinary reads bounded to one observation per lease per
+ten seconds in each coordinator runtime. This availability projection leaves
+durable lifecycle and cleanup ownership unchanged; it does not declare retained
+volumes or Dedicated Hosts deleted. Account/Region, ownership, permission, and
+response-validation failures never establish absence. See [`inspect`](../commands/inspect.md).
+
 ### Retained lifetime rollout canary
 
 The coordinator's [maximum-age safety net](../features/lifecycle-cleanup.md#maximum-age-safety-net-for-retained-compute)
@@ -130,6 +138,21 @@ and Region binding before handing the ready machine to the caller. Missing or
 ambiguous root mappings do not establish an original identity. A later acquisition
 observation cannot replace that binding. This records identity only: it does not enroll a
 lease in retention, preserve a volume on termination, or change cleanup deadlines.
+
+For ordinary leases with this recorded identity, cleanup also verifies that the
+original root volume is absent after instance termination. If it remains
+detached and available, the coordinator deletes that exact lease-tagged volume
+under its existing account, Region, and cleanup-owner checks, then verifies
+absence. Attached, moved, mismatched, or inaccessible disks keep cleanup pending;
+delete acceptance alone is insufficient. Cleanup observes an accepted deletion
+for up to five minutes within its enclosing deadline, and resumes observation
+without another delete if the disk is already deleting. The coordinator needs scoped
+`ec2:DeleteVolume` permission, included in the generated admin provider policy
+and ECS template. An explicit blocking stop or `admin delete --id <lease-id>
+--force` rechecks the original disk even after an older cleanup-complete receipt.
+Historical leases without a recorded original identity retain their existing
+cleanup behavior; current tags or replacement mappings do not authorize guessing
+which disk to delete. Lifetime-retained disks retain their separate policy.
 
 `crabbox admin lifetime-readback --id <lease-id> --json` uses that recorded
 identity even after the instance disappears. A current instance mapping cannot

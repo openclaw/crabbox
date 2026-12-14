@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -111,8 +112,10 @@ func (b *blacksmithBackend) Run(ctx context.Context, req core.RunRequest) (runRe
 	if err := core.ValidateRequiredRunArtifactGlobs(req.RequiredArtifactGlobs); err != nil {
 		return core.RunResult{}, err
 	}
-	if blacksmithEnvForwardingRequested(req) {
-		core.PrintEnvForwardingSummary(b.rt.Stderr, blacksmithTestboxProvider, "unsupported", req.Options.EnvAllow, req.Env)
+	if req.EnvSummary {
+		env := maps.Clone(req.Env)
+		maps.DeleteFunc(env, func(name, _ string) bool { return core.IsRunExecutionMetadataEnvName(name) })
+		core.PrintEnvForwardingSummary(b.rt.Stderr, blacksmithTestboxProvider, "unsupported", nil, env)
 		fmt.Fprintf(b.rt.Stderr, "env forwarding note=blacksmith-testbox delegates execution to the Blacksmith CLI; configure secrets in the Testbox workflow instead\n")
 		return core.RunResult{}, core.Exit(2, "env forwarding is unsupported for provider=%s; configure secrets in the provider workflow or use an SSH-backed provider", blacksmithTestboxProvider)
 	}
@@ -179,10 +182,6 @@ func (b *blacksmithBackend) Run(ctx context.Context, req core.RunRequest) (runRe
 		}
 	}()
 	fmt.Fprintf(b.rt.Stderr, "provider=blacksmith-testbox id=%s sync=delegated auth=blacksmith\n", leaseID)
-	if req.EnvSummary || strings.TrimSpace(os.Getenv("CRABBOX_ENV_ALLOW")) != "" {
-		core.PrintEnvForwardingSummary(b.rt.Stderr, blacksmithTestboxProvider, "unsupported", req.Options.EnvAllow, req.Env)
-		fmt.Fprintf(b.rt.Stderr, "env forwarding note=blacksmith-testbox delegates execution to the Blacksmith CLI; configure secrets in the Testbox workflow instead\n")
-	}
 	stdoutCapture, stdoutCapturePath, stdoutCleanup, err := b.openFailureStreamCapture("stdout")
 	if err != nil {
 		return core.RunResult{}, err
@@ -416,10 +415,6 @@ func printBlacksmithOneShotActionsWarning(w io.Writer, actionsURL string) error 
 }
 
 var githubActionsRunURLPattern = regexp.MustCompile(`https://github\.com/[^\s"'<>]+/actions/runs/[0-9]+[^\s"'<>]*`)
-
-func blacksmithEnvForwardingRequested(req core.RunRequest) bool {
-	return req.EnvSummary || strings.TrimSpace(os.Getenv("CRABBOX_ENV_ALLOW")) != ""
-}
 
 const (
 	blacksmithProofStreamCaptureBytes              = 1024 * 1024

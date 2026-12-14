@@ -9,14 +9,60 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 var runBeforeCommandSSHReadyTimeout = 2 * time.Minute
+
+type runLeaseReadError struct {
+	display ExitError
+	cause   error
+}
+
+func (e runLeaseReadError) Error() string   { return e.display.Error() }
+func (e runLeaseReadError) Unwrap() []error { return []error{e.display, e.cause} }
+
+func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseID, provider string, server Server) (time.Time, error) {
+	readCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
+	defer cancel()
+	lease, err := coord.getLease(readCtx, leaseID, "?projection=summary")
+	if state := ctx.Err(); state != nil {
+		return time.Time{}, state
+	}
+	deadline, _ := readCtx.Deadline()
+	if err == nil && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		var response CoordinatorHTTPError
+		if errors.As(err, &response) && response.StatusCode == http.StatusUnauthorized {
+			return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because Crabbox could not sign in to the coordinator. Run `crabbox login` and try again."), err}
+		}
+		if errors.As(err, &response) && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) {
+			return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because the lease is missing or you cannot access it. Check your access or try again with a new lease."), err}
+		}
+		return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because Crabbox could not check the lease. Try again when the connection is working."), err}
+	}
+	if lease.ID != leaseID || validateCoordinatorProviderIdentity(provider, leaseID, lease.Provider, server.legacyProvider) != nil || lease.Slug != ServerSlug(server) ||
+		server.CloudID != "" && lease.CloudID != server.CloudID || server.ID != 0 && lease.ServerID != server.ID ||
+		server.coordinatorCreatedAt != "" && lease.CreatedAt != server.coordinatorCreatedAt {
+		return time.Time{}, Exit(7, "The command did not start because the lease changed. Try again with a new lease.")
+	}
+	expires, valid := parseLeaseLabelTime(lease.ExpiresAt)
+	if !valid || !guestExpiryTimeValid(expires) {
+		return time.Time{}, Exit(7, "The command did not start because Crabbox could not tell when the lease ends. Try again with a new lease.")
+	}
+	if lease.State != "active" || lease.CleanupStartedAt != "" || lease.CleanupStatus != "" || !time.Now().Before(expires) {
+		return time.Time{}, Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")
+	}
+	return expires, nil
+}
 
 func canPrepareNoSyncWithCommand(target SSHTarget, owner *workspaceOwner, script *RunScriptSpec, cfg Config, preflight, doctor bool, env runEnvSelection, artifactChanges []string) bool {
 	for name := range env.Inline {
@@ -68,6 +114,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	fs := newFlagSet("warmup", a.Stderr)
 	leaseFlags := registerLeaseCreateFlags(fs, defaults)
 	requestedLeaseID := fs.String("lease-id", "", "fixed lease ID for idempotent external-provider orchestration")
+	awsRegionOnly := fs.String("aws-region-only", "", "require this AWS region for a coordinator-managed fixed lease")
 	keep := fs.Bool("keep", defaults.WarmupKeep, "retain server across runs; recorded idle/TTL expiry still applies (config: warmup.keep)")
 	actionsRunner := fs.Bool("actions-runner", false, "register this box as an ephemeral GitHub Actions runner")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
@@ -90,6 +137,13 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	if err := applyLeaseCreateFlags(&cfg, fs, leaseFlags); err != nil {
 		return err
 	}
+	if flagWasSet(fs, "aws-region-only") {
+		cfg.AWSRegion = strings.TrimSpace(*awsRegionOnly)
+		if cfg.Provider != "aws" || cfg.AWSRegion == "" || strings.TrimSpace(*requestedLeaseID) == "" {
+			return Exit(2, "--aws-region-only requires an AWS region, --provider aws, and a fixed --lease-id")
+		}
+		cfg.awsRegionOnly = true
+	}
 	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
@@ -100,6 +154,11 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	backend, err := loadBackend(cfg, runtimeForApp(a))
 	if err != nil {
 		return err
+	}
+	if cfg.awsRegionOnly {
+		if _, managed := backend.(*coordinatorLeaseBackend); !managed {
+			return Exit(2, "--aws-region-only requires an AWS coordinator connection")
+		}
 	}
 	if strings.TrimSpace(*requestedLeaseID) != "" {
 		if !canonicalLeaseIDPattern.MatchString(strings.TrimSpace(*requestedLeaseID)) {
@@ -969,7 +1028,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	if (*scriptPath != "" || *scriptStdin) && *syncOnly {
 		return Exit(2, "--script cannot be combined with --sync-only")
 	}
-	envSelection, err := selectRunEnv(cfg.EnvAllow, envProfileFlags, len(allowEnvFlags) > 0)
+	explicitAllow := len(allowEnvFlags) > 0 || (cfg.envAllowOverriddenByEnv && len(cfg.EnvAllow) > 0)
+	envSelection, err := selectRunEnv(cfg.EnvAllow, envProfileFlags, explicitAllow)
 	if err != nil {
 		return err
 	}
@@ -1751,6 +1811,29 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			recorder.CaptureTelemetryEnd(context.WithoutCancel(ctx), target)
 		}
 	}()
+	managedLease := useCoordinator && portableReceiptPath == ""
+	attachLease := func() error {
+		var grant runLeaseGrant
+		if *syncOnly {
+			// Optional history must not hold up sync for the lifetime of a lease.
+			grant.expires = time.Now().Add(runAdmissionBudget)
+		} else {
+			if !managedLease || server.Labels["lease"] == leaseID && server.Status == "active" && canonicalProvidersMatch(cfg.Provider, server.Provider) {
+				grant.expires, _ = parseLeaseLabelTime(server.Labels["expires_at"])
+			}
+			if managedLease {
+				grant.read = func(ctx context.Context) (time.Time, error) {
+					return currentRunLeaseExpiry(ctx, coord, leaseID, cfg.Provider, server)
+				}
+			}
+		}
+		err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg, grant)
+		if err != nil && *syncOnly {
+			recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			return nil
+		}
+		return err
+	}
 	admitLease := func(lease *LeaseTarget) error {
 		defer timeline.section("history.admit")()
 		server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
@@ -1781,12 +1864,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return Exit(2, "profile doctor is not supported for native Windows targets")
 		}
 		if useCoordinator {
-			if err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg); err != nil {
-				if !*syncOnly {
-					return err
-				}
-				// Sync-only has no signed command receipt and permits unavailable history.
-				recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			if err := attachLease(); err != nil {
+				return err
 			}
 		}
 		if recorder.runID != "" {
@@ -2438,11 +2517,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			return true, Exit(2, "profile doctor is not supported for native Windows targets")
 		}
 		if useCoordinator {
-			if err := recorder.AttachLease(ctx, leaseID, ServerSlug(server), cfg); err != nil {
-				if !*syncOnly {
-					return true, err
-				}
-				recorder.warnRunHistory("sync-only run history binding unavailable: %v", err)
+			if err := attachLease(); err != nil {
+				return true, err
 			}
 			startRunHeartbeat(nil)
 		}
@@ -2862,6 +2938,9 @@ retrySync:
 			}
 			fmt.Fprintf(a.Stderr, "git origin fallback reason=%s; using plain manifest sync\n", reason)
 		}
+		seededDeltaEligible := !overlayDecision.Requested && cfg.Sync.Delete && !cfg.Sync.Checksum &&
+			!isWindowsWSL2Target(target) && !isWindowsNativeTarget(target)
+		coherence.privateSeed = seededDeltaEligible && manifest.privateSeed
 		seedSucceeded := false
 		if !overlayDecision.Enabled && !plainManifestMode && coherence.seedEnabled() {
 			stepStart = time.Now()
@@ -2907,7 +2986,7 @@ retrySync:
 			timings.syncFallbackReason = overlayDecision.Reason
 		}
 		seededDelta := false
-		if seedSucceeded && !overlayDecision.Requested && cfg.Sync.Delete && !cfg.Sync.Checksum {
+		if seedSucceeded && seededDeltaEligible {
 			stepStart = time.Now()
 			if delta, files, size, reason := seededSyncTransfer(ctx, target, repo, manifest, coherence, workdir); reason == "" {
 				transferData, seededDelta = delta, true
@@ -3314,8 +3393,6 @@ afterSync:
 		recorder.Event("script.uploaded", "script", script.RemotePath)
 		commandDisplay = runScriptDisplay(script, command)
 	}
-	fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
-	recorder.Event("command.started", "command", commandDisplay)
 	capabilityEnv, err := requestedCapabilityEnv(ctx, cfg, target)
 	if err != nil {
 		return recordFailure(err)
@@ -3335,27 +3412,37 @@ afterSync:
 	runEnv = runExecutionMetadata(leaseID, executionRunID, ServerSlug(server))
 	envFiles := remoteRunEnvFiles(actionsEnvFile, profileEnvFile, commandEnv.File)
 	useShell := shouldUseShellWithLiteralArgs(command, expansion.LiteralArgs)
-	remote := remoteCommandWithEnvFiles(workdir, runEnv, envFiles, command)
-	if script != nil {
-		remote = remoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command)
-	} else if *shellMode {
-		remote = remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "))
-	} else if useShell {
-		remote = remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs))
-	}
-	if isWindowsNativeTarget(target) {
-		remote = windowsRemoteCommandWithEnvFiles(workdir, runEnv, envFiles, command)
-		if script != nil {
-			remote = windowsRemoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command)
-		} else if *shellMode {
-			remote = windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "))
-		} else if useShell {
-			remote = windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs))
+	buildRemote := func(startup ...sshCommandStartup) string {
+		if isWindowsNativeTarget(target) {
+			if script != nil {
+				return windowsRemoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command, startup...)
+			}
+			if *shellMode {
+				return windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "), startup...)
+			}
+			if useShell {
+				return windowsRemoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs), startup...)
+			}
+			return windowsRemoteCommandWithEnvFiles(workdir, runEnv, envFiles, command, startup...)
 		}
+		if script != nil {
+			return remoteRunScriptCommandWithEnvFiles(workdir, runEnv, envFiles, script, command, startup...)
+		}
+		if *shellMode {
+			return remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, strings.Join(command, " "), startup...)
+		}
+		if useShell {
+			return remoteShellCommandWithEnvFiles(workdir, runEnv, envFiles, runCommandShellStringWithLiteralArgs(command, false, expansion.LiteralArgs), startup...)
+		}
+		return remoteCommandWithEnvFiles(workdir, runEnv, envFiles, command, startup...)
 	}
 	var logBuffer runLogBuffer
 	stdoutEvents := recorder.StreamWriter("stdout")
 	stderrEvents := recorder.StreamWriter("stderr")
+	if managedLease {
+		recorder.publisher.holdOutput()
+		defer recorder.publisher.releaseOutput(recorder.runID)
+	}
 	stdoutTail := newStreamTailBuffer(failureTailLines)
 	stderrTail := newStreamTailBuffer(failureTailLines)
 	streamCaptures, err := openFailureStreamCaptures(*captureStdout, *captureStderr)
@@ -3385,7 +3472,6 @@ afterSync:
 		stderr = io.MultiWriter(stderr, capturedRunLogWriter{&logBuffer})
 	}
 	observation.adoptDirectLog(&logBuffer, stdoutCaptured, stderrCaptured)
-	observation.Phase(RunPhaseCommand)
 	resultsMarker := ""
 	if cfg.Results.Auto {
 		resultsMarker = remoteResultsMarker
@@ -3411,11 +3497,17 @@ afterSync:
 		if script == nil && witnessShell {
 			witnessCommand = []string{runCommandShellStringWithLiteralArgs(command, *shellMode, expansion.LiteralArgs)}
 		}
-		remote = witness.command(workdir, runEnv, envFiles, witnessCommand, witnessShell, script)
+		buildRemote = func(startup ...sshCommandStartup) string {
+			return witness.command(workdir, runEnv, envFiles, witnessCommand, witnessShell, script, startup...)
+		}
 		stderr = witness
 		// A transport failure is ambiguous after dispatch. Do not replay this
 		// observed workload on another port; readiness already selected the port.
 		commandTarget.FallbackPorts = []string{}
+	}
+	remote := ""
+	if !managedLease {
+		remote = buildRemote()
 	}
 	beforeArtifacts, err := snapshotArtifactChanges(ctx, target, workdir, requiredArtifactChanges)
 	if err != nil {
@@ -3424,10 +3516,6 @@ afterSync:
 	for i := range beforeArtifacts {
 		beforeArtifacts[i].data = nil
 	}
-	commandExecuting.Store(true)
-	timeline.advance("command")
-	commandStart = time.Now()
-	phaseTracker.currentStart = commandStart
 	commandCtx := ctx
 	var commandOwnerQuiescent bool
 	commandCtx = context.WithValue(commandCtx, workspaceOwnerSettlementKey{}, &commandOwnerQuiescent)
@@ -3445,13 +3533,58 @@ afterSync:
 	if commandSetup != "" {
 		commandCtx = context.WithValue(commandCtx, workspaceCommandSetupKey{}, commandSetup)
 	}
-	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr)
-	commandExecuting.Store(false)
-	timeline.advance("command.complete")
+	announceStarted := sync.OnceFunc(func() {
+		fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
+		recorder.Event("command.started", "command", commandDisplay)
+		observation.Phase(RunPhaseCommand)
+		timeline.advance("command")
+	})
+	startAttempt := func() {
+		commandExecuting.Store(true)
+		commandStart = time.Now()
+		phaseTracker.currentStart = commandStart
+	}
+	endAttempt := func() { commandExecuting.Store(false) }
+	var beforeDispatch *sshBeforeDispatch
+	dispatchRefused := false
+	if managedLease {
+		beforeDispatch = &sshBeforeDispatch{
+			command: func(startup sshCommandStartup) string { return buildRemote(startup) },
+			retry:   witness.discardRefusedSetup,
+			readExpiry: func(dispatchCtx context.Context) (time.Time, error) {
+				expires, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
+				if err == nil {
+					err = dispatchCtx.Err()
+				}
+				dispatchRefused = err != nil
+				return expires, err
+			},
+			admit: func(context.Context) (func(), func(), error) {
+				startAttempt()
+				return announceStarted, endAttempt, nil
+			},
+		}
+	} else {
+		startAttempt()
+		announceStarted()
+	}
+	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
+	stdoutEvents.Flush()
+	stderrEvents.Flush()
+	if managedLease {
+		recorder.publisher.releaseOutput(recorder.runID)
+	}
+	if !managedLease {
+		endAttempt()
+	}
 	var setupErr *workspaceOwnerSetupError
-	if commandSetup != "" && errors.As(streamErr, &setupErr) && setupErr.phase == "workspace" {
+	if errors.As(streamErr, &setupErr) && (setupErr.phase == "lease" || setupErr.phase == "clock" || commandSetup != "" && setupErr.phase == "workspace") {
 		return recordFailure(Exit(7, "%v", streamErr))
 	}
+	if dispatchRefused {
+		return recordFailure(streamErr)
+	}
+	timeline.advance("command.complete")
 	failureDownloadEligible := false
 	if witness != nil {
 		code, streamErr, failureDownloadEligible = witness.finish(ctx, code, streamErr)
@@ -4939,6 +5072,7 @@ func observeCoordinatorReleaseCompletion(
 	timeout := coordinatorReleaseCompletionTimeout
 	observeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	observeCtx = withCoordinatorPollReads(observeCtx)
 	// Expiry owns cleanup without first changing active to released. Pin its
 	// resource and claim while observing; a replacement is not our completion.
 	expiry := lease.State == "active" && coordinatorReleaseCleanupPending(lease) || lease.State == "expired"
@@ -5230,11 +5364,21 @@ func (a App) cleanupBackendLeaseRemoteConnectionsBestEffort(ctx context.Context,
 	defer cancel()
 	deadline, _ := cleanupCtx.Deadline()
 	hydrationCtx, hydrationCancel := context.WithDeadline(cleanupCtx, deadline.Add(-2*remoteConnectionCleanupReserve))
-	a.writeActionsHydrationStopBestEffort(hydrationCtx, lease.SSH, lease.LeaseID)
+	hydrationErr := a.stopActionsHydration(hydrationCtx, lease.SSH, lease.LeaseID)
 	hydrationCancel()
 	egressCtx, egressCancel := context.WithDeadline(cleanupCtx, deadline.Add(-remoteConnectionCleanupReserve))
-	a.cleanupMediatedEgressRemoteBestEffort(egressCtx, lease)
+	egressErr := cleanupMediatedEgressRemote(egressCtx, lease)
 	egressCancel()
+	if egressErr != nil && errors.Is(hydrationErr, egressErr) {
+		fmt.Fprintf(a.Stderr, "warning: guest cleanup failed for %s (Actions stop marker and egress client): %v. Continuing with release.\n", lease.LeaseID, hydrationErr)
+	} else {
+		if hydrationErr != nil {
+			fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", lease.LeaseID, hydrationErr)
+		}
+		if egressErr != nil {
+			fmt.Fprintf(a.Stderr, "warning: egress remote client cleanup failed for %s: %v\n", lease.LeaseID, egressErr)
+		}
+	}
 	a.logoutRemoteTailscaleBestEffort(cleanupCtx, lease)
 }
 
@@ -5995,8 +6139,14 @@ func cleanupConfirmedAbsentLocalState(ctx context.Context, backend Backend, expe
 }
 
 func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSHTarget, leaseID string) {
+	if err := a.stopActionsHydration(ctx, target, leaseID); err != nil {
+		fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", leaseID, err)
+	}
+}
+
+func (a App) stopActionsHydration(ctx context.Context, target SSHTarget, leaseID string) error {
 	if !shouldWriteActionsHydrationStop(leaseID, target) {
-		return
+		return nil
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -6005,8 +6155,7 @@ func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSH
 		hydrated = true
 	}
 	if err := writeActionsHydrationStop(stopCtx, target, leaseID); err != nil {
-		fmt.Fprintf(a.Stderr, "warning: could not stop GitHub Actions hydration for %s: %v\n", leaseID, err)
-		return
+		return err
 	}
 	if hydrated {
 		// The marker I/O budget is shorter than the normal Actions poll grace.
@@ -6014,6 +6163,7 @@ func (a App) writeActionsHydrationStopBestEffort(ctx context.Context, target SSH
 			fmt.Fprintf(a.Stderr, "warning: hydration stop wait ended for %s: %v\n", leaseID, err)
 		}
 	}
+	return nil
 }
 
 func shouldWriteActionsHydrationStop(leaseID string, target SSHTarget) bool {

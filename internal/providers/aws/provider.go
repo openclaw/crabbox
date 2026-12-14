@@ -263,7 +263,7 @@ func awsInstanceTypeCandidatesForClass(class string) []string {
 	case "large":
 		return []string{"c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge", "m7i.24xlarge", "r7a.24xlarge", "c7a.16xlarge", "c7a.12xlarge", "t3.small"}
 	case "beast":
-		return []string{"c7a.48xlarge", "c7i.48xlarge", "m7a.48xlarge", "m7i.48xlarge", "r7a.48xlarge", "c7a.32xlarge", "c7i.32xlarge", "m7a.32xlarge", "c7a.24xlarge", "c7a.16xlarge", "t3.small"}
+		return []string{"c7a.48xlarge", "c7i.48xlarge", "m7a.48xlarge", "m7i.48xlarge", "r7a.48xlarge", "c7a.32xlarge", "m7a.32xlarge", "c7a.24xlarge", "c7a.16xlarge", "t3.small"}
 	default:
 		return []string{class}
 	}

@@ -30,7 +30,7 @@ import {
   providerProvisioningCleanupClaim,
   type ProviderProvisioningCleanupClaim,
 } from "./provider-provisioning";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -501,6 +501,7 @@ export class GCPClient {
     slug: string,
     owner: string,
     provisioning?: {
+      reserveCandidate?: ReserveCandidate;
       onTargetAttempt?: (target: { region?: string }) => Promise<void>;
       onResourceCreated?: (claim: ProviderProvisioningCleanupClaim) => Promise<boolean>;
     },
@@ -521,55 +522,10 @@ export class GCPClient {
     );
     const history = new ProvisioningAttemptHistory();
     const project = config.gcpProject || this.project;
-    for (const zone of zones) {
-      const client = this.forScope(zone, project);
-      for (const machineType of candidates) {
-        try {
-          // Persist the zone before an instance create can outlive the coordinator request.
-          // oxlint-disable-next-line eslint/no-await-in-loop -- fallback must preserve capacity order.
-          await provisioning?.onTargetAttempt?.({ region: zone });
-          // oxlint-disable-next-line eslint/no-await-in-loop -- fallback must preserve capacity order.
-          const server = await client.createServer(
-            { ...config, gcpZone: zone, serverType: machineType },
-            leaseID,
-            slug,
-            owner,
-            provisioning,
-          );
-          const result: {
-            server: ProviderMachine;
-            serverType: string;
-            market?: string;
-            attempts?: ProvisioningAttempt[];
-          } = { server, serverType: machineType, market: config.capacityMarket };
-          return { ...result, ...history.result() };
-        } catch (error) {
-          if (
-            error instanceof ProviderProvisioningOutcomeUncertainError ||
-            error instanceof ProviderResourceUnresolvedError ||
-            providerProvisioningCleanupClaim(error)
-          ) {
-            throw error;
-          }
-          const message = errorMessage(error);
-          const fallback = isFallbackProvisioningError(error);
-          history.record(
-            {
-              region: zone,
-              serverType: machineType,
-              market: config.capacityMarket,
-              category: fallback ? "capacity" : "fatal",
-              message,
-            },
-            `${zone}/${machineType}: ${message}`,
-          );
-          if (!fallback) {
-            throw history.error("", { cause: error });
-          }
-        }
-      }
-    }
-    if (config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand")) {
+    const markets = [config.capacityMarket];
+    if (config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand"))
+      markets.push("on-demand");
+    for (const market of markets) {
       for (const zone of zones) {
         const client = this.forScope(zone, project);
         for (const machineType of candidates) {
@@ -577,23 +533,21 @@ export class GCPClient {
             // Persist the zone before an instance create can outlive the coordinator request.
             // oxlint-disable-next-line eslint/no-await-in-loop -- fallback must preserve capacity order.
             await provisioning?.onTargetAttempt?.({ region: zone });
+            const candidate: LeaseConfig = {
+              ...config,
+              gcpZone: zone,
+              serverType: machineType,
+              capacityMarket: market,
+            };
+            const reserve = provisioning?.reserveCandidate;
+            // oxlint-disable-next-line eslint/no-await-in-loop -- reserve one candidate at a time.
+            if (reserve && !(await reserve(candidate, history))) continue;
             // oxlint-disable-next-line eslint/no-await-in-loop -- fallback must preserve capacity order.
-            const server = await client.createServer(
-              {
-                ...config,
-                gcpZone: zone,
-                serverType: machineType,
-                capacityMarket: "on-demand",
-              },
-              leaseID,
-              slug,
-              owner,
-              provisioning,
-            );
+            const server = await client.createServer(candidate, leaseID, slug, owner, provisioning);
             return {
               server,
               serverType: machineType,
-              market: "on-demand",
+              market,
               ...history.result(),
             };
           } catch (error) {
@@ -610,11 +564,11 @@ export class GCPClient {
               {
                 region: zone,
                 serverType: machineType,
-                market: "on-demand",
+                market,
                 category: fallback ? "capacity" : "fatal",
                 message,
               },
-              `on-demand ${zone}/${machineType}: ${message}`,
+              `${market === config.capacityMarket ? "" : "on-demand "}${zone}/${machineType}: ${message}`,
             );
             if (!fallback) {
               throw history.error("", { cause: error });

@@ -129,6 +129,9 @@ export interface Env {
   CRABBOX_OVH_IMAGE?: string;
   CRABBOX_OVH_FLAVOR?: string;
   CRABBOX_RUNTIME_ADAPTER_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID?: string;
   CRABBOX_SHARED_TOKEN?: string;
   CRABBOX_SHARED_OWNER?: string;
   CRABBOX_SERVE_ALLOWED_OWNERS?: string;
@@ -155,6 +158,7 @@ export interface Env {
   CRABBOX_WORKSPACE_PREWARM_COUNT?: string;
   CRABBOX_WORKSPACE_SSH_PUBLIC_KEY?: string;
   CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?: string;
+  CRABBOX_WORKSPACE_SSH_KEX_POLICY?: string;
   CRABBOX_WORKSPACE_AWS_PRIVATE?: string;
   CRABBOX_WORKSPACE_AWS_INSTANCE_TYPES?: string;
   CRABBOX_WORKSPACE_AWS_MAX_VCPUS?: string;
@@ -263,6 +267,7 @@ export interface LeaseRequest {
   location?: string;
   image?: string;
   awsRegion?: string;
+  awsRegionOnly?: true;
   awsAMI?: string;
   awsUseStockImage?: boolean;
   awsNestedVirtualization?: boolean;
@@ -404,6 +409,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -412,6 +418,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -420,6 +427,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["HETZNER_TOKEN"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -428,6 +436,8 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
     adminAudit: true,
     supportsCapacityMarket: true,
+    // Key-only cleanup can finish without observing an instance. Recover its identity first.
+    keyCleanupRequiresProvisioningRecovery: true,
   },
   {
     runtimeExtension: true,
@@ -441,6 +451,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: true,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -449,6 +460,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["GCP_CLIENT_EMAIL", "GCP_PRIVATE_KEY"],
     adminAudit: false,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: false,
@@ -457,6 +469,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["DAYTONA_CRABBOX_KEY"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -471,6 +484,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
 ] as const satisfies readonly {
   runtimeExtension: boolean;
@@ -479,6 +493,7 @@ export const coordinatorProviderRegistry = [
   requiredSecrets: readonly (keyof Env)[];
   adminAudit: boolean;
   supportsCapacityMarket: boolean;
+  keyCleanupRequiresProvisioningRecovery: boolean;
 }[];
 
 export type CoordinatorProviderSpec = (typeof coordinatorProviderRegistry)[number];
@@ -669,7 +684,10 @@ export interface LeaseRecord {
   sshHostKey?: string;
   providerAccessExpiresAt?: string;
   workRoot: string;
+  // Suppressed requests retain keep=true in storage so older coordinators do
+  // not interpret an omitted release choice as permission to delete.
   keep: boolean;
+  keepSuppressed?: true;
   ttlSeconds: number;
   lifetimePolicy?: LeaseLifetimePolicy | undefined;
   idleTimeoutSeconds?: number;

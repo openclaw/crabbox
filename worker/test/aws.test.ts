@@ -2579,6 +2579,54 @@ describe("aws provider", () => {
     },
   );
 
+  it("keeps invalid types out of constrained beast metadata batches", async () => {
+    const { client, attempted } = awsMarketFallbackHarness(
+      "InsufficientInstanceCapacity",
+      "on-demand",
+      [],
+      { "c7a.48xlarge": 192, "c7i.48xlarge": 192, "t3.small": 2 },
+      { "c7a.48xlarge": 393216, "c7i.48xlarge": 393216, "t3.small": 2048 },
+    );
+    const providerFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const params = new URLSearchParams(await request.clone().text());
+      // AWS's type contract has c7i.48xlarge, not c7i.32xlarge (checked 2026-12-08):
+      // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html
+      // Model a rejected batch; this is not a receipt of a live AWS error code.
+      if (
+        params.get("Action") === "DescribeInstanceTypes" &&
+        [...params].some(
+          ([key, value]) => key.startsWith("InstanceType.") && value === "c7i.32xlarge",
+        )
+      ) {
+        return ec2XMLResponse(
+          "<Response><Errors><Error><Code>InvalidParameterValue</Code><Message>unsupported instance type</Message></Error></Errors></Response>",
+          400,
+        );
+      }
+      return providerFetch(input, init);
+    });
+    const config = leaseConfig({
+      provider: "aws",
+      target: "linux",
+      class: "beast",
+      awsRootGB: 400,
+      sshPublicKey: "ssh-ed25519 test",
+      providerKey: "test-key",
+      capacity: { market: "on-demand", minVCPUs: 8, minMemoryMiB: 32768 },
+    });
+    await expect(
+      client.createServerWithFallback(
+        config,
+        "cbx_abcdef123456",
+        "capacity-test",
+        "alice@example.com",
+      ),
+    ).resolves.toMatchObject({ serverType: "c7i.48xlarge", market: "on-demand" });
+    expect(attempted).toEqual(["on-demand:c7a.48xlarge", "on-demand:c7i.48xlarge"]);
+  });
+
   it.each([
     { name: "missing", cpu: {}, memory: {}, minimum: { minVCPUs: 4 }, succeeds: false },
     { name: "denied", cpu: "denied", memory: {}, minimum: { minVCPUs: 4 }, succeeds: false },
@@ -2770,6 +2818,22 @@ describe("aws provider", () => {
         "eu-central-1",
       ),
     ).toEqual(["eu-central-1", "eu-west-1", "us-east-1"]);
+  });
+
+  it("keeps a region-bound AWS launch in the explicit region", () => {
+    const env = {
+      CRABBOX_AWS_REGION: "eu-central-1",
+      CRABBOX_CAPACITY_REGIONS: "us-west-2,us-east-1",
+    };
+    const config = {
+      awsRegionOnly: true as const,
+      awsRegion: "eu-west-1",
+      capacityRegions: ["us-east-2", "eu-west-2"],
+    };
+    expect(awsRegionCandidates(config, env, "eu-west-3")).toEqual(["eu-west-1"]);
+    expect(() => awsRegionCandidates({ ...config, awsRegion: "" }, env)).toThrow(
+      "awsRegion must be an AWS region name",
+    );
   });
 
   it("rejects invalid regions before constructing signed endpoints", () => {

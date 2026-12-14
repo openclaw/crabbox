@@ -44,6 +44,7 @@ func (a App) resolveSSHCommandTargetWithOptions(ctx context.Context, command str
 	provider := registerProviderSelectionFlag(fs, defaults, providerHelpSSH())
 	id := fs.String("id", "", "lease id or slug")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
+	kexValue := fs.String("ssh-kex-policy", "provider-default", "SSH KEX policy: provider-default, hybrid-required, or classical-only")
 	var showSecret *bool
 	if allowShowSecret {
 		showSecret = fs.Bool("show-secret", false, "print secret auth material for token-based SSH providers")
@@ -62,6 +63,10 @@ func (a App) resolveSSHCommandTargetWithOptions(ctx context.Context, command str
 			return resolvedSSHCommandTarget{}, err
 		}
 	}
+	kexPolicy, err := ParseSSHKEXPolicy(*kexValue)
+	if err != nil {
+		return resolvedSSHCommandTarget{}, err
+	}
 	idFlagSet := flagWasSet(fs, "id")
 	setIDFromFirstArg(fs, id)
 	if fs.NArg() > 1 || (idFlagSet && fs.NArg() > 0) {
@@ -77,7 +82,7 @@ func (a App) resolveSSHCommandTargetWithOptions(ctx context.Context, command str
 	if err := requireLeaseID(*id, "crabbox "+command+" --id <lease-id-or-slug>", cfg); err != nil {
 		return resolvedSSHCommandTarget{}, err
 	}
-	lease, err := a.resolveNetworkLoginLeaseTargetForRepo(ctx, &cfg, *id, true, *reclaim, command != "connect")
+	lease, err := a.resolveNetworkLoginLeaseTargetForRepo(ctx, &cfg, *id, true, *reclaim, command != "connect", kexPolicy)
 	if err != nil {
 		return resolvedSSHCommandTarget{}, err
 	}
@@ -113,7 +118,11 @@ func sshCommandLine(target SSHTarget, redactSecret bool) string {
 	if redactSecret {
 		renderTarget.User = "<token>"
 	}
-	args := append([]string{"ssh"}, sshBaseArgs(renderTarget)...)
+	executable := "ssh"
+	if renderTarget.KEXPolicy != SSHKEXProviderDefault {
+		executable = sshExecutableForTarget(renderTarget)
+	}
+	args := append([]string{executable}, sshBaseArgs(renderTarget)...)
 	args = append(args, renderTarget.User+"@"+renderTarget.Host)
 	return strings.Join(shellWords(args), " ")
 }

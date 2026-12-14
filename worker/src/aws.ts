@@ -49,6 +49,7 @@ import {
   providerRequestTimeoutMs,
   providerSleep,
   waitForProviderSignal,
+  withProviderOperationDeadline,
 } from "./provider-deadline";
 import {
   leaseIDForProviderKey,
@@ -58,7 +59,7 @@ import {
 } from "./provider-key";
 import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -73,6 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
+import { cappedReservationUSD } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -364,9 +366,11 @@ function assertPrivateWorkspaceSecurityGroupShape(group: Record<string, unknown>
   }
 }
 
+type CapacityHandoff = (signal: AbortSignal) => Promise<boolean>;
+
 interface AWSQueryOptions {
   exactResponseEnvelope?: boolean;
-  capacityHandoff?: (() => Promise<boolean>) | undefined;
+  capacityHandoff?: CapacityHandoff | undefined;
   client?: AWSFetchClient;
   expectedAccount?: string;
   skipExpectedIdentity?: boolean;
@@ -382,8 +386,14 @@ export interface AWSLeaseOperation {
   verifiedIdentity(): Promise<AWSIdentity>;
   findServer(instanceID: string): Promise<ProviderMachine | undefined>;
   waitForServerVisibility(instanceID: string): Promise<ProviderMachine>;
-  findCrabboxServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
-  findWorkspaceServerByLease(leaseID: string): Promise<ProviderMachine | undefined>;
+  findCrabboxServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
+  findWorkspaceServerByLease(
+    leaseID: string,
+    includeTerminal?: boolean,
+  ): Promise<ProviderMachine | undefined>;
   stopRetainedServer(
     instanceID: string,
     leaseID: string,
@@ -394,6 +404,11 @@ export interface AWSLeaseOperation {
   checkRetainedStopPermission(instanceID: string, leaseID: string): Promise<string>;
   retainedVolumePresent(identity: string, leaseID: string): Promise<boolean>;
   confirmRetainedVolumeDeleted(identity: string): Promise<void>;
+  deleteReleasedRootVolume(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+  ): Promise<void>;
   terminateServerAndWait(instanceID: string): Promise<void>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
 }
@@ -757,6 +772,8 @@ export type AWSIngressConfig = Pick<
 >;
 
 interface AWSIngressOptions {
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
@@ -786,6 +803,27 @@ const sshIngressRangeFamilies = [
     rangesField: "ipv6Ranges",
   },
 ] as const;
+
+export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
+  // A Spot bid cannot limit surplus CPU credit charges on burstable T instances.
+  if (
+    config.target !== "linux" ||
+    config.capacityMarket !== "spot" ||
+    /^t\d/i.test(config.serverType) ||
+    !awsLaunchCandidates(config).includes(config.serverType)
+  )
+    return undefined;
+  // Keep this authorization on the selected Spot offer. Other markets cannot honor the bid.
+  return {
+    config: {
+      ...config,
+      awsSpotMaxPriceUSD: hourlyUSD,
+      awsInstanceTypes: [config.serverType],
+      capacityFallback: "none",
+    },
+    maxUSD: cappedReservationUSD(config.ttlSeconds, hourlyUSD),
+  };
+}
 
 export class EC2SpotClient {
   private readonly aws: AWSFetchClient;
@@ -964,10 +1002,14 @@ export class EC2SpotClient {
         withAccount((account) => client.findServerWith(instanceID, query(account))),
       waitForServerVisibility: (instanceID) =>
         withAccount((account) => client.waitForServerVisibilityWith(instanceID, query(account))),
-      findCrabboxServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, false, query(account))),
-      findWorkspaceServerByLease: (leaseID) =>
-        withAccount((account) => client.findLeaseServer(leaseID, true, query(account))),
+      findCrabboxServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, false, query(account), includeTerminal),
+        ),
+      findWorkspaceServerByLease: (leaseID, includeTerminal) =>
+        withAccount((account) =>
+          client.findLeaseServer(leaseID, true, query(account), includeTerminal),
+        ),
       stopRetainedServer: (instanceID, leaseID, retainedIdentity, assertOwner) =>
         withAccount((account) =>
           client.stopRetainedServerWith(
@@ -993,6 +1035,10 @@ export class EC2SpotClient {
       retainedVolumePresent: (diskIdentity, leaseID) =>
         withAccount((account) =>
           client.retainedVolumePresentWith(diskIdentity, leaseID, query(account)),
+        ),
+      deleteReleasedRootVolume: (diskIdentity, leaseID, assertOwner) =>
+        withAccount((account) =>
+          client.deleteReleasedRootVolumeWith(diskIdentity, leaseID, assertOwner, query(account)),
         ),
       terminateServerAndWait: (instanceID) =>
         withAccount((account) => client.terminateServerAndWaitWith(instanceID, query(account))),
@@ -1347,6 +1393,7 @@ export class EC2SpotClient {
     leaseID: string,
     privateWorkspace: boolean,
     options: AWSQueryOptions,
+    includeTerminal = false,
   ): Promise<ProviderMachine | undefined> {
     const matches = await this.describeAllInstances(
       privateWorkspace
@@ -1366,6 +1413,9 @@ export class EC2SpotClient {
             "Filter.6.Value.2": "running",
             "Filter.6.Value.3": "stopping",
             "Filter.6.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.6.Value.5": "shutting-down", "Filter.6.Value.6": "terminated" }
+              : {}),
           }
         : {
             "Filter.1.Name": "tag:crabbox",
@@ -1379,6 +1429,9 @@ export class EC2SpotClient {
             "Filter.4.Value.2": "running",
             "Filter.4.Value.3": "stopping",
             "Filter.4.Value.4": "stopped",
+            ...(includeTerminal
+              ? { "Filter.4.Value.5": "shutting-down", "Filter.4.Value.6": "terminated" }
+              : {}),
           },
       options,
     );
@@ -1543,21 +1596,26 @@ export class EC2SpotClient {
           ? new Map<string, number>()
           : await diagnostics.measure("instance_types", () => this.instanceTypeVCPUs(candidates)));
       const allowCapacityHandoff = !config.awsPrivate && config.target !== "macos";
-      const hasQuotaEligibleCandidate = (
+      const preflightFor = (
+        type: string,
+        market: LeaseConfig["capacityMarket"],
+        quota: number | undefined,
+      ) => awsQuotaPreflightAttempt(type, market, this.region, quota, vcpus.get(type));
+      const initialPreflight = (type: string) =>
+        preflightFor(type, config.capacityMarket, initialQuota.value);
+      const hasEligibleCandidate = async (
+        signal: AbortSignal,
         serverTypes: string[],
         market: LeaseConfig["capacityMarket"],
         quota: number | undefined,
-      ) =>
-        serverTypes.some(
-          (serverType) =>
-            !awsQuotaPreflightAttempt(
-              serverType,
-              market,
-              this.region,
-              quota,
-              vcpus.get(serverType),
-            ),
+      ) => {
+        const eligible = serverTypes.filter((type) => !preflightFor(type, market, quota));
+        if (!eligible.length || !options.canAffordAny) return eligible.length > 0;
+        return options.canAffordAny(
+          eligible.map((serverType) => ({ ...config, serverType, capacityMarket: market })),
+          signal,
         );
+      };
       const history = new ProvisioningAttemptHistory();
       const imageCache = new Map<string, string>();
       const missingPromotedImages = new Set<string>();
@@ -1616,11 +1674,15 @@ export class EC2SpotClient {
       };
       const createCandidate = async (
         candidateConfig: LeaseConfig,
-        capacityHandoff?: () => Promise<boolean>,
+        capacityHandoff?: CapacityHandoff,
       ) => {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig, history)))
+          return;
+        // Consult alternatives only on a capacity rejection, once per candidate's retry sequence.
+        let handoff: Promise<boolean> | undefined;
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
@@ -1630,7 +1692,7 @@ export class EC2SpotClient {
               owner,
               imageID,
               securityGroupID,
-              capacityHandoff,
+              capacityHandoff ? (signal) => (handoff ??= capacityHandoff(signal)) : undefined,
             ),
           );
         let server: ProviderMachine;
@@ -1670,13 +1732,7 @@ export class EC2SpotClient {
         return { server, imageID };
       };
       for (const [candidateIndex, serverType] of candidates.entries()) {
-        const preflight = awsQuotaPreflightAttempt(
-          serverType,
-          config.capacityMarket,
-          this.region,
-          initialQuota.value,
-          vcpus.get(serverType),
-        );
+        const preflight = initialPreflight(serverType);
         if (preflight) {
           history.record(preflight, `${serverType}: ${preflight.message}`);
           if (config.capacityMarket === "spot") {
@@ -1685,24 +1741,34 @@ export class EC2SpotClient {
           continue;
         }
         const laterCandidates = candidates.slice(candidateIndex + 1);
-        const canHandoffWithinMarket =
-          allowCapacityHandoff &&
-          !config.serverTypeExplicit &&
-          hasQuotaEligibleCandidate(laterCandidates, config.capacityMarket, initialQuota.value);
+        const canHandoffWithinMarket = !config.serverTypeExplicit && laterCandidates.length > 0;
         const canCheckFallbackMarket =
-          allowCapacityHandoff &&
-          config.capacityMarket === "spot" &&
-          config.capacityFallback.startsWith("on-demand");
+          config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand");
         const capacityHandoff =
-          canHandoffWithinMarket || canCheckFallbackMarket
-            ? async () => {
-                if (canHandoffWithinMarket) return true;
-                // Extra-market quota I/O belongs only to an actual capacity rejection.
+          allowCapacityHandoff && (canHandoffWithinMarket || canCheckFallbackMarket)
+            ? async (signal: AbortSignal) => {
+                if (
+                  canHandoffWithinMarket &&
+                  (await hasEligibleCandidate(
+                    signal,
+                    laterCandidates,
+                    config.capacityMarket,
+                    initialQuota.value,
+                  ))
+                )
+                  return true;
+                if (!canCheckFallbackMarket || signal.aborted) return false;
+                // Only quota-blocked later types join the market fallback without a Spot attempt.
                 const quota = await quotaForMarket("on-demand");
-                return hasQuotaEligibleCandidate(
+                return hasEligibleCandidate(
+                  signal,
                   config.serverTypeExplicit
                     ? [serverType]
-                    : [...marketFallbackCandidates, serverType, ...laterCandidates],
+                    : [
+                        ...marketFallbackCandidates,
+                        serverType,
+                        ...laterCandidates.filter(initialPreflight),
+                      ],
                   "on-demand",
                   quota,
                 );
@@ -1710,10 +1776,9 @@ export class EC2SpotClient {
             : undefined;
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- instance-type fallback may need an architecture-specific AMI.
-          const { server, imageID } = await createCandidate(
-            { ...config, serverType },
-            capacityHandoff,
-          );
+          const created = await createCandidate({ ...config, serverType }, capacityHandoff);
+          if (!created) continue;
+          const { server, imageID } = created;
           const result: {
             server: ProviderMachine;
             serverType: string;
@@ -1749,31 +1814,29 @@ export class EC2SpotClient {
         for (const [candidateIndex, serverType] of marketFallbackCandidates.entries()) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback follows its admitted candidate order.
           const quota = await quotaForMarket("on-demand");
-          const preflight = awsQuotaPreflightAttempt(
-            serverType,
-            "on-demand",
-            this.region,
-            quota,
-            vcpus.get(serverType),
-          );
+          const preflight = preflightFor(serverType, "on-demand", quota);
           if (preflight) {
             history.record(preflight, `on-demand ${serverType}: ${preflight.message}`);
             continue;
           }
           try {
             // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback may need an architecture-specific AMI.
-            const { server, imageID } = await createCandidate(
+            const created = await createCandidate(
               { ...config, capacityMarket: "on-demand", serverType },
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
-                hasQuotaEligibleCandidate(
-                  marketFallbackCandidates.slice(candidateIndex + 1),
-                  "on-demand",
-                  quota,
-                )
-                ? async () => true
+                candidateIndex + 1 < marketFallbackCandidates.length
+                ? (signal) =>
+                    hasEligibleCandidate(
+                      signal,
+                      marketFallbackCandidates.slice(candidateIndex + 1),
+                      "on-demand",
+                      quota,
+                    )
                 : undefined,
             );
+            if (!created) continue;
+            const { server, imageID } = created;
             const result: {
               server: ProviderMachine;
               serverType: string;
@@ -2375,8 +2438,7 @@ export class EC2SpotClient {
     try {
       await this.ec2("DescribeVolumes", { "VolumeId.1": match[1]! }, options);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("InvalidVolume.NotFound")) return;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return;
       throw error;
     }
     throw new AWSLeaseObservationError("retained root volume deletion has not been confirmed");
@@ -2387,6 +2449,52 @@ export class EC2SpotClient {
     leaseID: string,
     options: AWSQueryOptions,
   ): Promise<boolean> {
+    return (await this.originalRootVolumeWith(identity, leaseID, options)) !== undefined;
+  }
+
+  private async deleteReleasedRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    assertOwner: () => Promise<void>,
+    options: AWSQueryOptions,
+  ): Promise<void> {
+    await withProviderOperationDeadline(5 * 60_000, async () => {
+      let volume = await this.originalRootVolumeWith(identity, leaseID, options);
+      if (!volume) return;
+      const state = asString(volume["status"]);
+      if (
+        !["available", "deleting"].includes(state) ||
+        items(record(volume["attachmentSet"])["item"]).length !== 0
+      )
+        throw new AWSLeaseObservationError(
+          "original AWS root volume is not detached and available",
+        );
+      if (state === "available") {
+        await assertOwner();
+        await this.ec2("DeleteVolume", { VolumeId: asString(volume["volumeId"]) }, options);
+      }
+      // Accepted deletion is asynchronous. Resume observation without another
+      // mutation if an earlier cleanup already left this exact disk deleting.
+      for (;;) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- observe the same owned volume until deletion or the operation deadline.
+        volume = await this.originalRootVolumeWith(identity, leaseID, options);
+        if (!volume) return;
+        if (items(record(volume["attachmentSet"])["item"]).length !== 0)
+          throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
+        // oxlint-disable-next-line eslint/no-await-in-loop -- cancellation and the inherited operation deadline bound each wait.
+        await providerSleep(
+          2_000,
+          providerRequestSignal(3_000, this.requestSignal, "aws", "root volume deletion"),
+        );
+      }
+    });
+  }
+
+  private async originalRootVolumeWith(
+    identity: string,
+    leaseID: string,
+    options: AWSQueryOptions,
+  ): Promise<Record<string, unknown> | undefined> {
     const match = /^(i-[a-f0-9]+):(vol-[a-f0-9]+):(\/dev\/[a-z0-9]+)$/.exec(identity);
     if (!match) throw new AWSLeaseAuthorityError("invalid retained AWS disk identity");
     try {
@@ -2408,9 +2516,10 @@ export class EC2SpotClient {
         )
       )
         throw new AWSLeaseAuthorityError("original AWS root volume attachment changed");
-      return true;
+      return volumes[0]!;
     } catch (error) {
-      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound") return false;
+      if (error instanceof AWSQueryError && error.code === "InvalidVolume.NotFound")
+        return undefined;
       throw error;
     }
   }
@@ -3239,7 +3348,7 @@ export class EC2SpotClient {
     owner: string,
     imageID: string,
     securityGroupID: string,
-    capacityHandoff?: () => Promise<boolean>,
+    capacityHandoff?: CapacityHandoff,
   ): Promise<ProviderMachine> {
     const now = new Date();
     const name = leaseProviderName(leaseID, slug);
@@ -3926,15 +4035,16 @@ export class EC2SpotClient {
             if (candidate.status < 500) return false;
             try {
               const text = await readAWSCapacityErrorBody(candidate);
-              return (
-                text !== undefined &&
-                XMLValidator.validate(text) === true &&
-                this.awsQueryError(action, candidate.status, text).code ===
-                  "InsufficientInstanceCapacity" &&
-                (await capacityHandoff())
-              );
+              if (
+                text === undefined ||
+                XMLValidator.validate(text) !== true ||
+                this.awsQueryError(action, candidate.status, text).code !==
+                  "InsufficientInstanceCapacity"
+              )
+                return false;
+              return { response: new Response(text, candidate), canHandoff: capacityHandoff };
             } catch {
-              // Missing response or fallback-preflight evidence retains normal retries.
+              // Incomplete or unreadable responses retain normal retries.
               return false;
             }
           }
@@ -4463,6 +4573,8 @@ export async function awsRunInstancesParams(input: {
   }
   if (config.capacityMarket !== "on-demand") {
     params["InstanceMarketOptions.MarketType"] = "spot";
+    if (config.awsSpotMaxPriceUSD !== undefined)
+      params["InstanceMarketOptions.SpotOptions.MaxPrice"] = String(config.awsSpotMaxPriceUSD);
     params["InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior"] = "terminate";
     params["InstanceMarketOptions.SpotOptions.SpotInstanceType"] = "one-time";
   }
@@ -4720,13 +4832,19 @@ export function awsRegionCandidates(
     Partial<
       Pick<
         LeaseConfig,
-        "awsPrivate" | "target" | "hostID" | "awsMacHostID" | "awsAMI" | "awsSnapshot"
+        | "awsPrivate"
+        | "awsRegionOnly"
+        | "target"
+        | "hostID"
+        | "awsMacHostID"
+        | "awsAMI"
+        | "awsSnapshot"
       >
     >,
   env: Pick<Env, "CRABBOX_AWS_REGION" | "CRABBOX_CAPACITY_REGIONS">,
   preferredRegion = "eu-west-1",
 ): string[] {
-  if (config.awsPrivate) {
+  if (config.awsPrivate || config.awsRegionOnly) {
     return [requireAWSRegion(config.awsRegion, "awsRegion")];
   }
   if (

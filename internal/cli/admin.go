@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"regexp"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 func (a App) adminLeases(ctx context.Context, args []string) error {
 	fs := newFlagSet("admin leases", a.Stderr)
+	id := fs.String("id", "", "read one canonical lease ID")
 	state := fs.String("state", "", "filter by state")
 	owner := fs.String("owner", "", "filter by owner")
 	org := fs.String("org", "", "filter by org")
@@ -18,11 +20,33 @@ func (a App) adminLeases(ctx context.Context, args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	var exact, filtered bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "id":
+			exact = true
+		case "state", "owner", "org", "limit":
+			filtered = true
+		}
+	})
+	if fs.NArg() != 0 {
+		return Exit(2, "admin leases does not accept positional arguments")
+	}
+	if exact && (!canonicalLeaseIDPattern.MatchString(*id) || filtered) {
+		return Exit(2, "usage: crabbox admin leases --id <canonical-lease-id> [--json]")
+	}
 	coord, err := configuredAdminCoordinator()
 	if err != nil {
 		return err
 	}
-	leases, err := coord.AdminLeases(ctx, *state, *owner, *org, *limit)
+	var leases []CoordinatorLease
+	if exact {
+		var lease CoordinatorLease
+		lease, err = coord.AdminLease(ctx, *id)
+		leases = []CoordinatorLease{lease}
+	} else {
+		leases, err = coord.AdminLeases(ctx, *state, *owner, *org, *limit)
+	}
 	if err != nil {
 		return err
 	}
@@ -213,6 +237,21 @@ const awsProviderPolicyJSON = `{
       "Action": "ec2:DescribeVolumes",
       "Resource": "*",
       "Condition": {"StringEquals": {"aws:RequestedRegion": "<aws-region>"}}
+    },
+    {
+      "Sid": "DeleteOwnedRootVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:<aws-region>:<aws-resource-account>:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "<aws-region>",
+          "aws:ResourceAccount": "<aws-account>",
+          "ec2:ResourceTag/crabbox": "true",
+          "ec2:ResourceTag/created_by": "crabbox"
+        },
+        "StringLike": {"ec2:ResourceTag/lease": "cbx_????????????"}
+      }
     },
     {
       "Sid": "StopAndTerminateOwnedInstances",

@@ -148,7 +148,7 @@ func selectRunEnv(allow []string, profilePaths []string, explicitAllow bool) (ru
 		Profile:          profile,
 		Inline:           inline,
 		Effective:        mergeEnv(inline, profile),
-		SummaryRequested: explicitAllow || len(profilePaths) > 0 || strings.TrimSpace(os.Getenv("CRABBOX_ENV_ALLOW")) != "",
+		SummaryRequested: explicitAllow || len(profilePaths) > 0,
 	}, nil
 }
 

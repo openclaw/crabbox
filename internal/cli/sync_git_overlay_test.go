@@ -4460,7 +4460,8 @@ func TestRunMissingOriginReplacementLeaseStaysPlainManifest(t *testing.T) {
 		lease := func(id, state string) CoordinatorLease {
 			return CoordinatorLease{
 				ID: id, Provider: providerName, TargetOS: targetLinux, State: state,
-				Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: sshPort, WorkRoot: remoteRoot,
+				ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+				Host:      "127.0.0.1", SSHUser: "crabbox", SSHPort: sshPort, WorkRoot: remoteRoot,
 			}
 		}
 		switch {

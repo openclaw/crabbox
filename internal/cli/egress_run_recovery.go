@@ -43,26 +43,15 @@ func runDisconnectReason(err error, peerRole string) string {
 }
 
 func (a App) reconnectRunEgress(ctx context.Context, coord *CoordinatorClient, target SSHTarget, leaseID, sessionID, profile string, allow []string) (*egressBridge, error) {
+	ctx, cancel := context.WithTimeout(ctx, egressRunReconnectWait)
+	defer cancel()
+	ctx = withCoordinatorPollReads(ctx)
 	// Wait for the broker to observe both disconnects. Minting into a
 	// different or still-connected session would be a cutover, not repair.
 	for {
-		var status CoordinatorEgressStatus
-		err := retryCoordinatorRequest(ctx, coordinatorReadAttempts, coordinatorControlTimeout, func(ctx context.Context) error {
-			var err error
-			status, err = coord.EgressStatus(ctx, leaseID)
-			return err
-		}, func(attempt int, err error) (time.Duration, bool) {
-			if coordinatorTransientUnavailableReason(err) == "" {
-				return 0, false
-			}
-			return coordinatorReadDelay(attempt, err), true
-		})
+		status, err := coord.EgressStatus(ctx, leaseID)
 		if err != nil {
-			// A broken transport can return at any point in the original host window.
-			reason := coordinatorReadRetryReason(err)
-			if ctx.Err() != nil || (reason != "connection_reset" && reason != "timeout") {
-				return nil, fmt.Errorf("read original egress session status: %w", err)
-			}
+			return nil, fmt.Errorf("read original egress session status: %w", err)
 		} else if !status.Active || status.LeaseID != leaseID || status.SessionID != sessionID || status.HostConnected == nil || status.ClientConnected == nil {
 			return nil, errors.New("original egress session unavailable")
 		} else if !*status.HostConnected && !*status.ClientConnected {

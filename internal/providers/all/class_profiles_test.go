@@ -74,8 +74,8 @@ func TestProductionProviderClassCatalogCompleteness(t *testing.T) {
 			}
 		}
 	}
-	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 68 || len(counts) != 2 {
-		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=68", counts)
+	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 69 || len(counts) != 2 {
+		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=69", counts)
 	}
 }
 
@@ -394,6 +394,7 @@ var sizingFlagContracts = []struct {
 	{"cloud-run-sandbox", "sandboxes share Cloud Run service CPU/memory", "sandboxes share Cloud Run service CPU/memory", true, false, []string{"gcrun-sandbox", "google-cloud-run-sandbox", "cloudrun-sandbox"}},
 	{"coder", "choose size through the Coder template or --coder-preset", "choose a Coder template with --coder-template", false, false, nil},
 	{"codesandbox", "use --codesandbox-vm-tier", "use --codesandbox-vm-tier", true, true, []string{"csb", "code-sandbox"}},
+	{"colab", "use --colab-gpu", "use --colab-gpu", false, false, nil},
 	{"crownest", "use --crownest-template", "use --crownest-template", true, false, nil},
 	{"cua", "use --cua-vcpus and --cua-memory-mb", "use --cua-image and --cua-kind", true, false, nil},
 	{"cubesandbox", "", "", false, false, nil},
@@ -452,8 +453,8 @@ func assertSizingContractError(t *testing.T, err error, want string) {
 
 func TestProviderSizingGuardContracts(t *testing.T) {
 	testutil.IsolateUserDirs(t)
-	if len(sizingFlagContracts) != 31 {
-		t.Fatal("expected all 31 eligible adapters")
+	if len(sizingFlagContracts) != 32 {
+		t.Fatal("expected all 32 eligible adapters")
 	}
 	for _, tc := range sizingFlagContracts {
 		t.Run(tc.name, func(t *testing.T) {

@@ -167,6 +167,9 @@ func validateEditorTarget(editorName string, editor editorHandoffSpec, cfg Confi
 }
 
 func editorSSHCommandLine(target SSHTarget) string {
+	if target.KEXPolicy != SSHKEXProviderDefault {
+		return sshCommandLine(target, false)
+	}
 	args := append(sshBaseArgs(target), target.User+"@"+target.Host)
 	return "ssh " + strings.Join(shellWords(args), " ")
 }

@@ -54,6 +54,7 @@ func (a App) status(ctx context.Context, args []string) error {
 	cancel := func() {}
 	if *wait {
 		statusCtx, cancel = context.WithTimeout(ctx, *waitTimeout)
+		statusCtx = withCoordinatorPollReads(statusCtx)
 	}
 	defer cancel()
 	fallbackPrinted := false
@@ -457,6 +458,18 @@ func (a App) resolveSSHLeaseWithRequestConfig(ctx context.Context, cfg *Config, 
 	}
 	req.Options = leaseOptionsFromConfig(*cfg)
 	req.Options.ProviderScope = providerClaimScope(backend.Spec().Name, *cfg)
+	if req.SSHKEXPolicy != SSHKEXProviderDefault {
+		if _, err := req.SSHKEXPolicy.algorithm(); err != nil {
+			return LeaseTarget{}, err
+		}
+		policyBackend, ok := backend.(SSHLoginPolicyBackend)
+		if !allowLoginOnly || !ok {
+			return LeaseTarget{}, &SSHKEXPolicyError{Policy: req.SSHKEXPolicy, Implementation: "provider=" + backend.Spec().Name, Reason: "explicit login policy is unsupported"}
+		}
+		if err := policyBackend.ValidateSSHLoginPolicy(ctx, req, req.SSHKEXPolicy); err != nil {
+			return LeaseTarget{}, err
+		}
+	}
 	var lease LeaseTarget
 	if req.NoLocalStateMutations {
 		lease, err = sshBackend.Resolve(ctx, req)
@@ -473,6 +486,9 @@ func (a App) resolveSSHLeaseWithRequestConfig(ctx context.Context, cfg *Config, 
 		return LeaseTarget{}, err
 	}
 	applyResolvedLeaseConfig(cfg, lease.Server, &lease.SSH)
+	if err := bindSSHLoginPolicy(ctx, &lease.SSH, req.SSHKEXPolicy); err != nil {
+		return LeaseTarget{}, err
+	}
 	return lease, nil
 }
 

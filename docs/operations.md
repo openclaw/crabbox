@@ -307,6 +307,12 @@ deployment; complete the Node deployment-proof checklist in
 [Portable Coordinator Runtime](plan/portable-coordinator.md) before production
 cutover.
 
+**Upgrade the coordinator before the CLI.** Older coordinators ignore
+`projection=summary` on single-lease reads and can wait for the provider.
+If that takes ten seconds, `crabbox run` can exit 7 before starting a command
+even when its lease is valid. Update all coordinator instances before rolling
+out the new CLI. Older clients can keep using the updated coordinator.
+
 ### Cloudflare Worker
 
 The `Deploy Coordinator` workflow deploys Worker runtime, configuration, and
@@ -316,10 +322,18 @@ another changed path matches the workflow filters. A missing `coordinator`
 environment API token fails the job.
 Each upload is tagged with the full commit SHA. After all deployment steps,
 verification requires one Cloudflare version receiving 100% of traffic and
-an uncached public `/v1/health` response with that version ID and SHA tag.
-Health verification polls every five seconds for up to three minutes to allow
-edge propagation. If it expires, the error includes the last reported version ID
-and tag. Each request still has a timeout of at most ten seconds.
+matching version IDs and SHA tags from the edge Worker and the default Fleet
+Durable Object. Ordinary `/v1/health` checks stay at the edge. An uncached
+`/v1/health?deployment=<full-commit-sha>` check asks Fleet for its own version
+once the edge tag matches. A missing or null `fleetVersion` leaves the
+deployment unconfirmed. This probe confirms code adoption. Lease readiness requires a separate check.
+
+Verification polls every five seconds for up to seven minutes to allow for
+deferred Durable Object updates. Each request has a timeout of at most ten
+seconds. Public health timeouts, transient connection failures and HTTP 408,
+502, 503 or 504 responses use the remaining polling budget. They do not extend
+the deadline. On expiry, the error includes the last version ID and tag from
+each component. Cloudflare API and policy checks still fail immediately.
 The deployment must remain unchanged across the check. A gradual rollout,
 stale route, unavailable API, or missing version metadata fails visibly.
 Verification only reads deployment metadata and health; it creates no lease.
@@ -616,6 +630,7 @@ CRABBOX_SERVE_ALLOWED_OWNERS      comma-separated owner IDs (e.g. github:12345);
 CRABBOX_ADMIN_TOKEN               required for admin routes and image promotion
 CRABBOX_WORKSPACE_SSH_PUBLIC_KEY  required for SSH-based /v1/workspaces provisioning; unused by private AWS mode
 CRABBOX_WORKSPACE_SSH_PRIVATE_KEY required for SSH-based terminal attachment; unused by private AWS mode
+CRABBOX_WORKSPACE_SSH_KEX_POLICY optional provider-default|hybrid-required|classical-only for SSH terminal/native-VNC
 CRABBOX_WORKSPACE_PROVIDER        optional workspace provider; hetzner, aws, azure, or gcp
 CRABBOX_WORKSPACE_CLASS           optional workspace machine class; default standard
 CRABBOX_WORKSPACE_PREWARM_COUNT   optional ready spares per active organization; default 0, maximum 4
@@ -713,6 +728,15 @@ persisted before provisioning, so first attachment does not rely on TOFU.
 The versioned workspace `attachUrl` is a bearer-authenticated server-to-server
 endpoint for control planes such as Crabfleet, not a browser portal URL.
 
+The workspace SSH KEX policy defaults to `provider-default`, preserving the
+locked `ssh2` provider's existing algorithm lists. `classical-only` restricts
+KEX to `curve25519-sha256`. `hybrid-required` is rejected before creating an SSH
+client because this provider has no qualified hybrid KEX. Terminal and
+native-VNC availability report the same error; keys are not transferred to a
+subprocess provider. Private AWS workspace transport is separate. A recovery
+choice must be a deliberate new configuration/request using the same lease,
+generation, and pinned host identity.
+
 Private AWS workspaces intentionally omit terminal attachment. Their client
 contract is the dedicated service URL, `CRABBOX_RUNTIME_ADAPTER_TOKEN`, and
 `POST`/`GET`/`DELETE /v1/workspaces`; a `ready` status means SSM registration and
@@ -734,6 +758,79 @@ many hidden ready workspaces for each organization with active workspace demand.
 Any owner in the organization can atomically adopt a matching spare. The
 coordinator replenishes adopted spares and drains them after the organization
 has no provisioning or ready workspaces.
+
+### Runtime adapter credential deployment
+
+Set the optional GitHub environment secret
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON` in `coordinator` for the
+**Deploy Coordinator** workflow. Use this format for a connector-only bundle.
+
+```json
+{
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN": "<64-lowercase-hex-characters>",
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID": "example-adapter",
+  "CRABBOX_RUNTIME_ADAPTER_OWNER": "<existing-runtime-service-owner>",
+  "CRABBOX_RUNTIME_ADAPTER_ORG": "<existing-runtime-service-organization>"
+}
+```
+
+The four fields are required together. To register leases and confirm release
+of an exact deleted generation for the same adapter and owner/org, also supply
+`CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN`.
+Deploy a coordinator revision that supports the lifecycle scope before
+enabling it.
+
+Extra fields and malformed values stop deployment before the secret file is
+written. Generate 32 independent random bytes for each token and encode them
+as 64 lowercase hexadecimal characters. The tokens must differ. The adapter
+ID must be a lowercase DNS-style name of 1–63 characters. Owner and
+organization must be nonempty printable ASCII without leading or trailing
+spaces, with limits of 254 and 63 characters respectively.
+
+Before enabling this input, compare the owner and organization with the
+current intended runtime service identity and any existing adapter claim.
+These settings also determine workspace ownership. Preserve the adapter ID,
+runtime owner, and runtime organization during ordinary rotation. Before
+changing any of them, explicitly remove or replace an existing token through the
+deployment owner. Omitting its optional field preserves the old token value
+and would otherwise retarget that credential's authority to the new scope.
+Do not reuse a workspace, shared, admin, session, or proxy secret for the
+adapter tokens. Runtime collision and route-scope checks still apply.
+
+Before adding either credential to the GitHub environment, configure exact
+approved **Deployment branches and tags**, normally a selected branch rule
+for `main`. The environment policy governs eligible manual dispatch refs.
+Read back its selected rules before adding or updating the secret.
+[GitHub deployment ref policy](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+
+The GitHub deployment and admin-token rotation jobs share a concurrency
+group. Each workflow also keeps a separate group, so at most one job from
+each workflow can contend for the shared group. Before activating or
+rotating credentials, coordinate with direct Cloudflare writers and drain
+runs started from revisions that predate the shared group. Dispatch fresh
+runs from `main` instead of rerunning older revisions during the change.
+
+The deployment workflow writes a private temporary file, passes it through
+Wrangler's `--secrets-file`, and removes it on success or failure. All supplied
+bindings ship in the same coordinator version used by Worker and Fleet,
+alongside any configured artifact credentials and Daytona snapshot. Keep the
+complete bundle configured for subsequent deployments. When both roles are
+enabled, rotate either token by supplying all five fields and running
+**Deploy Coordinator** again.
+
+To disable a role, coordinate with other deployment writers and remove the
+token from the GitHub source first. To disable lifecycle access, remove its
+optional field from the bundle. To disable connector access, remove the
+entire bundle because the connector token is required by the bundle format.
+Verify the source change and drain earlier runs that could still upload that
+token. Then have the deployment owner explicitly delete the intended Worker
+token binding. Omission alone preserves deployed values.
+After disabling both roles, remove the shared adapter ID. Preserve the shared
+runtime owner and organization. Already-issued tickets,
+connected agents, adapter claims, and registered leases follow their existing
+lifecycles after token rotation or removal. The ordinary authenticated owner
+handles heartbeat and generation-less recovery.
+[Adapter connection](commands/adapter.md#outbound-connection)
 
 ### Artifact backend
 
@@ -837,6 +934,7 @@ HTTP 429 `checkpoint_limit_exceeded` or `checkpoint_claim_limit_exceeded`.
 Checkpoint events retain only the most recent 256 transitions, so operators
 must not interpret the event endpoint as complete checkpoint lifetime history.
 
+
 ## Routes And Access
 
 A deployment exposes one canonical route:
@@ -932,17 +1030,19 @@ for Crabbox-tagged EC2 instances that the current coordinator can no longer see:
 scripts/aws-crabbox-orphan-audit.sh --profile old-crabbox-account
 ```
 
-The audit is read-only. It skips `keep=true` instances, protects active
-coordinator leases by lease tag or EC2 instance ID, and applies the same grace
-window as the broker sweep before reporting stale labels. The script
-intentionally refuses `--terminate`: a local AWS scan cannot atomically lock
-coordinator lease state before deleting an instance. For broker-owned accounts,
-restore the lease's original account and Region credentials and retry
-coordinator cleanup. For rotated legacy accounts, treat the JSON output as
-investigation evidence and delete through an explicit operator or infrastructure
-workflow only after confirming no active coordinator can still claim the
-instance. Do not clear the retained cleanup fields or local access evidence to
-force completion.
+The audit is read-only. It reports `keep=true` instances as `expired-kept` only
+after `expires_at` plus grace. A matching lease or instance ID in the active
+lease query suppresses the result. If the query fails, the script warns and uses
+expiry tags alone. A truncated list can also miss active leases. Check for
+live or intentionally retained machines before acting on any result. The script
+refuses `--terminate` because a local scan cannot lock coordinator lease state.
+
+For broker-owned accounts, restore the lease's original account and Region
+credentials and retry coordinator cleanup. For rotated legacy accounts, treat
+the JSON output as investigation evidence and delete through an explicit
+operator or infrastructure workflow only after confirming no active coordinator
+can still claim the instance. Do not clear the retained cleanup fields or local
+access evidence to force completion.
 
 Direct-provider cleanup is only for debug mode without a coordinator:
 
@@ -962,7 +1062,14 @@ lease tags with active coordinator leases. Active matching leases always win,
 because provider `expires_at` tags are written at launch and can be older than a
 heartbeat-extended lease.
 
-The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It skips `keep=true` instances and applies the grace window before reporting missing or mismatched lease state. Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
+The sweep reports a candidate when an instance is past its provider `expires_at` tag, has no active lease, is missing a lease label, or points at an active lease whose current cloud ID differs. It applies the grace window before reporting missing or mismatched lease state.
+
+Instances tagged `keep=true` appear with `keep: true` and `action: "reported"`
+only after their expiry tag plus grace. A matching active lease or retained
+release still protects the instance. The sweep never quarantines or terminates
+kept instances, even in delete mode.
+
+Provider tags are discovery metadata, not deletion authority. Set `CRABBOX_AWS_ORPHAN_SWEEP_DELETE=1` to terminate candidates only when an exact retained coordinator lease binds the same instance and region; tag-only and legacy candidates remain report-only. With `CRABBOX_AWS_MAC_HOST_SWEEP_RELEASE=1` also set, the same rule permits release of a stale pending EC2 Mac Dedicated Host only when a retained coordinator lease binds that exact host.
 
 Trusted admins can inspect or trigger the sweep:
 
@@ -975,6 +1082,115 @@ curl -X POST -H "Authorization: Bearer $CRABBOX_COORDINATOR_ADMIN_TOKEN" \
 ```
 
 See [Lifecycle and Cleanup](features/lifecycle-cleanup.md) for the full lease-expiry model.
+
+### AWS capacity watchdog
+
+Deploy `deploy/aws/capacity-watchdog.yaml` once per account and region for an
+independent check when coordinator cleanup stalls. Every 15 minutes EventBridge
+Scheduler invokes a Python Lambda. It requests up to 500 results per page for
+running and stopped EC2 instances tagged `crabbox=true`, including `keep=true`.
+It never contacts the coordinator and has no EC2 write permissions.
+
+A running instance becomes a candidate when its `expires_at` tag is at least
+`GraceSeconds` past due (default 900 seconds). A heartbeat can extend a live
+lease past that tag. Before acting,
+check current lease and instance IDs, region, owner and ongoing work in the
+coordinator. Never use these metrics alone to authorize deletion.
+
+The `Crabbox/Capacity` namespace publishes up to ten gauges per `Stack`.
+
+- `StoppedEBSAttachments` counts EBS mappings with status `attached` on stopped
+  instances. A shared volume can count more than once. Review the volume IDs,
+  sizes and retention decisions with the owners before cleanup. Stopped
+  instances contribute only to this gauge.
+- `RunningVCPUs` uses configured cores times threads per core.
+- `UnknownCPUInstances` counts missing or invalid CPU configurations. A nonzero
+  value suppresses all four vCPU gauges for this scan. Do not substitute an
+  earlier scan's value. Instance counts and alarms remain available.
+- `UnknownExpiryInstances` counts absent or unparseable deadlines separately.
+- `CandidateInstances`, `CandidateVCPUs` and `KeptCandidateVCPUs` describe
+  tag-expired capacity and its kept subset.
+- `OldestCandidateSeconds` and `CandidateVCPUHours` measure time since the later
+  of tag expiry or most recent launch. The latter sums each candidate's age in
+  hours times its current configured vCPUs. This snapshot estimates exposure.
+  It cannot establish continuous use, billed waste or abandonment. Use the
+  latest value rather than summing successive scans. If EC2 omits a candidate's
+  launch time, both age-based gauges are omitted for that scan.
+- `ScanComplete` accompanies a full inventory, including an empty region.
+  A failed page prevents the entire publication.
+
+The three CloudWatch alarms evaluate independently.
+
+- `CandidateAlarm` watches for any candidates.
+- `OldestCandidateAlarm` can enter ALARM even while `CandidateAlarm` stays in
+  ALARM. It checks the maximum `OldestCandidateSeconds` in one 15-minute period
+  against an inclusive 86,400-second threshold. A candidate reaches that age
+  24 hours after the later of tag expiry or the latest launch. A live lease
+  can still have a stale tag. Check the coordinator before acting.
+- `MissedScanAlarm` watches for missing successful scans across two 15-minute
+  periods. CloudWatch can evaluate older datapoints, so detection may take
+  longer. An initial missing-data alarm can appear before the first scan.
+
+By default alarms are visible in CloudWatch only. To notify
+operators, include `ParameterKey=AlarmTopicName,ParameterValue=TOPIC_NAME` in
+the overrides below for an existing standard SNS topic in the same account and
+region that permits CloudWatch publishing.
+
+#### Install and verify
+
+Use a new stack name. Set `AWS_PROFILE` to the intended deployment profile and
+supply the expected account ID and region independently. This CREATE-only
+change set refuses to update an existing stack. Deployment needs CloudFormation
+permissions for two IAM roles and role passing, a log group, a Lambda, a
+Scheduler group and schedule, and three alarms. The Lambda role permits regional
+EC2 inventory reads (the tag filter is applied by code), writes to the one
+metrics namespace and logs to its own group. Scheduler can invoke only this
+function. No coordinator secrets are required.
+
+```sh
+set -eu
+: "${AWS_PROFILE:?}" "${EXPECTED_ACCOUNT_ID:?}" "${EXPECTED_REGION:?}"
+export AWS_PROFILE AWS_REGION="$EXPECTED_REGION"
+stack=crabbox-capacity-watchdog
+template=file://deploy/aws/capacity-watchdog.yaml
+aws cloudformation validate-template --template-body "$template"
+change=$(aws cloudformation create-change-set --stack-name "$stack" \
+  --change-set-name install --change-set-type CREATE --capabilities CAPABILITY_IAM \
+  --template-body "$template" --parameters \
+  ParameterKey=ExpectedAccountId,ParameterValue="$EXPECTED_ACCOUNT_ID" \
+  ParameterKey=ExpectedRegion,ParameterValue="$EXPECTED_REGION" \
+  --query Id --output text)
+aws cloudformation wait change-set-create-complete --change-set-name "$change"
+aws cloudformation describe-change-set --change-set-name "$change"
+```
+
+After reviewing the exact change set, apply it in the same shell:
+
+```sh
+aws cloudformation execute-change-set --change-set-name "$change"
+aws cloudformation wait stack-create-complete --stack-name "$stack"
+aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs'
+```
+
+For an existing installation, use an UPDATE change set with the current stack
+ID and previous parameter values. Review it for unexpected changes before
+execution and wait for `stack-update-complete`.
+
+Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
+and `StoppedEBSAttachments` with EC2 inventory and inspect all three alarm states. Validate any notification
+route separately. A typical day schedules 96 invocations plus retries. Budget
+for Scheduler, Lambda duration and requests, up to ten custom metrics, three alarms,
+metric API calls, logs (14-day retention) and any SNS delivery. Review regional
+pricing before deployment. To remove the watchdog, verify the account, region,
+stack ID and resources, then delete only this CloudFormation stack. This also
+removes its log group.
+
+Local checks from the repository root:
+
+```sh
+uvx --python 3.13 cfn-lint -r eu-west-1 -t deploy/aws/capacity-watchdog.yaml
+uv run --no-project --python 3.13 scripts/aws-capacity-watchdog.test.py
+```
 
 ### Azure orphan sweep
 

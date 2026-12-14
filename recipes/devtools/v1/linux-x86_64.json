@@ -15,7 +15,7 @@
   "inputs": [
     {
       "path": "scripts/install-linux-developer-tools.sh",
-      "sha256": "sha256:0089661b8b3dd4bd24934d58128a5c9fc216091654176d74597c17f795b2eb82"
+      "sha256": "sha256:dd5993ff18fa149210832e77ea0c3d69de2821713679938a27bc482c20545b08"
     },
     {
       "path": "scripts/linux-readiness.generated.sh",

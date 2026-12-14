@@ -35,6 +35,56 @@ const allowGitHubMembership = {
 };
 
 describe("coordinator health", () => {
+  it("probes only the requested deployment and returns only the default Fleet version", async () => {
+    const version = { id: "worker", tag: "a".repeat(40) };
+    const old = { id: "fleet", tag: "b".repeat(40) };
+    const fetch = vi.fn<(request: Request) => Promise<Response>>(async () =>
+      Response.json({
+        ok: true,
+        fleet: "default",
+        version: { ...old, extra: "private" },
+        extra: "private",
+      }),
+    );
+    const idFromName = vi.fn<(name: string) => string>(() => "default");
+    const env = {
+      CF_VERSION_METADATA: version,
+      FLEET: { idFromName, get: () => ({ fetch }) },
+    } as unknown as Env;
+    const health = async (query = "") =>
+      (
+        await coordinator.fetch(
+          new Request("https://example.test/v1/health" + query, {
+            headers: {
+              authorization: "Bearer private",
+              cookie: "private",
+              "x-crabbox-owner": "private",
+            },
+          }),
+          env,
+        )
+      ).json();
+    const edge = { ok: true, service: "crabbox-coordinator", version };
+    expect(await health()).toEqual(edge);
+    expect(await health("?deployment=" + old.tag)).toEqual(edge);
+    expect(fetch).not.toHaveBeenCalled();
+    const query = "?deployment=" + version.tag;
+    expect(await health(query)).toEqual({ ...edge, fleetVersion: old });
+    expect(idFromName).toHaveBeenCalledWith("default");
+    const probe = fetch.mock.calls[0]![0];
+    expect(probe.url).toBe("https://crabbox.internal/v1/health");
+    expect([...probe.headers]).toEqual([]);
+    for (const reply of [
+      Response.json({ ok: true, fleet: "default" }),
+      Response.json({ ok: true, fleet: "other", version }),
+      new Response(null, { status: 503 }),
+    ]) {
+      fetch.mockResolvedValueOnce(reply);
+      // oxlint-disable-next-line no-await-in-loop -- exercise one simulated Fleet response per poll.
+      expect(await health(query)).toEqual({ ...edge, fleetVersion: null });
+    }
+  });
+
   it.each([undefined, { id: "version-id", tag: "commit-sha", timestamp: "2026-10-13T00:00:00Z" }])(
     "returns public, uncached health with available version metadata: %j",
     async (version) => {
@@ -56,6 +106,14 @@ describe("coordinator health", () => {
 });
 
 describe("coordinator auth", () => {
+  it("requires authentication for an exact admin lease read", async () => {
+    const result = await prepareCoordinatorRequest(
+      new Request("https://example.test/v1/admin/leases/cbx_abcdef123456"),
+      { CRABBOX_ADMIN_TOKEN: "fixture-admin" } as Env,
+    );
+    expect(result).toMatchObject({ authenticated: false, response: { status: 401 } });
+  });
+
   it.each(["/v1/admin/leases", "/v1/pool", "/v1/usage?scope=all"])(
     "keeps %s bearer-only for signed-in portal admins",
     async (path) => {
@@ -793,6 +851,7 @@ describe("coordinator auth", () => {
 
   it.each([
     ["GET", "/v1/admin/leases", "admin-secret", "true"],
+    ["GET", "/v1/admin/leases/cbx_abcdef123456", "admin-secret", "true"],
     ["GET", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
     ["POST", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
   ])(

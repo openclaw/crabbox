@@ -82,6 +82,23 @@ func TestCoordinatorReadRetriesConnectionDrops(t *testing.T) {
 	}
 }
 
+func TestCoordinatorReadRecoversIncompleteJSON(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", readRetryWriter: io.Discard, Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			body := "{"
+			if calls > 1 {
+				body = "{}"
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}}
+		if err := client.Health(t.Context()); err != nil || calls != 2 {
+			t.Fatalf("incomplete GET did not recover: calls=%d error=%v", calls, err)
+		}
+	})
+}
+
 func TestCoordinatorReadRejectsNonDropErrors(t *testing.T) {
 	for _, test := range []struct {
 		name string

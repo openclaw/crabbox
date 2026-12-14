@@ -161,12 +161,101 @@ That set cannot safely use the smaller maintenance index. The bounded
 now retires eligible AWS members only after proving cleanup; the listing
 predicate remains unchanged.
 
+## Repeated run listings and lease admissions
+
+A Cloudflare Fleet object keeps two in-memory indexes. Both depend on observing
+all mutations through the runtime storage wrapper. Neither is shared across
+PostgreSQL workers or persisted. Eviction or rollback requires no data migration.
+
+- The first run listing or portal lease detail request builds an ordered window
+  during the normal paged scan. Concurrent readers can reuse that work. The
+  window holds at most 8,192 hints with a separate character budget. It omits
+  commands, telemetry and logs. Dirty IDs are refreshed from storage. Every
+  candidate still undergoes the normal visibility checks on the stored record.
+  The window records which states may occur among omitted runs. A state filter
+  can return fewer than the requested limit when no omitted run could match.
+  When the window cannot prove the complete result, the reader can reuse a
+  complete set of candidate IDs from an earlier scan for the same viewer and
+  filters. Fleet holds at most eight sets of up to 1,024 IDs each. Every run
+  write adds its ID to each set, including writes during a scan. Overflows and
+  untracked writes discard the affected sets. Fleet rereads candidates in
+  batches of 32 and checks current filters and visibility. The fallback is a
+  full scan. Once the result is full, older rows and later ties still populate
+  the index but skip legacy attribution lookups.
+- Admission reuses settled monthly charges in canonical order. A transaction
+  can seed the snapshot only after the final attempt commits without overlapping
+  writes. Changes after its scan are marked for rereading, including reservations
+  created by that same transaction. Live, changed and unresolved leases require
+  fresh reads in batches of 128. More than 512 such IDs or a change in UTC
+  month require a full scan. The initial walk prices each record once. Later
+  visits merge rereads into the ordered charges to preserve per-record rounding
+  for fleet, owner and organization budgets, including corrections and deletions.
+
+Each monthly snapshot holds up to 131,072 settled charges. The index allocates
+20 KiB per 1,024 charges, up to 2.5 MiB of numeric arrays. Each row stores a
+48-bit lease ID, the original cost and references to its owner and organization.
+A separate table shares strings, including nonstandard lease IDs stored
+verbatim. For the first 16,384 charges the index can keep all three strings
+per row, up to 8,388,608 UTF-16 code units in total. This preserves reuse for
+smaller fleets with many distinct owners and long organization labels.
+Larger snapshots require the complete table to fit within 8,192 distinct
+strings and 262,144 UTF-16 code units. Visits that only refresh live records
+reuse the arrays. Changes to settled charges can temporarily keep both the
+committed and replacement indexes in memory.
+
+Exceeding a bound prevents publication of the incomplete snapshot. The request
+still accounts for every record. Later requests use the previous snapshot with
+its pending rereads if still valid, or scan history again.
+
+Long run and recent lease listings yield to the event loop after every four
+128-record pages. This lets the coordinator process other requests, including
+lease attachments, even when local storage reads resolve immediately. Cold
+listings still perform the full walk and can take longer when interleaved.
+
+Lease index backfills and audits also yield after four full pages, once the
+page cursor has been saved. AWS and Azure orphan sweeps yield every 16 full
+pages during the ownership check. The sweep keeps the lifecycle lock until
+it has checked all stored leases, so attachments can proceed while heartbeats
+and other operations that need the lock can still wait for the entire check.
+A yield shares time with other requests and can extend the scan.
+
+### Reading history diagnostics
+
+Look for `coordinator.history` in stored Fleet logs for lease creation,
+`GET /v1/runs` and `GET /v1/admin/leases`. Fleet logs each request that scans
+history or records a fallback reason and samples one in 32 other requests
+that use the indexes or read an administrative lease page.
+Counts include retried transaction attempts. Sampled hits alone cannot give
+an exact hit rate.
+
+- `scans`, `pages` and `rows` count full walks, nonempty pages and records
+  visited. `hits` counts visits answered from an index plus any `pointReads`.
+- For `adminLeases`, `listing.mode` distinguishes a newest-first walk
+  (`recent`) from a single cursor page (`page`). `listing.source` identifies
+  the actual storage source after readiness and cursor checks, either `raw`,
+  `maintenance` or `current`. An indexed listing counts each lease hydration
+  in `pointReads`. A single page counts one list call even when empty.
+- For admission, `eligible` counts visits allowed to build a snapshot and
+  `published` counts snapshots installed after the write checks. `settled`
+  and `rereads` count records even when a size limit blocks publication.
+  `overrides` counts request-specific exclusions and access reservations.
+  `chargeBufferBytes`, `chargeStrings` and `chargeStringCharacters` sum the
+  numeric buffer sizes, distinct strings and UTF-16 code units across candidate
+  visits. These counts can include reused storage and exclude runtime overhead.
+- `changed` counts run IDs refreshed. `reasons` distinguishes an empty index
+  (`cold`), a UTC month change, overlapping writes, invalid records, size
+  limits (`rereadLimit`, `chargeLimit`, `stringLimit`, `candidateLimit`) and queries that
+  may need older runs (`sparse`). Several reasons can apply to one request.
+
+Compare high-CPU requests with their scan counts and reasons on the same
+Fleet version. A slow admission with no history scan needs investigation
+elsewhere, including provider preparation and time spent waiting in queues.
+
 ## Remaining work
 
-Portal views, unfiltered or historical lease listings, administrative lease/host
-audits, usage and monthly cost accounting still scan complete history because
-their answers include
-terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
+Other portal views, unfiltered or historical lease listings, administrative lease/host
+audits, usage and cold monthly cost accounting still scan complete history because
+their answers include terminal records. AWS/Azure orphan sweeps, runtime-adapter identity reclamation,
 and host reservations also retain complete-history reads: omitting ownership
 or reservation evidence could authorize unsafe cloud-resource reuse/deletion.
 These paths are deliberately outside the maintenance index.

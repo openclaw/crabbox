@@ -23,6 +23,30 @@ hydration, sync, result collection, rendering, and timing consistent across
 providers. A provider describes what it can do and returns a backend object. It
 does not fork the command surface.
 
+## Explicit SSH login KEX policy
+
+`SSHLoginBackend` remains source-compatible. An adapter that can account for
+every SSH connection during login may also implement:
+
+```go
+type SSHLoginPolicyBackend interface {
+    ValidateSSHLoginPolicy(context.Context, ResolveRequest, SSHKEXPolicy) error
+}
+```
+
+Core invokes this optional hook before `Resolve` for a non-default
+`ResolveRequest.SSHKEXPolicy`. A missing hook rejects the request. The hook must
+perform a non-executing route check; it cannot acquire a replacement provider,
+create trust, or weaken the request. Core then validates the resolved route,
+binds the capability-checked OpenSSH executable, and retains the same policy
+through endpoint selection and connection construction. `FeatureSSH` alone is
+not evidence of a particular KEX algorithm.
+
+The initial implementation is the static SSH adapter's direct Linux/normal
+login without lifecycle hooks, opaque routing, or jump hosts. Other adapters
+retain their default behavior until their complete route and hop owners are
+qualified. This is a login request, not a lease schema or acquisition setting.
+
 ## Choose the backend shape
 
 Start by picking the execution model. A provider's `Configure` returns a

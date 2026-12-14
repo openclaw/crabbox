@@ -21,6 +21,7 @@ import {
 } from "./provider-key";
 import { leaseProviderLabels, providerLabelValue } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { leaseProviderName } from "./slug";
 import type { Env, HetznerSSHKey, HetznerServer, ProviderMachine } from "./types";
 
@@ -303,6 +304,7 @@ export class HetznerClient {
     leaseID: string,
     slug: string,
     owner: string,
+    reserveCandidate?: ReserveCandidate,
   ): Promise<{ server: HetznerServer; serverType: string; providerKey: string }> {
     const requireRunning = config.providerKey.startsWith(workspaceProviderKeyPrefix);
     let ensuredKey: EnsuredHetznerSSHKey;
@@ -320,25 +322,22 @@ export class HetznerClient {
       providerKeyOwnedByLease(ensuredKey.key.labels ?? {}, leaseID);
     const resolvedConfig = { ...config, providerKey: ensuredKey.key.name };
     const candidates = hetznerProvisioningCandidatesForConfig(resolvedConfig);
-    const failures: string[] = [];
+    const history = new ProvisioningAttemptHistory();
     let resourceMayExist = false;
     let retryable = false;
     let serverID: number | undefined;
     let providerKeyCleanupID: number | undefined;
     for (const serverType of candidates) {
       try {
+        const candidate = { ...resolvedConfig, serverType };
+        // oxlint-disable-next-line eslint/no-await-in-loop -- reserve only the next server in order.
+        if (reserveCandidate && !(await reserveCandidate(candidate, history))) continue;
         // oxlint-disable-next-line eslint/no-await-in-loop -- server-type fallback must stay sequential.
-        const server = await this.createServer(
-          { ...resolvedConfig, serverType },
-          leaseID,
-          slug,
-          owner,
-          requireRunning,
-        );
+        const server = await this.createServer(candidate, leaseID, slug, owner, requireRunning);
         return { server, serverType, providerKey: ensuredKey.key.name };
       } catch (error) {
         const message = errorText(error);
-        failures.push(`${serverType}: ${message}`);
+        history.record({ serverType, message }, `${serverType}: ${message}`);
         resourceMayExist = hetznerProvisioningFailureMayHaveResource(error);
         retryable = hetznerProvisioningFailureRetryable(error);
         serverID = hetznerProvisioningResourceID(error);
@@ -354,13 +353,16 @@ export class HetznerClient {
         try {
           await this.deleteSSHKeyByID(ensuredKey.key.id);
         } catch (error) {
-          failures.push(`cleanup ssh key ${ensuredKey.key.id}: ${errorText(error)}`);
+          const message = `cleanup ssh key ${ensuredKey.key.id}: ${errorText(error)}`;
+          history.record({ serverType: config.serverType, message }, message);
           providerKeyCleanupID = ensuredKey.key.id;
         }
       }
     }
+    const failure = history.error();
+    if (failure.attempts.at(-1)?.category === "budget") throw failure;
     throw new HetznerProvisioningError(
-      failures.join("; "),
+      failure.message,
       resourceMayExist,
       retryable,
       serverID,

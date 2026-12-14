@@ -21,6 +21,7 @@ import (
 	_ "github.com/openclaw/crabbox/internal/providers/cloudrunsandbox"
 	_ "github.com/openclaw/crabbox/internal/providers/coder"
 	_ "github.com/openclaw/crabbox/internal/providers/codesandbox"
+	_ "github.com/openclaw/crabbox/internal/providers/colab"
 	_ "github.com/openclaw/crabbox/internal/providers/crownest"
 	_ "github.com/openclaw/crabbox/internal/providers/cua"
 	_ "github.com/openclaw/crabbox/internal/providers/cubesandbox"

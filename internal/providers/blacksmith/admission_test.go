@@ -225,3 +225,36 @@ func TestBlacksmithPrewarmWithoutProbeDryRun(t *testing.T) {
 		t.Error("dry-run changed fresh state")
 	}
 }
+
+func TestBlacksmithRunClearedEnvAllow(t *testing.T) {
+	path := os.Getenv("PATH")
+	blacksmithAdmissionFixture(t, blacksmithTestboxProvider)
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+path)
+	t.Setenv("CRABBOX_ENV_ALLOW", ",")
+	var stderr bytes.Buffer
+	app := core.App{Stdout: &bytes.Buffer{}, Stderr: &stderr}
+	args := []string{"run", "--provider", blacksmithTestboxProvider, "--id", "tbx_unclaimed", "--", "true"}
+	err := app.Run(t.Context(), args)
+	var exit core.ExitError
+	if !core.AsExitError(err, &exit) || exit.Code != 4 || !strings.Contains(err.Error(), "ownership claim") {
+		t.Errorf("cleared allowlist should reach ownership validation: %v, %s", err, stderr.String())
+	}
+	stderr.Reset()
+	t.Setenv("CRABBOX_RUN_ID_EXTRA", "user")
+	err = app.Run(t.Context(), append([]string{"run", "--allow-env", "CRABBOX_RUN_ID_EXTRA"}, args[1:]...))
+	if !core.AsExitError(err, &exit) || exit.Code != 2 || !strings.Contains(stderr.String(), "CRABBOX_RUN_ID_EXTRA=set") || strings.Contains(stderr.String(), "CRABBOX_RUN_ID=") {
+		t.Fatalf("expected refusal for user env alone: %v, %s", err, stderr.String())
+	}
+	t.Setenv("TESTBOX_UNMATCHED", "") // Register cleanup before unsetting the variable.
+	if err := os.Unsetenv("TESTBOX_UNMATCHED"); err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []string{"TESTBOX_UNMATCHED", "TESTBOX_UNMATCHED=sample"} {
+		stderr.Reset()
+		t.Setenv("CRABBOX_ENV_ALLOW", allow)
+		err = app.Run(t.Context(), args)
+		if !core.AsExitError(err, &exit) || exit.Code != 2 || !strings.Contains(stderr.String(), "behavior=unsupported") || strings.Contains(stderr.String(), "TESTBOX_UNMATCHED") {
+			t.Error("expected refusal without echoing unmatched allowlist input")
+		}
+	}
+}

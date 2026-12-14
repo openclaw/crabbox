@@ -50,8 +50,13 @@ jobs:
     name: Deploy crabbox-coordinator
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Scope the Cloudflare token to this environment; add required reviewers here
-    # to gate production deploys without changing the workflow.
+    # Keep the distinct workflow-level groups so only one job from each
+    # workflow can contend for this shared writer slot.
+    concurrency:
+      group: coordinator-production-write
+      cancel-in-progress: false
+    # Restrict this environment to approved deployment refs before adding secrets.
+    # Its name and main push filter do not restrict workflow_dispatch from other refs.
     environment: coordinator
     steps:
       - name: Check for deploy token
@@ -108,6 +113,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: "91b59577e757131d68d55a471fe32aca"
           CRABBOX_DAYTONA_SNAPSHOT: ${{ secrets.CRABBOX_DAYTONA_SNAPSHOT }}
           CRABBOX_ARTIFACTS_CREDENTIALS_JSON: ${{ secrets.CRABBOX_ARTIFACTS_CREDENTIALS_JSON }}
+          CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: ${{ secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON }}
           CLEAR_DAYTONA_SNAPSHOT: ${{ inputs.clearDaytonaSnapshot }}
           # The helper reads replacement inputs from GITHUB_EVENT_PATH. Never
           # put policy JSON in step env/run text: Actions prints these first.

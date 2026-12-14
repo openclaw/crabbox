@@ -109,6 +109,11 @@ describe("usage accounting resolution", () => {
   const liveStates: Partial<LeaseRecord>[] = [
     { state: "active" },
     { state: "provisioning" },
+    {
+      pricingFallback: { ...fallback, maxHourlyUSD: 4 },
+      releaseDeletesServer: true,
+      cleanupStartedAt: now.toISOString(),
+    },
     { releaseDeletesServer: false },
     { state: "failed", provisioningResourceMayExist: true },
     {
@@ -244,6 +249,20 @@ describe("usage accounting resolution", () => {
       leaseID: id,
       resolutions: record.accountingResolutions,
     });
+  });
+
+  it("blocks a completed uncapped fallback only when its committed cost rounds above zero", () => {
+    const completed = (endedAt: string) =>
+      lease({
+        provider: "hetzner",
+        serverType: "cx53",
+        cloudID: "123",
+        estimatedHourlyUSD: 0.08,
+        endedAt,
+        cleanupCompletedAt: endedAt,
+      });
+    expect(admission([completed("2026-12-01T00:02:00Z")]).error).toBe("");
+    expect(admission([completed("2026-12-01T00:04:00Z")]).error).toContain("cannot be verified");
   });
 
   it("keeps old unresolved records fail-closed with bounded, scope-specific recovery commands", () => {

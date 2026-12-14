@@ -134,7 +134,7 @@ func runInteractiveSSHOnce(ctx context.Context, target SSHTarget, stdin io.Reade
 			if code < 1 {
 				code = 1
 			}
-			return ExitError{Code: code}
+			return sshKEXCommandError(target, ExitError{Code: code})
 		}
 		return fmt.Errorf("start ssh: %w", err)
 	}

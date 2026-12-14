@@ -281,6 +281,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("restarts durable admission when preparation crosses a UTC month", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-31T23:59:59Z"));
+  const january = new Date("2027-01-01T00:00:01Z");
+  const storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  const fetch = azure.fetch;
+  vi.spyOn(azure, "fetch").mockImplementationOnce((...args) => {
+    vi.setSystemTime(january);
+    return fetch(...args);
+  });
+  const { coordinator } = fleet(storage, azure, { CRABBOX_MAX_MONTHLY_USD: "100" });
+  const response = await coordinator.fetch(request("POST", "/v1/leases", input()));
+  expect(response.status).toBe(202);
+  expect((await storage.get<LeaseRecord>(`lease:${id}`))?.createdAt).toBe(january.toISOString());
+});
+
 it("bounds durable admission history reads while preserving monthly cost accounting", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-05-20T02:00:00Z"));
@@ -327,6 +344,41 @@ it("bounds durable admission history reads while preserving monthly cost account
   // A concurrent admission can replace this row; unlocked preparation must never prune it.
   expect(storage.values.has(staleAccessKey)).toBe(true);
   expect(storage.writes).not.toContain(staleAccessKey);
+});
+
+it("does not scan settled history to choose a provisional lease slug", async () => {
+  const storage = new ProvisioningTestStorage();
+  const azure = new AzureFixture();
+  vi.stubGlobal("fetch", azure.fetch);
+  storage.values.set("lease-maintenance-state", { version: 1, complete: true });
+  for (let index = 0; index < 300; index++) {
+    const leaseID = `cbx_${index.toString(16).padStart(12, "0")}`;
+    storage.values.set(`lease:${leaseID}`, {
+      id: leaseID,
+      owner: "alice@example.com",
+      org,
+      provider: "azure",
+      state: "released",
+      cloudID: `retired-${index}`,
+      slug: "retired",
+      host: "",
+      releaseDeletesServer: true,
+      cleanupCompletedAt: new Date().toISOString(),
+      provisioningResourceMayExist: false,
+      createdAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      estimatedHourlyUSD: 1,
+      maxEstimatedUSD: 1,
+      ttlSeconds: 3600,
+    });
+  }
+  const response = await fleet(storage, azure).coordinator.fetch(
+    request("POST", "/v1/leases", input()),
+  );
+  expect(response.status).toBe(202);
+  const historyReads = storage.listOptions.filter((options) => options?.prefix === "lease:");
+  // Monthly accounting still reads the complete history once, inside final admission.
+  expect(historyReads).toHaveLength(3);
 });
 
 describe("Azure definite VM rejections", () => {

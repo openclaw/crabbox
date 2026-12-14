@@ -169,7 +169,7 @@ func (s *nativeConversation) Close() error {
 
 // A failed request is never replayed. Later nonce-bound recovery and owner
 // cleanup may use their existing independent SSH transport.
-func (s *nativeConversation) call(ctx context.Context, command string, input io.Reader, size int64, watched bool, stdout, stderr io.Writer) (err error) {
+func (s *nativeConversation) call(ctx context.Context, command string, input io.Reader, size int64, watched bool, stdout, stderr io.Writer, beforeDispatch ...func(context.Context) error) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := context.Cause(ctx); err != nil {
@@ -177,6 +177,11 @@ func (s *nativeConversation) call(ctx context.Context, command string, input io.
 	}
 	if !s.usable() {
 		return errors.New("runtime conversation ended")
+	}
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil {
+		if err := beforeDispatch[0](ctx); err != nil {
+			return err
+		}
 	}
 	stop := context.AfterFunc(ctx, s.breakStream)
 	defer stop()

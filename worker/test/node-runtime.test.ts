@@ -504,9 +504,7 @@ describe("NodeCoordinatorRuntime", () => {
     const start = source.indexOf("private async connectWorkspaceTerminal");
     const end = source.indexOf("private trackWorkspaceTerminal", start);
     const terminal = source.slice(start, end);
-    const sshStart = source.indexOf("async function connectWorkspaceSSH");
-    const sshEnd = source.indexOf("async function readWorkspaceVNCPassword", sshStart);
-    const ssh = source.slice(sshStart, sshEnd);
+    const ssh = await readFile(new URL("../src/workspace-ssh.ts", import.meta.url), "utf8");
 
     expect(terminal).toContain("workspaceTerminalMaxBufferedFrames");
     expect(source).toContain("workspaceTerminalTransportMemoryBudgetBytes");

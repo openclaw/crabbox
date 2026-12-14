@@ -121,6 +121,61 @@ compute, and a terminal summary can include samples uploaded only at finish.
 - **`/portal/runs/{run-id}`** renders a compact load/memory/disk panel from the
   current snapshot, memory and disk deltas, and the sample count.
 
+## Compare AWS Linux lease sizes
+
+From a source checkout, pipe a bounded admin listing into the offline report.
+Keep the raw listing private. The script reads stdin and emits JSON totals by
+EC2 instance type. It never contacts AWS or changes leases.
+
+```sh
+crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
+```
+
+Add `--by-outcome` to the Node command to split each instance type by terminal
+`state` and the `keep` value in the supplied JSON. Compare released and expired
+leases separately before prioritizing smaller machines.
+
+The report groups missing or non-boolean input values under `keep: null` only
+when the supplied JSON preserves them. The CLI pipeline above decodes `keep`
+as a Go boolean. It exports missing and null values as `false` and rejects
+strings. A `false` group therefore includes any missing or null values from
+the coordinator. Warmup defaults to keeping a lease, and release can update
+the flag. The final value cannot identify who requested retention or prove
+abandonment. An expired lease can still have cleanup pending.
+
+`inputLeases` counts every supplied row. Groups count released or expired
+AWS Linux leases with a creation timestamp, a recognized instance size and
+an EC2 instance ID in `cloudID`. The report accepts managed leases, including
+older records without a lifecycle field. Registered machines and requests
+canceled before allocation stay outside the groups. An allocated lease with
+no telemetry still counts toward its group's `leases`. These are lease counts,
+so one instance can appear in multiple leases. A limited listing can miss
+earlier leases and their samples.
+
+- Compare `measuredLeases` with `leases` first. The script counts distinct
+  complete Linux samples and needs three per lease with a consistent CPU count.
+  It reports the nearest-rank 90th percentile of each lease's highest sampled
+  one-minute load and memory percentage. Load includes tasks waiting on I/O.
+- `sampleSpanVCPUHours` sums each measured lease's first-to-last sample
+  interval times its logical CPU count. The ring can omit early work and
+  include idle gaps. Use this to prioritize benchmarks. Billing and CPU
+  utilization require separate measurements.
+- `halfSizeBenchmarkLeases` counts measured leases worth testing at half the
+  CPU and memory. Both peaks must stay at or below 37.5% of the original
+  capacity (load divided by logical CPUs, and memory percentage). This leaves
+  a nominal 25% margin at half size. The screen requires at least two CPUs,
+  two minutes of samples, no gaps over 90 seconds, and samples within three
+  minutes of both creation and recorded cleanup. Invalid samples and conflicting
+  snapshots at the same timestamp disqualify the lease.
+- Sort by `halfSizeBenchmarkSpanVCPUHours` to prioritize instance types.
+  This is the original sample span for those candidates. It cannot predict
+  savings, shorter runtimes or the availability of an equivalent smaller type.
+  Benchmark the same work on both sizes before changing a default.
+
+The report does not infer repeat requests or safe reuse. The admin listing
+can give different organizations the same display label, and `createdAt`
+records lease admission before EC2 allocation.
+
 ## Limits and thresholds
 
 - Sampler timeout: 5 seconds per collection.

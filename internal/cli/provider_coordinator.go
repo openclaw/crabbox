@@ -679,6 +679,9 @@ func (b *coordinatorLeaseBackend) createCoordinatorLeaseWithProgressMode(ctx con
 	if err := b.validateCoordinatorLeaseCreateResult(cfg, lease, leaseID); err != nil {
 		return CoordinatorLease{}, err
 	}
+	if cfg.awsRegionOnly {
+		fmt.Fprintf(b.rt.Stderr, "region-bound allocation accepted: lease=%s region=%s\n", lease.ID, cfg.AWSRegion)
+	}
 	if lease.State == "provisioning" {
 		// Rebinding only confirms the operation. Readiness uses the original deadline.
 		lease, err = b.waitForCoordinatorLeaseActivation(createCtx, cfg, lease.ID, lease, observe)
@@ -712,7 +715,9 @@ func qualifyCoordinatorCreationRejection(cfg Config, leaseID string, err error) 
 		return nil
 	}
 	path := "/v1/leases/" + leaseID
-	if hasCapacityMinimums(cfg) {
+	if cfg.awsRegionOnly {
+		path += "/region-bound"
+	} else if hasCapacityMinimums(cfg) {
 		path += "/resource-constrained"
 	}
 	if response.Path != path {
@@ -755,6 +760,14 @@ func (b *coordinatorLeaseBackend) validateCoordinatorLeaseCreateResult(cfg Confi
 	}
 	if err := b.validateCoordinatorLeaseProviderIdentity(lease); err != nil {
 		return err
+	}
+	if cfg.awsRegionOnly {
+		if lease.Provider != "aws" {
+			return Exit(4, "region-bound lease %s must return an explicit AWS provider", lease.ID)
+		}
+		if !strings.EqualFold(lease.Region, cfg.AWSRegion) {
+			return Exit(4, "coordinator lease region mismatch: requested=%s returned=%s lease=%s", cfg.AWSRegion, lease.Region, lease.ID)
+		}
 	}
 	if lease.TargetOS != "" && cfg.TargetOS != "" && !strings.EqualFold(lease.TargetOS, cfg.TargetOS) {
 		return Exit(4, "coordinator lease target mismatch: requested=%s returned=%s lease=%s", cfg.TargetOS, lease.TargetOS, lease.ID)
@@ -888,6 +901,7 @@ func (b *coordinatorLeaseBackend) recoverCoordinatorLeaseAfterCreateError(
 }
 
 func (b *coordinatorLeaseBackend) waitForCoordinatorLeaseActivation(ctx context.Context, cfg Config, leaseID string, current CoordinatorLease, observe func(CoordinatorLease)) (CoordinatorLease, error) {
+	ctx = withCoordinatorPollReads(ctx)
 	ticker := time.NewTicker(coordinatorCreateLeaseRecoveryInterval)
 	defer ticker.Stop()
 	for {
@@ -1038,8 +1052,11 @@ func (b *coordinatorLeaseBackend) Resolve(ctx context.Context, req ResolveReques
 		// Leave the caller's budget available for the provider-scoped release fallback.
 		timeout = coordinatorReleaseResolveTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if !coordinatorPollReads(ctx) || req.ReleaseOnly {
+		readCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ctx = readCtx
+	}
 	coord := b.coord
 	lease, err := coord.GetLease(ctx, req.ID)
 	if prepare && ctx.Err() != nil {

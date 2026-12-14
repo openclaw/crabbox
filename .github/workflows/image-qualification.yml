@@ -146,6 +146,7 @@ jobs:
             candidate/scripts/devtools-image-smoke-linux.sh \
             candidate/scripts/install-linux-developer-tools.sh \
             candidate/scripts/linux-readiness.generated.sh \
+            candidate/scripts/prepare-aws-linux-boot.sh \
             "$ARTIFACT/candidate/scripts/"
           chmod 700 "$ARTIFACT/bin/crabbox" "$ARTIFACT/candidate/scripts/"*.sh
           node harness/scripts/image-qualification-control.mjs manifest \

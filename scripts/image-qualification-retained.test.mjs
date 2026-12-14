@@ -39,6 +39,7 @@ const capsulePaths = [
   "scripts/install-linux-developer-tools.sh",
   "scripts/linux-readiness.generated.sh",
   "scripts/mint-aws-devtools-image.sh",
+  "scripts/prepare-aws-linux-boot.sh",
 ];
 
 function scopedEnvironment(callback) {
@@ -73,7 +74,7 @@ test("retained admission requires a complete, exact identity and rejects mint mi
   });
 });
 
-test("retained capsule binds all 13 entries and permits only nonbaked CLI source drift", () => {
+test("retained capsule binds every image input and permits only nonbaked CLI source drift", () => {
   scopedEnvironment(() => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-retained-capsule-"));
     try {
@@ -123,7 +124,7 @@ test("retained capsule binds all 13 entries and permits only nonbaked CLI source
       });
       const receipt = path.join(temp, "receipt.json");
       const actual = createRetainedCapsule(temp, temp, receipt);
-      assert.equal(actual.sourceFiles.length, 13);
+      assert.equal(actual.sourceFiles.length, capsulePaths.length);
       assert.equal(actual.bakedInputsIdentical, true);
       const candidate = path.join(temp, "candidate");
       for (const file of capsulePaths) {
@@ -153,7 +154,7 @@ test("retained capsule binds all 13 entries and permits only nonbaked CLI source
       process.env.QUALIFICATION_CANDIDATE_SHA = candidateGit("rev-parse", "HEAD");
       const drifted = createRetainedCapsule(temp, candidate, receipt);
       assert.notEqual(drifted.sourceFiles[0].blob, drifted.candidateFiles[0].blob);
-      fs.appendFileSync(path.join(candidate, capsulePaths[11]), "# baked change\n");
+      fs.appendFileSync(path.join(candidate, "scripts/prepare-aws-linux-boot.sh"), "# baked change\n");
       candidateGit("add", ".");
       candidateGit(
         "-c",

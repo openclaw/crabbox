@@ -86,6 +86,24 @@ afterEach(() => {
 });
 
 describe("original AWS root identity", () => {
+  it("cleans an ordinary original root disk after its instance disappeared", async () => {
+    const cleanup = vi.fn<() => Promise<void>>(async () => {});
+    session({ deleteReleasedRootVolume: cleanup } as Partial<AWSLeaseOperation>);
+    await provider().releaseLease(lease);
+    expect(cleanup).toHaveBeenCalledWith(
+      [disk.instanceID, disk.volumeID, disk.deviceName].join(":"),
+      disk.leaseID,
+      expect.any(Function),
+    );
+  });
+  it("does not report ordinary cleanup complete when root deletion is unconfirmed", async () => {
+    session({
+      deleteReleasedRootVolume: async () => {
+        throw new Error("root deletion unconfirmed");
+      },
+    } as Partial<AWSLeaseOperation>);
+    await expect(provider().releaseLease(lease)).rejects.toThrow("root deletion unconfirmed");
+  });
   it.each(["exact", "missing root name", "duplicate root"])(
     "does not invent acquisition identity from an ambiguous provider response: %s",
     async (shape) => {
