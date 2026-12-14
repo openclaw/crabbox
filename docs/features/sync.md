@@ -464,7 +464,9 @@ since been reverted locally and files changed by remote commands. Delta files
 use checksums so same-size edits with unchanged timestamps are repaired. Clean
 seeded files retain their checkout timestamps instead of being read by rsync
 solely because the local timestamps differ. Nonstandard file permissions also
-enter the delta. Ordinary `text=auto eol=lf` repositories are supported. Working files whose
+enter the delta. When all included regular files use `0600` or `0700` and their
+parent directories use `0700`, a fresh seed uses those modes so a clean private
+worktree can skip rsync. Ordinary `text=auto eol=lf` repositories are supported. Working files whose
 sizes differ from their Git blobs also enter the delta, including CRLF bytes
 that Git considers clean after normalization. Blob-size metadata avoids reading
 every working file to classify its line endings.

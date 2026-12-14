@@ -11,6 +11,111 @@ import (
 	"testing"
 )
 
+func TestSeededSyncPrivateWorkspace(t *testing.T) {
+	fixture := newGitOverlayFixture(t)
+	dir := filepath.Join(fixture.root, "nested")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteTestFile(t, filepath.Join(dir, "file.txt"), "nested")
+	runGit(t, fixture.root, "add", "nested/file.txt")
+	manifest, _ := fixture.manifest(t)
+	for _, name := range manifest.Files {
+		path := filepath.Join(fixture.root, name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().IsRegular() {
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	executable := filepath.Join(fixture.root, "mode.sh")
+	if err := os.Chmod(executable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, fixture.root, "commit", "-qam", "mark executable")
+	runGit(t, fixture.root, "push", "-q", "origin", "HEAD:main")
+	fixture.repo.Head = gitOutput(fixture.root, "rev-parse", "HEAD")
+	plan, _ := syncGitCoherencePlan(fixture.cfg, fixture.repo)
+	manifest, _ = fixture.manifest(t)
+	if !manifest.privateSeed {
+		t.Fatal("private source should qualify for a private Git seed")
+	}
+	plan.privateSeed = manifest.privateSeed
+	manifest, err := seededSyncManifest(fixture.repo, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(t.TempDir(), "remote")
+	run := func(command string) []byte {
+		t.Helper()
+		out, err := runPortableGitControlCommand(t, command, nil)
+		if err != nil {
+			t.Fatalf("remote: %v\n%s", err, out)
+		}
+		return out
+	}
+	run(remoteGitSeed(remote, plan))
+	changes := run(remoteSeededSyncChanges(remote, plan))
+	if delta, files, _, ok := seededSyncTransferFromChanges(fixture.root, manifest, changes); !ok || files != 0 {
+		t.Fatalf("clean private seed: ok=%t delta=%q", ok, delta)
+	}
+	for name, want := range map[string]os.FileMode{"clean.txt": 0o600, "mode.sh": 0o700, "nested": 0o700} {
+		info, err := os.Stat(filepath.Join(remote, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Fatalf("%s: got %o, want %o", name, info.Mode().Perm(), want)
+		}
+	}
+	// An unchanged worktree file can still need a permission repair after reuse.
+	if err := os.Chmod(filepath.Join(remote, "clean.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(remoteGitSeed(remote, plan))
+	changes = run(remoteSeededSyncChanges(remote, plan))
+	if delta, files, _, ok := seededSyncTransferFromChanges(fixture.root, manifest, changes); !ok || files != 1 || string(delta) != "clean.txt\x00" {
+		t.Fatalf("reused private seed: ok=%t delta=%q", ok, delta)
+	}
+	if err := os.Chmod(filepath.Join(remote, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPortableGitControlCommand(t, remoteSeededSyncChanges(remote, plan), nil); err == nil {
+		t.Fatalf("remote directory drift should require full rsync: %q", out)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seededSyncManifest(fixture.repo, manifest); err == nil {
+		t.Fatal("local directory drift should require full rsync")
+	}
+	mixed, _ := fixture.manifest(t)
+	if mixed.privateSeed {
+		t.Fatal("nonprivate parent directory should prevent a private seed")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(fixture.root, "clean.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	drifted, err := seededSyncManifest(fixture.repo, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(drifted.seededExtraFiles, []string{"clean.txt"}) {
+		t.Fatalf("local mode changed after planning: %v", drifted.seededExtraFiles)
+	}
+	mixed, _ = fixture.manifest(t)
+	if mixed.privateSeed || !slices.Contains(mixed.seededExtraFiles, "mode.sh") {
+		t.Fatal("mixed permissions must keep per-file repair")
+	}
+}
+
 func TestSeededSyncDeltaRoundTripReusedWorkspace(t *testing.T) {
 	for _, exact := range []bool{false, true} {
 		t.Run(map[bool]string{false: "branch", true: "exact-commit"}[exact], func(t *testing.T) {
