@@ -63,7 +63,7 @@ exit 0
 					if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
 						return nil, err
 					}
-					expires = time.Now().Add(3 * time.Second)
+					expires = time.Now().Add(time.Minute)
 					lease = CoordinatorLease{ID: input.LeaseID, Slug: input.Slug, Provider: provider.Spec().Name, Owner: "alice", Org: "example", TargetOS: targetLinux, Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: port, SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc", WorkRoot: "/work", State: "active", ExpiresAt: expires.Format(time.RFC3339Nano)}
 					snapshot := lease
 					if bootstrap {
@@ -103,9 +103,8 @@ exit 0
 						run = CoordinatorRun{ID: parts[2], Owner: "alice", Org: "example", State: "running", Phase: "starting", Command: input.Command, LeaseBinding: true, EventCount: 1}
 						response = map[string]any{"run": run}
 					case parts[3] == "lease":
-						if err := sleepContext(req.Context(), time.Until(expires.Add(-time.Second))); err != nil {
-							return nil, err
-						}
+						expires = time.Now().Add(time.Second)
+						lease.ExpiresAt = expires.Format(time.RFC3339Nano)
 						ack = time.Now()
 						run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = lease.ID, []string{lease.ID}, lease.Slug, lease.Provider
 						response = map[string]any{"run": run}
