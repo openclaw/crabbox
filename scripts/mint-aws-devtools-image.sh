@@ -844,26 +844,52 @@ assert_region() {
 capacity_rejected() {
   node - "$@" <<'NODE'
 const fs = require("node:fs");
-const [log, handle, store, offset] = process.argv.slice(2);
+const [log, handle, store, offset, request] = process.argv.slice(2);
 if (handle && fs.existsSync(handle)) process.exit(1);
 const text = fs.readFileSync(log, "utf8");
+let expectedRoute = "POST /v1/leases";
+let requested;
+if (request) {
+  const lines = fs.readFileSync(request, "utf8").split("\n");
+  requested = lines[0];
+  if (!/^cbx_[a-f0-9]{12}$/.test(requested) || lines[1] !== log ||
+      text.includes("region-bound allocation accepted:")) process.exit(1);
+  expectedRoute = `PUT /v1/leases/${requested}/region-bound`;
+}
 const hasLease = value => value && typeof value === "object" &&
   (value.leaseId || Object.values(value).some(hasLease));
 let rejected = false;
+let typedRejection = false;
 for (const line of text.split("\n")) {
-  try { if (hasLease(JSON.parse(line))) process.exit(1); } catch {}
-  const match = line.match(/coordinator POST \/v1\/leases: http (\d+): (.*)$/);
-  if (!match) continue;
   try {
-    const body = JSON.parse(match[2]);
+    const timing = JSON.parse(line);
+    if (hasLease(timing)) process.exit(1);
+    // The native receipt distinguishes a first-response rejection from recovery
+    // diagnostics after a request may already have committed.
+    const receipt = timing?.creationRejected;
+    if (requested && receipt) {
+      if (typedRejection || timing.provider !== "aws" || timing.exitCode !== 1 ||
+          receipt.version !== 1 || receipt.requestedLeaseId !== requested ||
+          receipt.code !== "cost_limit_exceeded") process.exit(1);
+      typedRejection = true;
+    }
+  } catch {}
+  const match = line.match(/coordinator ((?:POST|PUT) \/v1\/leases[^:]*): http (\d+): (.*)$/);
+  if (!match) continue;
+  if (match[1] !== expectedRoute) {
+    if (requested) process.exit(1);
+    continue;
+  }
+  try {
+    const body = JSON.parse(match[3]);
     // These three admission messages precede lease publication and provisioning.
     // Monthly spending limits share the error code and must fail immediately.
-    if (match[1] !== "429" || body.error !== "cost_limit_exceeded" ||
+    if (match[2] !== "429" || body.error !== "cost_limit_exceeded" ||
         !/^(fleet active lease limit exceeded|active lease limit for (owner|org) exceeded): [0-9]+\/[0-9]+$/.test(body.message)) process.exit(1);
     rejected = true;
   } catch { process.exit(1); }
 }
-if (!rejected) process.exit(1);
+if (!rejected || (requested && !typedRejection)) process.exit(1);
 if (store && fs.existsSync(store)) {
   const records = fs.readFileSync(store).subarray(Number(offset)).toString("utf8");
   for (const line of records.split("\n").filter(Boolean)) {
@@ -875,8 +901,8 @@ NODE
 }
 
 run_with_capacity_wait() {
-  local label="$1" log="$2" handle="$3" store="$4"
-  shift 4
+  local label="$1" log="$2" handle="$3" store="$4" request="$5"
+  shift 5
   local deadline="" attempt=1 remaining delay store_size command_status
   local -a statuses
   while true; do
@@ -888,10 +914,11 @@ run_with_capacity_wait() {
     [[ "$command_status" != 0 ]] || return "${statuses[1]}"
     # Never retry an output failure or any evidence of an allocated lease.
     [[ "${statuses[1]}" == 0 ]] || return "$command_status"
-    capacity_rejected "$log" "$handle" "$store" "$store_size" || return "$command_status"
+    capacity_rejected "$log" "$handle" "$store" "$store_size" "$request" || return "$command_status"
     [[ -n "$deadline" ]] || deadline=$((SECONDS + $(duration_seconds "$capacity_wait")))
     remaining=$((deadline - SECONDS))
     if ((remaining <= 0)); then
+      [[ -z "$request" ]] || rm -f "$request" || return "$command_status"
       printf 'capacity wait budget exhausted for %s after %s; last rejection log=%s\n' "$label" "$capacity_wait" "$log" >&2
       return "$command_status"
     fi
@@ -940,9 +967,9 @@ warmup() {
   printf 'warming %s lease log=%s\n' "$label" "$log" >&2
   local warmup_status=0
   if [[ "${#env_args[@]}" -gt 0 ]]; then
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   else
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   fi
   local lease ready_lease
   ready_lease="$(lease_from_log "$log" || true)"
@@ -1039,7 +1066,7 @@ measure_cohort() {
     selection="$measurement_dir/$phase-$sample.selection.json"
     # Fresh acquisition with a durable cleanup handle; this wrapper owns stop on every outcome.
     run_status=0
-    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" \
+    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" "" \
       "${env_args[@]}" "$CRABBOX_BIN" run --provider aws --target linux \
       --arch x86_64 --class "$server_class" --type "$server_type" --market on-demand \
       --ttl "$ttl" --idle-timeout "$idle_timeout" --desktop --browser \

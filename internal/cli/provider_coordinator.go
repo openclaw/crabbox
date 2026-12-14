@@ -715,7 +715,9 @@ func qualifyCoordinatorCreationRejection(cfg Config, leaseID string, err error) 
 		return nil
 	}
 	path := "/v1/leases/" + leaseID
-	if hasCapacityMinimums(cfg) {
+	if cfg.awsRegionOnly {
+		path += "/region-bound"
+	} else if hasCapacityMinimums(cfg) {
 		path += "/resource-constrained"
 	}
 	if response.Path != path {

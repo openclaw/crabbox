@@ -2084,7 +2084,17 @@ if (key) {
   fs.writeFileSync(file, JSON.stringify(attempts));
   const failure = ${JSON.stringify(failures)}[key];
   if (failure && attempts[key].length <= (failure.count ?? 1)) {
-    console.error(failure.error ?? ${JSON.stringify(fleetCapacityError)});
+    const diagnostic = failure.error ?? ${JSON.stringify(fleetCapacityError)};
+    if (args.includes("--aws-region-only")) {
+      const id = option("--lease-id");
+      if (!failure.noReceipt) console.log(JSON.stringify({provider: "aws", exitCode: 1, creationRejected: {
+        version: 1, requestedLeaseId: failure.receiptId ?? id, code: "cost_limit_exceeded",
+      }}));
+      if (failure.accepted) console.error("region-bound allocation accepted: lease=" + id + " region=" + option("--aws-region-only"));
+      console.error(diagnostic.replace("POST /v1/leases", "PUT /v1/leases/" + id + "/region-bound"));
+    } else {
+      console.error(diagnostic);
+    }
     if (failure.leaseId) console.log(JSON.stringify({leaseId: failure.leaseId}));
     if (args.includes("--timing-record")) {
       fs.appendFileSync(option("--timing-record"), JSON.stringify({schemaVersion: 1, source: "run",
@@ -2114,6 +2124,39 @@ process.exit(result.status ?? 1);
     },
   };
 }
+
+test("region-bound capacity wait retries only definite active-count refusal with the same lease ID", async (t) => {
+  for (const [name, failure, retry] of [
+    ["active count", {}, true],
+    ["zero wait budget", { budget: "0" }, false],
+    ["spend", { error: fleetCapacityError.replace("fleet active lease limit exceeded", "monthly budget exceeded") }, false],
+    ["missing typed receipt", { noReceipt: true }, false],
+    ["wrong lease ID", { receiptId: "cbx_000000000000" }, false],
+    ["accepted allocation", { accepted: true }, false],
+  ]) {
+    await t.test(name, async (t) => {
+      const fake = await setupFakeCrabbox();
+      t.after(() => rm(fake.dir, { recursive: true, force: true }));
+      const capacity = await capacityFixture(fake, { source: failure });
+      const result = await runScript(
+        ["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"],
+        { ...capacity.env, ...(failure.budget ? { CRABBOX_IMAGE_CAPACITY_WAIT: failure.budget } : {}) },
+      );
+      const { source } = JSON.parse(await readFile(capacity.attempts, "utf8"));
+      assert.equal(source.length, retry ? 2 : 1, result.stderr);
+      if (retry) {
+        assert.deepEqual(source[1], source[0]);
+        assert.equal(result.code, 0, result.stderr);
+      } else {
+        assert.notEqual(result.code, 0);
+      }
+      if (failure.budget) {
+        assert.match(result.stderr, /capacity wait budget exhausted/);
+        assert.doesNotMatch(result.stderr, /unacknowledged region-bound request/);
+      }
+    });
+  }
+});
 
 test("capacity wait retries source, candidate and promoted warmups with identical arguments", async (t) => {
   const fake = await setupFakeCrabbox();
