@@ -1785,10 +1785,12 @@ test("candidate-only mint binds both warmups to one region with unique lease IDs
   assert.equal(result.code, 0, result.stderr);
   const log = await readFile(fake.log, "utf8");
   const ids = [
-    ...log.matchAll(/\bargs warmup [^\n]*--lease-id (cbx_[a-f0-9]{12}) --aws-region-only eu-west-1 --keep=false$/gm),
+    ...log.matchAll(/\bargs warmup [^\n]*--lease-id (cbx_[a-f0-9]{12}) --aws-region-only eu-west-1 --keep=false( --aws-preserve-promoted-root)?$/gm),
   ];
   assert.equal(ids.length, 2);
   assert.notEqual(ids[0][1], ids[1][1]);
+  assert.equal(ids[0][2], " --aws-preserve-promoted-root");
+  assert.equal(ids[1][2], undefined);
   assert.doesNotMatch(log, /args image promote|args checkpoint delete/);
 });
 
