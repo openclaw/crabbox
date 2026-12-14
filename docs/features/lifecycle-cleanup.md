@@ -500,15 +500,20 @@ resolution; never backfill them from current configuration.
 
 ### Maximum-age safety net for retained compute
 
-For coordinator-managed AWS Linux and Windows instances, `--keep` allows reuse
-until the active lease expires. Releasing without deletion would remove that
-expiry. To release without deletion, the lease must still be active and have
-an enforced lifetime policy with a successful stop readiness check for the
-original instance and root disk. Until then, `delete: false` or an omitted
-delete choice on a kept lease returns `409 lease_retention_not_allowed`.
-This also protects provisioning and Spot instances. Leave the lease active for
-reuse or run `crabbox stop` to delete the instance. Retrying a previously
-successful retained release by exact lease ID returns the existing record.
+For new coordinator-managed AWS Linux and Windows instances, the coordinator
+ignores the VM `keep` flag and reports that decision when it admits the lease.
+The CLI can still use `--keep` to leave its active lease available for reuse
+until expiry. If the coordinator ignored a request to keep the VM, a release
+without an explicit `delete` choice returns `409 explicit_release_required`.
+
+Releasing without deletion removes the ordinary expiry. The lease must still
+be active and have an enforced lifetime policy with a successful stop readiness
+check for the original instance and root disk. Until then, an explicit
+`delete: false` or an omitted delete choice on a previously admitted kept lease
+returns `409 lease_retention_not_allowed`. This also protects provisioning and
+Spot instances. Leave the lease active for reuse or run `crabbox stop` to delete
+the instance. Retrying a previously successful retained release by exact lease
+ID returns the existing record.
 
 The coordinator can cap newly admitted resources that would otherwise remain
 running after a retained release. This uses its existing alarm/cron, not a

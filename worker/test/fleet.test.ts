@@ -26862,6 +26862,53 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<LeaseRecord>(`lease:${owned.id}`)).toEqual(owned);
   });
 
+  it.each(["POST", "PUT"] as const)(
+    "suppresses brokered AWS keep on %s without turning release into deletion",
+    async (method) => {
+      const keepTags: Array<string | null> = [];
+      const fixture = awsIngressTestFleet((action, params) => {
+        if (action === "RunInstances") {
+          for (const [key, value] of params) {
+            if (key.endsWith(".Key") && value === "keep") {
+              keepTags.push(params.get(key.replace(/\.Key$/u, ".Value")));
+            }
+          }
+        }
+        return undefined;
+      });
+      const requestOptions = { keep: true };
+      const created = await fixture.create(requestOptions, method);
+      expect(created.status).toBe(201);
+      await expect(created.json()).resolves.toMatchObject({
+        lease: {
+          keep: false,
+          state: "active",
+          policyNotice: expect.stringContaining("active lease remains reusable"),
+        },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+      await expect((await fixture.create(requestOptions, method)).json()).resolves.toMatchObject({
+        lease: { keep: false, state: "active" },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+
+      for (const body of [{}, { delete: null }, { delete: "false" }]) {
+        const release = await fixture.fleet.fetch(
+          request("POST", `/v1/leases/${fixture.creatingID}/release`, {
+            headers: fixture.headers,
+            body,
+          }),
+        );
+        expect(release.status).toBe(409);
+        await expect(release.json()).resolves.toMatchObject({ error: "explicit_release_required" });
+      }
+      const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!;
+      expect(lease).toMatchObject({ keep: false, keepSuppressed: true, state: "active" });
+      expect(leaseNeedsCleanup(lease, Date.parse(lease.expiresAt))).toBe(true);
+      expect(fixture.requests.some(({ action }) => action === "TerminateInstances")).toBe(false);
+    },
+  );
+
   it.each([
     { keep: true, body: {}, state: "active" },
     { keep: false, body: { delete: false }, state: "active" },

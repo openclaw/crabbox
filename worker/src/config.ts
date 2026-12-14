@@ -35,6 +35,7 @@ export const awsMacOSInstanceTypeCandidates = [
 export const workspaceProviderKeyPrefix = "crabbox-workspace-";
 
 export interface LeaseConfig {
+  keepSuppressed?: true;
   lifetimePolicy?: LeaseRequest["lifetimePolicy"];
   policyNotice?: string;
   leasePolicy?: LeasePolicy;

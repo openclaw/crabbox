@@ -685,6 +685,7 @@ export interface LeaseRecord {
   providerAccessExpiresAt?: string;
   workRoot: string;
   keep: boolean;
+  keepSuppressed?: true;
   ttlSeconds: number;
   lifetimePolicy?: LeaseLifetimePolicy | undefined;
   idleTimeoutSeconds?: number;

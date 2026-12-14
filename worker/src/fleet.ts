@@ -4935,6 +4935,7 @@ export class FleetCoordinator {
         ...(injectsSSHHostKey ? { sshHostKey: sshPublicKeyIdentity(config.sshHostPublicKey) } : {}),
         workRoot: config.workRoot,
         keep: config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
         // Capped offers require deletion at expiry and cannot enter stop-and-retain.
         lifetimePolicy: cost.pricingFallback?.maxHourlyUSD ? undefined : lifetimePolicy,
         ...(config.policyNotice ? { policyNotice: config.policyNotice } : {}),
@@ -5815,6 +5816,7 @@ export class FleetCoordinator {
         sshFallbackPorts: config.sshFallbackPorts,
         workRoot: config.workRoot,
         keep: config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
         lifetimePolicy: newLeaseLifetime(
           this.env,
           now,
@@ -9397,6 +9399,16 @@ export class FleetCoordinator {
     }
     if (lease.runtimeAdapterDeleteRequestedAt) {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
+    }
+    // A legacy keep request must never turn an omitted delete choice into deletion.
+    if (lease.keepSuppressed && typeof body.delete !== "boolean") {
+      return json(
+        {
+          error: "explicit_release_required",
+          message: "Choose deletion explicitly with delete: true, or leave the lease to expire.",
+        },
+        { status: 409 },
+      );
     }
     const shouldDelete = body.delete ?? !lease.keep;
     if (!shouldDelete && this.blocksRetainedRelease(lease)) {
@@ -32819,6 +32831,21 @@ export class AWSProvider implements CloudProvider {
   async prepareLeaseConfig(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>> {
+    // Keep remains a client-local reuse choice. Strip it after replay checks so
+    // new brokered AWS VMs stay on the ordinary cleanup and orphan-sweep paths.
+    if (config.keep && config.target !== "macos") {
+      config = {
+        ...config,
+        keep: false,
+        keepSuppressed: true,
+        policyNotice: [
+          config.policyNotice,
+          "AWS lease policy ignores keep for the VM. The active lease remains reusable until expiry.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
+    }
     if (
       config.awsAMI ||
       this.env.CRABBOX_AWS_AMI?.trim() ||
