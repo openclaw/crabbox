@@ -112,7 +112,7 @@ Resources:
                       Filters=[{"Name": "volume-id", "Values": list(batch)}],
                       PaginationConfig={"PageSize": 100},
                   ):
-                      for volume in page["Volumes"]:
+                      for volume in page.get("Volumes", []):
                           size = volume.get("Size")
                           if not isinstance(size, int) or size < 1:
                               return None

@@ -229,7 +229,7 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(counts["OldestCandidateSeconds"], 900)
 
     def test_incomplete_volume_inventory_preserves_instance_metrics(self):
-        for failure in ("absent", "missing-size", "read-denied", "missing-id"):
+        for failure in ("absent", "missing-page", "missing-size", "read-denied", "missing-id"):
             with self.subTest(failure=failure):
                 self.cloudwatch.reset_mock()
                 ebs = {"Status": "attached"}
@@ -254,7 +254,8 @@ class WatchdogTest(unittest.TestCase):
                     )
                 elif failure != "missing-id":
                     volumes = [] if failure == "absent" else [{"VolumeId": "vol-expected"}]
-                    self.stub.add_response("describe_volumes", {"Volumes": volumes}, params)
+                    page = {} if failure == "missing-page" else {"Volumes": volumes}
+                    self.stub.add_response("describe_volumes", page, params)
                 counts = self.run_scan()
                 self.assertNotIn("StoppedEBSGiB", counts)
                 self.assertEqual(counts["StoppedEBSAttachments"], 1)
