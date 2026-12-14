@@ -2027,6 +2027,22 @@ func (c *CoordinatorClient) ActiveAdminLeases(ctx context.Context) ([]Coordinato
 	return leases, truncated, err
 }
 
+func (c *CoordinatorClient) AdminLease(ctx context.Context, id string) (CoordinatorLease, error) {
+	var res struct {
+		Lease CoordinatorLease `json:"lease"`
+	}
+	if err := c.doRead(ctx, "/v1/admin/leases/"+url.PathEscape(id), &res); err != nil {
+		if isCoordinatorNotFound(err) {
+			return CoordinatorLease{}, fmt.Errorf("verify the lease ID and coordinator version. The lease may be missing or the coordinator may not support exact lookup: %w", err)
+		}
+		return CoordinatorLease{}, err
+	}
+	if res.Lease.ID != id {
+		return CoordinatorLease{}, Exit(1, "coordinator returned a different lease ID")
+	}
+	return res.Lease, nil
+}
+
 func (c *CoordinatorClient) AdminLeases(ctx context.Context, state, owner, org string, limit int) ([]CoordinatorLease, error) {
 	var res struct {
 		Leases []CoordinatorLease `json:"leases"`

@@ -41204,6 +41204,67 @@ describe("fleet lease identity and idle", () => {
     expect(adminBody).not.toContain("daytona-live-ssh-token");
   });
 
+  it("reads one exact admin lease with list redaction and no history scan", async () => {
+    const storage = new MemoryStorage();
+    const refresh = vi.fn<(lease: LeaseRecord) => LeaseRecord>((lease) => lease);
+    const fleet = testFleet(storage, {
+      daytona: fakeProvider(undefined, {
+        provider: "daytona",
+        onRefreshLeaseAccessForResolution: refresh,
+      }),
+    });
+    const id = "cbx_000000000001";
+    storage.seed(
+      `lease:${id}`,
+      testLease({
+        id,
+        slug: "example-lease",
+        provider: "daytona",
+        state: "released",
+        cleanupStatus: "failed",
+        cloudID: "example-server",
+        sshUser: "fixture-token",
+        owner: "alice@example.com",
+      }),
+    );
+    const headers = { "x-crabbox-admin": "true" };
+    const expected = await (
+      await fleet.fetch(request("GET", "/v1/admin/leases", { headers }))
+    ).json<{ leases: LeaseRecord[] }>();
+    const list = vi.spyOn(storage, "list");
+    const read = vi.spyOn(storage, "get");
+    const write = vi.spyOn(storage, "put");
+    const path = `/v1/admin/leases/${id}`;
+    const found = await fleet.fetch(request("GET", path, { headers }));
+    expect(found.status).toBe(200);
+    const body = await found.json<{ lease: LeaseRecord }>();
+    expect(body.lease).toEqual(expected.leases[0]);
+    expect(body.lease).toMatchObject({
+      id,
+      state: "released",
+      cleanupStatus: "failed",
+      cloudID: "example-server",
+      sshUser: "<token>",
+    });
+    expect(read).toHaveBeenCalledWith(`lease:${id}`, { noCache: true, allowConcurrency: true });
+
+    const denied = await fleet.fetch(
+      request("GET", path, {
+        headers: { "x-crabbox-owner": "alice@example.com" },
+      }),
+    );
+    expect(denied.status).toBe(403);
+    const missing = await Promise.all(
+      ["example-lease", "cbx_000000000002"].map((missingID) =>
+        fleet.fetch(request("GET", `/v1/admin/leases/${missingID}`, { headers })),
+      ),
+    );
+    expect(missing.map((response) => response.status)).toEqual([404, 404]);
+    expect(list).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("returns a refreshed Daytona SSH token when resolving an expiring lease", async () => {
     const storage = new MemoryStorage();
     let refreshes = 0;

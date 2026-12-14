@@ -204,6 +204,7 @@ type Config struct {
 	Cua                           CuaConfig
 	OpenComputer                  OpenComputerConfig
 	CodeSandbox                   CodeSandboxConfig
+	Colab                         ColabConfig
 	OpenSandbox                   OpenSandboxConfig
 	Nomad                         NomadConfig
 	Blaxel                        BlaxelConfig

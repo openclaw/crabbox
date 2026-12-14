@@ -16414,10 +16414,16 @@ export class FleetCoordinator {
     leaseID: string,
     action?: string,
   ): Promise<Response> {
+    const method = request.method.toUpperCase();
     if (action === "usage-resolution") {
       return this.usageResolution(request, leaseID);
     }
-    if (request.method.toUpperCase() === "GET" && action === "lifetime-readback") {
+    if (method === "GET" && action === undefined) {
+      if (!validLeaseID(leaseID)) return notFound();
+      const lease = await this.getLease(leaseID, { noCache: true, allowConcurrency: true });
+      return lease ? json({ lease: this.leaseForListRequest(lease, request, true) }) : notFound();
+    }
+    if (method === "GET" && action === "lifetime-readback") {
       const lease = await this.resolveLease(leaseID, request, true);
       if (!lease) return notFound();
       const provider = managedLeaseProvider(lease);
@@ -16441,7 +16447,7 @@ export class FleetCoordinator {
         );
       }
     }
-    if (request.method.toUpperCase() !== "POST") {
+    if (method !== "POST") {
       return json({ error: "not_found" }, { status: 404 });
     }
     if (action === "extend-lifetime") {
