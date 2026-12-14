@@ -37380,6 +37380,88 @@ describe("fleet lease identity and idle", () => {
     expect(releases).toBe(0);
   });
 
+  it("preserves interrupted AWS recovery when a released lease has an owned key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const now = Date.now();
+    const storage = new MemoryStorage();
+    const lease = testLease({
+      id: "cbx_ca1100000055",
+      provider: "aws",
+      owner: "alice@example.com",
+      providerKey: "crabbox-cbx-ca1100000055",
+      state: "released",
+      cloudID: "",
+      serverID: 0,
+      serverName: "",
+      host: "",
+      expiresAt: new Date(now - 1).toISOString(),
+      releaseDeletesServer: true,
+      providerKeyCleanupOwned: true,
+      providerKeyCleanupPending: true,
+      provisioningRequestStartedAt: new Date(now - 60_000).toISOString(),
+      provisioningCoordinatorVersion: "old-version",
+      provisioningRecoveryObservedAt: new Date(now - 60_000).toISOString(),
+      provisioningResourceMayExist: true,
+      provisioningFailureRetryable: true,
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    const recover = vi.fn(() => ({
+      provider: "aws" as const,
+      id: 123,
+      cloudID: "i-late",
+      name: "crabbox-late",
+      status: "running",
+      serverType: "c7a.2xlarge",
+      host: "192.0.2.44",
+      labels: {
+        crabbox: "true",
+        created_by: "crabbox",
+        lease: lease.id,
+        owner: "alice_example.com",
+        provider: "aws",
+        slug: lease.slug,
+      },
+    }));
+    const deleted: string[] = [];
+    const fleet = testCoordinator(
+      storage,
+      {
+        aws: fakeProvider(undefined, {
+          provider: "aws",
+          onRecoverServer: recover,
+          onReleaseLease: (record) => {
+            deleted.push(record.cloudID);
+          },
+        }),
+      },
+      { CF_VERSION_METADATA: { id: "new-version", timestamp: new Date(now).toISOString() } },
+    );
+
+    await fleet.alarm();
+
+    expect(deleted).toEqual([]);
+    expect(recover).not.toHaveBeenCalled();
+    const pending = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(pending.cleanupCompletedAt).toBeUndefined();
+    expect(pending.provisioningResourceMayExist).toBe(true);
+    expect(nextLeaseAlarmTime(pending, "new-version")).toBe(now + 4 * 60_000);
+
+    vi.setSystemTime(now + 4 * 60_000);
+    await fleet.alarm();
+
+    expect(recover).toHaveBeenCalledOnce();
+    expect(deleted).toEqual(["i-late"]);
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)).toMatchObject({
+      state: "released",
+      cloudID: "i-late",
+      cleanupCompletedAt: expect.any(String),
+      provisioningResourceMayExist: false,
+    });
+  });
+
   it("ends an already-observed hostless AWS wait without waiting for its cleanup retry", async () => {
     const storage = new MemoryStorage();
     const now = Date.now();
