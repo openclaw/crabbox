@@ -684,7 +684,10 @@ export interface LeaseRecord {
   sshHostKey?: string;
   providerAccessExpiresAt?: string;
   workRoot: string;
+  // Suppressed requests retain keep=true in storage so older coordinators do
+  // not interpret an omitted release choice as permission to delete.
   keep: boolean;
+  keepSuppressed?: true;
   ttlSeconds: number;
   lifetimePolicy?: LeaseLifetimePolicy | undefined;
   idleTimeoutSeconds?: number;

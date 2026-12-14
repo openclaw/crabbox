@@ -26862,6 +26862,93 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<LeaseRecord>(`lease:${owned.id}`)).toEqual(owned);
   });
 
+  it.each(["POST", "PUT"] as const)(
+    "suppresses brokered AWS keep on %s without turning release into deletion",
+    async (method) => {
+      const keepTags: Array<string | null> = [];
+      const fixture = awsIngressTestFleet(async (action, params) => {
+        if (action === "RunInstances") {
+          for (const [key, value] of params) {
+            if (key.endsWith(".Key") && value === "keep") {
+              keepTags.push(params.get(key.replace(/\.Key$/u, ".Value")));
+            }
+          }
+        }
+        return undefined;
+      });
+      const requestOptions = { keep: true };
+      const created = await fixture.create(requestOptions, method);
+      expect(created.status).toBe(201);
+      await expect(created.json()).resolves.toMatchObject({
+        lease: {
+          keep: false,
+          state: "active",
+          policyNotice: expect.stringContaining("active lease remains reusable"),
+        },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+      await expect((await fixture.create(requestOptions, method)).json()).resolves.toMatchObject({
+        lease: { keep: false, state: "active" },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+      const releasePath = `/v1/leases/${fixture.creatingID}/release`;
+      const invalidReleases = await Promise.all(
+        [{}, { delete: null }, { delete: "false" }].map(async (body) => {
+          const release = await fixture.fleet.fetch(
+            request("POST", releasePath, { headers: fixture.headers, body }),
+          );
+          return { status: release.status, body: await release.json() };
+        }),
+      );
+      expect(invalidReleases).toMatchObject(
+        Array.from({ length: 3 }, () => ({
+          status: 409,
+          body: { error: "explicit_release_required" },
+        })),
+      );
+      const retain = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: false } }),
+      );
+      expect(retain.status).toBe(409);
+      await expect(retain.json()).resolves.toMatchObject({ error: "lease_retention_not_allowed" });
+      const leaseKey = `lease:${fixture.creatingID}`;
+      const lease = fixture.storage.value<LeaseRecord>(leaseKey)!;
+      expect(lease).toMatchObject({ keep: true, keepSuppressed: true, state: "active" });
+
+      // The previous coordinator reads keep when delete is omitted and ignores
+      // the suppression marker. Exercise that interpretation against the stored row.
+      const legacyLease = { ...lease };
+      delete legacyLease.keepSuppressed;
+      fixture.storage.seed(leaseKey, legacyLease);
+      const legacyRelease = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: {} }),
+      );
+      expect(legacyRelease.status).toBe(409);
+      await expect(legacyRelease.json()).resolves.toMatchObject({
+        error: "lease_retention_not_allowed",
+      });
+      fixture.storage.seed(leaseKey, lease);
+      expect(leaseNeedsCleanup(lease, Date.parse(lease.expiresAt))).toBe(true);
+      expect(fixture.requests.some(({ action }) => action === "TerminateInstances")).toBe(false);
+
+      const stop = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: true } }),
+      );
+      expect(stop.ok).toBe(true);
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)).toMatchObject({
+        state: "released",
+        releaseDeletesServer: true,
+      });
+    },
+  );
+
+  it("rejects changing a suppressed keep flag when replaying a fixed AWS lease", async () => {
+    const fixture = awsIngressTestFleet();
+    expect((await fixture.create({ keep: true }, "PUT")).status).toBe(201);
+    expect((await fixture.create({ keep: false }, "PUT")).status).toBe(409);
+    expect(fixture.requests.filter(({ action }) => action === "RunInstances")).toHaveLength(1);
+  });
+
   it.each([
     { keep: true, body: {}, state: "active" },
     { keep: false, body: { delete: false }, state: "active" },

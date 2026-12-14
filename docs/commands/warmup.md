@@ -165,6 +165,9 @@ attempt so an interrupted operation can be safely replayed.
 `warmup.keep: false` in user or repository config to change this default;
 `CRABBOX_WARMUP_KEEP` overrides config, and an explicit `--keep` wins over both.
 This setting applies only to `warmup`; it does not change `run --keep`.
+For new coordinator-managed AWS Linux and Windows leases, this is a client
+reuse choice. The coordinator leaves the VM keep flag off and retains the
+ordinary lease expiry. Use `--ttl` and `--idle-timeout` to request bounded reuse.
 `lease.idleTimeout` (or top-level `idleTimeout`) configures the idle window;
 `CRABBOX_IDLE_TIMEOUT` overrides config and `--idle-timeout` overrides both.
 
