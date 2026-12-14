@@ -26866,7 +26866,7 @@ describe("fleet lease identity and idle", () => {
     "suppresses brokered AWS keep on %s without turning release into deletion",
     async (method) => {
       const keepTags: Array<string | null> = [];
-      const fixture = awsIngressTestFleet((action, params) => {
+      const fixture = awsIngressTestFleet(async (action, params) => {
         if (action === "RunInstances") {
           for (const [key, value] of params) {
             if (key.endsWith(".Key") && value === "keep") {
@@ -26891,21 +26891,37 @@ describe("fleet lease identity and idle", () => {
         lease: { keep: false, state: "active" },
       });
       expect(keepTags).toEqual(["false", "false"]);
+      if (method === "PUT") {
+        const changedIntent = await fixture.create({ keep: false }, method);
+        expect(changedIntent.status).toBe(409);
+      }
 
+      const releasePath = `/v1/leases/${fixture.creatingID}/release`;
       for (const body of [{}, { delete: null }, { delete: "false" }]) {
         const release = await fixture.fleet.fetch(
-          request("POST", `/v1/leases/${fixture.creatingID}/release`, {
-            headers: fixture.headers,
-            body,
-          }),
+          request("POST", releasePath, { headers: fixture.headers, body }),
         );
         expect(release.status).toBe(409);
         await expect(release.json()).resolves.toMatchObject({ error: "explicit_release_required" });
       }
+      const retain = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: false } }),
+      );
+      expect(retain.status).toBe(409);
+      await expect(retain.json()).resolves.toMatchObject({ error: "lease_retention_not_allowed" });
       const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!;
       expect(lease).toMatchObject({ keep: false, keepSuppressed: true, state: "active" });
       expect(leaseNeedsCleanup(lease, Date.parse(lease.expiresAt))).toBe(true);
       expect(fixture.requests.some(({ action }) => action === "TerminateInstances")).toBe(false);
+
+      const stop = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: true } }),
+      );
+      expect(stop.ok).toBe(true);
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)).toMatchObject({
+        state: "released",
+        releaseDeletesServer: true,
+      });
     },
   );
 
