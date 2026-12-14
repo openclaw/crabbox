@@ -24,6 +24,7 @@ var canonicalConfigInputOwners = [...]configInputOwner{
 	"cloudflare-sandbox",
 	"coder",
 	"codesandbox",
+	"colab",
 	"crownest",
 	"cua",
 	"cubesandbox",
