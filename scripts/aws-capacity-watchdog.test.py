@@ -215,6 +215,13 @@ class WatchdogTest(unittest.TestCase):
         counts = self.run_scan()
         self.assertEqual(counts["StoppedEBSAttachments"], 3)
         self.assertEqual(counts["StoppedEBSGiB"], 480)
+        instance_metrics, storage_metrics = [
+            {metric["MetricName"]: metric["Value"] for metric in call.kwargs["MetricData"]}
+            for call in self.cloudwatch.put_metric_data.call_args_list
+        ]
+        self.assertEqual(instance_metrics["ScanComplete"], 1)
+        self.assertNotIn("StoppedEBSGiB", instance_metrics)
+        self.assertEqual(storage_metrics, {"StoppedEBSGiB": 480})
         self.assertEqual(counts["RunningVCPUs"], 4)
         self.assertEqual(counts["CandidateInstances"], 1)
         self.assertEqual(counts["KeptCandidateVCPUs"], 0)

@@ -184,23 +184,30 @@ Resources:
               if not counts["UnknownCPUInstances"]:
                   counts.update(capacity)
 
-              # A volume can disappear between reads. Omit its aggregate rather
-              # than report a partial total, and preserve the instance scan.
-              if None not in stopped_volume_ids:
+              # Publish the completed instance scan before optional EBS reads.
+              dimension = {"Name": "Stack", "Value": os.environ["STACK"]}
+              cloudwatch = boto3.client("cloudwatch")
+
+              def publish(metrics):
+                  cloudwatch.put_metric_data(
+                      Namespace="Crabbox/Capacity",
+                      MetricData=[{"MetricName": key, "Value": value, "Dimensions": [dimension]}
+                                  for key, value in metrics.items()],
+                  )
+
+              if not stopped_volume_ids:
+                  counts["StoppedEBSGiB"] = 0
+              publish(counts)
+
+              # A volume can disappear between reads. Publish only a full total.
+              if stopped_volume_ids and None not in stopped_volume_ids:
                   try:
                       total = stopped_ebs_gib(ec2, stopped_volume_ids)
+                      if total is not None:
+                          publish({"StoppedEBSGiB": total})
+                          counts["StoppedEBSGiB"] = total
                   except (BotoCoreError, ClientError):
-                      total = None
-                  if total is not None:
-                      counts["StoppedEBSGiB"] = total
-
-              # Publish the heartbeat only with a complete regional instance inventory.
-              dimension = {"Name": "Stack", "Value": os.environ["STACK"]}
-              boto3.client("cloudwatch").put_metric_data(
-                  Namespace="Crabbox/Capacity",
-                  MetricData=[{"MetricName": key, "Value": value, "Dimensions": [dimension]}
-                              for key, value in counts.items()],
-              )
+                      pass
               return counts
 
   ScheduleGroup:
