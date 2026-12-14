@@ -27,6 +27,9 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		{name: "unshare user after lease", args: []string{"unshare", "swift-crab", "--user", "github:12345"}, requests: "GET PUT", body: `"users":{"github:67890":"use"}`},
 		{name: "unshare all with trailing id and no value", args: []string{"unshare", "swift-crab", "--all", "--id"}, wantErr: "flag needs an argument: -id"},
 		{name: "share trailing user with no value", args: []string{"share", "swift-crab", "--user"}, wantErr: "flag needs an argument: -user"},
+		{name: "unshare id conflicts with positional lease", args: []string{"unshare", "--id", "blue-crab", "swift-crab", "--all"}, wantErr: "lease given twice"},
+		{name: "share id conflicts with positional lease", args: []string{"share", "--id", "blue-crab", "swift-crab", "--user", "github:12345"}, wantErr: "lease given twice"},
+		{name: "share id matches positional lease", args: []string{"share", "--id", "swift-crab", "swift-crab", "--list"}, requests: "GET"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearConfigEnv(t)

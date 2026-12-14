@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"sort"
@@ -22,9 +23,8 @@ func (a App) share(ctx context.Context, args []string) error {
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
-	setIDFromFirstArg(fs, id)
-	if *id == "" {
-		return Exit(2, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]")
+	if err := shareLeaseID(fs, id, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]"); err != nil {
+		return err
 	}
 	shareRole, err := parseCoordinatorShareRole(*role)
 	if err != nil {
@@ -72,9 +72,8 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
-	setIDFromFirstArg(fs, id)
-	if *id == "" {
-		return Exit(2, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]")
+	if err := shareLeaseID(fs, id, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]"); err != nil {
+		return err
 	}
 	if len(users) == 0 && !*org && !*all {
 		return Exit(2, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]")
@@ -105,6 +104,18 @@ func (a App) unshare(ctx context.Context, args []string) error {
 		return err
 	}
 	return printCoordinatorShare(a.Stdout, updated, *jsonOut)
+}
+
+// shareLeaseID refuses a positional lease that differs from --id, so a sharing change never lands on a lease the caller did not mean.
+func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
+	if *id != "" && fs.NArg() > 0 && fs.Arg(0) != *id {
+		return Exit(2, "lease given twice: --id %s and %s; pass one", *id, fs.Arg(0))
+	}
+	setIDFromFirstArg(fs, id)
+	if *id == "" {
+		return Exit(2, "%s", usage)
+	}
+	return nil
 }
 
 func shareCoordinator() (*CoordinatorClient, error) {
