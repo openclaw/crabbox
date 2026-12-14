@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,14 +22,45 @@ type serveRelayControl struct {
 	close   func() error
 }
 
-// An invocation owns its masters, including when the lease is kept. The outer
-// master carries one relay session; workload and owner use separate inner SSH
-// connections so a workload cannot hold up owner renewal or release.
+// An invocation owns these masters. A relay has an outer session and separate
+// workload and owner connections; a direct one-shot route needs only one master.
 type serveRelayControls struct {
 	mu      sync.Mutex
 	entries map[[32]byte]serveRelayControl
 	retired map[string]bool
 	closed  bool
+}
+
+func prepareOneShotRunControl(ctx context.Context, target SSHTarget, connectTimeout, attempts string) (SSHTarget, error) {
+	controls := serveRelayControlsFromContext(ctx)
+	if controls == nil || !target.oneShotRunSSH || target.ownerControlPath != "" || usesServeRelay(target) ||
+		ctx.Value(serveRelayControlBypassKey{}) == true || !reusableLeaseSSHControl(target) ||
+		target.Key == "" || target.HostKeyAlias == "" || target.SSHHostKey == "" ||
+		target.preparedEndpoint != net.JoinHostPort(target.Host, target.Port) {
+		return target, nil
+	}
+	route := nativeRuntimeRouteKey(target)
+	key := sha256.Sum256(append([]byte("one-shot\x00"), route[:]...))
+	controls.mu.Lock()
+	defer controls.mu.Unlock()
+	if controls.closed {
+		return target, fmt.Errorf("SSH invocation has closed its one-shot connection")
+	}
+	if entry, ok := controls.entries[key]; ok {
+		target.ownerControlPath = entry.path
+		return target, nil
+	}
+	prepared, closeMaster, err := startSSHControlMaster(ctx, target, connectTimeout, attempts)
+	if err != nil {
+		return target, err
+	}
+	if controls.entries == nil {
+		controls.entries = make(map[[32]byte]serveRelayControl)
+	}
+	// Direct one-shot masters can serve local cleanup while release is pending.
+	// Join them at invocation exit, not during the relay's pre-release fence.
+	controls.entries[key] = serveRelayControl{path: prepared.ownerControlPath, close: closeMaster}
+	return prepared, nil
 }
 
 func serveRelayControlsFromContext(ctx context.Context) *serveRelayControls {

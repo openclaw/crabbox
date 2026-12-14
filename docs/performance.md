@@ -18,8 +18,11 @@ that is actually available, and reuse project-defined hydration when it pays off
 There is no special slow-network mode. On SSH leases the CLI enables
 `ControlMaster` with a `ControlPersist`
 window (10 minutes) so repeated readiness probes, sync helpers, and commands
-reuse one connection instead of paying a fresh handshake each time. Targets
-requiring isolated authentication retain their separate connections. Streaming
+reuse one connection instead of paying a fresh handshake each time. A fresh
+exclusive run that cannot keep its lease reuses a foreground connection on
+supported ready routes. Other routes use separate connections or an existing
+invocation-owned relay. Release can continue without leaving a local master.
+Targets requiring isolated authentication retain their separate connections. Streaming
 commands retry coordinator-provided SSH fallback ports, just like readiness and
 helper probes.
 

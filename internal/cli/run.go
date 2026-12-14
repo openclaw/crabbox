@@ -1624,6 +1624,12 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 
 	useCoordinator := coord != nil
+	mayRetain := acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter)
+	if isExclusiveOneShotRun(strings.TrimSpace(*leaseIDFlag) == "", mayRetain, sshBackend) {
+		// Acquisition can open SSH before yielding a target. Scope the policy to
+		// this run so pending provider release cannot leave a background master.
+		ctx = context.WithValue(ctx, oneShotRunSSHKey{}, true)
+	}
 	failureClassificationPrinted := false
 	var failedOperation string
 	recordFailure := func(failure error) error {
@@ -1755,6 +1761,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	admitLease := func(lease *LeaseTarget) error {
 		defer timeline.section("history.admit")()
 		server, target, leaseID = lease.Server, lease.SSH, lease.LeaseID
+		target = oneShotRunSSHTarget(ctx, target)
 		ctx = context.WithValue(ctx, nativeRuntimeLeaseKey{}, leaseID)
 		observation.BindLease(leaseID, ServerSlug(server))
 		applyResolvedServerConfig(&cfg, server)
@@ -2072,7 +2079,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	}
 	// Keep size-bounded runtime setup outside short owner/readiness deadlines.
 	parallelOwnerPreparation := runtimeScope.selected() && target.TargetOS == targetLinux &&
-		shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend)
+		shouldAcquireWorkspaceOwner(target, acquired, mayRetain, sshBackend)
 	if runtimeScope.selected() && nativeSupervisorTarget(target) && !parallelOwnerPreparation {
 		target = bootstrapNetworkTarget(cfg, server, target)
 		if err := prepareTimedRunRuntime(); err != nil {
@@ -2080,7 +2087,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		}
 	}
 	acquireLifecycleOwner := func() error {
-		if !shouldAcquireWorkspaceOwner(target, acquired, acquiredRunMayRetainLease(*keep, *keepOnFailure, *stopAfter), sshBackend) {
+		if !shouldAcquireWorkspaceOwner(target, acquired, mayRetain, sshBackend) {
 			return nil
 		}
 		target = bootstrapNetworkTarget(cfg, server, target)
@@ -2413,6 +2420,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			MachineType: oldMachineType,
 		}
 		server, target, leaseID = newLease.Server, newLease.SSH, newLease.LeaseID
+		target = oneShotRunSSHTarget(ctx, target)
 		cleanup.Stopped = false
 		ctx = contextWithoutNativeRuntimeAdmission(context.WithValue(ctx, nativeRuntimeLeaseKey{}, leaseID))
 		resetRunnerTimingsForReplacement(&timings, oldAttemptReport, oldLeaseCleanupDuration, replacementLeaseDuration, newLease.runnerTiming)
