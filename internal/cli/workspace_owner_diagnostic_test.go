@@ -133,7 +133,7 @@ func TestWindowsCommandStartupPreservesScope(t *testing.T) {
 	if err != nil {
 		t.Skip("PowerShell unavailable")
 	}
-	target := SSHTarget{TargetOS: targetWindows}
+	target := SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}
 	for _, preset := range []bool{false, true} {
 		t.Run(fmt.Sprint(preset), func(t *testing.T) {
 			startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "scope", expires: time.Now().Add(time.Minute)}

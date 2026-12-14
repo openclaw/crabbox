@@ -418,7 +418,7 @@ func windowsRemoteCommandWithEnvFiles(workdir string, env map[string]string, env
 func writeWindowsCommandInvocation(b *bytes.Buffer, command []string, startup ...sshCommandStartup) {
 	guard := ""
 	if len(startup) > 0 {
-		guard = commandWithStartup(SSHTarget{TargetOS: targetWindows}, "", startup[0]) + "\n"
+		guard = commandWithStartup(SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}, "", startup[0]) + "\n"
 	}
 	// PowerShell 5.1's native binder drops empty args and embedded quotes. Give
 	// CreateProcess the quoted command line directly, inheriting the SSH streams.
@@ -457,7 +457,7 @@ func windowsRemoteShellCommandWithEnvFiles(workdir string, env map[string]string
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
 	if len(startup) > 0 {
-		script = commandWithStartup(SSHTarget{TargetOS: targetWindows}, script, startup[0])
+		script = commandWithStartup(SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}, script, startup[0])
 	}
 	b.WriteString(script)
 	b.WriteString("\nif (-not $?) { exit 1 }\n")

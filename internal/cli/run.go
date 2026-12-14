@@ -3559,14 +3559,14 @@ afterSync:
 	if !managedLease {
 		endAttempt()
 	}
-	if dispatchRefused {
-		return recordFailure(streamErr)
-	}
-	timeline.advance("command.complete")
 	var setupErr *workspaceOwnerSetupError
 	if errors.As(streamErr, &setupErr) && (setupErr.phase == "lease" || setupErr.phase == "clock" || commandSetup != "" && setupErr.phase == "workspace") {
 		return recordFailure(Exit(7, "%v", streamErr))
 	}
+	if dispatchRefused {
+		return recordFailure(streamErr)
+	}
+	timeline.advance("command.complete")
 	failureDownloadEligible := false
 	if witness != nil {
 		code, streamErr, failureDownloadEligible = witness.finish(ctx, code, streamErr)

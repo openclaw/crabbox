@@ -18,21 +18,25 @@ import (
 )
 
 func TestRunCommandLeaseValidityAtDispatch(t *testing.T) {
-	for _, name := range []string{"expired during setup", "renewed during setup", "renewed during bootstrap", "startup marker missing", "preparation failure"} {
+	for _, name := range []string{"expired during setup", "renewed during setup", "renewed during bootstrap", "startup marker missing", "preparation failure", "guest lease refusal"} {
 		renewed := name != "expired during setup"
 		bootstrap := name == "renewed during bootstrap"
 		missingStart := name == "startup marker missing"
 		preparationFailure := name == "preparation failure"
+		guestRefusal := name == "guest lease refusal"
 		t.Run(name, func(t *testing.T) {
 			dir := setupRunCleanupWorkspaceOwnerTest(t)
 			marker := filepath.Join(dir, "executed")
 			t.Setenv("DISPATCH_MARKER", marker)
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(dir, "ssh"), `#!/bin/sh
-case "$1" in *dispatch-marker*) printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n'; test -z "$CRABBOX_FAKE_NO_START" || sleep 6;; esac
+case "$1" in *dispatch-marker*) if test -n "$CRABBOX_FAKE_LEASE_REFUSAL"; then : > "$DISPATCH_MARKER.refused"; marker=${1#*'CRABBOX_OWNER_SETUP_V1 '}; marker=$(printf '%.32s' "$marker"); printf 'CRABBOX_OWNER_SETUP_V1 %s failed lease\n' "$marker" >&2; exit 7; fi; printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n'; test -z "$CRABBOX_FAKE_NO_START" || sleep 6;; esac
 exit 0
 `)
-			if missingStart {
+			if missingStart || guestRefusal {
 				t.Setenv("CRABBOX_FAKE_NO_START", "1")
+			}
+			if guestRefusal {
+				t.Setenv("CRABBOX_FAKE_LEASE_REFUSAL", "1")
 			}
 			port := startTCPReadinessFixture(t)
 			var mu sync.Mutex
@@ -66,6 +70,11 @@ exit 0
 					}
 					response = map[string]any{"lease": snapshot}
 				case len(parts) >= 3 && parts[1] == "leases":
+					if guestRefusal {
+						if _, err := os.Stat(marker + ".refused"); err == nil {
+							lease.ExpiresAt = time.Now().Add(-time.Second).Format(time.RFC3339Nano)
+						}
+					}
 					if missingStart && len(parts) == 4 && parts[3] == "heartbeat" {
 						var beat struct{ ExtendWhileRunning bool }
 						if err := json.NewDecoder(req.Body).Decode(&beat); err != nil {
@@ -177,7 +186,11 @@ exit 0
 			if !released {
 				t.Fatalf("test lease not released: %v\n%s", err, stderr.String())
 			}
-			if preparationFailure {
+			if guestRefusal {
+				if ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 {
+					t.Fatalf("guest refusal lost exit 7: receipt=%+v error=%v", receipt, err)
+				}
+			} else if preparationFailure {
 				data, readErr := os.ReadFile(receiptPath)
 				var local terminalRunReceipt
 				if readErr != nil || json.Unmarshal(data, &local) != nil || local != receipt || ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 || receipt.ExitCode != 7 || verifyTerminalRunReceiptSignature(receipt) != nil {
