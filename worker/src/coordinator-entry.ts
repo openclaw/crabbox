@@ -37,7 +37,23 @@ import type { Env } from "./types";
 export type CoordinatorFetch = (request: Request) => Promise<Response>;
 export type PreparedCoordinatorRequest =
   | { response: Response; authenticated: false }
-  | { request: Request; authenticated: boolean; bodyLimit?: number };
+  | {
+      request: Request;
+      authenticated: boolean;
+      bodyLimit?: number;
+      scopedAdapterRelease?: true;
+    };
+
+export function coordinatorFleetResponse(
+  prepared: Extract<PreparedCoordinatorRequest, { request: Request }>,
+  response: Response,
+): Response {
+  // A scoped miss also covers an older Fleet without the internal route.
+  // The CLI retries a typed mismatch and treats 404 as completed cleanup.
+  if (prepared.scopedAdapterRelease && response.status === 404)
+    return json({ error: "runtime_adapter_delete_completion_mismatch" }, { status: 409 });
+  return response;
+}
 
 export async function routeCoordinatorRequest(
   request: Request,
@@ -48,7 +64,7 @@ export async function routeCoordinatorRequest(
   return withRunTiming(request, "coordinator", async () => {
     const prepared = await prepareCoordinatorRequest(request, env, authContext, fleetFetch);
     if ("response" in prepared) return prepared.response;
-    return fleetFetch(prepared.request);
+    return coordinatorFleetResponse(prepared, await fleetFetch(prepared.request));
   });
 }
 
@@ -345,6 +361,9 @@ async function authenticatedCoordinatorRequest(
     request: await requestWithAdminGrantVersion(requestWithAuthContext(request, auth), env),
     authenticated: true,
     ...(serveRoute ? { bodyLimit: serveBodyLimit } : {}),
+    ...(auth.runtimeAdapterLifecycleID && request.method === "POST"
+      ? { scopedAdapterRelease: true }
+      : {}),
   };
 }
 

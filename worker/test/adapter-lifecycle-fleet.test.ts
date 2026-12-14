@@ -131,11 +131,24 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
       (await f.register({ ...registration, runtimeAdapterRegistrationID: "generation-two" }))
         .status,
     ).toBe(200);
-    expect((await f.release()).status).toBe(404);
+    const stale = await f.release();
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "runtime_adapter_delete_completion_mismatch" });
     expect(await f.lease()).toMatchObject({
       state: "active",
       runtimeAdapterRegistrationID: "generation-two",
     });
+    expect(
+      (
+        await f.release({
+          ...completion,
+          runtimeAdapterDeleteCompletion: {
+            ...completion.runtimeAdapterDeleteCompletion,
+            registrationID: "generation-two",
+          },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it.each([
@@ -247,7 +260,7 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     const f = await fixture();
     expect((await f.register()).status).toBe(201);
     const original = await f.lease();
-    expect([403, 404]).toContain((await f.release(body)).status);
+    expect([403, 409]).toContain((await f.release(body)).status);
     expect(await f.lease()).toEqual(original);
   });
 
@@ -255,9 +268,13 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     const f = await fixture();
     expect((await f.register({ ...registration, slug: "example-slug" })).status).toBe(201);
     const original = await f.lease();
-    expect((await f.send("/v1/leases/example-slug/release", "POST", completion)).status).toBe(404);
+    const slug = await f.send("/v1/leases/example-slug/release", "POST", completion);
+    expect(slug.status).toBe(409);
+    expect(await slug.json()).toEqual({ error: "runtime_adapter_delete_completion_mismatch" });
     await f.storage.put(`lease:${leaseID}`, { ...original, owner: "bob@example.com" });
-    expect((await f.release()).status).toBe(404);
+    const foreign = await f.release();
+    expect(foreign.status).toBe(409);
+    expect(await foreign.json()).toEqual({ error: "runtime_adapter_delete_completion_mismatch" });
   });
 
   it("requires internal scope and rejects forged public internal routes", async () => {
@@ -320,8 +337,10 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     await Promise.all(
       ["external", "gcp"].map(async (expectedProvider) => {
         const response = await f.release({ ...completion, expectedProvider });
-        expect(response.status).toBe(404);
-        expect(await response.json()).toEqual({ error: "not_found" });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({
+          error: "runtime_adapter_delete_completion_mismatch",
+        });
       }),
     );
     expect(await f.lease()).toEqual(original);
@@ -361,7 +380,7 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     proceed.resolve();
     const response = await release;
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: "lease_state_changed" });
+    expect(await response.json()).toEqual({ error: "runtime_adapter_delete_completion_mismatch" });
     expect(await f.lease()).toEqual(replacement);
   });
 

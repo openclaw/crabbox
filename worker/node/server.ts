@@ -6,6 +6,7 @@ import { fileURLToPath, URL as NodeURL } from "node:url";
 
 import { AsyncMutex } from "../src/async-mutex";
 import {
+  coordinatorFleetResponse,
   prepareCoordinatorRequest,
   routeCoordinatorRequest,
   runtimeAdapterScopedAuthorization,
@@ -141,7 +142,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       prepared.bodyLimit ?? requestBodyLimit(prepared.request, prepared.authenticated),
     );
     const result = await runFleetRequest(webRequest);
-    await writeResponse(response, result);
+    await writeResponse(response, coordinatorFleetResponse(prepared, result));
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
       response.setHeader("connection", "close");

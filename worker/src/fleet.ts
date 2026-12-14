@@ -9489,9 +9489,9 @@ export class FleetCoordinator {
         return runtimeAdapterDeleteInFlightResponse(result.retryAt);
       }
       if (result.status === "mismatch") {
-        // A replacement binding is outside this credential's scope. Do not
-        // project its current lease while reporting a delayed completion conflict.
-        if (scoped) return json({ error: "lease_state_changed" }, { status: 409 });
+        // A replacement binding is outside this credential's scope. Use the
+        // same miss as the initial check without projecting the replacement.
+        if (scoped) return notFound();
         const current = await this.getLease(lease.id);
         return json(
           {

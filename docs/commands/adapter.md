@@ -185,13 +185,16 @@ or token command. Send requests to these exact URLs with no query or upgrade.
   `expectedProvider`, and `runtimeAdapterDeleteCompletion` with the exact
   `adapterID`, `workspaceID`, `registrationID`, and `status: "absent"`. Send this
   only after the adapter has confirmed workspace deletion. The coordinator
-  records that completion for the matching generation.
+  records that completion for the matching generation. An unconfirmed release
+  returns a generation mismatch so the CLI can try an acknowledged generation
+  and retain its local retry state if completion still fails.
 
 Use the ordinary authenticated owner to inspect and recover the exact lease
 if a process loses its registration generation or cannot confirm deletion.
 Keep that recovery credential separate. Verify Worker and Fleet both support
 the new internal route before enabling the token. An older Fleet rejects
-that route. Supply the token through the coordinator deployment owner.
+that route, so release stays unconfirmed. Supply the token through the
+coordinator deployment owner.
 
 Switch an existing adapter in place only when its durable claim has the exact
 owner and organization configured for the connector. A mismatch returns

@@ -283,6 +283,34 @@ describe("Node adapter connector boundary", () => {
     },
   );
 
+  it.each([
+    [true, 409, '{"error":"runtime_adapter_delete_completion_mismatch"}'],
+    [false, 404, "old backend route is missing"],
+  ])(
+    "keeps an old backend release miss unconfirmed for scoped=%s",
+    async (scoped, status, body) => {
+      const path = "/v1/leases/example-lease/release";
+      fixture.fleetFetch.mockClear();
+      fixture.fleetFetch.mockResolvedValueOnce(
+        new Response("old backend route is missing", { status: 404 }),
+      );
+      const result = await nodeResponse(
+        origin + path,
+        {
+          authorization: `Bearer ${scoped ? fixture.lifecycleToken : "synthetic-shared"}`,
+          "x-crabbox-adapter-lifecycle-id": "forged-adapter",
+        },
+        "POST",
+      );
+      expect(result).toMatchObject({ status, body });
+      expect(fixture.fleetFetch).toHaveBeenCalledOnce();
+      const forwarded = fixture.fleetFetch.mock.lastCall![0];
+      expect(new URL(forwarded.url).pathname).toBe(
+        scoped ? "/v1/internal/adapter-lifecycle/leases/example-lease/release" : path,
+      );
+    },
+  );
+
   it("forwards only internal scoped registration and rejects its upgrade", async () => {
     const headers = { authorization: `Bearer ${fixture.lifecycleToken}` };
     fixture.fleetFetch.mockClear();

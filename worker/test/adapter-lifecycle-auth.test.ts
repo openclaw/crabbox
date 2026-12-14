@@ -266,21 +266,34 @@ describe("adapter lifecycle credential boundary", () => {
     ).toBe(false);
   });
 
-  it("fails closed through the Worker when the old Fleet does not know the new route", async () => {
-    const fleet = vi.fn<(request: Request) => Promise<Response>>(async (forwarded) => {
-      expect(new URL(forwarded.url).pathname).toBe(
-        "/v1/internal/adapter-lifecycle/leases/example-lease/registration",
-      );
-      expect(forwarded.headers.has("authorization")).toBe(false);
-      return Response.json({ error: "not_found" }, { status: 404 });
-    });
-    const configured = {
-      ...env,
-      FLEET: { idFromName: () => "default", get: () => ({ fetch: fleet }) },
-    } as unknown as Env;
-    expect((await worker.fetch(request(), configured)).status).toBe(404);
-    expect(fleet).toHaveBeenCalledOnce();
-  });
+  it.each([
+    [registration, "PUT", token, 404, "old backend route is missing"],
+    [release, "POST", token, 409, '{"error":"runtime_adapter_delete_completion_mismatch"}'],
+    [release, "POST", "admin-token", 404, "old backend route is missing"],
+  ])(
+    "interprets an old Fleet miss for %s (%s) within the admitted scope",
+    async (path, method, bearer, status, body) => {
+      const fleet = vi.fn<(request: Request) => Promise<Response>>(async (forwarded) => {
+        const forwardedPath =
+          bearer === token
+            ? path.replace("/v1/leases/", "/v1/internal/adapter-lifecycle/leases/")
+            : path;
+        expect(new URL(forwarded.url).pathname).toBe(forwardedPath);
+        expect(forwarded.headers.get("authorization")).toBe(
+          bearer === token ? null : `Bearer ${bearer}`,
+        );
+        return new Response("old backend route is missing", { status: 404 });
+      });
+      const configured = {
+        ...env,
+        FLEET: { idFromName: () => "default", get: () => ({ fetch: fleet }) },
+      } as unknown as Env;
+      const response = await worker.fetch(request(path, method, bearer), configured);
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe(body);
+      expect(fleet).toHaveBeenCalledOnce();
+    },
+  );
 
   it("redacts lifecycle credentials and leaves unconfigured ordinary auth unchanged", async () => {
     expect(coordinatorDiagnosticText(env, `failure ${token}`)).not.toContain(token);
