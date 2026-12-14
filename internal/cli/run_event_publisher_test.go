@@ -16,6 +16,44 @@ import (
 	"time"
 )
 
+func TestRunCommandOutputFollowsStartup(t *testing.T) {
+	for _, witnessed := range []bool{true, false} {
+		t.Run(fmt.Sprint(witnessed), func(t *testing.T) {
+			var mu sync.Mutex
+			var events []string
+			client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var event CoordinatorRunEventInput
+				json.NewDecoder(req.Body).Decode(&event)
+				mu.Lock()
+				events = append(events, event.Type)
+				mu.Unlock()
+				return coordinatorAsyncResponse(200, map[string]any{"event": CoordinatorRunEvent{Seq: 1}})
+			})}}
+			rec := &runRecorder{coord: client, runID: "run_fixture", stderr: io.Discard}
+			writer := rec.StreamWriter("stdout")
+			rec.publisher.holdOutput()
+			writer.Write([]byte(strings.Repeat("x", runEventOutputMaxBytes+runEventOutputChunkBytes)))
+			if rec.publisher.events != nil {
+				t.Fatal("output published before startup was settled")
+			}
+			if witnessed {
+				rec.Event("command.started", "command", "true")
+			}
+			rec.publisher.releaseOutput(rec.runID)
+			rec.waitForEvents(time.Second)
+			want := []string{"stdout", "stdout", "stdout", "stdout", "output.truncated"}
+			if witnessed {
+				want = append([]string{"command.started"}, want...)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(events, want) {
+				t.Fatalf("event order=%v want=%v", events, want)
+			}
+		})
+	}
+}
+
 func TestRunRecorderPhaseDoesNotDelayWorkload(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

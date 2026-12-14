@@ -3423,6 +3423,10 @@ afterSync:
 	var logBuffer runLogBuffer
 	stdoutEvents := recorder.StreamWriter("stdout")
 	stderrEvents := recorder.StreamWriter("stderr")
+	if managedLease {
+		recorder.publisher.holdOutput()
+		defer recorder.publisher.releaseOutput(recorder.runID)
+	}
 	stdoutTail := newStreamTailBuffer(failureTailLines)
 	stderrTail := newStreamTailBuffer(failureTailLines)
 	streamCaptures, err := openFailureStreamCaptures(*captureStdout, *captureStderr)
@@ -3549,6 +3553,9 @@ afterSync:
 		announceStarted()
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
+	if managedLease {
+		recorder.publisher.releaseOutput(recorder.runID)
+	}
 	if !managedLease {
 		endAttempt()
 	}
