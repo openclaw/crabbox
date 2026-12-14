@@ -383,6 +383,24 @@ func TestRunLeaseRenewalReadCrossesOldExpiry(t *testing.T) {
 	})
 }
 
+func TestRunLeaseMalformedAcknowledgementStopsEarly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		puts := 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			puts++
+			w := httptest.NewRecorder()
+			io.WriteString(w, "{invalid")
+			return w.Result(), nil
+		})}}
+		_, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: began.Add(time.Hour)})
+		var syntax *json.SyntaxError
+		if !errors.As(err, &syntax) || puts != runAdmissionAttempts || time.Since(began) >= time.Minute {
+			t.Fatalf("malformed acknowledgement retained lease: puts=%d elapsed=%s error=%v", puts, time.Since(began), err)
+		}
+	})
+}
+
 func TestRunLeaseRetriesRemainGrantBounded(t *testing.T) {
 	for _, status := range []int{429, 502, 504, 424} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
