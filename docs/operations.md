@@ -1119,8 +1119,9 @@ The `Crabbox/Capacity` namespace publishes up to eleven gauges per `Stack`.
   It cannot establish continuous use, billed waste or abandonment. Use the
   latest value rather than summing successive scans. If EC2 omits a candidate's
   launch time, both age-based gauges are omitted for that scan.
-- `ScanComplete` accompanies a full inventory, including an empty region.
-  A failed page prevents the entire publication.
+- `ScanComplete` accompanies a full instance inventory, including an empty region.
+  A failed instance page prevents publication. Optional EBS reads follow the
+  heartbeat, and incomplete volume data omits only `StoppedEBSGiB`.
 
 The three CloudWatch alarms evaluate independently.
 
