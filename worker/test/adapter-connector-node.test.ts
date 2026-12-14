@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   ),
   ready: vi.fn<() => Promise<void>>(async () => {}),
   token: "ab".repeat(32),
+  lifecycleToken: "cd".repeat(32),
 }));
 
 // Load the actual HTTP/upgrade handlers on a kernel-assigned loopback port.
@@ -34,6 +35,7 @@ vi.mock("../node/aws-deployment", () => ({
   nodeCoordinatorEnv: () =>
     ({
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: fixture.token,
+      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: fixture.lifecycleToken,
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "example-adapter",
       CRABBOX_RUNTIME_ADAPTER_OWNER: "alice@example.com",
       CRABBOX_RUNTIME_ADAPTER_ORG: "example-org",
@@ -204,5 +206,73 @@ describe("Node adapter connector boundary", () => {
       authorization: ["Bearer synthetic-shared", "Bearer unrelated"],
     });
     expect(result.status).toBe(200);
+  });
+
+  it.each(["/v1/ready", "/v1/health", "/portal/assets/app.js", "/portal/login"])(
+    "rejects the lifecycle bearer before HTTP shortcut %s",
+    async (path) => {
+      fixture.fleetFetch.mockClear();
+      fixture.ready.mockClear();
+      const result = await nodeResponse(origin + path, {
+        authorization: `Bearer ${fixture.lifecycleToken}`,
+      });
+      expect(result.status).toBe(403);
+      expect(JSON.parse(result.body)).toEqual({ error: "adapter_lifecycle_scope_forbidden" });
+      expect(fixture.fleetFetch).not.toHaveBeenCalled();
+      expect(fixture.ready).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "reserves duplicate lifecycle headers (upgrade=%s, lifecycleFirst=%s)",
+    async (upgrade, lifecycleFirst) => {
+      fixture.fleetFetch.mockClear();
+      const authorization = ["Bearer synthetic-shared", `Bearer ${fixture.lifecycleToken}`];
+      if (lifecycleFirst) authorization.reverse();
+      const result = await nodeResponse(
+        origin + "/v1/leases/example-lease/registration",
+        {
+          authorization,
+          ...(upgrade ? { connection: "Upgrade", upgrade: "websocket" } : {}),
+        },
+        "PUT",
+      );
+      expect(result.status).toBe(403);
+      expect(JSON.parse(result.body)).toEqual({ error: "adapter_lifecycle_scope_forbidden" });
+      expect(fixture.fleetFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards only internal scoped registration and rejects its upgrade", async () => {
+    const headers = { authorization: `Bearer ${fixture.lifecycleToken}` };
+    fixture.fleetFetch.mockClear();
+    const result = await nodeResponse(
+      origin + "/v1/leases/example-lease/registration",
+      headers,
+      "PUT",
+    );
+    expect(result.status).toBe(200);
+    const forwarded = fixture.fleetFetch.mock.lastCall![0];
+    expect(new URL(forwarded.url).pathname).toBe(
+      "/v1/internal/adapter-lifecycle/leases/example-lease/registration",
+    );
+    expect(forwarded.headers.get("x-crabbox-adapter-lifecycle-id")).toBe("example-adapter");
+    expect(forwarded.headers.has("authorization")).toBe(false);
+    fixture.fleetFetch.mockClear();
+    expect(
+      (
+        await nodeResponse(
+          origin + "/v1/leases/example-lease/registration",
+          { ...headers, connection: "Upgrade", upgrade: "websocket" },
+          "PUT",
+        )
+      ).status,
+    ).toBe(403);
+    expect(fixture.fleetFetch).not.toHaveBeenCalled();
   });
 });

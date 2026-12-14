@@ -1492,6 +1492,35 @@ export class FleetCoordinator {
       if (bridgeFailure) return bridgeFailure;
       const parts = pathParts(request);
       const method = request.method.toUpperCase();
+      if (parts.slice(0, 3).join("/") === "v1/internal/adapter-lifecycle") {
+        const adapterID = request.headers.get("x-crabbox-adapter-lifecycle-id");
+        if (
+          !validRuntimeAdapterID(adapterID) ||
+          adapterID !== this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+          request.headers.get("x-crabbox-auth") !== "bearer" ||
+          isAdminRequest(request) ||
+          !this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+          !this.env.CRABBOX_RUNTIME_ADAPTER_ORG ||
+          request.headers.get("x-crabbox-owner") !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+          request.headers.get("x-crabbox-org") !== this.env.CRABBOX_RUNTIME_ADAPTER_ORG
+        )
+          return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+        const url = new URL(request.url);
+        if (
+          parts.length !== 6 ||
+          parts[3] !== "leases" ||
+          !validRegisteredLeaseID(parts[4]) ||
+          url.href !== `${url.origin}/${parts.join("/")}`
+        )
+          return notFound();
+        if (method === "PUT" && parts[5] === "registration") {
+          return await this.registerLease(request, parts[4], adapterID);
+        }
+        if (method === "POST" && parts[5] === "release") {
+          return await this.releaseLease(request, parts[4], false, adapterID);
+        }
+        return notFound();
+      }
       if (parts[0] === "v1" && parts[1] === "ssh-hosts")
         return await new SSHHostCoordinator(this.state, this.env).route(request, parts);
       if (parts[0] === "v1" && parts[1] === "serve")
@@ -8498,7 +8527,11 @@ export class FleetCoordinator {
     return json({ error: "not_found" }, { status: 404 });
   }
 
-  private async registerLease(request: Request, leaseID: string): Promise<Response> {
+  private async registerLease(
+    request: Request,
+    leaseID: string,
+    scopedAdapterID?: string,
+  ): Promise<Response> {
     if (!validRegisteredLeaseID(leaseID)) {
       return json({ error: "invalid_lease_id" }, { status: 400 });
     }
@@ -8525,6 +8558,16 @@ export class FleetCoordinator {
     const runtimeAdapterWorkspaceID = input.runtimeAdapterWorkspaceID;
     const runtimeAdapterRegistrationID = input.runtimeAdapterRegistrationID;
     if (
+      scopedAdapterID &&
+      (runtimeAdapterID !== scopedAdapterID ||
+        input.provider !== provider ||
+        canonicalMutationProvider(provider) !== provider ||
+        !validRuntimeAdapterID(runtimeAdapterWorkspaceID) ||
+        !validRuntimeAdapterID(runtimeAdapterRegistrationID))
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
+    if (
       (runtimeAdapterID !== undefined ||
         runtimeAdapterWorkspaceID !== undefined ||
         runtimeAdapterRegistrationID !== undefined) &&
@@ -8549,6 +8592,18 @@ export class FleetCoordinator {
       return createAttemptIDConflictResponse();
     }
     const existing = await this.getLease(leaseID);
+    // This read and registration share the lifecycle queue with ordinary registration.
+    // A scoped credential may refresh its binding, never adopt an unbound or sibling row.
+    if (
+      scopedAdapterID &&
+      existing &&
+      (existing.workspaceID ||
+        existing.runtimeAdapterID !== scopedAdapterID ||
+        existing.runtimeAdapterWorkspaceID !== runtimeAdapterWorkspaceID ||
+        !validRuntimeAdapterID(existing.runtimeAdapterRegistrationID))
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
     if (
       existing &&
       (existing.owner !== owner || existing.org !== org || !isRegisteredLease(existing))
@@ -9128,13 +9183,52 @@ export class FleetCoordinator {
     );
   }
 
-  private async releaseLease(request: Request, leaseID: string, admin: boolean): Promise<Response> {
+  private async releaseLease(
+    request: Request,
+    leaseID: string,
+    admin: boolean,
+    scopedAdapterID?: string,
+  ): Promise<Response> {
     const body = await optionalJson<{
       expectedProvider?: unknown;
       delete?: boolean;
       runtimeAdapterDeleteCompletion?: unknown;
       runtimeAdapterLegacyDeleteCompletion?: unknown;
     }>(request);
+    if (scopedAdapterID) {
+      const completion = runtimeAdapterDeleteCompletion(body.runtimeAdapterDeleteCompletion);
+      if (
+        !completion ||
+        completion.adapterID !== scopedAdapterID ||
+        body.delete !== undefined ||
+        body.runtimeAdapterLegacyDeleteCompletion !== undefined ||
+        typeof body.expectedProvider !== "string" ||
+        !body.expectedProvider ||
+        canonicalMutationProvider(body.expectedProvider) !== body.expectedProvider
+      ) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      // Exact lookup deliberately excludes slugs, create intents, and managed-workspace
+      // recovery. The existing completion lock rechecks this immutable generation.
+      const current = await this.getLease(leaseID);
+      if (
+        !current ||
+        current.id !== leaseID ||
+        !this.leaseVisibleToRequest(current, request, false)
+      )
+        return notFound();
+      if (current.workspaceID || current.provider !== body.expectedProvider) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      return await this.completeRuntimeAdapterDelete(
+        request,
+        current,
+        completion,
+        false,
+        body.expectedProvider,
+        true,
+      );
+    }
     const lease =
       (await this.resolveLease(leaseID, request, admin)) ??
       (await this.state.runExclusive(async () => {
@@ -9357,6 +9451,7 @@ export class FleetCoordinator {
     completion: RuntimeAdapterDeleteCompletion,
     admin: boolean,
     expectedProvider?: string,
+    scoped = false,
   ): Promise<Response> {
     if (
       !isRegisteredLease(lease) ||
@@ -9390,11 +9485,15 @@ export class FleetCoordinator {
         lease,
         completion,
         expectedProvider,
+        scoped,
       );
       if (result.status === "in-flight") {
         return runtimeAdapterDeleteInFlightResponse(result.retryAt);
       }
       if (result.status === "mismatch") {
+        // A replacement binding is outside this credential's scope. Do not
+        // project its current lease while reporting a delayed completion conflict.
+        if (scoped) return json({ error: "lease_state_changed" }, { status: 409 });
         const current = await this.getLease(lease.id);
         return json(
           {
@@ -10784,6 +10883,7 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     completion: RuntimeAdapterDeleteCompletion,
     expectedProvider?: string,
+    exactProvider = false,
   ): Promise<RuntimeAdapterDeleteFinalization> {
     const result = await this.state.runExclusive(
       async (): Promise<RuntimeAdapterDeleteFinalization> => {
@@ -10791,7 +10891,9 @@ export class FleetCoordinator {
         if (
           current &&
           expectedProvider &&
-          !mutationProvidersMatch(current.provider, expectedProvider)
+          (exactProvider
+            ? current.provider !== expectedProvider
+            : !mutationProvidersMatch(current.provider, expectedProvider))
         ) {
           return { status: "provider-mismatch" };
         }

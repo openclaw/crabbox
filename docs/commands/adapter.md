@@ -169,6 +169,30 @@ CLI credentials and the local `--token-file`; none of these credentials are
 interchangeable. See [Operational security](../security.md#coordinator-secrets-and-config)
 for configuration failures and rotation behavior.
 
+For a registered-adapter lifecycle pilot, a separate optional
+`CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` can use the same configured adapter ID
+and explicit service owner/org. Generate an independent 32-byte lowercase-hex
+secret and supply it only to the lifecycle process through its normal config
+or token command. Send requests to these exact URLs with no query or upgrade.
+
+- `PUT /v1/leases/{id}/registration` requires the configured `runtimeAdapterID`,
+  valid explicit `runtimeAdapterWorkspaceID` and `runtimeAdapterRegistrationID`,
+  and the existing matching adapter owner claim. The coordinator rejects
+  adoption of an unbound lease or another adapter or workspace binding.
+  Use a canonical provider name. A terminal binding needs a fresh generation,
+  and an active binding requires its current generation.
+- `POST /v1/leases/{id}/release` requires the exact lease ID, canonical
+  `expectedProvider`, and `runtimeAdapterDeleteCompletion` with the exact
+  `adapterID`, `workspaceID`, `registrationID`, and `status: "absent"`. Send this
+  only after the adapter has confirmed workspace deletion. The coordinator
+  records that completion for the matching generation.
+
+Use the ordinary authenticated owner to inspect and recover the exact lease
+if a process loses its registration generation or cannot confirm deletion.
+Keep that recovery credential separate. Verify Worker and Fleet both support
+the new internal route before enabling the token. An older Fleet rejects
+that route. Supply the token through the coordinator deployment owner.
+
 Switch an existing adapter in place only when its durable claim has the exact
 owner and organization configured for the connector. A mismatch returns
 `409 adapter_id_conflict` when the connector requests a ticket and persists
