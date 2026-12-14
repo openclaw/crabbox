@@ -91,9 +91,7 @@ async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, s
     throw new Error(`Cloudflare Worker ${resource} returned invalid JSON; deployment stopped.`);
   }
   if (data?.success !== true || !isRecord(data.result)) {
-    throw new Error(
-      `Cloudflare Worker ${resource} did not confirm API data; deployment stopped.`,
-    );
+    throw new Error(`Cloudflare Worker ${resource} did not confirm API data; deployment stopped.`);
   }
   return data.result;
 }
