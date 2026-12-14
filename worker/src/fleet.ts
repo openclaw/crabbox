@@ -5390,16 +5390,9 @@ export class FleetCoordinator {
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
       dispatchIdentity: dispatched,
       commitProviderWake: async (dueAt, callback) => {
-        const runtime = this.state.provisioning;
-        if (!runtime) {
-          await this.state.storage.transaction(callback);
-          await this.state.runExclusive(() => this.scheduleAlarm());
-          return;
-        }
-        await runtime.commitAndWake(async (transaction) => {
+        await this.commitProviderWake(dueAt, async (transaction) => {
           await callback(transaction);
-          const wake = await transaction.get<number | null>(legacyAlarmKey);
-          await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+          return true;
         });
       },
       onProviderKeyCleanupPending: async (existingKey) => {
@@ -20461,13 +20454,36 @@ export class FleetCoordinator {
     );
   }
 
+  private async commitProviderWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean> {
+    // scheduleAlarm scans then replaces the shared legacy wake under this same lock.
+    return this.state.runExclusive(async () => {
+      const runtime = this.state.provisioning;
+      if (!runtime) {
+        const changed = await this.state.storage.transaction(write);
+        if (changed && dueAt !== undefined) await this.scheduleAlarm();
+        return changed;
+      }
+      return runtime.commitAndWake(async (transaction) => {
+        const changed = await write(transaction);
+        if (changed && dueAt !== undefined) {
+          const wake = await transaction.get<number | null>(legacyAlarmKey);
+          await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+        }
+        return changed;
+      });
+    });
+  }
+
   private async updateAWSTransientAMI(
     expected: AWSTransientAMIRecord,
     key: string,
     replacement?: AWSTransientAMIRecord,
     requireIdle = false,
   ): Promise<boolean> {
-    const update = async (transaction: CoordinatorStorageView) => {
+    return this.commitProviderWake(replacement?.retryAt, async (transaction) => {
       const current = await transaction.get<AWSTransientAMIRecord>(key);
       if (
         !current ||
@@ -20479,21 +20495,10 @@ export class FleetCoordinator {
       ) {
         return false;
       }
-      if (replacement) {
-        await transaction.put(key, replacement);
-        const wake = await transaction.get<number | null>(legacyAlarmKey);
-        await setLegacyWake(
-          transaction,
-          Math.min(wake ?? replacement.retryAt, replacement.retryAt),
-        );
-      } else {
-        await transaction.delete(key);
-      }
+      if (replacement) await transaction.put(key, replacement);
+      else await transaction.delete(key);
       return true;
-    };
-    return this.state.provisioning
-      ? this.state.provisioning.commitAndWake(update)
-      : this.state.storage.transaction(update);
+    });
   }
 
   private async reconcileAWSTransientAMI(

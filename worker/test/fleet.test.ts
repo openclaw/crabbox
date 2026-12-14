@@ -16945,6 +16945,59 @@ describe("fleet lease identity and idle", () => {
     },
   );
 
+  it("keeps a new native cleanup wake when alarm planning scanned an older snapshot", async () => {
+    const storage = new MemoryStorage();
+    let initialized: Promise<unknown> | undefined;
+    const runtime = new CloudflareCoordinatorRuntime({
+      storage,
+      blockConcurrencyWhile<T>(callback: () => Promise<T>) {
+        initialized = callback();
+        return initialized;
+      },
+      waitUntil() {},
+    } as unknown as DurableObjectState);
+    const fleet = new FleetCoordinator(runtime, {} as Env);
+    await initialized;
+    const controller = fleet as unknown as {
+      scheduleAlarm(): Promise<void>;
+      commitProviderWake(
+        dueAt: number,
+        write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+      ): Promise<boolean>;
+    };
+    const afterScan = deferred<void>();
+    const resume = deferred<void>();
+    storage.afterGet = (key) => {
+      if (key !== "checkpoint-image-backfill:v1") return;
+      storage.afterGet = undefined;
+      afterScan.resolve(undefined);
+      return resume.promise;
+    };
+    const stalePlan = runtime.runExclusive(() => controller.scheduleAlarm());
+    await afterScan.promise;
+
+    const dueAt = Date.now() + 60_000;
+    const key = awsTransientAMIKey({
+      accountID: "123456789012",
+      region: "eu-west-1",
+      snapshotID: "snap-000000000001",
+      nonce: "fenced-reservation",
+    });
+    const reserve = controller.commitProviderWake(dueAt, async (transaction) => {
+      await transaction.put(key, { retryAt: dueAt });
+      return true;
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await storage.get(key)).toBeUndefined();
+    } finally {
+      resume.resolve(undefined);
+      await Promise.all([stalePlan, reserve]);
+    }
+    expect(await storage.get(key)).toEqual({ retryAt: dueAt });
+    expect(await storage.getAlarm()).toBe(dueAt);
+  });
+
   it("recovers a lost AWS AMI identity and waits for repeated absence before clearing it", async () => {
     const storage = new MemoryStorage();
     const now = Date.now();
