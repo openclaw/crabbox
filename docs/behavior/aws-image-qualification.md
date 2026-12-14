@@ -92,6 +92,11 @@ Each launch has an encrypted
 `gp3` root volume, no instance profile, IMDSv2 required, and authority-injected
 owner/run/SHA/expiry/operation tags.
 
+Mint mode seeds the fixed Ubuntu 24.04 x86-64 base in the isolated
+promotion catalog. The refresh uses that catalog entry, and the executor
+checks the source lease's recorded AMI and promotion revision before accepting
+the rollback proof.
+
 The run may own one physical key pair and one active AMI with at most one child
 snapshot. Candidate traffic is capped at 64 operations, eight unresolved
 intents, and the 120-minute expiry. The authority accepts only the five request

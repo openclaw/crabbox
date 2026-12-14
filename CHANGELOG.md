@@ -38,6 +38,7 @@
 - CLI: keep confirming an already granted lease during coordinator overload when the retry fits the remaining deadline. [PR 3357](https://github.com/openclaw/crabbox/pull/3357). Thanks @daniel-lxs.
 - Boat: keep Crabbox's API key separate from your personal Boat CLI login. [PR 3346](https://github.com/openclaw/crabbox/pull/3346). Thanks @hschne.
 - Coordinator: avoid repeatedly reading settled lease history during admission and capacity fallback while retaining monthly budget checks. [PR 3355](https://github.com/openclaw/crabbox/pull/3355).
+- AWS image qualification: verify the seeded promotion on the exact refresh source lease while preserving the existing AWS authority limits. [PR 3398](https://github.com/openclaw/crabbox/pull/3398).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
 ## 0.85.1 - 2026-12-08
