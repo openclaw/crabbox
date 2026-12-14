@@ -3638,6 +3638,16 @@ func TestParseInterspersedFlagsPreservesArguments(t *testing.T) {
 	}
 }
 
+func TestParseInterspersedFlagsRejectsTrailingValueFlagWithoutValue(t *testing.T) {
+	fs := newFlagSet("checkpoint restore", io.Discard)
+	id := fs.String("id", "", "lease id")
+	fs.Bool("clear", true, "clear")
+	err := parseInterspersedFlags(fs, []string{"chk_123", "--clear=false", "--id"})
+	if err == nil || !strings.Contains(err.Error(), "flag needs an argument: -id") {
+		t.Fatalf("err=%v id=%q, want missing --id value", err, *id)
+	}
+}
+
 func TestRemoteCheckpointArchiveCommand(t *testing.T) {
 	cmd := remoteCheckpointArchiveCommand("/work/cbx_123/my app")
 	for _, want := range []string{

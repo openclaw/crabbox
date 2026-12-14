@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -17,40 +18,59 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		requests string
 		body     string
 		jsonOut  bool
+		wantErr  string
 	}{
 		{name: "share user after lease", args: []string{"share", "swift-crab", "--user", "github:12345", "--role", "manage"}, requests: "GET PUT", body: `"github:12345":"manage"`},
 		{name: "share user with id flag", args: []string{"share", "--id", "swift-crab", "--user", "github:12345"}, requests: "GET PUT", body: `"github:12345":"use"`},
 		{name: "share list json after lease", args: []string{"share", "swift-crab", "--list", "--json"}, requests: "GET", jsonOut: true},
 		{name: "unshare all json after lease", args: []string{"unshare", "swift-crab", "--all", "--json"}, requests: "DELETE", jsonOut: true},
 		{name: "unshare user after lease", args: []string{"unshare", "swift-crab", "--user", "github:12345"}, requests: "GET PUT", body: `"users":{"github:67890":"use"}`},
+		{name: "unshare all with trailing id and no value", args: []string{"unshare", "swift-crab", "--all", "--id"}, wantErr: "flag needs an argument: -id"},
+		{name: "share trailing user with no value", args: []string{"share", "swift-crab", "--user"}, wantErr: "flag needs an argument: -user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearConfigEnv(t)
+			var mu sync.Mutex
 			var requests []string
 			var body string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/leases/swift-crab/share" {
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}
+				raw, _ := io.ReadAll(r.Body)
+				mu.Lock()
 				requests = append(requests, r.Method)
 				if r.Method == http.MethodPut {
-					raw, _ := io.ReadAll(r.Body)
 					body = string(raw)
 				}
+				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]any{"share": CoordinatorShare{Users: map[string]CoordinatorShareRole{"github:12345": CoordinatorShareUse, "github:67890": CoordinatorShareUse}}})
 			}))
 			defer server.Close()
 			t.Setenv("CRABBOX_COORDINATOR", server.URL)
 			t.Setenv("CRABBOX_COORDINATOR_TOKEN", "fixture-user")
 			var stdout, stderr bytes.Buffer
-			if err := (App{Stdout: &stdout, Stderr: &stderr}).Run(t.Context(), tc.args); err != nil {
+			err := (App{Stdout: &stdout, Stderr: &stderr}).Run(t.Context(), tc.args)
+			mu.Lock()
+			gotRequests, gotBody := strings.Join(requests, " "), body
+			mu.Unlock()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				if gotRequests != "" {
+					t.Fatalf("sent %q despite the usage error", gotRequests)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("run: %v (stderr %q)", err, stderr.String())
 			}
-			if got := strings.Join(requests, " "); got != tc.requests {
-				t.Fatalf("requests = %q, want %q", got, tc.requests)
+			if gotRequests != tc.requests {
+				t.Fatalf("requests = %q, want %q", gotRequests, tc.requests)
 			}
-			if !strings.Contains(body, tc.body) {
-				t.Fatalf("PUT body %q does not contain %q", body, tc.body)
+			if !strings.Contains(gotBody, tc.body) {
+				t.Fatalf("PUT body %q does not contain %q", gotBody, tc.body)
 			}
 			if tc.jsonOut && !json.Valid(stdout.Bytes()) {
 				t.Fatalf("stdout is not JSON: %q", stdout.String())
