@@ -4,6 +4,7 @@
 
 ### Added
 
+- Fresh PR runs: skip the initial default branch checkout before checking out the requested PR on Linux and Windows. [PR 3385](https://github.com/openclaw/crabbox/pull/3385).
 - AWS: compare worker sizing across released and expired leases by recorded keep flag with `--by-outcome`. [PR 3380](https://github.com/openclaw/crabbox/pull/3380).
 - AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).
 - AWS: rank smaller-machine benchmark candidates by sampled vCPU-hours with joint load, memory and coverage checks. [PR 3373](https://github.com/openclaw/crabbox/pull/3373).

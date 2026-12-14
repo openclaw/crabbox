@@ -112,7 +112,7 @@ func remoteFreshPRCheckoutCommand(workdir string, spec FreshPRSpec) string {
 	script := "set -eu\n" +
 		"rm -rf " + shellPathQuote(workdir) + "\n" +
 		"mkdir -p " + shellPathQuote(parent) + "\n" +
-		"git clone --quiet --filter=blob:none " + shellQuote(repoURL) + " " + shellPathQuote(workdir) + "\n" +
+		"git clone --quiet --filter=blob:none --no-checkout " + shellQuote(repoURL) + " " + shellPathQuote(workdir) + "\n" +
 		"cd " + shellPathQuote(workdir) + "\n" +
 		"git fetch --quiet origin " + shellQuote(ref) + "\n" +
 		"git checkout --quiet " + shellQuote(branch) + "\n"
@@ -137,7 +137,7 @@ if (Test-Path -LiteralPath $workdir) {
   Remove-Item -LiteralPath $workdir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $parent | Out-Null
-git clone --quiet --filter=blob:none ` + psQuote(repoURL) + ` $workdir
+git clone --quiet --filter=blob:none --no-checkout ` + psQuote(repoURL) + ` $workdir
 if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit $LASTEXITCODE" }
 Set-Location -LiteralPath $workdir
 git fetch --quiet origin ` + psQuote(ref) + `
