@@ -19,7 +19,7 @@ func (a App) share(ctx context.Context, args []string) error {
 	role := fs.String("role", string(CoordinatorShareUse), "role: use or manage")
 	list := fs.Bool("list", false, "list current sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := parseFlags(fs, args); err != nil {
+	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
 	setIDFromFirstArg(fs, id)
@@ -69,7 +69,7 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	org := fs.Bool("org", false, "remove org sharing")
 	all := fs.Bool("all", false, "remove all sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := parseFlags(fs, args); err != nil {
+	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
 	}
 	setIDFromFirstArg(fs, id)
