@@ -44,6 +44,10 @@ func seededSyncTransfer(ctx context.Context, target SSHTarget, repo Repo, manife
 // size mismatch against the Git blob therefore finds normalized-clean working
 // bytes without reading every file through Git's --eol content scanner.
 func seededSyncManifest(repo Repo, manifest SyncManifest) (SyncManifest, error) {
+	// Skipping rsync must preserve the parent directory modes it would apply.
+	if manifest.privateSeed && !privateSeedDirectories(repo.Root, manifest.Files) {
+		return manifest, fmt.Errorf("private seed directory modes changed")
+	}
 	for _, setting := range []struct {
 		key     string
 		allowed []string
@@ -103,7 +107,16 @@ func seededSyncManifest(repo Repo, manifest SyncManifest) (SyncManifest, error) 
 		if err != nil {
 			return manifest, err
 		}
-		if info.Mode().IsRegular() && info.Size() != size {
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		// The source can change while the remote seed is running. Compare its
+		// current mode to the exact mode Git creates under the private umask.
+		privateMode := os.FileMode(0o600)
+		if fields[0] == "100755" {
+			privateMode = 0o700
+		}
+		if info.Size() != size || (manifest.privateSeed && info.Mode() != privateMode) {
 			manifest.seededExtraFiles = append(manifest.seededExtraFiles, path)
 		}
 	}
@@ -143,44 +156,53 @@ func seededSyncTransferFromChanges(root string, manifest SyncManifest, output []
 
 func remoteSeededSyncChanges(workdir string, plan gitCoherencePlan) string {
 	// Inspect flags as binary records, without a shell loop over every filename.
+	treeFlags := "-r"
+	if plan.privateSeed {
+		treeFlags = "-r -t"
+	}
 	python := `import os, stat, sys
 records = open(sys.argv[1], "rb").read().split(b"\0")
 if any(record and record[:2] != b"H " for record in records): sys.exit(1)
 attrs = open(sys.argv[2], "rb").read().split(b"\0")
+mask = int(sys.argv[5], 8)
 if any(value not in (b"", b"unspecified", b"unset") for value in attrs[2::3]): sys.exit(1)
 with open(sys.argv[3], "wb") as output:
     for record in open(sys.argv[4], "rb").read().split(b"\0"):
         if not record: continue
         metadata, path = record.split(b"\t", 1)
         fields = metadata.split()
-        if fields[1] != b"blob": continue
+        if fields[1] not in (b"blob", b"tree"): continue
         try: info = os.lstat(path)
         except FileNotFoundError: continue
-        if stat.S_ISREG(info.st_mode) and info.st_size != int(fields[3]): output.write(path + b"\0")
+        if mask == 0o77 and fields[1] == b"tree" and info.st_mode != (stat.S_IFDIR | 0o700): sys.exit(1)
+        if fields[1] == b"blob" and stat.S_ISREG(info.st_mode) and info.st_size != int(fields[3]): output.write(path + b"\0")
     for record in records:
         if not record: continue
         path = record[2:]
         try: mode = os.lstat(path).st_mode
         except FileNotFoundError: continue
-        if stat.S_ISREG(mode) and stat.S_IMODE(mode) not in (0o644, 0o755): output.write(path + b"\0")
+        if stat.S_ISREG(mode) and stat.S_IMODE(mode) not in (0o666 & ~mask, 0o777 & ~mask): output.write(path + b"\0")
 `
 	perl := `use strict; use warnings;
 sub records { open my $f, "<", $_[0] or die $!; binmode $f; local $/; my $data = <$f>; return split /\0/, $data; }
 my @files = records($ARGV[0]);
 exit 1 if grep { length($_) && substr($_, 0, 2) ne "H " } @files;
 my @attrs = records($ARGV[1]);
+my $mask = oct($ARGV[4]);
+my ($regular_mode, $executable_mode) = map { $_ & ~$mask } (0666, 0777);
 for (my $i=2; $i<@attrs; $i+=3) { exit 1 if $attrs[$i] ne "unspecified" && $attrs[$i] ne "unset" && $attrs[$i] ne ""; }
 open my $out, ">", $ARGV[2] or die $!; binmode $out;
 for my $record (records($ARGV[3])) {
   my ($metadata, $path) = split /\t/, $record, 2; my @fields = split /\s+/, $metadata;
-  next unless $fields[1] eq "blob";
+  next unless $fields[1] eq "blob" || $fields[1] eq "tree";
   my @st = lstat($path); next unless @st;
-  print $out $path, "\0" if ($st[2] & 0170000) == 0100000 && $st[7] != $fields[3];
+  exit 1 if $mask == 077 && $fields[1] eq "tree" && $st[2] != 0040700;
+  print $out $path, "\0" if $fields[1] eq "blob" && ($st[2] & 0170000) == 0100000 && $st[7] != $fields[3];
 }
 for my $record (@files) {
   my $path = substr($record, 2); my @st = lstat($path); next unless @st;
   my $mode = $st[2];
-  print $out $path, "\0" if ($mode & 0170000) == 0100000 && ($mode & 07777) != 0644 && ($mode & 07777) != 0755;
+  print $out $path, "\0" if ($mode & 0170000) == 0100000 && ($mode & 07777) != $regular_mode && ($mode & 07777) != $executable_mode;
 }
 close $out or die $!;`
 	script := `set -eu
@@ -197,8 +219,8 @@ trap 'rm -rf -- "$probe"' EXIT
 git ls-files -v -z > "$probe/flags"
 git ls-files -z > "$probe/paths"
 git check-attr -z --stdin ` + strings.Join(seededSyncTransformAttributes, " ") + ` < "$probe/paths" > "$probe/attrs"
-git ls-tree -r -l -z --full-tree HEAD > "$probe/sizes"
-` + remoteSyncInterpreterCommand(python, perl, `"$probe/flags" "$probe/attrs" "$probe/modes" "$probe/sizes"`) + `
+git ls-tree ` + treeFlags + ` -l -z --full-tree HEAD > "$probe/sizes"
+` + remoteSyncInterpreterCommand(python, perl, `"$probe/flags" "$probe/attrs" "$probe/modes" "$probe/sizes" `+plan.seedUmask()) + `
 git -c core.trustctime=true -c core.checkStat=default -c core.ignorestat=false diff-files --no-ext-diff --no-textconv --no-renames --name-only -z > "$probe/changed"
 printf 'CRABBOX_SEEDED_DELTA_V1\000'
 cat "$probe/changed" "$probe/modes"
