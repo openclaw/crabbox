@@ -41,6 +41,9 @@ func currentRunLeaseExpiry(ctx context.Context, coord *CoordinatorClient, leaseI
 	}
 	if err != nil {
 		var response CoordinatorHTTPError
+		if errors.As(err, &response) && response.StatusCode == http.StatusUnauthorized {
+			return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because Crabbox could not sign in to the coordinator. Run `crabbox login` and try again."), err}
+		}
 		if errors.As(err, &response) && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) {
 			return time.Time{}, runLeaseReadError{Exit(7, "The command did not start because the lease is missing or you cannot access it. Check your access or try again with a new lease."), err}
 		}
