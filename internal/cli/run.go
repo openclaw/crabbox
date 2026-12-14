@@ -3502,20 +3502,22 @@ afterSync:
 		phaseTracker.currentStart = commandStart
 	}
 	endAttempt := func() { commandExecuting.Store(false) }
-	var beforeDispatch sshBeforeDispatch
+	var beforeDispatch *sshBeforeDispatch
 	dispatchRefused := false
 	if managedLease {
-		beforeDispatch = func(dispatchCtx context.Context) (func(), func(), error) {
-			_, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
-			if err == nil {
-				err = dispatchCtx.Err()
-			}
-			if err != nil {
-				dispatchRefused = true
-				return nil, nil, err
-			}
-			startAttempt()
-			return announceStarted, endAttempt, nil
+		beforeDispatch = &sshBeforeDispatch{
+			readExpiry: func(dispatchCtx context.Context) (time.Time, error) {
+				expires, err := currentRunLeaseExpiry(dispatchCtx, coord, leaseID, cfg.Provider, server)
+				if err == nil {
+					err = dispatchCtx.Err()
+				}
+				dispatchRefused = err != nil
+				return expires, err
+			},
+			admit: func(context.Context) (func(), func(), error) {
+				startAttempt()
+				return announceStarted, endAttempt, nil
+			},
 		}
 	} else {
 		startAttempt()
@@ -3530,7 +3532,7 @@ afterSync:
 	}
 	timeline.advance("command.complete")
 	var setupErr *workspaceOwnerSetupError
-	if commandSetup != "" && errors.As(streamErr, &setupErr) && setupErr.phase == "workspace" {
+	if errors.As(streamErr, &setupErr) && (setupErr.phase == "lease" || commandSetup != "" && setupErr.phase == "workspace") {
 		return recordFailure(Exit(7, "%v", streamErr))
 	}
 	failureDownloadEligible := false

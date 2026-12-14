@@ -422,7 +422,10 @@ commands can read it back:
 - Before dispatch, the CLI reads `GET /v1/leases/{id}?projection=summary` to
   check the same lease's identity, state and current expiry. The coordinator
   returns stored state without refreshing provider access or inspecting the
-  machine. Ordinary lease inspection is unchanged.
+  machine. Ordinary lease inspection is unchanged. The command carries that
+  expiry through SSH connection and remote setup, then checks it before user
+  code starts. A final read still detects changed grants; an undispatched
+  staged command is rebuilt when its embedded expiry no longer fits.
 - `PUT /v1/runs/{id}/events` (legacy clients use `POST`) streams phase-tagged events: `run.started`,
   `leasing.started`, `bootstrap.waiting`, `sync.started`/`finished`,
   `actions.hydrate.*`, `command.started`, stdout/stderr chunks,

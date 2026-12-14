@@ -534,13 +534,12 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 	}
 	transport.command = command
 	if len(workload) > 0 && workload[0].beforeDispatch != nil {
-		transport.beforeDispatch = func(ctx context.Context) (func(), func(), error) {
-			started, done, err := workload[0].beforeDispatch(ctx)
-			refused = err != nil
-			return started, done, err
-		}
+		transport.beforeDispatch = workload[0].beforeDispatch
+		transport.startup = workload[0].startup
 	}
 	_, err = transport.runOnce(execCtx, *target, connectTimeout, attempts, stdout, stderr, false)
+	var preparation sshPreparationError
+	refused = errors.As(err, &preparation)
 	if err == nil {
 		err = context.Cause(execCtx)
 	}

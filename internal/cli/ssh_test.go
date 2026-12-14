@@ -1719,15 +1719,15 @@ printf 'executed once\n'
 				stderrWriter = failingWriter{}
 			}
 			checks, started, finished := 0, 0, 0
-			var before sshBeforeDispatch
+			var before *sshBeforeDispatch
 			if test.refuseRetry {
-				before = func(context.Context) (func(), func(), error) {
+				before = &sshBeforeDispatch{admit: func(context.Context) (func(), func(), error) {
 					checks++
 					if checks > 1 {
 						return nil, nil, Exit(7, "lease expired")
 					}
 					return func() { started++ }, func() { finished++ }, nil
-				}
+				}}
 			}
 			code, err := runSSHStreamResult(t.Context(), SSHTarget{
 				User:            "crabbox",

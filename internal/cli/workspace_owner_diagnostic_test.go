@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type workspaceOwnerShortWriter struct {
@@ -78,6 +82,7 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 		name, input, output, phase string
 	}{
 		{"setup", failure, "", "registration"},
+		{"lease", marker + " failed lease\n", "", "lease"},
 		{"first-failure", failure + marker + " failed handoff\n", "", "registration"},
 		{"workload", started + failure, failure, ""},
 		{"silent-start", started, "", ""},
@@ -112,6 +117,38 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 				if out.String() != test.output || writer.failure != test.phase {
 					t.Fatalf("chunk=%d output-bytes=%d phase=%q", chunkSize, out.Len(), writer.failure)
 				}
+			}
+		})
+	}
+}
+
+func TestCommandStartupExpiry(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("POSIX shell unavailable")
+	}
+	for _, expired := range []bool{true, false} {
+		t.Run(fmt.Sprint(expired), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "executed")
+			expires := time.Now().Add(2 * time.Second).Truncate(time.Second)
+			if expired {
+				expires = time.Now().Add(-time.Second)
+			}
+			startup := sshCommandStartup{workspaceOwnerSetupPrefix + "fixture", expires}
+			command := commandWithStartup(SSHTarget{TargetOS: targetLinux}, "sleep 2; printf done > "+shellQuote(file), startup)
+			var output bytes.Buffer
+			starts := 0
+			out, diagnostic, finish := workspaceOwnerSetupStreams(startup.marker, &output, &output, func() { starts++ })
+			cmd := exec.Command("sh", "-c", command)
+			cmd.Stdout, cmd.Stderr = out, diagnostic
+			err := finish(cmd.Run())
+			data, readErr := os.ReadFile(file)
+			if expired {
+				var setup *workspaceOwnerSetupError
+				if !errors.As(err, &setup) || setup.phase != "lease" || starts != 0 || !os.IsNotExist(readErr) {
+					t.Fatalf("expired command ran: starts=%d file=%q error=%v", starts, data, err)
+				}
+			} else if err != nil || starts != 1 || string(data) != "done" || time.Now().Before(expires) {
+				t.Fatalf("started command did not outlive expiry: starts=%d file=%q error=%v", starts, data, err)
 			}
 		})
 	}

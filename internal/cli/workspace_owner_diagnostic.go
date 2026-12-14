@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 )
 
@@ -16,6 +17,9 @@ type workspaceOwnerSetupError struct {
 }
 
 func (e *workspaceOwnerSetupError) Error() string {
+	if e.phase == "lease" {
+		return "The command did not start because the lease ended during setup. Try again with a new lease."
+	}
 	if e.phase == "workspace" {
 		return "prepare remote workdir failed; workload was not started"
 	}
@@ -117,7 +121,7 @@ func (w *workspaceOwnerSetupWriter) Write(data []byte) (int, error) {
 					w.onStarted()
 				}
 			} else {
-				for _, phase := range []string{"staging", "input", "identity", "registration", "handoff", "workspace"} {
+				for _, phase := range []string{"staging", "input", "identity", "registration", "handoff", "workspace", "lease"} {
 					if line == w.marker+" failed "+phase {
 						if w.failure == "" {
 							w.failure = phase
@@ -159,4 +163,18 @@ func commandWithStartupMarker(target SSHTarget, command, marker string) string {
 		return "$marker = [Text.Encoding]::UTF8.GetBytes(" + psQuote(marker+" started\n") + "); [Console]::OpenStandardError().Write($marker, 0, $marker.Length); " + command
 	}
 	return "printf '%s\\n' " + shellQuote(marker+" started") + " >&2 || exit 74; " + command
+}
+
+func commandWithStartup(target SSHTarget, command string, startup sshCommandStartup) string {
+	if startup.marker == "" {
+		return command
+	}
+	command = commandWithStartupMarker(target, command, startup.marker)
+	if startup.expires.IsZero() {
+		return command
+	}
+	if isWindowsNativeTarget(target) {
+		return "if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge " + strconv.FormatInt(startup.expires.UnixMilli(), 10) + ") { $failure = [Text.Encoding]::UTF8.GetBytes(" + psQuote(startup.marker+" failed lease\n") + "); [Console]::OpenStandardError().Write($failure, 0, $failure.Length); exit 7 }; " + command
+	}
+	return "cbx_start_now=$(date +%s) || { printf '%s\\n' " + shellQuote(startup.marker+" failed lease") + " >&2; exit 7; }; case $cbx_start_now in ''|*[!0-9]*) printf '%s\\n' " + shellQuote(startup.marker+" failed lease") + " >&2; exit 7;; esac; [ \"$cbx_start_now\" -lt " + strconv.FormatInt(startup.expires.Unix(), 10) + " ] || { printf '%s\\n' " + shellQuote(startup.marker+" failed lease") + " >&2; exit 7; }; unset cbx_start_now; " + command
 }

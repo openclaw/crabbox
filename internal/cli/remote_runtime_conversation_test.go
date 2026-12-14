@@ -80,13 +80,13 @@ while True:
 			ctx = context.WithValue(ctx, nativeConversationKey{}, s)
 			output := newSynchronizedBuffer(0)
 			if mode == "valid" {
-				refused := sshTransportPreparation{command: "printf unexpected", beforeDispatch: func(context.Context) (func(), func(), error) {
+				refused := sshTransportPreparation{command: "printf unexpected", beforeDispatch: &sshBeforeDispatch{admit: func(context.Context) (func(), func(), error) {
 					if s.mu.TryLock() {
 						s.mu.Unlock()
 						t.Fatal("guard ran before waiting for the conversation")
 					}
 					return nil, nil, Exit(7, "lease expired")
-				}}
+				}}}
 				_, err := refused.runOnce(ctx, target, "1", "1", &output, io.Discard, false)
 				if err == nil || output.String() != "" || refused.dispatched || refused.retirementUnconfirmed || !s.usable() {
 					t.Fatalf("refused workload dispatched or damaged conversation: %v", err)

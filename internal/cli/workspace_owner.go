@@ -344,7 +344,12 @@ type workspaceOwnerCleanupRunner func(context.Context, SSHTarget, string) error
 type workspaceCommandSetupKey struct{}
 type workspaceOwnerSettlementKey struct{}
 
-func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote string, inputSize *int64) (workspaceOwnerRemotePreparation, error) {
+func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote string, inputSize *int64, startup ...sshCommandStartup) (workspaceOwnerRemotePreparation, error) {
+	var commandStartup sshCommandStartup
+	if len(startup) > 0 {
+		commandStartup = startup[0]
+		remote = commandWithStartup(target, remote, commandStartup)
+	}
 	owner := workspaceOwnerFromContext(ctx)
 	if owner == nil {
 		return workspaceOwnerRemotePreparation{command: remote}, nil
@@ -354,14 +359,17 @@ func prepareWorkspaceOwnerRemote(ctx context.Context, target SSHTarget, remote s
 		return workspaceOwnerRemotePreparation{}, err
 	}
 	if !isWindowsNativeTarget(target) {
-		nonce, err := randomHex(16)
-		if err != nil {
-			return workspaceOwnerRemotePreparation{}, fmt.Errorf("create workspace witness diagnostic marker: %w", err)
+		marker := commandStartup.marker
+		if marker == "" {
+			nonce, err := randomHex(16)
+			if err != nil {
+				return workspaceOwnerRemotePreparation{}, fmt.Errorf("create workspace witness diagnostic marker: %w", err)
+			}
+			marker = workspaceOwnerSetupPrefix + nonce
 		}
-		marker := workspaceOwnerSetupPrefix + nonce
 		setup, _ := ctx.Value(workspaceCommandSetupKey{}).(string)
 		return workspaceOwnerRemotePreparation{
-			command:     remoteWorkspaceOwnerPOSIXLauncher(owner.key, owner.token, remoteWorkspaceOwnerPOSIXWitnessScriptWithSetup(owner.key, owner.token, remote, marker, setup, inputSize != nil), marker),
+			command:     remoteWorkspaceOwnerPOSIXLauncher(owner.key, owner.token, remoteWorkspaceOwnerPOSIXWitnessScriptWithStartup(owner.key, owner.token, remote, marker, setup, commandStartup.marker == "", inputSize != nil), marker),
 			setupMarker: marker,
 		}, nil
 	}
@@ -1259,9 +1267,13 @@ func remoteWorkspaceOwnerPOSIXWitnessScript(key, token, remote, setupMarker stri
 }
 
 func remoteWorkspaceOwnerPOSIXWitnessScriptWithSetup(key, token, remote, setupMarker, setup string, preserveInput ...bool) string {
+	return remoteWorkspaceOwnerPOSIXWitnessScriptWithStartup(key, token, remote, setupMarker, setup, true, preserveInput...)
+}
+
+func remoteWorkspaceOwnerPOSIXWitnessScriptWithStartup(key, token, remote, setupMarker, setup string, emitStarted bool, preserveInput ...bool) string {
 	diagnostic := remoteWorkspaceOwnerPOSIXSetupDiagnostic(setupMarker)
 	started := ""
-	if setupMarker != "" {
+	if setupMarker != "" && emitStarted {
 		started = "printf '%s\\n' " + shellQuote(setupMarker+" started") + " >&2 || setup_failed handoff\n"
 	}
 	if setup != "" {

@@ -1017,13 +1017,24 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 	return err
 }
 
-type sshBeforeDispatch func(context.Context) (started, done func(), err error)
+type sshBeforeDispatch struct {
+	readExpiry func(context.Context) (time.Time, error)
+	admit      func(context.Context) (started, done func(), err error)
+}
+
+var errSSHDispatchGrantChanged = errors.New("SSH dispatch grant changed during preparation")
+
+type sshCommandStartup struct {
+	marker  string
+	expires time.Time
+}
 
 type sshTransportPreparation struct {
 	// retirementUnconfirmed records dispatch evidence independently of joined errors.
 	retirementUnconfirmed bool
 	dispatched            bool
-	beforeDispatch        sshBeforeDispatch
+	beforeDispatch        *sshBeforeDispatch
+	startup               sshCommandStartup
 	command               string
 	setupMarker           string
 	direct                io.ReadSeeker
@@ -1159,8 +1170,22 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 	})
 	beforeStart := func() error {
 		if p.beforeDispatch != nil {
+			if p.beforeDispatch.readExpiry != nil {
+				expires, err := p.beforeDispatch.readExpiry(ctx)
+				if err != nil {
+					return sshPreparationError{err}
+				}
+				if !isWindowsNativeTarget(target) {
+					expires = expires.Truncate(time.Second)
+				}
+				if expires.Before(p.startup.expires) || !time.Now().Before(p.startup.expires) {
+					return sshPreparationError{errSSHDispatchGrantChanged}
+				}
+			}
 			var err error
-			started, done, err = p.beforeDispatch(ctx)
+			if p.beforeDispatch.admit != nil {
+				started, done, err = p.beforeDispatch.admit(ctx)
+			}
 			if err != nil {
 				return sshPreparationError{err}
 			}
@@ -1320,23 +1345,44 @@ func executeSSH(ctx context.Context, target *SSHTarget, remote string, input io.
 
 // executeSSHWithRetirement keeps remote lifetime evidence separate from local
 // diagnostics and spool errors. An owner cleanup failure remains conservative.
-func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
+func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
+	for {
+		retirementUnconfirmed, err = executeSSHDispatch(ctx, target, remote, input, size, limit, connectTimeout, attempts, stdout, stderr, beforeDispatch...)
+		if retirementUnconfirmed || !errors.Is(err, errSSHDispatchGrantChanged) {
+			return retirementUnconfirmed, err
+		}
+		if err := context.Cause(ctx); err != nil {
+			return false, err
+		}
+	}
+}
+
+func executeSSHDispatch(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
 	var inputSize *int64
 	if input != nil {
 		inputSize = &size
 	}
-	// POSIX workspace witnesses already signal startup. For other workloads
-	// add the marker to the payload, not to the launcher that stages it.
-	var marker string
-	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && (workspaceOwnerFromContext(ctx) == nil || isWindowsNativeTarget(*target)) {
+	var startup sshCommandStartup
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil {
 		nonce, err := randomHex(16)
 		if err != nil {
 			return false, sshPreparationError{err}
 		}
-		marker = workspaceOwnerSetupPrefix + nonce
-		remote = commandWithStartupMarker(*target, remote, marker)
+		startup.marker = workspaceOwnerSetupPrefix + nonce
+		if beforeDispatch[0].readExpiry != nil {
+			startup.expires, err = beforeDispatch[0].readExpiry(ctx)
+			if err != nil {
+				return false, sshPreparationError{err}
+			}
+			if !isWindowsNativeTarget(*target) {
+				startup.expires = startup.expires.Truncate(time.Second)
+			}
+			if !time.Now().Before(startup.expires) {
+				return false, sshPreparationError{Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")}
+			}
+		}
 	}
-	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize)
+	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize, startup)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
@@ -1351,7 +1397,8 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
-	transport.setupMarker = blank(prepared.setupMarker, marker)
+	transport.setupMarker = blank(prepared.setupMarker, startup.marker)
+	transport.startup = startup
 	if len(beforeDispatch) > 0 {
 		transport.beforeDispatch = beforeDispatch[0]
 	}
@@ -1473,7 +1520,7 @@ func runSSHStream(ctx context.Context, target SSHTarget, remote string, stdout, 
 	return code
 }
 
-func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer, beforeDispatch ...sshBeforeDispatch) (code int, err error) {
+func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (code int, err error) {
 	// Some streaming callers retain only the exit code. Report proven setup
 	// failures here, once, without changing workload stderr or exit semantics.
 	defer func() {
