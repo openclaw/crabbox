@@ -277,6 +277,8 @@ it.each([
   [0, "incomplete"],
   [40, "incomplete"],
   [40, "denied"],
+  [40, "throttled"],
+  [40, "timeout"],
   [40, "missing"],
   [40, "notFound"],
 ] as const)("refuses an AWS launch at %s GiB when metadata is %s", async (size, failure) => {
@@ -285,7 +287,13 @@ it.each([
     "eu-west-1",
   );
   const ec2 = vi.fn<EC2SpotClient["ec2"]>(async () => {
-    if (failure === "denied") throw new Error("UnauthorizedOperation");
+    if (failure === "denied") {
+      throw new AWSQueryError("DescribeImages", 403, "UnauthorizedOperation", "lookup denied");
+    }
+    if (failure === "throttled") {
+      throw new AWSQueryError("DescribeImages", 503, "RequestLimitExceeded", "lookup throttled");
+    }
+    if (failure === "timeout") throw new Error("lookup timed out");
     if (failure === "notFound") {
       throw new AWSQueryError("DescribeImages", 400, "InvalidAMIID.NotFound", "image not found");
     }
@@ -310,7 +318,9 @@ it.each([
     ),
   ).rejects.toThrow(
     {
-      denied: /UnauthorizedOperation.*ec2:DescribeImages.*no instance was launched/,
+      denied: /lookup denied; .*ec2:DescribeImages; no instance was launched/,
+      throttled: /lookup throttled; no instance was launched/,
+      timeout: /lookup timed out; no instance was launched/,
       notFound: /image not found.*accessible EBS-backed AMI.*no instance was launched/,
       missing: /not found.*accessible EBS-backed AMI.*no instance was launched/,
       incomplete: /no root EBS volume size.*accessible EBS-backed AMI.*no instance was launched/,

@@ -3305,10 +3305,12 @@ export class EC2SpotClient {
     try {
       root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
     } catch (error) {
-      const hint =
-        error instanceof AWSQueryError && error.code === "InvalidAMIID.NotFound"
-          ? imageHint
-          : "ask your AWS operator to verify or grant ec2:DescribeImages; no instance was launched";
+      const code = error instanceof AWSQueryError ? error.code : undefined;
+      let hint = "no instance was launched";
+      if (code === "InvalidAMIID.NotFound") hint = imageHint;
+      if (code === "UnauthorizedOperation") {
+        hint = `ask your AWS operator to verify or grant ec2:DescribeImages; ${hint}`;
+      }
       // Preserve typed AWS errors used by image fallback and retry decisions.
       const detail = error instanceof Error ? error.message : String(error);
       const message = `resolve AWS root disk for AMI ${imageID}: ${detail}; ${hint}`;

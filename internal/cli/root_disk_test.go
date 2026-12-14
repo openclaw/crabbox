@@ -147,6 +147,7 @@ func TestGCPRootDiskProjectRelativeImage(t *testing.T) {
 func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
 	for _, tc := range []struct{ name, response, wantError string }{
 		{"denied", "", "UnauthorizedOperation"},
+		{"throttled", "", "RequestLimitExceeded"},
 		{"not found", "", "InvalidAMIID.NotFound"},
 		{"missing AMI", "<imagesSet/>", "expected one AMI"},
 		{"missing device", "<imagesSet><item><imageId>ami-test</imageId></item></imagesSet>", "no root EBS"},
@@ -171,13 +172,19 @@ func TestAWSExplicitRootDiskRequiresImageMetadata(t *testing.T) {
 			cfg.AWSRootGB = 40
 			_, err := testAWSClient(server.URL).createServer(context.Background(), cfg, "ssh-ed25519 test", "cbx_abcdef123456", "test", false, "ami-test", "sg-test", false, nil)
 			hint := "select an accessible EBS-backed AMI"
-			if tc.name == "denied" {
+			switch tc.name {
+			case "denied":
 				hint = "grant ec2:DescribeImages"
+			case "throttled":
+				hint = "lookup failed"
 			}
 			for _, want := range []string{tc.wantError, hint, "no instance was launched"} {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("got error %v, want %q", err, want)
 				}
+			}
+			if tc.name != "denied" && strings.Contains(err.Error(), "grant ec2:DescribeImages") {
+				t.Fatalf("non-authorization error included an IAM hint: %v", err)
 			}
 		})
 	}

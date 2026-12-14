@@ -708,9 +708,12 @@ func (c *AWSClient) createServer(ctx context.Context, cfg Config, publicKey, lea
 	image, err := c.ec2.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{imageID}})
 	const imageHint = "select an accessible EBS-backed AMI; no instance was launched"
 	if err != nil {
-		hint := "ask your AWS operator to verify or grant ec2:DescribeImages; no instance was launched"
-		if awsAPIErrorCode(err) == "InvalidAMIID.NotFound" {
+		hint := "no instance was launched"
+		switch awsAPIErrorCode(err) {
+		case "InvalidAMIID.NotFound":
 			hint = imageHint
+		case "UnauthorizedOperation":
+			hint = "ask your AWS operator to verify or grant ec2:DescribeImages; " + hint
 		}
 		return Server{}, fmt.Errorf("resolve AWS root disk for AMI %s: %w; %s", imageID, err, hint)
 	}
