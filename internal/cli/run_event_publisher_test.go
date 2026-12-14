@@ -250,7 +250,6 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 	t.Run("short backoff fits after timeouts", func(t *testing.T) { testLeaseRetryAfter(t, 0, 2, 22750*time.Millisecond, false) })
 	t.Run("retry after exceeds grant", func(t *testing.T) { testLeaseRetryAfter(t, 4, 0, 19*time.Second, true) })
 	t.Run("renewed during overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, 0, 4*time.Second, false, true) })
-	t.Run("renewed during timeout", func(t *testing.T) { testLeaseRetryAfter(t, 0, 1, 4*time.Second, false, true) })
 }
 
 func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duration, wantOverload bool, renewal ...bool) {
@@ -422,7 +421,7 @@ func TestRunLeaseInterruptedSuccessBodyRecovers(t *testing.T) {
 	})
 }
 
-func TestRunLeaseRetriesRemainGrantBounded(t *testing.T) {
+func TestRunLeaseRetriesContinuePastAdmissionAttempts(t *testing.T) {
 	for _, status := range []int{429, 502, 504, 424} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

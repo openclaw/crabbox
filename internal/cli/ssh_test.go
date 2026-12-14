@@ -6954,16 +6954,20 @@ func TestSSHDispatchAcceptsExtendedGrant(t *testing.T) {
 	}, admit: func(context.Context) (func(), func(), error) { return func() { starts++ }, nil, nil }}
 	var output bytes.Buffer
 	code, err := runSSHStreamResult(ctx, target, "printf executed", &output, io.Discard, before)
-	if err != nil || code != 0 || output.String() != "executed" || starts != 1 {
+	if err != nil || code != 0 || output.String() != "executed" || reads != 2 || starts != 1 {
 		t.Fatalf("extended grant prevented dispatch: reads=%d starts=%d output=%q code=%d error=%v", reads, starts, output.String(), code, err)
 	}
 }
 
 func TestPlatformStreamsDispatchRefusal(t *testing.T) {
-	cmd := exec.Command("not-launched")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^$")
 	refused := errors.New("lease ended")
 	checked := false
-	err := runCommandWithPlatformStreams(cmd, io.Discard, io.Discard, func() error {
+	err = runCommandWithPlatformStreams(cmd, io.Discard, io.Discard, func() error {
 		checked = true
 		if cmd.Stdout == nil || cmd.Stderr == nil {
 			t.Fatal("streams not prepared before validation")
