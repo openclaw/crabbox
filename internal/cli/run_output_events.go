@@ -34,6 +34,8 @@ type runEventPublisher struct {
 	queueMu         sync.Mutex
 	queueClosed     bool
 	disabled        bool
+	outputHeld      bool
+	pendingOutput   []runEventPublication
 	events          chan runEventPublication
 	cancel          context.CancelFunc
 	done            chan struct{}
@@ -112,6 +114,31 @@ func (q *runEventPublisher) append(coord *CoordinatorClient, runID string, input
 		q.queueMu.Unlock()
 		return
 	}
+	if q.outputHeld && (input.Type == "stdout" || input.Type == "stderr" || input.Type == "output.truncated") {
+		if len(q.pendingOutput) < runEventOutputQueueSize {
+			q.pendingOutput = append(q.pendingOutput, publication)
+			q.queueMu.Unlock()
+			return
+		}
+		q.queueMu.Unlock()
+		q.reportDropped(input.Type)
+		return
+	}
+	queued := q.appendLocked(runID, publication)
+	var dropped []string
+	if input.Type == "command.started" {
+		dropped = q.releaseOutputLocked(runID)
+	}
+	q.queueMu.Unlock()
+	if !queued {
+		q.reportDropped(input.Type)
+	}
+	for _, kind := range dropped {
+		q.reportDropped(kind)
+	}
+}
+
+func (q *runEventPublisher) appendLocked(runID string, publication runEventPublication) bool {
 	if q.events == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		q.cancel = cancel
@@ -121,14 +148,46 @@ func (q *runEventPublisher) append(coord *CoordinatorClient, runID string, input
 	}
 	select {
 	case q.events <- publication:
-		q.queueMu.Unlock()
+		return true
 	default:
+		return false
+	}
+}
+
+func (q *runEventPublisher) reportDropped(kind string) {
+	if q.onError != nil {
+		q.onError(kind, fmt.Errorf("run event queue full; diagnostic event dropped"))
+	}
+}
+
+func (q *runEventPublisher) holdOutput() {
+	if q != nil {
+		q.queueMu.Lock()
+		q.outputHeld = true
 		q.queueMu.Unlock()
-		err := fmt.Errorf("run event queue full; diagnostic event dropped")
-		if q.onError != nil {
-			q.onError(input.Type, err)
+	}
+}
+
+func (q *runEventPublisher) releaseOutputLocked(runID string) (dropped []string) {
+	q.outputHeld = false
+	for _, publication := range q.pendingOutput {
+		if !q.disabled && !q.queueClosed && !q.appendLocked(runID, publication) {
+			dropped = append(dropped, publication.input.Type)
 		}
+	}
+	q.pendingOutput = nil
+	return dropped
+}
+
+func (q *runEventPublisher) releaseOutput(runID string) {
+	if q == nil {
 		return
+	}
+	q.queueMu.Lock()
+	dropped := q.releaseOutputLocked(runID)
+	q.queueMu.Unlock()
+	for _, kind := range dropped {
+		q.reportDropped(kind)
 	}
 }
 

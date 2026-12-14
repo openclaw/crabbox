@@ -12,9 +12,48 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
+
+func TestRunCommandOutputFollowsStartup(t *testing.T) {
+	for _, witnessed := range []bool{true, false} {
+		t.Run(fmt.Sprint(witnessed), func(t *testing.T) {
+			var mu sync.Mutex
+			var events []string
+			client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var event CoordinatorRunEventInput
+				json.NewDecoder(req.Body).Decode(&event)
+				mu.Lock()
+				events = append(events, event.Type)
+				mu.Unlock()
+				return coordinatorAsyncResponse(200, map[string]any{"event": CoordinatorRunEvent{Seq: 1}})
+			})}}
+			rec := &runRecorder{coord: client, runID: "run_fixture", stderr: io.Discard}
+			writer := rec.StreamWriter("stdout")
+			rec.publisher.holdOutput()
+			writer.Write([]byte(strings.Repeat("x", runEventOutputMaxBytes+runEventOutputChunkBytes)))
+			if rec.publisher.events != nil {
+				t.Fatal("output published before startup was settled")
+			}
+			if witnessed {
+				rec.Event("command.started", "command", "true")
+			}
+			rec.publisher.releaseOutput(rec.runID)
+			rec.waitForEvents(time.Second)
+			want := []string{"stdout", "stdout", "stdout", "stdout", "output.truncated"}
+			if witnessed {
+				want = append([]string{"command.started"}, want...)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(events, want) {
+				t.Fatalf("event order=%v want=%v", events, want)
+			}
+		})
+	}
+}
 
 func TestRunRecorderPhaseDoesNotDelayWorkload(t *testing.T) {
 	started := make(chan struct{})
@@ -188,13 +227,13 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 	defer rec.Failed(nil)
 	defer close(release)
 	cfg := Config{Provider: "aws"}
-	if err := rec.AttachLease(t.Context(), first, first, cfg); err != nil {
+	if err := rec.AttachLease(t.Context(), first, first, cfg, runLeaseGrant{expires: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	<-started
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := rec.AttachLease(ctx, next, next, cfg); err != nil {
+	if err := rec.AttachLease(ctx, next, next, cfg, runLeaseGrant{expires: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rec.requireHandle(); err != nil {
@@ -206,15 +245,20 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 }
 
 func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
-	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 5, false) })
-	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, true) })
+	t.Run("overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, 0, time.Minute, false) })
+	t.Run("timeout after overload", func(t *testing.T) { testLeaseRetryAfter(t, 3, 1, time.Minute, false) })
+	t.Run("short backoff fits after timeouts", func(t *testing.T) { testLeaseRetryAfter(t, 0, 2, 22750*time.Millisecond, false) })
+	t.Run("retry after exceeds grant", func(t *testing.T) { testLeaseRetryAfter(t, 4, 0, 19*time.Second, true) })
+	t.Run("renewed during overload", func(t *testing.T) { testLeaseRetryAfter(t, 6, 0, 4*time.Second, false, true) })
 }
 
-func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
+func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duration, wantOverload bool, renewal ...bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
 		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
 		var retryAt time.Time
+		expires := time.Now().Add(ttl)
+		current := expires
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
 			if req.URL.Path == "/v1/runs/"+run.ID+"/events" {
@@ -227,6 +271,9 @@ func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 			if time.Now().Before(retryAt) {
 				t.Errorf("retried lease binding %s early", time.Until(retryAt))
 			}
+			if len(renewal) > 0 {
+				current = time.Now().Add(time.Minute)
+			}
 			if overloads > 0 {
 				overloads--
 				retryAt = time.Now().Add(5 * time.Second)
@@ -235,8 +282,8 @@ func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				io.WriteString(w, `{"error":"coordinator_overloaded","message":"The coordinator is overloaded. Please retry shortly.","retryable":true}`)
-			} else if timeout {
-				timeout = false
+			} else if timeouts > 0 {
+				timeouts--
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			} else {
@@ -248,8 +295,241 @@ func testLeaseRetryAfter(t *testing.T, overloads int, timeout bool) {
 		rec := &runRecorder{coord: client, command: run.Command, stderr: io.Discard}
 		rec.attachRun(run)
 		defer rec.Failed(nil)
-		if err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}); err != nil || rec.leaseID != id {
+		var refresh func(context.Context) (time.Time, error)
+		if len(renewal) > 0 {
+			refresh = func(context.Context) (time.Time, error) { return current, nil }
+		}
+		err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, runLeaseGrant{expires, refresh})
+		if wantOverload {
+			if ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), "coordinator_overloaded") || rec.leaseID != "" || !time.Now().Before(expires) {
+				t.Fatalf("expected overload before expiry, lease=%q, err=%v", rec.leaseID, err)
+			}
+			return
+		}
+		if err != nil || rec.leaseID != id {
 			t.Fatalf("lease=%q, err=%v", rec.leaseID, err)
+		}
+	})
+}
+
+func TestRunLeaseDiscoversRenewalAfterExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		old := began.Add(4 * time.Second)
+		renewed := began.Add(time.Minute)
+		reads, puts := 0, 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			puts++
+			if puts == 1 {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			return coordinatorAsyncResponse(200, map[string]any{"run": CoordinatorRun{ID: "accepted"}})
+		})}}
+		grant := runLeaseGrant{expires: old, read: func(ctx context.Context) (time.Time, error) {
+			reads++
+			if reads == 1 {
+				return old, nil
+			}
+			if err := sleepContext(ctx, 2*time.Second); err != nil {
+				return time.Time{}, err
+			}
+			return renewed, nil
+		}}
+		run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", grant)
+		if err != nil || run.ID != "accepted" || puts != 2 || time.Since(began) != 6*time.Second {
+			t.Fatalf("slow renewal lost: reads=%d puts=%d elapsed=%s error=%v", reads, puts, time.Since(began), err)
+		}
+	})
+}
+
+func TestRunLeaseRenewalReadCrossesOldExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		old := began.Add(5 * time.Second)
+		renewed := began.Add(time.Minute)
+		reads, puts := 0, 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			puts++
+			if puts == 1 {
+				if err := sleepContext(req.Context(), 4*time.Second); err != nil {
+					return nil, err
+				}
+				w := httptest.NewRecorder()
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(503)
+				io.WriteString(w, `{"error":"coordinator_overloaded","retryable":true}`)
+				return w.Result(), nil
+			}
+			if time.Since(began) < 9*time.Second {
+				t.Error("retried before Retry-After")
+			}
+			return coordinatorAsyncResponse(200, map[string]any{"run": CoordinatorRun{ID: "accepted"}})
+		})}}
+		grant := runLeaseGrant{expires: old, read: func(ctx context.Context) (time.Time, error) {
+			reads++
+			if reads == 1 {
+				return old, nil
+			}
+			if err := sleepContext(ctx, 2*time.Second); err != nil {
+				return time.Time{}, err
+			}
+			return renewed, nil
+		}}
+		run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", grant)
+		if err != nil || run.ID != "accepted" || puts != 2 {
+			t.Fatalf("renewal read interrupted: reads=%d puts=%d elapsed=%s error=%v", reads, puts, time.Since(began), err)
+		}
+	})
+}
+
+func TestRunLeaseMalformedAcknowledgementStopsEarly(t *testing.T) {
+	for _, body := range []string{"{invalid", "{", ""} {
+		t.Run(fmt.Sprintf("body=%q", body), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				puts := 0
+				client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					puts++
+					w := httptest.NewRecorder()
+					io.WriteString(w, body)
+					return w.Result(), nil
+				})}}
+				_, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: began.Add(time.Hour)})
+				if err == nil || puts != runAdmissionAttempts || time.Since(began) >= time.Minute {
+					t.Fatalf("malformed acknowledgement retained lease: puts=%d elapsed=%s error=%v", puts, time.Since(began), err)
+				}
+			})
+		})
+	}
+}
+
+func TestRunLeaseInterruptedSuccessBodyRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		puts := 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			puts++
+			if puts <= 5 {
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(io.MultiReader(strings.NewReader("{"), iotest.ErrReader(io.ErrUnexpectedEOF))), Request: req}, nil
+			}
+			return coordinatorAsyncResponse(200, map[string]any{"run": CoordinatorRun{ID: "accepted"}})
+		})}}
+		run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: time.Now().Add(time.Minute)})
+		if err != nil || run.ID != "accepted" || puts != 6 {
+			t.Fatalf("interrupted response did not recover: puts=%d error=%v", puts, err)
+		}
+	})
+}
+
+func TestRunLeaseRetriesContinuePastAdmissionAttempts(t *testing.T) {
+	for _, status := range []int{429, 502, 504, 424} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					w := httptest.NewRecorder()
+					if attempts <= 5 {
+						w.Header().Set("Retry-After", "1")
+						w.WriteHeader(status)
+						io.WriteString(w, `{"error":"github_verification_unavailable","retryable":true}`)
+					} else {
+						io.WriteString(w, `{"run":{"id":"accepted"}}`)
+					}
+					return w.Result(), nil
+				})}}
+				run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", runLeaseGrant{expires: time.Now().Add(time.Minute)})
+				if err != nil || run.ID != "accepted" || attempts != 6 {
+					t.Fatalf("retryable confirmation stopped early: attempts=%d error=%v", attempts, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		ttl, outage                time.Duration
+		stall, refuse, wantFailure bool
+	}{
+		{name: "shared outage", ttl: time.Minute, outage: 15 * time.Second},
+		{name: "expired", ttl: 12 * time.Second, outage: 15 * time.Second, wantFailure: true},
+		{name: "slow refresh", ttl: 14 * time.Second, outage: 5 * time.Second, stall: true},
+		{name: "initial timeout", ttl: time.Minute, stall: true},
+		{name: "initial expiry", ttl: time.Second, stall: true, wantFailure: true},
+		{name: "initial refusal", ttl: time.Minute, refuse: true, wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const id = "cbx_000000000001"
+				expires := time.Now().Add(tc.ttl)
+				run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+				lease := CoordinatorLease{ID: id, Slug: "first", Provider: "aws", State: "active", ExpiresAt: expires.Format(time.RFC3339Nano)}
+				server, _, _ := leaseToServerTarget(lease, Config{Provider: "aws"})
+				var recoverAt time.Time
+				client := &CoordinatorClient{BaseURL: "https://example.test", readRetryWriter: io.Discard, Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, "/events") {
+						return coordinatorAsyncResponse(200, map[string]any{"event": CoordinatorRunEvent{Seq: 2}})
+					}
+					if req.Method == http.MethodGet {
+						if tc.refuse {
+							return coordinatorAsyncResponse(403, nil)
+						}
+						if tc.stall && (tc.outage == 0 || !recoverAt.IsZero()) {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						if recoverAt.IsZero() || !time.Now().Before(recoverAt) {
+							return coordinatorAsyncResponse(200, map[string]any{"lease": lease})
+						}
+					} else if recoverAt.IsZero() {
+						recoverAt = time.Now().Add(tc.outage)
+					}
+					if time.Now().Before(recoverAt) {
+						res, err := coordinatorAsyncResponse(http.StatusServiceUnavailable, map[string]string{"error": "coordinator_overloaded"})
+						res.Header.Set("Retry-After", "5")
+						return res, err
+					}
+					run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, lease.Slug, lease.Provider
+					return coordinatorAsyncResponse(200, CoordinatorRunResponse{Run: run})
+				})}}
+				rec := &runRecorder{coord: client, stderr: io.Discard}
+				rec.attachRun(run)
+				defer rec.Failed(nil)
+				err := rec.AttachLease(t.Context(), id, lease.Slug, Config{Provider: "aws"}, runLeaseGrant{expires, func(ctx context.Context) (time.Time, error) {
+					return currentRunLeaseExpiry(ctx, client, id, "aws", server)
+				}})
+				if tc.wantFailure {
+					if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" || run.LeaseID != "" {
+						t.Fatalf("invalid grant admitted: lease=%q err=%v", rec.leaseID, err)
+					}
+				} else if err != nil || rec.leaseID != id {
+					t.Fatalf("lost confirmation: lease=%q err=%v", rec.leaseID, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRunRecorderRejectsLateLeaseConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "cbx_000000000001"
+		run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+		expires := time.Now().Add(time.Second)
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			run.LeaseID, run.LeaseIDs = id, []string{id}
+			w := httptest.NewRecorder()
+			json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
+			return w.Result(), nil
+		})}}
+		rec := &runRecorder{coord: client, stderr: io.Discard}
+		rec.attachRun(run)
+		defer rec.Failed(nil)
+		err := rec.AttachLease(t.Context(), id, "", Config{}, runLeaseGrant{expires: expires})
+		if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" || !time.Now().Equal(expires) {
+			t.Fatalf("late confirmation: lease=%q, now=%v, err=%v", rec.leaseID, time.Now(), err)
 		}
 	})
 }
@@ -288,7 +568,7 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 			}))
 			defer server.Close()
 			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, runID: admissionTestRunID, runOwner: "alice", runOrg: "example", command: []string{"true"}, leaseBinding: true, stderr: io.Discard}
-			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"})
+			err := rec.AttachLease(t.Context(), id, "first", Config{Provider: "aws"}, runLeaseGrant{expires: time.Now().Add(time.Minute)})
 			if ExitCodeForError(err, 0) != 7 || rec.leaseID != "" {
 				t.Fatalf("admitted mismatched binding: %v", err)
 			}

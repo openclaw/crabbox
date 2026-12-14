@@ -41385,6 +41385,12 @@ describe("fleet lease identity and idle", () => {
     expect(refreshes).toBe(0);
     expect(storage.value<LeaseRecord>("lease:cbx_000000000001")?.sshUser).toBe(storedToken);
 
+    await expectRedacted(
+      await fleet.fetch(
+        request("GET", "/v1/leases/cbx_000000000001?projection=summary", { headers: adminHeaders }),
+      ),
+    );
+    expect(refreshes).toBe(0);
     const adminResponse = await fleet.fetch(
       request("GET", "/v1/leases/shared-daytona", { headers: adminHeaders }),
     );
@@ -57354,7 +57360,7 @@ describe("AWS lease availability inspection", () => {
           { headers },
         ),
       );
-    return { lease, storage, read };
+    return { lease, storage, read, fleet };
   }
 
   function lookup(reply: () => Response | Promise<Response>) {
@@ -57398,6 +57404,22 @@ describe("AWS lease availability inspection", () => {
       expect(storage.value(`lease:${lease.id}`)).toEqual(lease);
     },
   );
+
+  it("reads the exact grant without provider inspection or widening visibility", async () => {
+    const { lease, fleet, read } = fixture();
+    const reads = lookup(awsEmptyDescribeInstancesResponse);
+    const path = `/v1/leases/${lease.id}?projection=summary`;
+    const hidden = await fleet.fetch(
+      request("GET", path, { headers: { ...headers, "x-crabbox-owner": "other@example.com" } }),
+    );
+    expect(hidden.status).toBe(404);
+    const summary = await fleet.fetch(request("GET", path, { headers }));
+    await expect(summary.json()).resolves.toMatchObject({
+      lease: { id: lease.id, state: "active", expiresAt: lease.expiresAt, cloudID: lease.cloudID },
+    });
+    expect(reads).not.toHaveBeenCalled();
+    expect((await (await read()).json()).lease.state).toBe("failed");
+  });
 
   it("bounds ordinary polls and detects loss at the ten-second refresh", async () => {
     const { lease, read } = fixture();

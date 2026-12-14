@@ -419,6 +419,14 @@ commands can read it back:
   `lease.created` remains best-effort history, not permission to execute.
   Upgrade the coordinator first: older clients and coordinators retain the event-based
   binding protocol. Once negotiated, a bind refusal never falls back to an event.
+- Before dispatch, the CLI reads `GET /v1/leases/{id}?projection=summary` to
+  check the same lease's identity, state and current expiry. The coordinator
+  returns stored state without refreshing provider access or inspecting the
+  machine. Ordinary lease inspection is unchanged. The command carries that
+  expiry through SSH connection and remote setup, then checks it before user
+  code starts. A final read accepts an earlier, still-valid embedded expiry
+  after renewal; an undispatched staged command is rebuilt only when that
+  expiry has passed or the current grant shortened below it.
 - `PUT /v1/runs/{id}/events` (legacy clients use `POST`) streams phase-tagged events: `run.started`,
   `leasing.started`, `bootstrap.waiting`, `sync.started`/`finished`,
   `actions.hydrate.*`, `command.started`, stdout/stderr chunks,

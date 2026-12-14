@@ -168,15 +168,22 @@ if ($hasBom) {
 	return PowershellCommand(script)
 }
 
-func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string) string {
+func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string, startup ...sshCommandStartup) string {
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
+	body := `exec "$@"`
+	if !script.Shebang {
+		body = `exec bash "$@"`
+	}
+	if len(startup) > 0 {
+		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
+	}
 	// Uploaded scripts retain their login startup directory semantics.
 	if script.Shebang {
-		b.WriteString(remotePortableShellInvocation(`exec "$@"`, nil))
+		b.WriteString(remotePortableShellInvocation(body, nil))
 	} else {
 		b.WriteString("bash -lc ")
-		b.WriteString(shellQuote(`exec bash "$@"`))
+		b.WriteString(shellQuote(body))
 		b.WriteString(" bash")
 	}
 	b.WriteByte(' ')
@@ -192,11 +199,11 @@ func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, e
 	return b.String() + ")"
 }
 
-func windowsRemoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string) string {
+func windowsRemoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string, startup ...sshCommandStartup) string {
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
 	command := []string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.RemotePath}
-	writeWindowsCommandInvocation(&b, append(command, args...))
+	writeWindowsCommandInvocation(&b, append(command, args...), startup...)
 	return PowershellCommand(b.String())
 }
 

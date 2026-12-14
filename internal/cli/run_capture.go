@@ -70,10 +70,13 @@ func (c *failureStreamCaptures) cleanup() {
 }
 
 func (c *failureStreamCapture) cleanup() {
-	if c == nil || c.bundleCleanup == nil {
+	if c == nil {
 		return
 	}
-	c.bundleCleanup()
+	_ = c.closeQuiet()
+	if c.bundleCleanup != nil {
+		c.bundleCleanup()
+	}
 }
 
 func (c *failureStreamCapture) writer(base io.Writer, phase *phaseMarkerWriter, status io.Writer) (io.Writer, bool, error) {
@@ -136,6 +139,7 @@ func (c *failureStreamCapture) closeAfterStream(streamErr error, code int, statu
 			_ = c.capture.Close()
 			c.captureBytes = c.capture.N
 			c.captureClosed = true
+			c.capture = nil
 			return Exit(2, "capture %s: %v", c.label, streamErr)
 		}
 		closeErr := c.capture.Close()

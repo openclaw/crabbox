@@ -8437,6 +8437,12 @@ export class FleetCoordinator {
       if (lease && requestAuthType(request) === "device") {
         return json({ lease: this.deviceLeaseRecord(lease) });
       }
+      const params = new URL(request.url).searchParams;
+      const authoritative = params.get("providerMetadata") === "authoritative";
+      // Run handoff needs the current grant, not new access or provider observations.
+      if (lease?.id === leaseID && !authoritative && params.get("projection") === "summary") {
+        return json({ lease: this.leaseForListRequest(leaseListSummary(lease), request, admin) });
+      }
       const refreshed =
         lease && this.leaseProviderAccessVisibleToRequest(lease, request, admin)
           ? await this.refreshLeaseAccessForResolution(lease)
@@ -8445,7 +8451,7 @@ export class FleetCoordinator {
         return notFound();
       }
       if (
-        new URL(request.url).searchParams.get("providerMetadata") === "authoritative" &&
+        authoritative &&
         leaseIsLive(refreshed) &&
         managedLeaseProvider(refreshed) === "aws" &&
         refreshed.cloudID
