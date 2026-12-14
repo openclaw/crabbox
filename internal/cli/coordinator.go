@@ -2035,6 +2035,9 @@ func (c *CoordinatorClient) AdminLease(ctx context.Context, id string) (Coordina
 		Lease CoordinatorLease `json:"lease"`
 	}
 	if err := c.doRead(ctx, "/v1/admin/leases/"+url.PathEscape(id), &res); err != nil {
+		if isCoordinatorNotFound(err) {
+			return CoordinatorLease{}, fmt.Errorf("verify the lease ID and coordinator version. The lease may be missing or the coordinator may not support exact lookup: %w", err)
+		}
 		return CoordinatorLease{}, err
 	}
 	if res.Lease.ID != id {

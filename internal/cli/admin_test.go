@@ -62,6 +62,10 @@ func TestAdminLeasesReadsExactCanonicalID(t *testing.T) {
 			} else if err == nil || stdout.Len() != 0 {
 				t.Fatalf("expected an error and no result, got %v and %q", err, stdout.String())
 			}
+			if tc.status == http.StatusNotFound &&
+				(!isCoordinatorNotFound(err) || !strings.Contains(err.Error(), "verify the lease ID and coordinator version")) {
+				t.Fatalf("expected a 404 with exact lookup guidance, got %v", err)
+			}
 			if requests != tc.requests {
 				t.Errorf("requests = %d, want %d", requests, tc.requests)
 			}
