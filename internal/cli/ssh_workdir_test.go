@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -401,7 +402,8 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 			mustWriteTestFile(t, filepath.Join(root, "keep"), "retained")
 			// Use Git's URL rewrite; clone, fetch, and checkout remain native and local.
 			gitConfig := filepath.Join(root, "gitconfig")
-			runGit(t, root, "config", "--file", gitConfig, "url.file://"+filepath.ToSlash(fixture.origin)+".insteadOf", "https://github.com/example/repo.git")
+			origin := url.URL{Scheme: "file", Path: filepath.ToSlash(fixture.origin)}
+			runGit(t, root, "config", "--file", gitConfig, "url."+origin.String()+".insteadOf", "https://github.com/example/repo.git")
 			out, err := runWorkspacePathCommand(t, root, remoteFreshPRCheckoutCommand(workdir, spec), "", "GIT_CONFIG_GLOBAL="+gitConfig)
 			if err != nil {
 				t.Errorf("fresh PR checkout: %v (%d diagnostic bytes)", err, len(out))
