@@ -409,8 +409,13 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 			requireGitOutput(t, selected, fixture.b, "rev-parse", "HEAD")
 			requireGitOutput(t, selected, fixture.c, "rev-parse", "origin/main")
 			requireGitOutput(t, selected, fixture.b, "merge-base", "HEAD", "origin/main")
-			localObjects := gitOutput(selected, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
-			if strings.Contains(localObjects, mainOnlyBlob) {
+			objects := exec.Command("git", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+			objects.Dir = selected
+			localObjects, err := objects.CombinedOutput()
+			if err != nil {
+				t.Fatalf("enumerate local objects: %v (%s)", err, localObjects)
+			}
+			if strings.Contains(string(localObjects), mainOnlyBlob) {
 				t.Fatal("fresh PR checkout fetched a blob only needed by the default branch")
 			}
 			requireWorkspaceFile(t, filepath.Join(selected, "tracked.txt"), "B\n")
