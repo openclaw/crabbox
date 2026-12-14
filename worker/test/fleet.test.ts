@@ -37408,8 +37408,8 @@ describe("fleet lease identity and idle", () => {
       provisioningFailureRetryable: true,
     });
     storage.seed(`lease:${lease.id}`, lease);
-    const recover = vi.fn(() => ({
-      provider: "aws" as const,
+    const recover = vi.fn<() => ProviderMachine>(() => ({
+      provider: "aws",
       id: 123,
       cloudID: "i-late",
       name: "crabbox-late",
