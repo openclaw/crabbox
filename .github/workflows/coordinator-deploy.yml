@@ -50,6 +50,11 @@ jobs:
     name: Deploy crabbox-coordinator
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Keep the distinct workflow-level groups so only one job from each
+    # workflow can contend for this shared writer slot.
+    concurrency:
+      group: coordinator-production-write
+      cancel-in-progress: false
     # Restrict this environment to approved deployment refs before adding secrets.
     # Its name and main push filter do not restrict workflow_dispatch from other refs.
     environment: coordinator

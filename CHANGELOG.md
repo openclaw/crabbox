@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- Serialize coordinator deployments and admin-token rotations in GitHub Actions.
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
 - Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
 - Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).

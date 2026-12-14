@@ -38,6 +38,9 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: coordinator-production-write
+      cancel-in-progress: false
     environment: coordinator
     steps:
       - name: Check out protected source
