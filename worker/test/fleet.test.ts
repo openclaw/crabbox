@@ -1333,13 +1333,17 @@ describe("fleet cleanup inspection", () => {
     const pinned = `${ordinary}/region-bound`;
     const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
     const body = { provider: "aws", awsRegion: "eu-west-1", sshPublicKey: "ssh-ed25519 test" };
-    for (const [path, input] of [
+    const invalidRequests = [
       [`${pinned}/`, { ...body, awsRegion: "" }],
       [`${pinned}/`, { ...body, provider: "azure" }],
       [ordinary, { ...body, awsRegionOnly: true }],
-    ] as const) {
-      expect((await fleet.fetch(request("PUT", path, { headers, body: input }))).status).toBe(400);
-    }
+    ] as const;
+    const invalidResponses = await Promise.all(
+      invalidRequests.map(([path, input]) =>
+        fleet.fetch(request("PUT", path, { headers, body: input })),
+      ),
+    );
+    expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400]);
     expect(create).not.toHaveBeenCalled();
     expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
     expect(create).toHaveBeenCalledExactlyOnceWith(
