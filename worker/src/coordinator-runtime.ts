@@ -303,13 +303,12 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   }
   if (
     method === "GET" &&
-    path.length === 5 &&
     path[0] === "v1" &&
     path[1] === "admin" &&
     path[2] === "leases" &&
-    path[4] === "lifetime-readback"
+    (path.length === 4 || (path.length === 5 && path[4] === "lifetime-readback"))
   ) {
-    // Read-only provider readback; holding the lifecycle queue would stall admissions on AWS I/O.
+    // Exact lease status and provider readback do not change the admission snapshot.
     return "direct";
   }
   if (

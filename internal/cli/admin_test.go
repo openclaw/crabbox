@@ -14,6 +14,61 @@ import (
 	"testing"
 )
 
+func TestAdminLeasesReadsExactCanonicalID(t *testing.T) {
+	const id = "cbx_abcdef123456"
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		status   int
+		body     string
+		requests int
+	}{
+		{name: "one result", args: []string{"--id", id}, status: 200, body: `{"lease":{"id":"cbx_abcdef123456","state":"released"}}`, requests: 1},
+		{name: "unknown or old broker", args: []string{"--id", id}, status: 404, body: `{"error":"not_found"}`, requests: 1},
+		{name: "different record", args: []string{"--id", id}, status: 200, body: `{"lease":{"id":"cbx_000000000001"}}`, requests: 1},
+		{name: "empty id", args: []string{"--id="}},
+		{name: "positional before id", args: []string{"stray", "--id", id}},
+		{name: "id after flag terminator", args: []string{"--", "--id="}},
+		{name: "slug", args: []string{"--id", "example-lease"}},
+		{name: "list filter", args: []string{"--id", id, "--state", "released"}},
+		{name: "default limit supplied", args: []string{"--id", id, "--limit", "100"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/admin/leases/"+id ||
+					r.Header.Get("Authorization") != "Bearer fixture-admin" {
+					t.Error("expected one exact GET with the configured admin credential")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			t.Setenv("CRABBOX_COORDINATOR", server.URL)
+			t.Setenv("CRABBOX_COORDINATOR_ADMIN_TOKEN", "fixture-admin")
+			var stdout, stderr bytes.Buffer
+			app := App{Stdout: &stdout, Stderr: &stderr}
+			err := app.Run(t.Context(), append([]string{"admin", "leases", "--json"}, tc.args...))
+			if tc.name == "one result" {
+				if err != nil {
+					t.Fatalf("exact lease read: %v", err)
+				}
+				var leases []CoordinatorLease
+				if err := json.Unmarshal(stdout.Bytes(), &leases); err != nil || len(leases) != 1 || leases[0].ID != id || leases[0].State != "released" {
+					t.Fatalf("unexpected exact lease JSON: %s", stdout.String())
+				}
+			} else if err == nil || stdout.Len() != 0 {
+				t.Fatalf("expected an error and no result, got %v and %q", err, stdout.String())
+			}
+			if requests != tc.requests {
+				t.Errorf("requests = %d, want %d", requests, tc.requests)
+			}
+		})
+	}
+}
+
 func TestAdminLeasesUsesConfiguredAuthorization(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
