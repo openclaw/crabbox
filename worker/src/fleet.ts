@@ -4,6 +4,13 @@ import { AsyncMutex, KeyedAsyncMutex } from "./async-mutex";
 import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
+import {
+  awsTransientAMIKey,
+  awsTransientAMIPrefix,
+  awsTransientAMIRetryMs,
+  awsTransientAMISettleMs,
+  type AWSTransientAMIRecord,
+} from "./aws-transient-ami";
 import { AWSVPCCache } from "./aws-vpc-cache";
 import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
@@ -106,6 +113,8 @@ import {
   type AWSMacHost,
   type AWSIngressConfig,
   type AWSPrivateWorkspaceConfig,
+  type AWSTransientAMILifecycle,
+  type AWSTransientAMIRegistration,
 } from "./aws";
 import {
   awsCleanupAuditMatchesLease,
@@ -144,6 +153,7 @@ import {
   checkpointImageBackfillKey,
   checkpointEventKey,
   checkpointKey,
+  checkpointResourceKey,
   checkpointLeaseSourceIdentity,
   checkpointLimits,
   checkpointUseKey,
@@ -519,6 +529,7 @@ import type {
   CoordinatorCheckpointRetention,
   CoordinatorCheckpointScope,
   CoordinatorCheckpointUseClaim,
+  CoordinatorCheckpointResourceClaim,
   CreateAttemptRecord,
   Env,
   ExternalRunnerInput,
@@ -3740,6 +3751,7 @@ export class FleetCoordinator {
     await this.pruneExternalRunners();
     await this.maintainCheckpoints();
     await this.runAzureDeferredCleanups();
+    await this.runAWSTransientAMICleanups();
     await this.runAWSOrphanSweepIfDue("alarm");
     await this.runAzureOrphanSweepIfDue("alarm");
     await this.reconcileAWSIngressIfIdle();
@@ -5376,6 +5388,7 @@ export class FleetCoordinator {
         return true;
       },
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
+      dispatchIdentity: dispatched,
       onProviderKeyCleanupPending: async (existingKey) => {
         const active = await this.state.runExclusive(async () => {
           const current = await this.getLease(dispatched.id);
@@ -20083,6 +20096,9 @@ export class FleetCoordinator {
         awsIngressReconcileRecordKey,
         awsIngressAlarm.dueAt,
       );
+    await this.visitStorageRecords<AWSTransientAMIRecord>(awsTransientAMIPrefix, (record, key) =>
+      retainAlarm(Math.max(now + 1, record.retryAt), "aws-transient-ami", key, record.retryAt),
+    );
     const nextCheckpoint = await this.state.storage.list<CoordinatorCheckpointDueIndex>({
       prefix: checkpointDuePrefix,
       limit: 1,
@@ -20378,6 +20394,125 @@ export class FleetCoordinator {
         time: Math.max(Date.now() + 1000, earliest.time),
       }
     );
+  }
+
+  private async runAWSTransientAMICleanups(): Promise<void> {
+    await this.providerMaintenanceLock.run(async () => {
+      const now = Date.now();
+      let attempts = 0;
+      await this.visitStorageRecords<AWSTransientAMIRecord>(
+        awsTransientAMIPrefix,
+        async (record, key) => {
+          if (attempts >= 8 || record.retryAt > now || awsTransientAMIKey(record) !== key) return;
+          attempts += 1;
+          try {
+            await this.reconcileAWSTransientAMI(record, key);
+          } catch (error) {
+            console.warn(
+              "AWS transient AMI cleanup deferred:",
+              coordinatorErrorMessage(this.env, error),
+            );
+            await this.updateAWSTransientAMI(record, key, {
+              ...record,
+              retryAt: Date.now() + awsTransientAMIRetryMs,
+            });
+          }
+        },
+      );
+    });
+  }
+
+  private async awsTransientAMIHasOwner(
+    record: AWSTransientAMIRecord,
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<boolean> {
+    if (await provisioningOwnsLease(storage, record.leaseID)) return true;
+    const lease = await storage.get<LeaseRecord>(leaseKey(record.leaseID), { noCache: true });
+    return Boolean(
+      lease?.state === "provisioning" &&
+      lease.createdAt === record.leaseCreatedAt &&
+      lease.provisioningRequestStartedAt === record.dispatchStartedAt &&
+      lease.provisioningCoordinatorVersion === record.coordinatorGeneration,
+    );
+  }
+
+  private async updateAWSTransientAMI(
+    expected: AWSTransientAMIRecord,
+    key: string,
+    replacement?: AWSTransientAMIRecord,
+    requireIdle = false,
+  ): Promise<boolean> {
+    return this.state.storage.transaction(async (transaction) => {
+      const current = await transaction.get<AWSTransientAMIRecord>(key);
+      if (
+        !current ||
+        current.nonce !== expected.nonce ||
+        current.imageID !== expected.imageID ||
+        current.retryAt !== expected.retryAt ||
+        current.firstAbsentAt !== expected.firstAbsentAt ||
+        (requireIdle && (await this.awsTransientAMIHasOwner(current, transaction)))
+      ) {
+        return false;
+      }
+      if (replacement) await transaction.put(key, replacement);
+      else await transaction.delete(key);
+      return true;
+    });
+  }
+
+  private async reconcileAWSTransientAMI(
+    record: AWSTransientAMIRecord,
+    key: string,
+  ): Promise<void> {
+    const retry = () =>
+      this.updateAWSTransientAMI(record, key, {
+        ...record,
+        retryAt: Date.now() + awsTransientAMIRetryMs,
+      });
+    if (await this.awsTransientAMIHasOwner(record)) {
+      await retry();
+      return;
+    }
+    await new EC2SpotClient(this.env, record.region).withLeaseOperation(async (session) => {
+      const identity = await session.verifiedIdentity();
+      if (identity.account !== record.accountID || identity.region !== record.region) {
+        throw new AWSLeaseAuthorityError("AWS transient AMI cleanup scope changed");
+      }
+      const imageID = await session.client.findTransientAMI(
+        record,
+        record.accountID,
+        record.imageID,
+      );
+      if (await this.awsTransientAMIHasOwner(record)) {
+        await retry();
+        return;
+      }
+      if (imageID) {
+        const observed = { ...record, imageID, retryAt: Date.now() + awsTransientAMIRetryMs };
+        delete observed.firstAbsentAt;
+        // Keep the discovered identity if the process exits during deregistration.
+        if (
+          (await this.updateAWSTransientAMI(record, key, observed, true)) &&
+          !(await this.awsTransientAMIHasOwner(observed))
+        ) {
+          await session.client.deregisterTransientAMI(imageID);
+        }
+        return;
+      }
+      const observedAt = Date.now();
+      if (
+        record.firstAbsentAt !== undefined &&
+        observedAt - record.firstAbsentAt >= awsTransientAMIRetryMs
+      ) {
+        await this.updateAWSTransientAMI(record, key, undefined, true);
+      } else {
+        await this.updateAWSTransientAMI(record, key, {
+          ...record,
+          firstAbsentAt: record.firstAbsentAt ?? observedAt,
+          retryAt: observedAt + awsTransientAMIRetryMs,
+        });
+      }
+    });
   }
 
   private async runAzureDeferredCleanups(): Promise<void> {
@@ -30637,6 +30772,10 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
+  dispatchIdentity?: Pick<
+    LeaseRecord,
+    "createdAt" | "provisioningRequestStartedAt" | "provisioningCoordinatorVersion"
+  >;
   canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
   providerScope?: string;
@@ -33225,6 +33364,96 @@ export class AWSProvider implements CloudProvider {
     }
   }
 
+  private transientAMILifecycle(
+    leaseID: string,
+    accountID: string,
+    region: string,
+    dispatch: ProviderProvisioningContext["dispatchIdentity"],
+  ): AWSTransientAMILifecycle {
+    if (!dispatch?.provisioningRequestStartedAt || !dispatch.provisioningCoordinatorVersion) {
+      throw new Error("AWS transient AMI registration requires a persisted dispatch identity");
+    }
+    const scope = { accountID, region };
+    const identity = {
+      ...scope,
+      leaseID,
+      leaseCreatedAt: dispatch.createdAt,
+      dispatchStartedAt: dispatch.provisioningRequestStartedAt,
+      coordinatorGeneration: dispatch.provisioningCoordinatorVersion,
+    };
+    const keyFor = (registration: AWSTransientAMIRegistration) =>
+      awsTransientAMIKey({ ...scope, ...registration });
+    return {
+      reserve: async (registration) => {
+        const record = {
+          ...identity,
+          ...registration,
+          retryAt: Date.now() + awsTransientAMISettleMs,
+        };
+        await this.storage.transaction(async (transaction) => {
+          const lease = await transaction.get<LeaseRecord>(leaseKey(leaseID));
+          if (
+            !lease ||
+            lease.provider !== "aws" ||
+            lease.state !== "provisioning" ||
+            lease.createdAt !== record.leaseCreatedAt ||
+            lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+            lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+            awsProviderScopeAccount(lease.providerScope) !== accountID ||
+            Date.parse(lease.expiresAt) <= Date.now()
+          ) {
+            throw new CreateAttemptCanceledError();
+          }
+          const resource = await transaction.get<CoordinatorCheckpointResourceClaim>(
+            checkpointResourceKey("aws", scope, "aws-ebs-snapshot", registration.snapshotID),
+          );
+          if (resource || lease.checkpointID) {
+            const checkpoint = resource
+              ? await transaction.get<CoordinatorCheckpointRecord>(
+                  checkpointKey(resource.checkpointID),
+                )
+              : undefined;
+            if (
+              !checkpoint ||
+              checkpoint.state !== "ready" ||
+              checkpoint.generation !== resource?.generation ||
+              (lease.checkpointID && lease.checkpointID !== checkpoint.id)
+            ) {
+              throw new CheckpointError(
+                "checkpoint_in_use",
+                "AWS checkpoint cannot accept a transient AMI registration",
+              );
+            }
+          }
+          const key = awsTransientAMIKey(record);
+          if (await transaction.get(key)) {
+            throw new Error("AWS transient AMI registration already reserved");
+          }
+          await transaction.put(key, record);
+        });
+      },
+      capture: async (registration, imageID) => {
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (!current || (current.imageID && current.imageID !== imageID)) {
+            throw new Error("AWS transient AMI registration reservation changed");
+          }
+          await transaction.put(key, { ...current, imageID });
+        });
+      },
+      complete: async (registration, imageID) => {
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (current && (!current.imageID || current.imageID === imageID)) {
+            await transaction.delete(key);
+          }
+        });
+      },
+    };
+  }
+
   async createServerWithFallback(
     config: ReturnType<typeof leaseConfig>,
     leaseID: string,
@@ -33304,6 +33533,16 @@ export class AWSProvider implements CloudProvider {
                   ? { reserveCandidate: provisioning.reserveCandidate }
                   : {}),
                 vpcCache: new AWSVPCCache(this.storage, authenticatedAccount, region),
+                ...(config.awsSnapshot
+                  ? {
+                      transientAMIs: this.transientAMILifecycle(
+                        leaseID,
+                        authenticatedAccount,
+                        region,
+                        provisioning.dispatchIdentity,
+                      ),
+                    }
+                  : {}),
                 onOwnedKeyCleanupRequired: async (existingKey: boolean) => {
                   await provisioning.onProviderKeyCleanupPending?.(existingKey);
                   ownedKeyRequiresCleanup = true;

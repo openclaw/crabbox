@@ -1,3 +1,4 @@
+import { awsTransientAMISnapshotPrefix } from "./aws-transient-ami";
 import type { CoordinatorStorage, CoordinatorStorageView } from "./coordinator-runtime";
 import { sha256Hex } from "./encoding";
 import { orgMatchesForAccounting, sameOrgIdentityKey } from "./org-identity";
@@ -1848,6 +1849,24 @@ export async function claimCheckpointDeletion(
             "checkpoint_source_mismatch",
             "checkpoint exact provider ownership is missing",
           );
+        }
+        if (
+          previous.provider === "aws" &&
+          previous.scope.accountID &&
+          alias.kind === "aws-ebs-snapshot" &&
+          (
+            await transaction.list({
+              prefix: awsTransientAMISnapshotPrefix(
+                previous.scope.accountID,
+                previous.scope.region,
+                alias.id,
+              ),
+              limit: 1,
+              noCache: true,
+            })
+          ).size
+        ) {
+          throw new CheckpointError("checkpoint_in_use", "checkpoint has pending AMI cleanup");
         }
       }),
     );

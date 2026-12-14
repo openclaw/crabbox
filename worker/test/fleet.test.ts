@@ -15,6 +15,11 @@ import {
 import { EC2SpotClient, AWSLeaseAuthorityError, awsLeaseImageIdentity } from "../src/aws";
 import { RefreshingAWSFetchClient } from "../src/aws-fetch-client";
 import {
+  awsTransientAMIKey,
+  awsTransientAMIRetryMs,
+  type AWSTransientAMIRecord,
+} from "../src/aws-transient-ami";
+import {
   AzureClient,
   AzureProvisioningRejectedError,
   azureOwnedDeleteClaimKey,
@@ -16939,6 +16944,78 @@ describe("fleet lease identity and idle", () => {
       );
     },
   );
+
+  it("recovers a lost AWS AMI identity and waits for repeated absence before clearing it", async () => {
+    const storage = new MemoryStorage();
+    const now = Date.now();
+    let currentTime = now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => currentTime);
+    onTestFinished(() => clock.mockRestore());
+    const fleet = testFleet(
+      storage,
+      {},
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" },
+    );
+    await fleet.ready();
+    const recover = fleet as unknown as { runAWSTransientAMICleanups(): Promise<void> };
+    const record: AWSTransientAMIRecord = {
+      name: "crabbox-transient",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+      accountID: "123456789012",
+      region: "eu-west-1",
+      leaseID: "cbx_000000000001",
+      leaseCreatedAt: new Date(now - 3600_000).toISOString(),
+      dispatchStartedAt: new Date(now - 3600_000).toISOString(),
+      coordinatorGeneration: "before-restart",
+      retryAt: now,
+    };
+    const key = awsTransientAMIKey(record);
+    storage.seed(key, record);
+    vi.stubGlobal("fetch", async () =>
+      ec2XMLResponse(
+        "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/test</Arn><UserId>TEST</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>",
+      ),
+    );
+    const imageID = "ami-000000000001";
+    const find = vi.spyOn(EC2SpotClient.prototype, "findTransientAMI");
+    const deregister = vi.spyOn(EC2SpotClient.prototype, "deregisterTransientAMI");
+    deregister.mockResolvedValue(undefined);
+
+    // A new owner observed during discovery takes precedence over the proposed deletion.
+    find.mockImplementationOnce(async () => {
+      storage.seed(
+        `lease:${record.leaseID}`,
+        testLease({
+          id: record.leaseID,
+          state: "provisioning",
+          createdAt: record.leaseCreatedAt,
+          provisioningRequestStartedAt: record.dispatchStartedAt,
+          provisioningCoordinatorVersion: record.coordinatorGeneration,
+        }),
+      );
+      return imageID;
+    });
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).not.toHaveBeenCalled();
+    expect(await storage.get(key)).toMatchObject({ retryAt: now + awsTransientAMIRetryMs });
+
+    await storage.delete(`lease:${record.leaseID}`);
+    currentTime += awsTransientAMIRetryMs;
+    find.mockResolvedValueOnce(imageID);
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).toHaveBeenCalledExactlyOnceWith(imageID);
+    expect(await storage.get(key)).toMatchObject({ imageID });
+
+    find.mockResolvedValue(undefined);
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toMatchObject({ firstAbsentAt: currentTime });
+
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+  });
 
   it("does not postpone the first AWS orphan sweep alarm on repeated scheduling", async () => {
     const storage = new MemoryStorage();

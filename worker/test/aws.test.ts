@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type AWSTransientAMIRegistration,
   EC2SpotClient,
   addRunInstancesTagSpecifications,
   applyAWSRunInstanceTargetOptions,
@@ -4013,7 +4014,7 @@ describe("aws provider", () => {
     expect(result.server.hostID).toBe("h-mac2-b");
   });
 
-  it("waits for transient AMIs before launching from EBS snapshots", async () => {
+  it.each([true, false])("settles the transient AMI record (%s)", async (deregistered) => {
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       expect(new URL(request.url).hostname).toBe("servicequotas.eu-west-1.amazonaws.com");
@@ -4048,6 +4049,9 @@ describe("aws provider", () => {
     };
     client.ec2 = async (action, params) => {
       calls.push(`${action}:${params?.ImageId ?? ""}`);
+      if (action === "DeregisterImage" && !deregistered) {
+        throw new Error("provider busy");
+      }
       if (action === "DescribeInstanceTypes") {
         return {
           instanceTypeSet: {
@@ -4083,16 +4087,32 @@ describe("aws provider", () => {
       "cbx_123456789abc",
       "blue-lobster",
       "owner",
+      {
+        transientAMIs: {
+          reserve: async () => {
+            calls.push("reserve-image");
+          },
+          capture: async (_registration, id) => {
+            calls.push(`capture:${id}`);
+          },
+          complete: async () => {
+            calls.push("complete-image");
+          },
+        },
+      },
     );
 
     expect(calls).toEqual([
       "ensure-key",
-      "register-snapshot",
+      "reserve-image",
       "security-group",
+      "register-snapshot",
+      "capture:ami-transient",
       "wait:ami-transient",
       "DescribeInstanceTypes:",
       "RunInstances:ami-transient",
       "DeregisterImage:ami-transient",
+      ...(deregistered ? ["complete-image"] : []),
     ]);
     expect(await gunzipBase64(userData)).not.toContain("\napt:\n");
   });
@@ -4157,7 +4177,7 @@ describe("aws provider", () => {
       { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
       "eu-west-1",
     ) as unknown as EC2SpotClient & {
-      registerSnapshotImage: (snapshotID: string, leaseID: string) => Promise<string>;
+      registerSnapshotImage: (registration: AWSTransientAMIRegistration) => Promise<string>;
       ec2: (action: string, params?: Record<string, string>) => Promise<Record<string, unknown>>;
     };
     const registerParams: Record<string, string>[] = [];
@@ -4184,13 +4204,95 @@ describe("aws provider", () => {
       throw new Error(`unexpected ${action}`);
     };
 
-    const imageID = await client.registerSnapshotImage("snap-000000000001", "cbx_123456789abc");
+    const imageID = await client.registerSnapshotImage({
+      name: "crabbox-fork",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+    });
 
     expect(imageID).toBe("ami-transient");
     expect(registerParams[0]).toMatchObject({
       Architecture: "arm64",
       RootDeviceName: "/dev/xvda",
       "BlockDeviceMapping.1.DeviceName": "/dev/xvda",
+      "TagSpecification.1.Tag.4.Key": "crabbox_transient_ami_registration",
+      "TagSpecification.1.Tag.4.Value": "registration",
+    });
+  });
+
+  it("recovers only one self-owned AMI with the reserved name, nonce and root snapshot", async () => {
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "eu-west-1",
+    ) as unknown as EC2SpotClient & {
+      ec2: (action: string, params?: Record<string, string>) => Promise<Record<string, unknown>>;
+    };
+    const registration = {
+      name: "crabbox-cbx-123456789abc-registration",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+    };
+    const account = "123456789012";
+    const image = {
+      imageId: "ami-000000000001",
+      imageOwnerId: account,
+      name: registration.name,
+      rootDeviceName: "/dev/sda1",
+      blockDeviceMapping: {
+        item: { deviceName: "/dev/sda1", ebs: { snapshotId: registration.snapshotID } },
+      },
+      tagSet: {
+        item: [
+          { key: "crabbox", value: "true" },
+          { key: "created_by", value: "crabbox" },
+          { key: "crabbox_transient_ami_registration", value: registration.nonce },
+          { key: "transient_checkpoint_snapshot", value: registration.snapshotID },
+        ],
+      },
+    };
+    const api = vi.fn<typeof client.ec2>(async () => ({
+      requestId: "req-lookup",
+      imagesSet: { item: image },
+    }));
+    client.ec2 = api;
+
+    await expect(client.findTransientAMI(registration, account)).resolves.toBe(image.imageId);
+    expect(api).toHaveBeenCalledWith(
+      "DescribeImages",
+      expect.objectContaining({
+        "Owner.1": "self",
+        "Filter.1.Name": "name",
+        "Filter.1.Value.1": registration.name,
+      }),
+      { exactResponseEnvelope: true },
+    );
+
+    api.mockResolvedValueOnce({ requestId: "req-lookup", imagesSet: "" });
+    await expect(client.findTransientAMI(registration, account)).resolves.toBeUndefined();
+
+    const mismatchedImages = [
+      [image, { ...image, imageId: "ami-000000000002" }],
+      { ...image, imageOwnerId: "234567890123" },
+      {
+        ...image,
+        tagSet: { item: image.tagSet.item.filter((tag) => tag.value !== registration.nonce) },
+      },
+      { ...image, rootDeviceName: "/dev/sdb" },
+    ];
+    await Promise.all(
+      mismatchedImages.map((item) => {
+        api.mockResolvedValueOnce({ requestId: "req-lookup", imagesSet: { item } });
+        return expect(client.findTransientAMI(registration, account)).rejects.toThrow("identity");
+      }),
+    );
+
+    api.mockResolvedValueOnce({ requestId: "req-lookup" });
+    await expect(client.findTransientAMI(registration, account)).rejects.toThrow("incomplete");
+
+    await client.deregisterTransientAMI(image.imageId);
+    expect(api).toHaveBeenLastCalledWith("DeregisterImage", {
+      ImageId: image.imageId,
+      DeleteAssociatedSnapshots: "false",
     });
   });
 

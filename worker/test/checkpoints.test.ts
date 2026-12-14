@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { awsTransientAMIKey } from "../src/aws-transient-ami";
 import {
   CheckpointError,
   abortCheckpointProvisioningForLease,
@@ -6341,6 +6342,33 @@ describe("coordinator-managed checkpoints", () => {
       (await coordinator.fetch(checkpointRequest("DELETE", `/v1/checkpoints/${checkpointID}`)))
         .status,
     ).toBe(200);
+  });
+
+  it("blocks checkpoint deletion until transient AMI cleanup confirms the backing snapshot is free", async () => {
+    const { coordinator, storage, deleteImage } = await checkpointFixture();
+    const id = "chk_transient_ami";
+    expect((await createCheckpoint(coordinator, id)).status).toBe(201);
+    const checkpoint = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id)))!;
+    const accountID = checkpoint.scope.accountID!;
+    const registration = {
+      accountID,
+      region: checkpoint.scope.region,
+      snapshotID: checkpoint.image!.id,
+      nonce: "held-fork",
+    };
+    const key = awsTransientAMIKey(registration);
+    await storage.put(key, registration);
+    const deletion = await coordinator.fetch(checkpointRequest("DELETE", `/v1/checkpoints/${id}`));
+    expect(deletion.status).toBe(409);
+    await expect(deletion.json()).resolves.toMatchObject({ error: "checkpoint_in_use" });
+    expect(deleteImage).not.toHaveBeenCalled();
+    expect(await storage.get(checkpointKey(id))).toMatchObject({ state: "ready" });
+
+    await storage.delete(key);
+    expect(
+      (await coordinator.fetch(checkpointRequest("DELETE", `/v1/checkpoints/${id}`))).status,
+    ).toBe(200);
+    expect(deleteImage).toHaveBeenCalledOnce();
   });
 
   it("retains sanitized retry state after provider failure and finalizes only after successful retry", async () => {
