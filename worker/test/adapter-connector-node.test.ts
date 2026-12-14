@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => ({
   ready: vi.fn<() => Promise<void>>(async () => {}),
   token: "ab".repeat(32),
   lifecycleToken: "cd".repeat(32),
+  env: {} as Env,
 }));
 
 // Load the actual HTTP/upgrade handlers on a kernel-assigned loopback port.
@@ -33,7 +34,7 @@ vi.mock("node:http", async (importOriginal) => {
 
 vi.mock("../node/aws-deployment", () => ({
   nodeCoordinatorEnv: () =>
-    ({
+    Object.assign(fixture.env, {
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: fixture.token,
       CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: fixture.lifecycleToken,
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "example-adapter",
@@ -42,7 +43,7 @@ vi.mock("../node/aws-deployment", () => ({
       CRABBOX_SHARED_TOKEN: "synthetic-shared",
       CRABBOX_SHARED_OWNER: "operator@example.com",
       CRABBOX_DEFAULT_ORG: "example-org",
-    }) as Env,
+    }),
   createAWSDeploymentGuard: () => ({ start: async () => {}, ready: fixture.ready }),
   requiresAWSDeploymentReadiness: () => false,
 }));
@@ -143,6 +144,40 @@ describe("Node adapter connector boundary", () => {
     });
     expect(ordinary.status).toBe(200);
     await ordinary.arrayBuffer();
+    expect(fixture.fleetFetch.mock.lastCall?.[0].headers.get("x-crabbox-owner")).toBe(
+      "operator@example.com",
+    );
+  });
+
+  it.each([
+    ["token", "CRABBOX_ADMIN_TOKEN"],
+    ["token", "CRABBOX_SHARED_TOKEN"],
+    ["lifecycleToken", "CRABBOX_ADMIN_TOKEN"],
+    ["lifecycleToken", "CRABBOX_SHARED_TOKEN"],
+  ] as const)(
+    "reserves cookie-derived %s against %s on the actual Node entry",
+    async (key, ordinaryKey) => {
+      const previous = fixture.env[ordinaryKey];
+      fixture.env[ordinaryKey] = fixture[key];
+      try {
+        fixture.fleetFetch.mockClear();
+        const response = await nodeResponse(origin + "/portal", {
+          cookie: `__Host-crabbox_session=${fixture[key]}`,
+        });
+        expect(response.status).toBe(302);
+        expect(fixture.fleetFetch).not.toHaveBeenCalled();
+      } finally {
+        fixture.env[ordinaryKey] = previous;
+      }
+    },
+  );
+
+  it("keeps an ordinary browser credential on its existing Node path", async () => {
+    fixture.fleetFetch.mockClear();
+    const response = await nodeResponse(origin + "/portal", {
+      cookie: "__Host-crabbox_session=synthetic-shared",
+    });
+    expect(response.status).toBe(200);
     expect(fixture.fleetFetch.mock.lastCall?.[0].headers.get("x-crabbox-owner")).toBe(
       "operator@example.com",
     );

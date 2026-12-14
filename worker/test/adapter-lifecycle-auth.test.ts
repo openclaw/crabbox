@@ -9,6 +9,7 @@ import {
   userTokenSigningConfigurationError,
   type AuthRequestContext,
 } from "../src/auth";
+import { portalSessionCookieName } from "../src/cookies";
 import { coordinatorDiagnosticText, coordinatorErrorMessage } from "../src/coordinator-diagnostics";
 import { prepareCoordinatorRequest, routeCoordinatorRequest } from "../src/coordinator-entry";
 import worker from "../src/index";
@@ -50,6 +51,66 @@ function request(path = registration, method = "PUT", bearer = token) {
 }
 
 describe("adapter lifecycle credential boundary", () => {
+  it.each([
+    ["CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN", "CRABBOX_ADMIN_TOKEN"],
+    ["CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN", "CRABBOX_SHARED_TOKEN"],
+    ["CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN", "CRABBOX_ADMIN_TOKEN"],
+    ["CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN", "CRABBOX_SHARED_TOKEN"],
+  ] as const)(
+    "reserves cookie-derived %s before ordinary %s authorization",
+    async (key, ordinaryKey) => {
+      const scopedToken = env[key]!;
+      const configured = { ...env, [ordinaryKey]: scopedToken };
+      const incoming = new Request("https://example.test/portal", {
+        headers: {
+          cookie: `${portalSessionCookieName}=${scopedToken}`,
+          "x-authenticated-user": "forged@example.com",
+          "x-crabbox-proxy-secret": "proxy-secret",
+        },
+      });
+      const fleet = vi.fn<(request: Request) => Promise<Response>>();
+      const response = await routeCoordinatorRequest(incoming, configured, fleet, {
+        trustedProxy: true,
+      });
+      expect(response.status).toBe(302);
+      expect(fleet).not.toHaveBeenCalled();
+      const workerEnv = {
+        ...configured,
+        FLEET: { idFromName: () => "default", get: () => ({ fetch: fleet }) },
+      } as unknown as Env;
+      expect((await worker.fetch(incoming, workerEnv)).status).toBe(302);
+      expect(fleet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves a legitimate signed portal session on the shared entry", async () => {
+    const configured = { ...env, CRABBOX_SESSION_SECRET: "independent-session-secret" };
+    const identity = {
+      owner: "github:12345",
+      ownerSource: "github-verified-email" as const,
+      org: "example-org",
+      login: "example-user",
+      githubAccessToken: "synthetic-github-token",
+    };
+    const session = await issuePortalToken(configured, identity);
+    const fleet = vi.fn<(request: Request) => Promise<Response>>(async (forwarded) => {
+      expect(forwarded.headers.get("x-crabbox-owner")).toBe(identity.owner);
+      expect(forwarded.headers.get("x-crabbox-admin")).toBe("false");
+      expect(forwarded.headers.has(scopeHeader)).toBe(false);
+      return Response.json({ ok: true });
+    });
+    const response = await routeCoordinatorRequest(
+      new Request("https://example.test/portal", {
+        headers: { cookie: `${portalSessionCookieName}=${session}` },
+      }),
+      configured,
+      fleet,
+      { githubMembership: async () => {} },
+    );
+    expect(response.status).toBe(200);
+    expect(fleet).toHaveBeenCalledOnce();
+  });
+
   it.each([
     [registration, "PUT"],
     [release, "POST"],

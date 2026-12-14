@@ -9208,16 +9208,19 @@ export class FleetCoordinator {
       ) {
         return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
       }
-      // Exact lookup deliberately excludes slugs, create intents, and managed-workspace
-      // recovery. The existing completion lock rechecks this immutable generation.
+      // Authorize the exact owner and generation, not share visibility, before
+      // provider comparisons. The completion lock repeats this ordering.
       const current = await this.getLease(leaseID);
       if (
         !current ||
         current.id !== leaseID ||
-        !this.leaseVisibleToRequest(current, request, false)
+        current.owner !== requestOwner(request) ||
+        current.org !== requestOrg(request, this.env) ||
+        current.workspaceID ||
+        !runtimeAdapterDeleteCompletionMatches(current, completion)
       )
         return notFound();
-      if (current.workspaceID || current.provider !== body.expectedProvider) {
+      if (current.provider !== body.expectedProvider) {
         return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
       }
       return await this.completeRuntimeAdapterDelete(
@@ -9453,12 +9456,7 @@ export class FleetCoordinator {
     expectedProvider?: string,
     scoped = false,
   ): Promise<Response> {
-    if (
-      !isRegisteredLease(lease) ||
-      lease.runtimeAdapterID !== completion.adapterID ||
-      lease.runtimeAdapterWorkspaceID !== completion.workspaceID ||
-      lease.runtimeAdapterRegistrationID !== completion.registrationID
-    ) {
+    if (!runtimeAdapterDeleteCompletionMatches(lease, completion)) {
       return json(
         {
           error: "runtime_adapter_delete_completion_mismatch",
@@ -10888,6 +10886,19 @@ export class FleetCoordinator {
     const result = await this.state.runExclusive(
       async (): Promise<RuntimeAdapterDeleteFinalization> => {
         const current = await this.getLease(lease.id);
+        const matchesCompletion =
+          current &&
+          current.owner === lease.owner &&
+          current.org === lease.org &&
+          runtimeAdapterDeleteCompletionMatches(current, completion);
+        // Scoped credentials cannot observe a replacement binding's provider.
+        // Ordinary completion retains its existing provider-error precedence.
+        if (
+          exactProvider &&
+          (!matchesCompletion || current.id !== lease.id || current.workspaceID)
+        ) {
+          return { status: "mismatch" };
+        }
         if (
           current &&
           expectedProvider &&
@@ -10897,15 +10908,7 @@ export class FleetCoordinator {
         ) {
           return { status: "provider-mismatch" };
         }
-        if (
-          !current ||
-          !isRegisteredLease(current) ||
-          current.owner !== lease.owner ||
-          current.org !== lease.org ||
-          current.runtimeAdapterID !== completion.adapterID ||
-          current.runtimeAdapterWorkspaceID !== completion.workspaceID ||
-          current.runtimeAdapterRegistrationID !== completion.registrationID
-        ) {
+        if (!current || !matchesCompletion) {
           return { status: "mismatch" };
         }
         const dispatchUntil = Date.parse(current.runtimeAdapterDeleteDispatchUntil ?? "");
@@ -24876,6 +24879,18 @@ async function runtimeAdapterDeleteDispatchSafeToClear(
     .json()
     .catch(() => undefined);
   return !["adapter_timeout", "adapter_unavailable"].includes(runtimeAdapterErrorCode(body) ?? "");
+}
+
+function runtimeAdapterDeleteCompletionMatches(
+  lease: LeaseRecord,
+  completion: RuntimeAdapterDeleteCompletion,
+): boolean {
+  return (
+    isRegisteredLease(lease) &&
+    lease.runtimeAdapterID === completion.adapterID &&
+    lease.runtimeAdapterWorkspaceID === completion.workspaceID &&
+    lease.runtimeAdapterRegistrationID === completion.registrationID
+  );
 }
 
 function runtimeAdapterDeleteCompletion(

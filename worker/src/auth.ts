@@ -106,6 +106,9 @@ export async function authenticateRequest(
   portalCookieToken?: string,
 ): Promise<AuthContext | undefined> {
   const token = bearerToken(request);
+  // Browser sessions can become bearers after ingress reservation. Recheck at
+  // the authority owner so a scoped secret cannot acquire ordinary privileges.
+  if (token && scopedAdapterSecretOverlap(token, env)) return undefined;
   const trustedIdentity = context.trustedProxy ? trustedProxyIdentity(request, env) : undefined;
   if (portalCookieToken) {
     const payload = await verifyPortalToken(portalCookieToken, env).catch(() => undefined);

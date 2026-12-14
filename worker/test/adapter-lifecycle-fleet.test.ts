@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { routeCoordinatorRequest } from "../src/coordinator-entry";
 import {
   coordinatorRequestQueue,
   type CloudflareCoordinatorRuntime,
 } from "../src/coordinator-runtime";
 import { FleetDurableObject } from "../src/fleet";
+import worker from "../src/index";
+import { orgKeyForLabel } from "../src/org-identity";
 import type { Env, LeaseRecord } from "../src/types";
 import { ProvisioningTestStorage } from "./provisioning-fixtures";
 
@@ -72,15 +73,21 @@ async function fixture() {
     "scoped-lifecycle-test",
   );
   await Promise.all(initializers);
+  const workerEnv = {
+    ...env,
+    FLEET: {
+      idFromName: () => "default",
+      get: () => ({ fetch: (request: Request) => fleet.fetch(request) }),
+    },
+  } as unknown as Env;
   const send = (path: string, method: string, body: unknown, bearer = token) =>
-    routeCoordinatorRequest(
+    worker.fetch(
       new Request(`https://example.test${path}`, {
         method,
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
-      env,
-      (request) => fleet.fetch(request),
+      workerEnv,
     );
   expect((await send(`/v1/adapters/${adapter}/ticket`, "POST", {}, connector)).status).toBe(200);
   return {
@@ -124,7 +131,7 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
       (await f.register({ ...registration, runtimeAdapterRegistrationID: "generation-two" }))
         .status,
     ).toBe(200);
-    expect((await f.release()).status).toBe(409);
+    expect((await f.release()).status).toBe(404);
     expect(await f.lease()).toMatchObject({
       state: "active",
       runtimeAdapterRegistrationID: "generation-two",
@@ -240,7 +247,7 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     const f = await fixture();
     expect((await f.register()).status).toBe(201);
     const original = await f.lease();
-    expect([403, 409]).toContain((await f.release(body)).status);
+    expect([403, 404]).toContain((await f.release(body)).status);
     expect(await f.lease()).toEqual(original);
   });
 
@@ -295,7 +302,44 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     expect((await f.lease())?.runtimeAdapterID).toBeUndefined();
   });
 
-  it("rechecks the generation inside the final release commit fence", async () => {
+  it.each([
+    { id: "sibling-lease" },
+    { owner: "bob@example.com", share: { users: { "alice@example.com": "manage" } } },
+    { org: orgKeyForLabel("sibling-org"), share: { users: { "alice@example.com": "manage" } } },
+    { lifecycle: "managed" },
+    { workspaceID: "managed-workspace" },
+    { runtimeAdapterID: undefined },
+    { runtimeAdapterID: "sibling-adapter" },
+    { runtimeAdapterWorkspaceID: "sibling-workspace" },
+    { runtimeAdapterRegistrationID: "generation-two" },
+  ])("denies an out-of-scope record independently of provider: %j", async (override) => {
+    const f = await fixture();
+    expect((await f.register()).status).toBe(201);
+    const original = { ...(await f.lease()), ...override };
+    await f.storage.put(`lease:${leaseID}`, original);
+    await Promise.all(
+      ["external", "gcp"].map(async (expectedProvider) => {
+        const response = await f.release({ ...completion, expectedProvider });
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found" });
+      }),
+    );
+    expect(await f.lease()).toEqual(original);
+  });
+
+  it.each(
+    [
+      { id: "sibling-lease" },
+      { owner: "bob@example.com" },
+      { org: orgKeyForLabel("sibling-org") },
+      { lifecycle: "managed" },
+      { workspaceID: "managed-workspace" },
+      { runtimeAdapterID: undefined },
+      { runtimeAdapterID: "sibling-adapter" },
+      { runtimeAdapterWorkspaceID: "sibling-workspace" },
+      { runtimeAdapterRegistrationID: "generation-two" },
+    ].flatMap((override) => ["external", "gcp"].map((provider) => ({ ...override, provider }))),
+  )("rechecks scope before provider in the final release fence: %j", async (override) => {
     const f = await fixture();
     expect((await f.register()).status).toBe(201);
     const entered = deferred();
@@ -312,20 +356,13 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
     // Model an already committed replacement seen by the final locked read.
     // The real Durable Object owns the release queue and per-lease delete lock.
     const current = f.storage.values.get(`lease:${leaseID}`) as LeaseRecord;
-    f.storage.values.set(`lease:${leaseID}`, {
-      ...current,
-      runtimeAdapterID: "sibling-adapter",
-      runtimeAdapterWorkspaceID: "sibling-workspace",
-      runtimeAdapterRegistrationID: "generation-two",
-    });
+    const replacement = { ...current, ...override };
+    f.storage.values.set(`lease:${leaseID}`, replacement);
     proceed.resolve();
     const response = await release;
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "lease_state_changed" });
-    expect(await f.lease()).toMatchObject({
-      state: "active",
-      runtimeAdapterRegistrationID: "generation-two",
-    });
+    expect(await f.lease()).toEqual(replacement);
   });
 
   it("keeps registration queued and release outside the outer queue", () => {
