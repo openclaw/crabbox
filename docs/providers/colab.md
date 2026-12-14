@@ -6,7 +6,7 @@ SSH lease.
 
 ## Prerequisites
 
-Install `google-colab-cli` (0.8.1 or compatible) outside the repository and
+On a Linux or macOS host, install `google-colab-cli` (0.8.1 or compatible) outside the repository and
 put `colab` on your PATH. Sign in through the Colab CLI and check `colab usage`.
 The CLI uses local OpenSSH for remote commands. Provide a matching local
 SSH identity: the default public keys are `~/.ssh/id_ed25519.pub` and
@@ -55,4 +55,8 @@ before a claim was recorded, check `colab sessions` for a remaining runtime.
 Keep the same Google account selected until release. An assignment missing
 before stop is not proof of termination. Crabbox retains the claim for manual
 reconciliation; inspect the original account even if the current list is empty.
-Command execution requires the local Colab CLI's SSH prerequisites.
+If Colab acknowledged the exact stop but confirmation failed, retry
+`crabbox stop` with the same lease ID. The provider rechecks inventory
+without issuing a second stop. Inventory checks use a temporary private
+copy of the CLI session file, so a different account cannot prune the
+original binding during status or list.

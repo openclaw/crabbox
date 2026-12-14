@@ -43,6 +43,8 @@ usage)
  echo "Usage rate: 0.00/hr"
  if test -e "$HOME/nonempty"; then echo "Active assignments: 1"; else echo "Active assignments: 0"; fi;;
 sessions)
+ if test -f "$HOME/prune"; then : > "$cfg"; echo '[colab] Pruned 1 stale local session(s).'; echo '[colab] No active sessions found on server.'; exit 0; fi
+ if test -f "$HOME/offline" && test -f "$HOME/stopped";then exit 1;fi
  if test -e "$HOME/list"; then while read -r line; do echo "$line"; done < "$HOME/list"; exit; fi
  if test -s "$cfg"; then row lease cpu-example
  elif test -e "$HOME/orphan"; then row '?' cpu-example
@@ -53,6 +55,7 @@ new)
  echo '[colab] Session READY.';;
 stop)
  test "$*" = "stop -s cpu-example"
+ : > "$HOME/stopped"
  : > "$cfg";;
 upload) test "$2 $3 $4" = "-s lease --" && test "$5" = "$HOME/file name" && test "$6" = archive;;
 ssh)
@@ -238,5 +241,59 @@ func TestNoIdentityBeforeAllocation(t *testing.T) {
 	t.Setenv("CRABBOX_COLAB_IDENTITY", "")
 	if err := tr.preflight(t.Context()); err == nil {
 		t.Fatal("missing identity accepted")
+	}
+}
+
+func TestInventoryPreservesBinding(t *testing.T) {
+	tr := fakeCLI(t)
+	ep, err := tr.create(t.Context(), "lease", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeFile(t, "prune", "")
+	if ok, err := tr.exists(t.Context(), "lease", ep); err != nil || ok {
+		t.Fatalf("unexpected inventory: %v %v", ok, err)
+	}
+	if err := os.Remove(filepath.Join(os.Getenv("HOME"), "prune")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.stop(t.Context(), "lease", ep); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestRetryAfterStopAcknowledged(t *testing.T) {
+	tr := fakeCLI(t)
+	ep, err := tr.create(t.Context(), "lease", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeFile(t, "offline", "")
+	if tr.stop(t.Context(), "lease", ep) == nil {
+		t.Fatal("accepted unconfirmed stop")
+	}
+	if err := os.Remove(filepath.Join(os.Getenv("HOME"), "offline")); err != nil {
+		t.Fatal(err)
+	}
+	if tr.stop(t.Context(), "lease", "cpu-other") == nil {
+		t.Fatal("accepted unrelated receipt")
+	}
+	retry := *tr
+	if err := retry.stop(t.Context(), "lease", ep); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "log"))
+	if err != nil || strings.Count(string(log), "stop -s ") != 1 {
+		t.Fatal("expected exactly one stop")
+	}
+}
+
+func TestSupportedHosts(t *testing.T) {
+	if !supportedHost("linux") || !supportedHost("darwin") || supportedHost("windows") {
+		t.Fatal("unexpected Colab host support")
+	}
+	if !supportedHost(runtime.GOOS) {
+		if _, err := newTransport(); err == nil || !strings.Contains(err.Error(), "Linux or macOS") {
+			t.Fatalf("unexpected startup result: %v", err)
+		}
 	}
 }

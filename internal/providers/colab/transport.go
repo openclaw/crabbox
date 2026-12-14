@@ -24,7 +24,12 @@ type transport struct {
 	env                   []string
 }
 
+func supportedHost(host string) bool { return host == "linux" || host == "darwin" }
+
 func newTransport() (*transport, error) {
+	if !supportedHost(runtime.GOOS) {
+		return nil, errors.New("Colab requires a Linux or macOS host")
+	}
 	binary, err := exec.LookPath("colab")
 	if err != nil {
 		return nil, errors.New("install google-colab-cli (0.8.1 or compatible) on PATH")
@@ -175,7 +180,29 @@ func (t *transport) sessions(ctx context.Context, name string) (map[string]strin
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	out, err := t.control(ctx, name, "sessions")
+	// Colab refreshes and prunes its store even for read-only inventory.
+	// Never give that operation the only copy of the lease binding.
+	snapshot, err := os.CreateTemp(t.dir, "inventory-*.json")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(snapshot.Name())
+	if info != nil {
+		data, readErr := os.ReadFile(t.config(name))
+		if readErr != nil {
+			snapshot.Close()
+			return nil, readErr
+		}
+		if _, err = snapshot.Write(data); err != nil {
+			snapshot.Close()
+			return nil, err
+		}
+	}
+	if err = snapshot.Close(); err != nil {
+		return nil, err
+	}
+	inventory := strings.TrimSuffix(filepath.Base(snapshot.Name()), ".json")
+	out, err := t.control(ctx, inventory, "sessions")
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +229,7 @@ func (t *transport) sessions(ctx context.Context, name string) (map[string]strin
 	if empty {
 		// With an empty store, 0.8.1 can turn an auth failure into an empty
 		// listing. Require authenticated usage too, even after balance depletion.
-		usage, err := t.control(ctx, name, "usage")
+		usage, err := t.control(ctx, inventory, "usage")
 		if err != nil {
 			return nil, err
 		}
@@ -272,15 +299,29 @@ func (t *transport) stop(ctx context.Context, name, endpoint string) error {
 	if err != nil {
 		return err
 	}
-	if !active {
-		return errors.New("Colab assignment not visible before stop; verify the original Google account and runtime manually")
-	}
-	if _, err := t.control(ctx, name, "stop", "-s", endpoint); err != nil {
-		return err
-	}
-	active, err = t.exists(ctx, name, endpoint)
-	if err != nil {
-		return err
+	receipt := t.config(name) + ".stopped"
+	data, readErr := os.ReadFile(receipt)
+	switch {
+	case readErr == nil:
+		if string(data) != endpoint {
+			return errors.New("Colab stop receipt does not match endpoint")
+		}
+	case !errors.Is(readErr, os.ErrNotExist):
+		return readErr
+	default:
+		if !active {
+			return errors.New("Colab assignment not visible before stop; verify the original Google account and runtime manually")
+		}
+		if _, err := t.control(ctx, name, "stop", "-s", endpoint); err != nil {
+			return err
+		}
+		if err := os.WriteFile(receipt, []byte(endpoint), 0600); err != nil {
+			return fmt.Errorf("Colab stop acknowledged but receipt unavailable: %w", err)
+		}
+		active, err = t.exists(ctx, name, endpoint)
+		if err != nil {
+			return err
+		}
 	}
 	if active {
 		return errors.New("Colab endpoint still active after stop")
@@ -288,7 +329,7 @@ func (t *transport) stop(ctx context.Context, name, endpoint string) error {
 	if err := os.Remove(t.config(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return nil
+	return os.Remove(receipt)
 }
 
 func (t *transport) requireActive(ctx context.Context, name, endpoint string) error {
@@ -310,8 +351,10 @@ func (t *transport) upload(ctx context.Context, name, endpoint, local, remote st
 	if err != nil {
 		return err
 	}
-	_, err = t.control(ctx, name, "upload", "-s", name, "--", path, remote)
-	return err
+	if _, err = t.control(ctx, name, "upload", "-s", name, "--", path, remote); err != nil {
+		return fmt.Errorf("Colab workspace upload failed; check runtime availability and archive size, or use --no-sync: %w", err)
+	}
+	return nil
 }
 
 func (t *transport) exec(ctx context.Context, name, endpoint string, argv []string, stdout, stderr io.Writer) (int, error) {
