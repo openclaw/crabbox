@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-function run(input) {
-  return spawnSync(process.execPath, ["scripts/aws-lease-sizing.mjs"], {
+function run(input, ...args) {
+  return spawnSync(process.execPath, ["scripts/aws-lease-sizing.mjs", ...args], {
     encoding: "utf8",
     input: typeof input === "string" ? input : JSON.stringify(input),
   });
 }
 
-function report(rows) {
-  const result = run(rows);
+function report(rows, ...args) {
+  const result = run(rows, ...args);
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout + result.stderr, /private|i-[0-9a-f]{8}/);
   return JSON.parse(result.stdout);
@@ -205,4 +205,29 @@ test("screens load and memory together on densely sampled leases only", () => {
   assert.equal(group.measuredLeases, rows.length);
   assert.equal(group.halfSizeBenchmarkLeases, 1);
   assert.equal(group.halfSizeBenchmarkSpanVCPUHours, 0.4);
+});
+
+test("splits sizing by recorded outcome without inferring missing keep flags", () => {
+  const rows = [
+    lease(0, { state: "expired", keep: true }),
+    lease(20, { keep: true }),
+    lease(40, { keep: false }),
+    lease(60, { keep: "private-value" }),
+    lease(80),
+    lease(100, { keep: true, state: "active" }),
+  ];
+  const split = report(rows, "--by-outcome");
+  assert.deepEqual(split, report(rows.reverse(), "--by-outcome"));
+  assert.equal(split.inputLeases, rows.length);
+  assert.deepEqual(
+    split.groups.map((g) => [g.state, g.keep, g.leases, g.sampleSpanVCPUHours]),
+    [
+      ["expired", true, 1, 1],
+      ["released", false, 1, 1],
+      ["released", null, 2, 2],
+      ["released", true, 1, 1],
+    ],
+  );
+  assert.equal(report(rows).groups.length, 1);
+  assert.equal(run(rows, "--private-option").status, 1);
 });
