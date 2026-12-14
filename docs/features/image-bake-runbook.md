@@ -362,7 +362,9 @@ generic stale compare-and-swap requests leave the catalog unchanged.
 
 ### Bake a smaller Linux root disk from stock Ubuntu
 
-A rebuild from the promoted AMI inherits its root snapshot minimum. Even if
+A Linux rebuild sizes the source lease to the promoted AMI root minimum so
+the replacement image preserves that minimum. Without a usable promotion,
+the stock fallback uses normal class sizing. Even if
 only 8 GB is used, a 400 GB snapshot cannot boot on a 40 GB disk. To lower that
 minimum, start the source lease from owner-verified stock Ubuntu and install
 the developer tools again:
@@ -376,7 +378,9 @@ For the protected publisher workflow, set the optional `linux_root_gb` input to
 `40` (or another integer from 16 through 400). This passes `--stock-source
 --root-gb 40` to the Linux wrapper. An empty input keeps the promoted-source
 rebuild; Windows and macOS reject a nonempty value. Deploy the coordinator
-version supporting stock requests before running the publisher.
+version supporting Linux image refresh and stock requests before running the
+publisher. Unsupported coordinators reject the Linux refresh request before
+allocating its source lease.
 
 `--stock-source` supports Linux and Windows. For Linux, `--root-gb` requires
 `--stock-source`; Windows may set a source root size without that flag. Invalid

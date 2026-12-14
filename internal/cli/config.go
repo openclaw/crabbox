@@ -87,6 +87,7 @@ type Config struct {
 	imageExplicit                 bool
 	AWSRegion                     string
 	awsRegionOnly                 bool
+	awsPreservePromotedRoot       bool
 	AWSSSHTransport               string
 	AWSStockImage                 bool
 	AWSNestedVirtualization       bool

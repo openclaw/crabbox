@@ -1367,7 +1367,15 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 			path = "/v1/leases/" + url.PathEscape(leaseID) + "/from-checkpoint"
 		}
 	}
-	if cfg.awsRegionOnly {
+	if cfg.awsPreservePromotedRoot {
+		if cfg.Provider != "aws" || cfg.TargetOS != targetLinux || checkpointBacked || (fixed && !cfg.awsRegionOnly) ||
+			cfg.AWSStockImage || cfg.AWSAMI != "" || cfg.AWSSnapshot != "" || cfg.AWSRootGB != 0 ||
+			!imageRequirementsEmpty(cfg.imageRequirements) || hasCapacityMinimums(cfg) {
+			return CoordinatorLease{}, Exit(2, "AWS image refresh requires automatic promoted image selection and root size on a managed Linux lease")
+		}
+		// Older coordinators reject this route before allocating a class-sized root.
+		path += "/aws-image-refresh"
+	} else if cfg.awsRegionOnly {
 		// Older coordinators reject this route before creating a lease.
 		path = "/v1/leases/" + url.PathEscape(leaseID) + "/region-bound"
 	}

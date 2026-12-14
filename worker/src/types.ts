@@ -268,6 +268,7 @@ export interface LeaseRequest {
   image?: string;
   awsRegion?: string;
   awsRegionOnly?: true;
+  awsPreservePromotedRoot?: true;
   awsAMI?: string;
   awsUseStockImage?: boolean;
   awsNestedVirtualization?: boolean;
