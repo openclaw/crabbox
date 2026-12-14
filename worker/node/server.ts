@@ -5,7 +5,11 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 
 import { AsyncMutex } from "../src/async-mutex";
-import { prepareCoordinatorRequest, routeCoordinatorRequest } from "../src/coordinator-entry";
+import {
+  prepareCoordinatorRequest,
+  routeCoordinatorRequest,
+  runtimeAdapterConnectorAuthorization,
+} from "../src/coordinator-entry";
 import { FleetCoordinator } from "../src/fleet";
 import { LocalServeRelayBackend, upgradeServeRelay } from "../src/serve-relay";
 import { AsyncOperationTracker } from "./async-operation-tracker";
@@ -72,7 +76,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const requestContext = nodeRequestContext(request);
     const requestMetadata = webRequestFromNode(request, requestContext, cancellation.signal);
     const authContext = { trustedProxy: requestContext.trustedProxy };
-    if (new URL(requestMetadata.url).pathname === "/v1/ready") {
+    const connectorRequest = runtimeAdapterConnectorAuthorization(
+      requestMetadata.headers.get("authorization"),
+      env,
+    );
+    if (!connectorRequest && new URL(requestMetadata.url).pathname === "/v1/ready") {
       let result: Response;
       if (isReadinessRequestMethod(requestMetadata.method)) {
         try {
@@ -97,7 +105,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       request.destroy();
       return;
     }
-    const asset = await staticAsset(requestMetadata);
+    const asset = !connectorRequest && (await staticAsset(requestMetadata));
     if (asset) {
       await writeResponse(response, asset);
       return;
@@ -278,6 +286,12 @@ function webRequestFromNode(
     } else if (value !== undefined) {
       headers.set(name, value);
     }
+  }
+  // Node normally discards duplicate Authorization fields. Preserve them only
+  // for connector denial; ordinary authentication keeps its existing parsing.
+  const authorization = request.headersDistinct["authorization"]?.join(", ");
+  if (runtimeAdapterConnectorAuthorization(authorization, env)) {
+    headers.set("authorization", authorization!);
   }
   headers.delete("cf-connecting-ip");
   if (context.sourceIP) headers.set("cf-connecting-ip", context.sourceIP);

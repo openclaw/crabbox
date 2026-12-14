@@ -155,6 +155,33 @@ atomically rotated token is never pinned in the relay process. Coordinator
 authentication may be a static login token or the normal shell-free
 token-command configuration.
 
+For unattended connectors, the coordinator can instead enable a dedicated
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` bound to one
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID` and the explicit
+`CRABBOX_RUNTIME_ADAPTER_OWNER` / `CRABBOX_RUNTIME_ADAPTER_ORG` service identity.
+Generate a fresh random 32-byte token encoded as 64 lowercase hexadecimal
+characters; inject it as a coordinator secret and supply it to this connector
+through its own normal config or token command. It authorizes only the exact
+ticket POST for that ID, without query parameters, and never grants admin,
+workspace, proxy, or direct WebSocket access. The returned one-use ticket still
+opens the agent WebSocket. Keep the connector's config separate from lifecycle
+CLI credentials and the local `--token-file`; none of these credentials are
+interchangeable. See [Operational security](../security.md#coordinator-secrets-and-config)
+for configuration failures and rotation behavior.
+
+Switch an existing adapter in place only when its durable claim has the exact
+owner and organization configured for the connector. A mismatch returns
+`409 adapter_id_conflict` when the connector requests a ticket and persists
+across reconnects. If the claim differs or cannot be verified, keep the
+existing connection credential. Use a new adapter ID for a separate connector
+under the configured service identity. Keep the shared workspace service
+identity so existing workspaces remain accessible to their current owner.
+
+For `403 adapter_connector_scope_forbidden`, check that the connector's `--id`
+matches the configured ID and that the ticket URL has no query parameters.
+Verify the explicit service owner and organization, the connector token's
+format, and its separation from the coordinator's other secrets.
+
 The first ticket for a previously unused adapter ID creates a ten-minute
 provisional owner/org claim. A successful agent connection or registered lease
 binding makes that claim durable. Another normally authenticated owner may
