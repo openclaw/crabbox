@@ -853,7 +853,9 @@ export class EC2SpotClient {
     // AWS account IDs are decimal-looking identifiers. Undefined preserves their lexical form.
     tagValueProcessor: (_tagName, _value, jPath) =>
       jPath === "GetCallerIdentityResponse.GetCallerIdentityResult.Account" ||
-      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId"
+      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.imageOwnerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.ownerId"
         ? undefined
         : _value,
   });
@@ -3218,7 +3220,14 @@ export class EC2SpotClient {
   async deregisterTransientAMI(imageID: string): Promise<void> {
     try {
       // The snapshot is a checkpoint resource and has its own deletion lifecycle.
-      await this.ec2("DeregisterImage", { ImageId: imageID, DeleteAssociatedSnapshots: "false" });
+      const result = await this.ec2(
+        "DeregisterImage",
+        { ImageId: imageID, DeleteAssociatedSnapshots: "false" },
+        { exactResponseEnvelope: true },
+      );
+      if (!asString(result["requestId"]) || asString(result["return"]) !== "true") {
+        throw new AWSLeaseObservationError("AWS did not confirm transient AMI deregistration");
+      }
     } catch (error) {
       if (!(error instanceof AWSQueryError) || error.code !== "InvalidAMIID.NotFound") {
         throw error;

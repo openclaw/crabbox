@@ -16988,7 +16988,8 @@ describe("fleet lease identity and idle", () => {
         `lease:${record.leaseID}`,
         testLease({
           id: record.leaseID,
-          state: "provisioning",
+          state: "released",
+          releaseDeletesServer: true,
           createdAt: record.leaseCreatedAt,
           provisioningRequestStartedAt: record.dispatchStartedAt,
           provisioningCoordinatorVersion: record.coordinatorGeneration,

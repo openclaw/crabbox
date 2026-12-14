@@ -5389,6 +5389,19 @@ export class FleetCoordinator {
       },
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
       dispatchIdentity: dispatched,
+      commitProviderWake: async (dueAt, callback) => {
+        const runtime = this.state.provisioning;
+        if (!runtime) {
+          await this.state.storage.transaction(callback);
+          await this.state.runExclusive(() => this.scheduleAlarm());
+          return;
+        }
+        await runtime.commitAndWake(async (transaction) => {
+          await callback(transaction);
+          const wake = await transaction.get<number | null>(legacyAlarmKey);
+          await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+        });
+      },
       onProviderKeyCleanupPending: async (existingKey) => {
         const active = await this.state.runExclusive(async () => {
           const current = await this.getLease(dispatched.id);
@@ -20428,11 +20441,23 @@ export class FleetCoordinator {
   ): Promise<boolean> {
     if (await provisioningOwnsLease(storage, record.leaseID)) return true;
     const lease = await storage.get<LeaseRecord>(leaseKey(record.leaseID), { noCache: true });
-    return Boolean(
-      lease?.state === "provisioning" &&
-      lease.createdAt === record.leaseCreatedAt &&
-      lease.provisioningRequestStartedAt === record.dispatchStartedAt &&
-      lease.provisioningCoordinatorVersion === record.coordinatorGeneration,
+    if (
+      !lease ||
+      lease.createdAt !== record.leaseCreatedAt ||
+      lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+      lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+      Number.isFinite(Date.parse(lease.provisioningRequestSettledAt ?? ""))
+    ) {
+      return false;
+    }
+    if (!interruptedProvisioningVersionMismatch(lease, this.coordinatorGeneration)) return true;
+    // Recovery must first observe the lost owner and allow its provider call to settle.
+    const observedAt = Date.parse(lease.provisioningRecoveryObservedAt ?? "");
+    return (
+      !Number.isFinite(observedAt) ||
+      Date.now() <
+        (interruptedProvisioningRecoveryAt(lease, this.coordinatorGeneration) ??
+          observedAt + interruptedProvisioningDeploySettleMs)
     );
   }
 
@@ -20442,7 +20467,7 @@ export class FleetCoordinator {
     replacement?: AWSTransientAMIRecord,
     requireIdle = false,
   ): Promise<boolean> {
-    return this.state.storage.transaction(async (transaction) => {
+    const update = async (transaction: CoordinatorStorageView) => {
       const current = await transaction.get<AWSTransientAMIRecord>(key);
       if (
         !current ||
@@ -20454,10 +20479,21 @@ export class FleetCoordinator {
       ) {
         return false;
       }
-      if (replacement) await transaction.put(key, replacement);
-      else await transaction.delete(key);
+      if (replacement) {
+        await transaction.put(key, replacement);
+        const wake = await transaction.get<number | null>(legacyAlarmKey);
+        await setLegacyWake(
+          transaction,
+          Math.min(wake ?? replacement.retryAt, replacement.retryAt),
+        );
+      } else {
+        await transaction.delete(key);
+      }
       return true;
-    });
+    };
+    return this.state.provisioning
+      ? this.state.provisioning.commitAndWake(update)
+      : this.state.storage.transaction(update);
   }
 
   private async reconcileAWSTransientAMI(
@@ -30776,6 +30812,10 @@ interface ProviderProvisioningContext {
     LeaseRecord,
     "createdAt" | "provisioningRequestStartedAt" | "provisioningCoordinatorVersion"
   >;
+  commitProviderWake?: (
+    dueAt: number,
+    callback: (transaction: CoordinatorStorageView) => Promise<void>,
+  ) => Promise<void>;
   canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
   providerScope?: string;
@@ -33368,9 +33408,15 @@ export class AWSProvider implements CloudProvider {
     leaseID: string,
     accountID: string,
     region: string,
-    dispatch: ProviderProvisioningContext["dispatchIdentity"],
+    operationClient: EC2SpotClient,
+    provisioning: ProviderProvisioningContext,
   ): AWSTransientAMILifecycle {
-    if (!dispatch?.provisioningRequestStartedAt || !dispatch.provisioningCoordinatorVersion) {
+    const { dispatchIdentity: dispatch, commitProviderWake } = provisioning;
+    if (
+      !dispatch?.provisioningRequestStartedAt ||
+      !dispatch.provisioningCoordinatorVersion ||
+      !commitProviderWake
+    ) {
       throw new Error("AWS transient AMI registration requires a persisted dispatch identity");
     }
     const scope = { accountID, region };
@@ -33390,7 +33436,7 @@ export class AWSProvider implements CloudProvider {
           ...registration,
           retryAt: Date.now() + awsTransientAMISettleMs,
         };
-        await this.storage.transaction(async (transaction) => {
+        await commitProviderWake(record.retryAt, async (transaction) => {
           const lease = await transaction.get<LeaseRecord>(leaseKey(leaseID));
           if (
             !lease ||
@@ -33443,6 +33489,7 @@ export class AWSProvider implements CloudProvider {
         });
       },
       complete: async (registration, imageID) => {
+        if (await operationClient.findTransientAMI(registration, accountID, imageID)) return;
         const key = keyFor(registration);
         await this.storage.transaction(async (transaction) => {
           const current = await transaction.get<AWSTransientAMIRecord>(key);
@@ -33539,7 +33586,8 @@ export class AWSProvider implements CloudProvider {
                         leaseID,
                         authenticatedAccount,
                         region,
-                        provisioning.dispatchIdentity,
+                        operationClient,
+                        provisioning,
                       ),
                     }
                   : {}),
