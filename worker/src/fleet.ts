@@ -29177,6 +29177,7 @@ export function leaseNeedsCleanup(lease: LeaseRecord, now: number): boolean {
   if (lease.state === "released" && lease.releaseDeletesServer === false) {
     return false;
   }
+  if (keyCleanupWaitsForProvisioning(lease)) return false;
   return Boolean(
     !leaseIsLive(lease) &&
     ((lease.cloudID && (lease.cleanupError || lease.cleanupStartedAt)) ||
@@ -29445,6 +29446,16 @@ export function leaseMayNeedInterruptedProvisioningRecovery(lease: LeaseRecord):
   );
 }
 
+function keyCleanupWaitsForProvisioning(lease: LeaseRecord): boolean {
+  if (lease.providerKeyCleanupPending !== true || leaseIsLive(lease)) return false;
+  const provider = managedLeaseProvider(lease);
+  return Boolean(
+    provider &&
+    coordinatorProviderSpec(provider).keyCleanupRequiresProvisioningRecovery &&
+    leaseMayNeedInterruptedProvisioningRecovery(lease),
+  );
+}
+
 function interruptedProvisioningRecoveryAt(
   lease: LeaseRecord,
   coordinatorGeneration: string,
@@ -29596,6 +29607,10 @@ export function nextLeaseAlarmTime(
         ? Math.min(expiresAt, deleteAlarm)
         : deleteAlarm,
     );
+  }
+  // A pending key must not wake a terminal lease ahead of its recovery window.
+  if (keyCleanupWaitsForProvisioning(lease)) {
+    return interruptedProvisioningAt;
   }
   if (lease.providerKeyCleanupPending && !lease.cleanupStartedAt) {
     const retryAt = Date.parse(lease.cleanupRetryAt ?? "");
