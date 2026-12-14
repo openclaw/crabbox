@@ -82,7 +82,9 @@ async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, s
     throw new Error(`Cloudflare Worker ${resource} request failed; deployment stopped.`);
   }
   if (!response.ok) {
-    throw new Error(`Cloudflare Worker ${resource} request failed (HTTP ${response.status}).`);
+    throw new Error(
+      `Cloudflare Worker ${resource} request failed (HTTP ${response.status}). Check that the targeted resource exists and the configured token can read it.`,
+    );
   }
   let data;
   try {

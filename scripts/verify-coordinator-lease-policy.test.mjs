@@ -98,7 +98,9 @@ for (const resource of ["deployments", "settings", "version"]) {
             : Response.json({ success: true, result: responses[read] });
         },
       }),
-      { message: `Cloudflare Worker ${resource} request failed (HTTP 404).` },
+      {
+        message: `Cloudflare Worker ${resource} request failed (HTTP 404). Check that the targeted resource exists and the configured token can read it.`,
+      },
     );
   });
 }
