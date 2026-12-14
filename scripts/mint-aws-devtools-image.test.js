@@ -1758,6 +1758,27 @@ test("AWS mint limits client capacity hints and retains explicit AZ choices", as
   }
 });
 
+test("candidate-only mint binds both warmups to one region with unique lease IDs", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(
+    ["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"],
+    {
+      CRABBOX_BIN: fake.fake,
+      CRABBOX_FAKE_LOG: fake.log,
+      CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  const log = await readFile(fake.log, "utf8");
+  const ids = [
+    ...log.matchAll(/\bargs warmup [^\n]*--lease-id (cbx_[a-f0-9]{12}) --aws-region-only eu-west-1 --keep=false$/gm),
+  ];
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0][1], ids[1][1]);
+  assert.doesNotMatch(log, /args image promote|args checkpoint delete/);
+});
+
 test("AWS mint rejects routed candidate and promoted warmups before smoke", async (t) => {
   for (const count of [2, 3]) {
     await t.test(`warmup ${count}`, async (t) => {

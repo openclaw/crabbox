@@ -398,6 +398,11 @@ lease ID are written to the source JSON receipt beside the diagnostic logs;
 measured public proof includes the allowlisted requested source settings.
 Promotion and rollback receipts still bind the original baseline default.
 
+For a candidate-only qualification, pair `--region-bound` with an explicit
+`--region` and `--no-promote`. The source and candidate each use a fixed AWS
+lease ID bound to that region before allocation. Both the CLI and coordinator
+must support this route. Older versions reject it before creating a lease.
+
 ### Bake Windows Server 2025 from stock
 
 The protected workflow defaults to `windows_os=windows-server:2022`, preserving

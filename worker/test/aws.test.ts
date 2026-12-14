@@ -2820,6 +2820,22 @@ describe("aws provider", () => {
     ).toEqual(["eu-central-1", "eu-west-1", "us-east-1"]);
   });
 
+  it("keeps a region-bound AWS launch in the explicit region", () => {
+    const env = {
+      CRABBOX_AWS_REGION: "eu-central-1",
+      CRABBOX_CAPACITY_REGIONS: "us-west-2,us-east-1",
+    };
+    const config = {
+      awsRegionOnly: true as const,
+      awsRegion: "eu-west-1",
+      capacityRegions: ["us-east-2", "eu-west-2"],
+    };
+    expect(awsRegionCandidates(config, env, "eu-west-3")).toEqual(["eu-west-1"]);
+    expect(() => awsRegionCandidates({ ...config, awsRegion: "" }, env)).toThrow(
+      "awsRegion must be an AWS region name",
+    );
+  });
+
   it("rejects invalid regions before constructing signed endpoints", () => {
     expect(
       () =>

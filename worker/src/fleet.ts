@@ -1692,7 +1692,7 @@ export class FleetCoordinator {
         parts[0] === "v1" &&
         parts[1] === "leases" &&
         parts[2] &&
-        parts[3] === "resource-constrained" &&
+        (parts[3] === "resource-constrained" || parts[3] === "region-bound") &&
         parts.length === 4
       ) {
         return await this.createLease(request, undefined, undefined, undefined, parts[2]);
@@ -4325,6 +4325,21 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const input = await readJson<LeaseRequest>(request);
+    if (input.awsRegionOnly !== undefined) {
+      return json({ error: "region_binding_requires_qualified_route" }, { status: 400 });
+    }
+    if (fixedLeaseID && new URL(request.url).pathname.endsWith("/region-bound")) {
+      if (input.provider !== "aws" || !sanitizeAWSRegion(input.awsRegion)) {
+        return json(
+          {
+            error: "invalid_region_binding",
+            message: "Region-bound leases require AWS and an explicit awsRegion.",
+          },
+          { status: 400 },
+        );
+      }
+      input.awsRegionOnly = true;
+    }
     if (input.lifetimePolicy !== undefined && !isAdminRequest(request)) {
       return json(
         { error: "forbidden", message: "lifetime canary requires admin authentication" },

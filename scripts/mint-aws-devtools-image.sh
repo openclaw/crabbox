@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRABBOX_BIN="${CRABBOX_BIN:-$ROOT/bin/crabbox}"
 target="${CRABBOX_IMAGE_TARGET:-linux}"
 region="${CRABBOX_IMAGE_REGION:-${CRABBOX_AWS_REGION:-}}"
+region_bound=0
+region_explicit=0
 server_type="${CRABBOX_IMAGE_TYPE:-}"
 server_class="${CRABBOX_IMAGE_CLASS:-standard}"
 image_name="${CRABBOX_IMAGE_NAME:-}"
@@ -57,6 +59,7 @@ source/candidate leases and image artifacts.
 Flags:
   --target TARGET       linux or windows
   --region REGION       AWS region
+  --region-bound        require --region before allocation (candidate-only)
   --class CLASS         Crabbox machine class, default standard
   --type TYPE           AWS instance type
   --stock-source        build from stock Ubuntu or Windows (Windows requires CRABBOX_OS)
@@ -109,7 +112,12 @@ while [[ "$#" -gt 0 ]]; do
     --region)
       [[ "$#" -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 2; }
       region="$2"
+      region_explicit=1
       shift 2
+      ;;
+    --region-bound)
+      region_bound=1
+      shift
       ;;
     --type)
       [[ "$#" -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 2; }
@@ -211,6 +219,11 @@ case "$target" in
     exit 2
     ;;
 esac
+
+if [[ "$region_bound" == "1" && ( "$region_explicit" != "1" || ! "$region" =~ ^[a-z]{2}-[a-z-]+-[0-9]$ || "$promote" != "0" || "$measured" != "0" ) ]]; then
+  printf '%s\n' '--region-bound requires an explicit AWS --region and --no-promote without --measured' >&2
+  exit 2
+fi
 
 [[ "$capacity_wait" =~ ^(0|[1-9][0-9]{0,5})([smh])?$ ]] || {
   printf 'CRABBOX_IMAGE_CAPACITY_WAIT must be whole seconds, minutes or hours (e.g. 45m, 0 disables)\n' >&2
@@ -890,6 +903,12 @@ warmup() {
   log="$(mktemp "$log_dir/image-mint-${log_image_name}-${label}-${log_id}.log.XXXXXX")"
   local -a args
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
+  if [[ "$region_bound" == "1" ]]; then
+    local requested_lease
+    requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')"
+    printf 'region-bound %s request lease=%s region=%s\n' "$label" "$requested_lease" "$region" >&2
+    args+=(--lease-id "$requested_lease" --aws-region-only "$region" --keep=false)
+  fi
   local -a env_args=()
   [[ -n "$region" ]] && env_args+=(CRABBOX_AWS_REGION="$region" AWS_REGION="$region")
   if [[ "$label" == "source" ]]; then
@@ -1232,6 +1251,7 @@ AWS devtools image mint
   target: $target
   image:  $image_name
   region: ${region:-auto}
+  region-bound: $region_bound
   class:  $server_class
   type:   ${server_type:-auto}
   source: stock=$stock_source root_gb=${source_root_gb:-auto} windows_os=${windows_source_os:-normal}

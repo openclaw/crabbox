@@ -4808,13 +4808,19 @@ export function awsRegionCandidates(
     Partial<
       Pick<
         LeaseConfig,
-        "awsPrivate" | "target" | "hostID" | "awsMacHostID" | "awsAMI" | "awsSnapshot"
+        | "awsPrivate"
+        | "awsRegionOnly"
+        | "target"
+        | "hostID"
+        | "awsMacHostID"
+        | "awsAMI"
+        | "awsSnapshot"
       >
     >,
   env: Pick<Env, "CRABBOX_AWS_REGION" | "CRABBOX_CAPACITY_REGIONS">,
   preferredRegion = "eu-west-1",
 ): string[] {
-  if (config.awsPrivate) {
+  if (config.awsPrivate || config.awsRegionOnly) {
     return [requireAWSRegion(config.awsRegion, "awsRegion")];
   }
   if (

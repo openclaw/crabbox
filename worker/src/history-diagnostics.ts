@@ -54,7 +54,7 @@ function historyRoute(request: Request) {
     return "admission";
   if (
     request.method === "PUT" &&
-    /^\/v1\/leases\/[^/]+(?:\/(?:resource-constrained|from-checkpoint))?$/.test(path)
+    /^\/v1\/leases\/[^/]+(?:\/(?:resource-constrained|region-bound|from-checkpoint))?$/.test(path)
   )
     return "admission";
   return undefined;

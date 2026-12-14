@@ -1321,6 +1321,43 @@ describe("fleet cleanup inspection", () => {
     };
   }
 
+  it("binds an explicit AWS region to the fixed create intent and its replay", async () => {
+    const storage = new MemoryStorage();
+    const create = vi.fn<(config: LeaseConfig) => void>();
+    const providers = {
+      aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
+    };
+    const fleet = testFleet(storage, providers);
+    const leaseID = "cbx_abcdef123456";
+    const ordinary = `/v1/leases/${leaseID}`;
+    const pinned = `${ordinary}/region-bound`;
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const body = { provider: "aws", awsRegion: "eu-west-1", sshPublicKey: "ssh-ed25519 test" };
+    for (const [path, input] of [
+      [pinned, { ...body, awsRegion: "" }],
+      [pinned, { ...body, provider: "azure" }],
+      [ordinary, { ...body, awsRegionOnly: true }],
+    ] as const) {
+      expect((await fleet.fetch(request("PUT", path, { headers, body: input }))).status).toBe(400);
+    }
+    expect(create).not.toHaveBeenCalled();
+    expect((await fleet.fetch(request("PUT", pinned, { headers, body }))).status).toBe(201);
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ awsRegion: "eu-west-1", awsRegionOnly: true }),
+    );
+    const restarted = testFleet(storage, providers);
+    expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
+    expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
+    expect(
+      (
+        await restarted.fetch(
+          request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   describe("missing public IP recovery route", () => {
     it.each(["POST", "PUT"])(
       "binds opt-in capacity minimums on %s lease requests and replays",

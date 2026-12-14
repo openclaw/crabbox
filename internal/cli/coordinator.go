@@ -1325,6 +1325,9 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 	method := http.MethodPost
 	path := "/v1/leases"
 	checkpointClaim, checkpointBacked := checkpointLeaseClaimFromContext(ctx)
+	if cfg.awsRegionOnly && (!fixed || checkpointBacked || cfg.Provider != "aws" || cfg.AWSRegion == "") {
+		return CoordinatorLease{}, Exit(2, "regional binding requires an AWS region and a fixed non-checkpoint lease")
+	}
 	if fixed {
 		method = http.MethodPut
 		path = "/v1/leases/" + url.PathEscape(leaseID)
@@ -1363,6 +1366,10 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 		if fixed {
 			path = "/v1/leases/" + url.PathEscape(leaseID) + "/from-checkpoint"
 		}
+	}
+	if cfg.awsRegionOnly {
+		// Older coordinators reject this route before creating a lease.
+		path = "/v1/leases/" + url.PathEscape(leaseID) + "/region-bound"
 	}
 	err = c.doWithHeaders(ctx, method, path, req, &res, http.Header{"Prefer": {"respond-async"}})
 	if err == nil && checkpointBacked && checkpointClaim.LeaseCreated != nil {
