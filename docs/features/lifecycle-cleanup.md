@@ -252,8 +252,9 @@ Both release and expiry call the same provider delete path:
 
 - **Release** (`POST /v1/leases/{id}/release`, e.g. `crabbox stop`) records
   state `released` and queues provider deletion when the lease is still active.
-  The body defaults `delete` to `!keep`; normal release does not synchronously
-  await provider cleanup.
+  The body defaults `delete` to `!keep`. Leases admitted with a [suppressed AWS
+  `keep` request](#maximum-age-safety-net-for-retained-compute) require an explicit
+  choice. Release returns before provider cleanup finishes.
 - **Expiry** is driven by the runtime scheduler. `expireLeases` deletes the
   cloud server for every active lease past `expiresAt`, then sets state
   `expired`.

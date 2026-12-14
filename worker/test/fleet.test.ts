@@ -26911,8 +26911,23 @@ describe("fleet lease identity and idle", () => {
       );
       expect(retain.status).toBe(409);
       await expect(retain.json()).resolves.toMatchObject({ error: "lease_retention_not_allowed" });
-      const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!;
-      expect(lease).toMatchObject({ keep: false, keepSuppressed: true, state: "active" });
+      const leaseKey = `lease:${fixture.creatingID}`;
+      const lease = fixture.storage.value<LeaseRecord>(leaseKey)!;
+      expect(lease).toMatchObject({ keep: true, keepSuppressed: true, state: "active" });
+
+      // The previous coordinator reads keep when delete is omitted and ignores
+      // the suppression marker. Exercise that interpretation against the stored row.
+      const legacyLease = { ...lease };
+      delete legacyLease.keepSuppressed;
+      fixture.storage.seed(leaseKey, legacyLease);
+      const legacyRelease = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: {} }),
+      );
+      expect(legacyRelease.status).toBe(409);
+      await expect(legacyRelease.json()).resolves.toMatchObject({
+        error: "lease_retention_not_allowed",
+      });
+      fixture.storage.seed(leaseKey, lease);
       expect(leaseNeedsCleanup(lease, Date.parse(lease.expiresAt))).toBe(true);
       expect(fixture.requests.some(({ action }) => action === "TerminateInstances")).toBe(false);
 

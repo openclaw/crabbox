@@ -6,6 +6,12 @@ export function leaseIsLive(lease: Pick<LeaseRecord, "state">): boolean {
   return lease.state === "active" || lease.state === "provisioning";
 }
 
+export function leaseHasEffectiveKeep(
+  lease: Pick<LeaseRecord, "keep" | "keepSuppressed">,
+): boolean {
+  return lease.keep && !lease.keepSuppressed;
+}
+
 // Legacy rows without a lifecycle field keep their managed interpretation.
 export function isRegisteredLease(lease: Pick<LeaseRecord, "lifecycle">): boolean {
   return lease.lifecycle === "registered";
