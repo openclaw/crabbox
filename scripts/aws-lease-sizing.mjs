@@ -47,7 +47,7 @@ function p90(values) {
   return values.toSorted((a, b) => a - b)[Math.ceil(values.length * 0.9) - 1] ?? null;
 }
 
-function summarize(serverType, rows) {
+function summarize({ rows, ...dimensions }) {
   let hours = 0;
   let samples = 0;
   let halfSizeBenchmarkLeases = 0;
@@ -88,7 +88,7 @@ function summarize(serverType, rows) {
     }
   }
   return {
-    serverType,
+    ...dimensions,
     leases: rows.length,
     samples,
     measuredLeases: loads.length,
@@ -100,7 +100,7 @@ function summarize(serverType, rows) {
   };
 }
 
-function report(rows) {
+function report(rows, byOutcome) {
   if (!Array.isArray(rows)) throw new Error();
   const groups = new Map();
   const ids = new Set();
@@ -123,17 +123,31 @@ function report(rows) {
       )
     )
       continue;
-    if (!groups.has(row.serverType)) groups.set(row.serverType, []);
-    groups.get(row.serverType).push(row);
+    const dimensions = { serverType: row.serverType };
+    if (byOutcome) {
+      dimensions.state = row.state;
+      // Older listings may omit keep. Never count unknown values as explicit false.
+      dimensions.keep = typeof row.keep === "boolean" ? row.keep : null;
+    }
+    const key = JSON.stringify(dimensions);
+    if (!groups.has(key)) groups.set(key, { ...dimensions, rows: [] });
+    groups.get(key).rows.push(row);
   }
   return {
     inputLeases: rows.length,
-    groups: [...groups.keys()].sort().map((type) => summarize(type, groups.get(type))),
+    groups: [...groups.keys()].sort().map((key) => summarize(groups.get(key))),
   };
 }
 
+const [option, extra] = process.argv.slice(2);
+if (option !== undefined && (option !== "--by-outcome" || extra !== undefined)) {
+  console.error("Usage: node scripts/aws-lease-sizing.mjs [--by-outcome]");
+  process.exit(1);
+}
+
 try {
-  console.log(JSON.stringify(report(JSON.parse(readFileSync(0, "utf8"))), null, 2));
+  const rows = JSON.parse(readFileSync(0, "utf8"));
+  console.log(JSON.stringify(report(rows, option === "--by-outcome"), null, 2));
 } catch {
   // Parser exceptions may quote private lease data.
   console.error("Expected one crabbox admin leases --json array with unique lease IDs.");

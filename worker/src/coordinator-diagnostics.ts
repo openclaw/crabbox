@@ -16,6 +16,7 @@ function coordinatorDiagnosticSecrets(env: Env): Array<string | undefined> {
     ),
     env.AWS_SESSION_TOKEN,
     env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
+    env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
     env.CRABBOX_SHARED_TOKEN,
     env.CRABBOX_ADMIN_TOKEN,
     env.CRABBOX_SESSION_SECRET,
