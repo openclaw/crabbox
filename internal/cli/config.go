@@ -422,6 +422,8 @@ type ExternalDesktopConfig struct {
 }
 
 type AsciiBoxConfig struct {
+	From        string
+	Environment string
 	NoSnapshots bool
 	Visibility  string
 	NoEnv       bool
@@ -2062,6 +2064,8 @@ type fileExternalConfig struct {
 }
 
 type fileAsciiBoxConfig struct {
+	From        *string `yaml:"from,omitempty"`
+	Environment *string `yaml:"environment,omitempty"`
 	NoSnapshots *bool   `yaml:"noSnapshots,omitempty"`
 	Visibility  *string `yaml:"visibility,omitempty"`
 	NoEnv       *bool   `yaml:"noEnv,omitempty"`
@@ -3560,6 +3564,14 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 		}
 	}
 	if file.AsciiBox != nil {
+		if file.AsciiBox.From != nil {
+			cfg.AsciiBox.From = *file.AsciiBox.From
+			recordConfigInput(cfg, "ascii-box", inputSource, true)
+		}
+		if file.AsciiBox.Environment != nil {
+			cfg.AsciiBox.Environment = *file.AsciiBox.Environment
+			recordConfigInput(cfg, "ascii-box", inputSource, true)
+		}
 		if file.AsciiBox.NoSnapshots != nil {
 			cfg.AsciiBox.NoSnapshots = *file.AsciiBox.NoSnapshots
 			recordConfigInput(cfg, "ascii-box", inputSource, true)
