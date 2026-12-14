@@ -170,9 +170,13 @@ func (w *workspaceOwnerSetupWriter) flush() error {
 
 func commandWithStartupMarker(target SSHTarget, command, marker string) string {
 	if isWindowsNativeTarget(target) {
-		return "$marker = [Text.Encoding]::UTF8.GetBytes(" + psQuote(marker+" started\n") + "); [Console]::OpenStandardError().Write($marker, 0, $marker.Length); " + command
+		return windowsStartupDiagnostic(marker+" started\n") + command
 	}
 	return "printf '%s\\n' " + shellQuote(marker+" started") + " >&2 || exit 74; " + command
+}
+
+func windowsStartupDiagnostic(message string) string {
+	return "[Console]::OpenStandardError().Write([Text.Encoding]::UTF8.GetBytes(" + psQuote(message) + "), 0, " + strconv.Itoa(len(message)) + "); "
 }
 
 func commandWithStartup(target SSHTarget, command string, startup sshCommandStartup) string {
@@ -184,7 +188,7 @@ func commandWithStartup(target SSHTarget, command string, startup sshCommandStar
 		return command
 	}
 	if isWindowsNativeTarget(target) {
-		return "if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge " + strconv.FormatInt(startup.expires.UnixMilli(), 10) + ") { $failure = [Text.Encoding]::UTF8.GetBytes(" + psQuote(startup.marker+" failed lease\n") + "); [Console]::OpenStandardError().Write($failure, 0, $failure.Length); exit 7 }; " + command
+		return "if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge " + strconv.FormatInt(startup.expires.UnixMilli(), 10) + ") { " + windowsStartupDiagnostic(startup.marker+" failed lease\n") + "exit 7 }; " + command
 	}
 	return "( cbx_start_now=$(/bin/date +%s 2>/dev/null || /usr/bin/date +%s 2>/dev/null) || { printf '%s\\n' " + shellQuote(startup.marker+" failed clock") + " >&2; exit 7; }; case $cbx_start_now in ''|*[!0-9]*) printf '%s\\n' " + shellQuote(startup.marker+" failed clock") + " >&2; exit 7;; esac; [ \"$cbx_start_now\" -lt " + strconv.FormatInt(startup.expires.Unix(), 10) + " ] || { printf '%s\\n' " + shellQuote(startup.marker+" failed lease") + " >&2; exit 7; }; ) || exit 7; " + command
 }

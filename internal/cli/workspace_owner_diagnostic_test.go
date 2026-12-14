@@ -125,6 +125,45 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 	}
 }
 
+func TestWindowsCommandStartupPreservesScope(t *testing.T) {
+	shell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		shell, err = exec.LookPath("pwsh")
+	}
+	if err != nil {
+		t.Skip("PowerShell unavailable")
+	}
+	target := SSHTarget{TargetOS: targetWindows}
+	for _, preset := range []bool{false, true} {
+		t.Run(fmt.Sprint(preset), func(t *testing.T) {
+			startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "scope", expires: time.Now().Add(time.Minute)}
+			prefix := "Remove-Variable marker -ErrorAction SilentlyContinue; "
+			if preset {
+				prefix = "$marker = 'keep'; "
+			}
+			body := `if (-not (Get-Variable marker -ErrorAction SilentlyContinue)) { $marker = 'mine' }; [Console]::Out.Write([string]$marker)`
+			var out, diagnostic bytes.Buffer
+			cmd := exec.Command(shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", prefix+commandWithStartup(target, body, startup))
+			cmd.Stdout, cmd.Stderr = &out, &diagnostic
+			want := "mine"
+			if preset {
+				want = "keep"
+			}
+			if err := cmd.Run(); err != nil || out.String() != want || diagnostic.String() != startup.marker+" started\n" {
+				t.Fatalf("scope changed: output=%q diagnostic=%q error=%v", out.String(), diagnostic.String(), err)
+			}
+		})
+	}
+	startup := sshCommandStartup{marker: workspaceOwnerSetupPrefix + "expired", expires: time.Now().Add(-time.Second)}
+	var out, diagnostic bytes.Buffer
+	cmd := exec.Command(shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", commandWithStartup(target, "[Console]::Out.Write('unexpected')", startup))
+	cmd.Stdout, cmd.Stderr = &out, &diagnostic
+	err = cmd.Run()
+	if exitCode(err) != 7 || out.Len() != 0 || diagnostic.String() != startup.marker+" failed lease\n" {
+		t.Fatalf("refusal changed: output=%q diagnostic=%q error=%v", out.String(), diagnostic.String(), err)
+	}
+}
+
 func TestCommandStartupExpiry(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("POSIX shell unavailable")
