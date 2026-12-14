@@ -253,7 +253,7 @@ process.stdout.write(leaseId);
   curl --fail --silent --show-error --max-time 30 -H "@$relay_headers" \
     "$QUALIFICATION_RELAY_URL/v1/admin/leases/$source_lease" >"$raw/source-selection.json"
   node "$ROOT/scripts/image-qualification-control.mjs" promoted-selection \
-    "$raw/source-selection.json" "$raw/seed.json" "$raw/source-selection-proof.json"
+    "$raw/source-selection.json" "$raw/seed-readback.json" "$raw/source-selection-proof.json"
 fi
 [[ -f "$QUALIFICATION_ADAPTER_STATE/injected" ]]
 [[ -f "$QUALIFICATION_ADAPTER_STATE/promotion-receipt.json" ]]

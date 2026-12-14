@@ -231,7 +231,7 @@ test("executor proves auth denial, FSR denial, three launches, rollback, and har
   assert.match(executor, /stale-cas-response\.json/);
   assert.match(executor, /"fastSnapshotRestore":true/);
   assert.match(executor, /mint_status" -ne 86/);
-  assert.match(executor, /promoted-selection[\s\S]*source-selection\.json.*seed\.json/);
+  assert.match(executor, /promoted-selection[\s\S]*source-selection\.json.*seed-readback\.json/);
   assert.match(executor, /expected_launches=3/);
   assert.match(executor, /launch-count.*-eq "\$expected_launches"/);
   assert.match(executor, /kill -KILL "\$\$"/);
