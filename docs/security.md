@@ -566,11 +566,19 @@ repo:
   credential for exactly one `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID`. Generate
   32 fresh random bytes, encoded as 64 lowercase hexadecimal characters.
   Keep it separate from the workspace, shared, admin, session, and proxy secrets.
+  The [coordinator workflow](operations.md#runtime-adapter-credential-deployment)
+  accepts the credential in a bundle scoped to the deployed runtime service
+  identity. Restrict the environment to approved deployment refs before adding
+  the bundle.
 - `CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` — optional registered-lease
   registration and generation-fenced absent-completion credential for the same
   configured adapter ID. Generate 32 independent random bytes, encoded as 64
   lowercase hexadecimal characters. Keep it separate from the connector and
   all other coordinator authentication secrets.
+  The same deployment bundle accepts this optional fifth field. Omission
+  preserves a deployed value. Remove or replace the token explicitly before
+  changing the shared adapter ID, owner, or organization. Worker and Fleet
+  must support the lifecycle scope before enabling it.
 - `CRABBOX_SHARED_TOKEN` — trusted operator automation only.
 - `CRABBOX_GITHUB_CLIENT_ID`, `CRABBOX_GITHUB_CLIENT_SECRET`,
   `CRABBOX_SESSION_SECRET` — GitHub browser login, user-token signing, and
