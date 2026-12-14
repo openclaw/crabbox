@@ -757,6 +757,7 @@ describe("coordinator runtimes", () => {
       ["PUT", "/v1/leases/cbx_abcdef123456"],
       ["PUT", "/v1/leases/cbx_abcdef123456/from-checkpoint"],
       ["PUT", "/v1/leases/cbx_abcdef123456/resource-constrained"],
+      ["PUT", "/v1/leases/cbx_abcdef123456/region-bound"],
       ["POST", "/v1/leases/resource-constrained"],
       ["POST", "/v1/leases/from-checkpoint"],
       ["POST", "/v1/checkpoints"],

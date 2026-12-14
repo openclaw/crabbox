@@ -114,6 +114,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	fs := newFlagSet("warmup", a.Stderr)
 	leaseFlags := registerLeaseCreateFlags(fs, defaults)
 	requestedLeaseID := fs.String("lease-id", "", "fixed lease ID for idempotent external-provider orchestration")
+	awsRegionOnly := fs.String("aws-region-only", "", "require this AWS region for a coordinator-managed fixed lease")
 	keep := fs.Bool("keep", defaults.WarmupKeep, "retain server across runs; recorded idle/TTL expiry still applies (config: warmup.keep)")
 	actionsRunner := fs.Bool("actions-runner", false, "register this box as an ephemeral GitHub Actions runner")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
@@ -136,6 +137,13 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	if err := applyLeaseCreateFlags(&cfg, fs, leaseFlags); err != nil {
 		return err
 	}
+	if flagWasSet(fs, "aws-region-only") {
+		cfg.AWSRegion = strings.TrimSpace(*awsRegionOnly)
+		if cfg.Provider != "aws" || cfg.AWSRegion == "" || strings.TrimSpace(*requestedLeaseID) == "" {
+			return Exit(2, "--aws-region-only requires an AWS region, --provider aws, and a fixed --lease-id")
+		}
+		cfg.awsRegionOnly = true
+	}
 	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
@@ -146,6 +154,11 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	backend, err := loadBackend(cfg, runtimeForApp(a))
 	if err != nil {
 		return err
+	}
+	if cfg.awsRegionOnly {
+		if _, managed := backend.(*coordinatorLeaseBackend); !managed {
+			return Exit(2, "--aws-region-only requires an AWS coordinator connection")
+		}
 	}
 	if strings.TrimSpace(*requestedLeaseID) != "" {
 		if !canonicalLeaseIDPattern.MatchString(strings.TrimSpace(*requestedLeaseID)) {

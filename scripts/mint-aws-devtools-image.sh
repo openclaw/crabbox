@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRABBOX_BIN="${CRABBOX_BIN:-$ROOT/bin/crabbox}"
 target="${CRABBOX_IMAGE_TARGET:-linux}"
 region="${CRABBOX_IMAGE_REGION:-${CRABBOX_AWS_REGION:-}}"
+region_bound=0
+region_explicit=0
 server_type="${CRABBOX_IMAGE_TYPE:-}"
 server_class="${CRABBOX_IMAGE_CLASS:-standard}"
 image_name="${CRABBOX_IMAGE_NAME:-}"
@@ -57,6 +59,7 @@ source/candidate leases and image artifacts.
 Flags:
   --target TARGET       linux or windows
   --region REGION       AWS region
+  --region-bound        require --region before allocation (candidate-only)
   --class CLASS         Crabbox machine class, default standard
   --type TYPE           AWS instance type
   --stock-source        build from stock Ubuntu or Windows (Windows requires CRABBOX_OS)
@@ -109,7 +112,12 @@ while [[ "$#" -gt 0 ]]; do
     --region)
       [[ "$#" -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 2; }
       region="$2"
+      region_explicit=1
       shift 2
+      ;;
+    --region-bound)
+      region_bound=1
+      shift
       ;;
     --type)
       [[ "$#" -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 2; }
@@ -211,6 +219,11 @@ case "$target" in
     exit 2
     ;;
 esac
+
+if [[ "$region_bound" == "1" && ( "$region_explicit" != "1" || ! "$region" =~ ^[a-z]{2}-[a-z-]+-[0-9]$ || "$promote" != "0" || "$measured" != "0" ) ]]; then
+  printf '%s\n' '--region-bound requires an explicit AWS --region and --no-promote without --measured' >&2
+  exit 2
+fi
 
 [[ "$capacity_wait" =~ ^(0|[1-9][0-9]{0,5})([smh])?$ ]] || {
   printf 'CRABBOX_IMAGE_CAPACITY_WAIT must be whole seconds, minutes or hours (e.g. 45m, 0 disables)\n' >&2
@@ -362,6 +375,14 @@ cleanup() {
         [[ -f "$handle" ]] || continue
         lease="$(cat "$handle")"
         [[ -n "$lease" ]] && cleanup_leases+=("$lease")
+      done
+      for handle in "$warmup_handle_dir"/*.request; do
+        [[ -f "$handle" ]] || continue
+        if lease="$(accepted_regional_lease "$handle")"; then
+          cleanup_leases+=("$lease")
+        else
+          printf 'verify the unacknowledged region-bound request recorded in %s before retrying\n' "$handle" >&2
+        fi
       done
     fi
     for lease in "${cleanup_leases[@]}"; do
@@ -767,7 +788,17 @@ warmup_handle_path() {
 }
 
 clear_warmup_handle() {
-  rm -f "$(warmup_handle_path "$1")"
+  local handle
+  handle="$(warmup_handle_path "$1")"
+  rm -f "$handle" "${handle%.lease}.request"
+}
+
+accepted_regional_lease() {
+  local requested log
+  { IFS= read -r requested && IFS= read -r log; } <"$1" || return 1
+  [[ "$requested" =~ ^cbx_[a-f0-9]{12}$ ]] || return 1
+  grep -Fxq "region-bound allocation accepted: lease=$requested region=$region" "$log" || return 1
+  printf '%s\n' "$requested"
 }
 
 assert_selected_image() {
@@ -813,26 +844,52 @@ assert_region() {
 capacity_rejected() {
   node - "$@" <<'NODE'
 const fs = require("node:fs");
-const [log, handle, store, offset] = process.argv.slice(2);
+const [log, handle, store, offset, request] = process.argv.slice(2);
 if (handle && fs.existsSync(handle)) process.exit(1);
 const text = fs.readFileSync(log, "utf8");
+let expectedRoute = "POST /v1/leases";
+let requested;
+if (request) {
+  const lines = fs.readFileSync(request, "utf8").split("\n");
+  requested = lines[0];
+  if (!/^cbx_[a-f0-9]{12}$/.test(requested) || lines[1] !== log ||
+      text.includes("region-bound allocation accepted:")) process.exit(1);
+  expectedRoute = `PUT /v1/leases/${requested}/region-bound`;
+}
 const hasLease = value => value && typeof value === "object" &&
   (value.leaseId || Object.values(value).some(hasLease));
 let rejected = false;
+let typedRejection = false;
 for (const line of text.split("\n")) {
-  try { if (hasLease(JSON.parse(line))) process.exit(1); } catch {}
-  const match = line.match(/coordinator POST \/v1\/leases: http (\d+): (.*)$/);
-  if (!match) continue;
   try {
-    const body = JSON.parse(match[2]);
+    const timing = JSON.parse(line);
+    if (hasLease(timing)) process.exit(1);
+    // The native receipt distinguishes a first-response rejection from recovery
+    // diagnostics after a request may already have committed.
+    const receipt = timing?.creationRejected;
+    if (requested && receipt) {
+      if (typedRejection || timing.provider !== "aws" || timing.exitCode !== 1 ||
+          receipt.version !== 1 || receipt.requestedLeaseId !== requested ||
+          receipt.code !== "cost_limit_exceeded") process.exit(1);
+      typedRejection = true;
+    }
+  } catch {}
+  const match = line.match(/coordinator ((?:POST|PUT) \/v1\/leases[^:]*): http (\d+): (.*)$/);
+  if (!match) continue;
+  if (match[1] !== expectedRoute) {
+    if (requested) process.exit(1);
+    continue;
+  }
+  try {
+    const body = JSON.parse(match[3]);
     // These three admission messages precede lease publication and provisioning.
     // Monthly spending limits share the error code and must fail immediately.
-    if (match[1] !== "429" || body.error !== "cost_limit_exceeded" ||
+    if (match[2] !== "429" || body.error !== "cost_limit_exceeded" ||
         !/^(fleet active lease limit exceeded|active lease limit for (owner|org) exceeded): [0-9]+\/[0-9]+$/.test(body.message)) process.exit(1);
     rejected = true;
   } catch { process.exit(1); }
 }
-if (!rejected) process.exit(1);
+if (!rejected || (requested && !typedRejection)) process.exit(1);
 if (store && fs.existsSync(store)) {
   const records = fs.readFileSync(store).subarray(Number(offset)).toString("utf8");
   for (const line of records.split("\n").filter(Boolean)) {
@@ -844,8 +901,8 @@ NODE
 }
 
 run_with_capacity_wait() {
-  local label="$1" log="$2" handle="$3" store="$4"
-  shift 4
+  local label="$1" log="$2" handle="$3" store="$4" request="$5"
+  shift 5
   local deadline="" attempt=1 remaining delay store_size command_status
   local -a statuses
   while true; do
@@ -857,10 +914,11 @@ run_with_capacity_wait() {
     [[ "$command_status" != 0 ]] || return "${statuses[1]}"
     # Never retry an output failure or any evidence of an allocated lease.
     [[ "${statuses[1]}" == 0 ]] || return "$command_status"
-    capacity_rejected "$log" "$handle" "$store" "$store_size" || return "$command_status"
+    capacity_rejected "$log" "$handle" "$store" "$store_size" "$request" || return "$command_status"
     [[ -n "$deadline" ]] || deadline=$((SECONDS + $(duration_seconds "$capacity_wait")))
     remaining=$((deadline - SECONDS))
     if ((remaining <= 0)); then
+      [[ -z "$request" ]] || rm -f "$request" || return "$command_status"
       printf 'capacity wait budget exhausted for %s after %s; last rejection log=%s\n' "$label" "$capacity_wait" "$log" >&2
       return "$command_status"
     fi
@@ -889,7 +947,16 @@ warmup() {
   mkdir -p "$log_dir"
   log="$(mktemp "$log_dir/image-mint-${log_image_name}-${label}-${log_id}.log.XXXXXX")"
   local -a args
+  local request_file="" requested_lease=""
   while IFS= read -r -d '' arg; do args+=("$arg"); done < <(warmup_args)
+  if [[ "$region_bound" == "1" ]]; then
+    requested_lease="cbx_$(node -e 'process.stdout.write(require("node:crypto").randomBytes(6).toString("hex"))')" || return 1
+    mkdir -p "$warmup_handle_dir" || return 1
+    request_file="$warmup_handle_dir/$label.request"
+    printf '%s\n%s\n' "$requested_lease" "$log" >"$request_file" || return 1
+    printf 'region-bound %s request lease=%s region=%s\n' "$label" "$requested_lease" "$region" >&2
+    args+=(--lease-id "$requested_lease" --aws-region-only "$region" --keep=false)
+  fi
   local -a env_args=()
   [[ -n "$region" ]] && env_args+=(CRABBOX_AWS_REGION="$region" AWS_REGION="$region")
   if [[ "$label" == "source" ]]; then
@@ -900,15 +967,24 @@ warmup() {
   printf 'warming %s lease log=%s\n' "$label" "$log" >&2
   local warmup_status=0
   if [[ "${#env_args[@]}" -gt 0 ]]; then
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" env "${env_args[@]}" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   else
-    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
+    run_with_capacity_wait "$label" "$log" "$(warmup_handle_path "$label")" "" "$request_file" "$CRABBOX_BIN" "${args[@]}" >&2 || warmup_status=$?
   fi
-  local lease
-  lease="$(lease_from_log "$log" || true)"
+  local lease ready_lease
+  ready_lease="$(lease_from_log "$log" || true)"
+  lease="$ready_lease"
+  if [[ -n "$request_file" ]]; then
+    if [[ -n "$ready_lease" && "$ready_lease" != "$requested_lease" ]]; then
+      printf 'region-bound warmup returned a different lease ID; refusing to adopt it\n' >&2
+      return 1
+    fi
+    lease="$(accepted_regional_lease "$request_file" || true)"
+  fi
   if [[ -n "$lease" ]]; then
-    mkdir -p "$warmup_handle_dir"
-    printf '%s\n' "$lease" >"$(warmup_handle_path "$label")"
+    mkdir -p "$warmup_handle_dir" || return 1
+    printf '%s\n' "$lease" >"$(warmup_handle_path "$label")" || return 1
+    [[ -z "$request_file" ]] || rm -f "$request_file"
   fi
   if [[ "$warmup_status" -ne 0 ]]; then
     if [[ -n "$lease" && "$keep_lease" != "1" ]]; then
@@ -918,7 +994,7 @@ warmup() {
     fi
     return "$warmup_status"
   fi
-  if [[ -z "$lease" ]]; then
+  if [[ -z "$lease" || -z "$ready_lease" ]]; then
     printf 'warmup did not return a lease id for %s\n' "$label" >&2
     return 1
   fi
@@ -990,7 +1066,7 @@ measure_cohort() {
     selection="$measurement_dir/$phase-$sample.selection.json"
     # Fresh acquisition with a durable cleanup handle; this wrapper owns stop on every outcome.
     run_status=0
-    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" \
+    run_with_capacity_wait "$phase-$sample" "$log" "$handle" "$store" "" \
       "${env_args[@]}" "$CRABBOX_BIN" run --provider aws --target linux \
       --arch x86_64 --class "$server_class" --type "$server_type" --market on-demand \
       --ttl "$ttl" --idle-timeout "$idle_timeout" --desktop --browser \
@@ -1232,6 +1308,7 @@ AWS devtools image mint
   target: $target
   image:  $image_name
   region: ${region:-auto}
+  region-bound: $region_bound
   class:  $server_class
   type:   ${server_type:-auto}
   source: stock=$stock_source root_gb=${source_root_gb:-auto} windows_os=${windows_source_os:-normal}
