@@ -54,6 +54,7 @@ describe("adapter connector credential", () => {
       "x-crabbox-github-credential-token",
       "x-crabbox-portal-session",
       "x-crabbox-proxy-secret",
+      "x-crabbox-adapter-lifecycle-id",
     ]) {
       incoming.headers.set(name, "caller-assertion");
     }
@@ -164,6 +165,7 @@ describe("adapter connector credential", () => {
     { CRABBOX_RUNTIME_ADAPTER_TOKEN: ` ${token} ` },
     { CRABBOX_SESSION_SECRET: token },
     { CRABBOX_TRUSTED_PROXY_SECRET: token },
+    { CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: token },
   ])("fails closed for incomplete or colliding configuration: %j", async (override) => {
     const prepared = await prepareCoordinatorRequest(request(), { ...env, ...override });
     expect(prepared).toMatchObject({ authenticated: false, response: { status: 403 } });

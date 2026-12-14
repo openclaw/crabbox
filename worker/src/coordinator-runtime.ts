@@ -331,6 +331,16 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   if (path[0] === "portal" && path[1] === "leases" && path[2] && path[3] === "code") {
     return "direct";
   }
+  if (
+    method === "POST" &&
+    path.length === 6 &&
+    path.slice(0, 4).join("/") === "v1/internal/adapter-lifecycle/leases" &&
+    path[5] === "release"
+  ) {
+    // Completion takes the existing per-lease delete lock and short commit fence.
+    // Holding the outer lifecycle queue here would deadlock that commit.
+    return "direct";
+  }
   return "lifecycle";
 }
 

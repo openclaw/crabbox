@@ -12,6 +12,7 @@ import { codeProxyRequestBodyBytes, isIsolatedCodeRequest } from "./code-origin"
 import { cookieValue, portalSessionCookieName } from "./cookies";
 import { GitHubTransientError } from "./github-request";
 import { bearerToken, json, pathParts } from "./http";
+import { validRegisteredLeaseID } from "./lease-state";
 import { InvalidOrgLabelError, orgKeyForLabel } from "./org-identity";
 import {
   coordinatorOriginStatus,
@@ -36,7 +37,23 @@ import type { Env } from "./types";
 export type CoordinatorFetch = (request: Request) => Promise<Response>;
 export type PreparedCoordinatorRequest =
   | { response: Response; authenticated: false }
-  | { request: Request; authenticated: boolean; bodyLimit?: number };
+  | {
+      request: Request;
+      authenticated: boolean;
+      bodyLimit?: number;
+      scopedAdapterRelease?: true;
+    };
+
+export function coordinatorFleetResponse(
+  prepared: Extract<PreparedCoordinatorRequest, { request: Request }>,
+  response: Response,
+): Response {
+  // A scoped miss also covers an older Fleet without the internal route.
+  // The CLI retries a typed mismatch and treats 404 as completed cleanup.
+  if (prepared.scopedAdapterRelease && response.status === 404)
+    return json({ error: "runtime_adapter_delete_completion_mismatch" }, { status: 409 });
+  return response;
+}
 
 export async function routeCoordinatorRequest(
   request: Request,
@@ -47,7 +64,7 @@ export async function routeCoordinatorRequest(
   return withRunTiming(request, "coordinator", async () => {
     const prepared = await prepareCoordinatorRequest(request, env, authContext, fleetFetch);
     if ("response" in prepared) return prepared.response;
-    return fleetFetch(prepared.request);
+    return coordinatorFleetResponse(prepared, await fleetFetch(prepared.request));
   });
 }
 
@@ -79,13 +96,14 @@ export async function prepareCoordinatorRequest(
   fleetFetch?: CoordinatorFetch,
 ): Promise<PreparedCoordinatorRequest> {
   const url = new URL(request.url);
-  // Reserve this bearer before public, ticket, and fallback authentication paths.
-  // Invalid connector configuration must never turn it into a broader credential.
-  if (runtimeAdapterConnectorAuthorization(request.headers.get("authorization"), env)) {
-    const auth = runtimeAdapterConnectorAuth(request, env, url);
+  // Reserve scoped bearers before public, ticket, and fallback authentication.
+  // Invalid configuration must never turn either into a broader credential.
+  const adapterScope = runtimeAdapterScopedAuthorization(request.headers.get("authorization"), env);
+  if (adapterScope) {
+    const auth = runtimeAdapterScopedAuth(request, env, url, adapterScope);
     if (!auth) {
       return {
-        response: json({ error: "adapter_connector_scope_forbidden" }, { status: 403 }),
+        response: json({ error: `adapter_${adapterScope}_scope_forbidden` }, { status: 403 }),
         authenticated: false,
       };
     }
@@ -97,7 +115,14 @@ export async function prepareCoordinatorRequest(
     for (const name of headers.keys()) {
       if (name === trustedHeader) headers.delete(name);
     }
-    return authenticatedCoordinatorRequest(new Request(clean, { headers }), auth, env);
+    let forwarded = new Request(clean, { headers });
+    if (auth.runtimeAdapterLifecycleID) {
+      // Older Fleets cannot enforce this scope. A new internal-only route makes
+      // mixed-version deployments fail closed instead of granting ordinary lease access.
+      url.pathname = url.pathname.replace("/v1/leases/", "/v1/internal/adapter-lifecycle/leases/");
+      forwarded = new Request(url, forwarded);
+    }
+    return authenticatedCoordinatorRequest(forwarded, auth, env);
   }
   // Host credentials never enter user/admin authentication, including proxy fallback.
   if (hostCredentialRequest(request)) {
@@ -336,6 +361,9 @@ async function authenticatedCoordinatorRequest(
     request: await requestWithAdminGrantVersion(requestWithAuthContext(request, auth), env),
     authenticated: true,
     ...(serveRoute ? { bodyLimit: serveBodyLimit } : {}),
+    ...(auth.runtimeAdapterLifecycleID && request.method === "POST"
+      ? { scopedAdapterRelease: true }
+      : {}),
   };
 }
 
@@ -428,14 +456,28 @@ function runtimeAdapterServiceAuth(
   };
 }
 
-export function runtimeAdapterConnectorAuthorization(
+export function runtimeAdapterScopedAuthorization(
   authorization: string | null | undefined,
-  env: Pick<Env, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN">,
+  env: Pick<
+    Env,
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN" | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
+  >,
+): "connector" | "lifecycle" | undefined {
+  if (scopedBearerMatches(authorization, env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN))
+    return "connector";
+  if (scopedBearerMatches(authorization, env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN))
+    return "lifecycle";
+  return undefined;
+}
+
+function scopedBearerMatches(
+  authorization: string | null | undefined,
+  configured?: string,
 ): boolean {
-  const expected = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN?.trim();
+  const expected = configured?.trim();
   if (!expected || !authorization) return false;
   // Reserve malformed and joined fields too, so another authentication method
-  // cannot widen a connector request. Admission below requires one complete field.
+  // cannot widen a scoped request. Admission below requires one complete field.
   for (const match of authorization.matchAll(/(?:^|,)\s*Bearer\s+/gi)) {
     const start = match.index + match[0].length;
     const token = authorization.slice(start, start + expected.length);
@@ -445,12 +487,16 @@ export function runtimeAdapterConnectorAuthorization(
   return false;
 }
 
-function runtimeAdapterConnectorAuth(
+function runtimeAdapterScopedAuth(
   request: Request,
   env: Env,
   url: URL,
+  scope: "connector" | "lifecycle",
 ): AuthContext | undefined {
-  const token = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN ?? "";
+  const token =
+    (scope === "connector"
+      ? env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN
+      : env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN) ?? "";
   const adapterID = env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
   const owner = env.CRABBOX_RUNTIME_ADAPTER_OWNER ?? "";
   const org = env.CRABBOX_RUNTIME_ADAPTER_ORG ?? "";
@@ -460,9 +506,7 @@ function runtimeAdapterConnectorAuth(
     !authorization ||
     !timingSafeEqual(authorization[1]!, token) ||
     !validRuntimeAdapterID(adapterID) ||
-    request.method !== "POST" ||
     request.headers.has("upgrade") ||
-    url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket` ||
     !owner ||
     owner.length > 254 ||
     owner !== owner.trim() ||
@@ -473,9 +517,30 @@ function runtimeAdapterConnectorAuth(
       env.CRABBOX_RUNTIME_ADAPTER_TOKEN,
       env.CRABBOX_SESSION_SECRET,
       env.CRABBOX_TRUSTED_PROXY_SECRET,
+      scope === "connector"
+        ? env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN
+        : env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
     ].some((other) => other && timingSafeEqual(token, other.trim()))
   ) {
     return undefined;
+  }
+  if (scope === "connector") {
+    if (request.method !== "POST" || url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket`)
+      return undefined;
+  } else {
+    const parts = url.pathname.split("/");
+    if (
+      parts.length !== 5 ||
+      parts[1] !== "v1" ||
+      parts[2] !== "leases" ||
+      !validRegisteredLeaseID(parts[3]) ||
+      url.href !== `${url.origin}${url.pathname}` ||
+      !(
+        (request.method === "PUT" && parts[4] === "registration") ||
+        (request.method === "POST" && parts[4] === "release")
+      )
+    )
+      return undefined;
   }
   try {
     orgKeyForLabel(org);
@@ -483,7 +548,14 @@ function runtimeAdapterConnectorAuth(
     if (!(error instanceof InvalidOrgLabelError)) throw error;
     return undefined;
   }
-  return { authorized: true, admin: false, auth: "bearer", owner, org };
+  return {
+    authorized: true,
+    admin: false,
+    auth: "bearer",
+    owner,
+    org,
+    ...(scope === "lifecycle" ? { runtimeAdapterLifecycleID: adapterID } : {}),
+  };
 }
 
 function configuredCoordinatorBearer(
