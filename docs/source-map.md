@@ -145,6 +145,7 @@ Delegated-run providers (no SSH lease):
 - Cloudflare Containers: `internal/providers/cloudflare`, with the Worker runtime in `worker/src/cloudflare-container-runner.ts`
 - Agent Sandbox delegated Kubernetes claims and `kubectl exec`:
   `internal/providers/agentsandbox`, live smoke `scripts/live-agent-sandbox-smoke.sh`
+- Google Colab one-shot CPU and GPU runs via the Colab CLI: `internal/providers/colab`
 - Blaxel delegated lifecycle, archive sync, process execution, cleanup, and live
   smoke: `internal/providers/blaxel`, `scripts/live-blaxel-smoke.sh`
 - AWS Lambda MicroVM, Docker Sandbox, E2B, Islo, Modal, OpenComputer, Anthropic Sandbox Runtime, Tensorlake, Upstash, Blacksmith, W&B:
