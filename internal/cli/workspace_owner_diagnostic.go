@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -71,7 +72,6 @@ type workspaceOwnerSetupWriter struct {
 	destination io.Writer
 	marker      string
 	pending     []byte
-	passthrough bool
 	started     bool
 	onStarted   func()
 	failure     string
@@ -96,27 +96,16 @@ func (w *workspaceOwnerSetupWriter) Write(data []byte) (int, error) {
 			n, err := w.destination.Write(data)
 			return length - len(data) + n, err
 		}
-		if w.passthrough {
-			count := len(data)
-			if end := bytes.IndexByte(data, '\n'); end >= 0 {
-				count = end + 1
-				w.passthrough = false
-			}
-			n, err := w.destination.Write(data[:count])
-			if err == nil && n != count {
-				err = io.ErrShortWrite
-			}
-			if err != nil {
-				return length - len(data) + n, err
-			}
-			data = data[count:]
-			continue
-		}
 		b := data[0]
 		data = data[1:]
 		w.pending = append(w.pending, b)
 		if b == '\n' {
 			line := string(bytes.TrimSuffix(w.pending, []byte{'\n'}))
+			prefix := strings.LastIndex(line, w.marker)
+			if prefix < 0 {
+				prefix = 0
+			}
+			line = line[prefix:]
 			matched := false
 			if line == w.marker+" started" {
 				w.started, matched = true, true
@@ -135,15 +124,33 @@ func (w *workspaceOwnerSetupWriter) Write(data []byte) (int, error) {
 				}
 			}
 			if matched {
-				w.pending = w.pending[:0]
+				w.pending = w.pending[:prefix]
+				if err := w.flush(); err != nil {
+					return length - len(data), err
+				}
 			} else if err := w.flush(); err != nil {
 				return length - len(data), err
 			}
 		} else if len(w.pending) >= 160 {
+			keep := 0
+			if index := bytes.LastIndex(w.pending, []byte(w.marker)); index >= 0 {
+				keep = len(w.pending) - index
+			} else {
+				for n := 1; n < len(w.marker) && n <= len(w.pending); n++ {
+					if bytes.Equal(w.pending[len(w.pending)-n:], []byte(w.marker[:n])) {
+						keep = n
+					}
+				}
+			}
+			if keep >= 160 {
+				keep = 0
+			}
+			suffix := bytes.Clone(w.pending[len(w.pending)-keep:])
+			w.pending = w.pending[:len(w.pending)-keep]
 			if err := w.flush(); err != nil {
 				return length - len(data), err
 			}
-			w.passthrough = true
+			w.pending = suffix
 		}
 	}
 	return length, nil

@@ -175,9 +175,9 @@ func TestNativeWSLFunctionalPreflightSelection(t *testing.T) {
 }
 
 func TestNativeWSLCommandCleanupOutcome(t *testing.T) {
-	for _, tc := range []struct{ cleanupFails, refuse bool }{{}, {true, false}, {false, true}, {true, true}} {
+	for _, tc := range []struct{ cleanupFails, refuse, guestRefuse bool }{{}, {true, false, false}, {false, true, false}, {true, true, false}, {false, false, true}, {true, false, true}} {
 		cleanupFails := tc.cleanupFails
-		t.Run(strconv.FormatBool(cleanupFails)+"/refused="+strconv.FormatBool(tc.refuse), func(t *testing.T) {
+		t.Run(strconv.FormatBool(cleanupFails)+"/refused="+strconv.FormatBool(tc.refuse)+"/guest="+strconv.FormatBool(tc.guestRefuse), func(t *testing.T) {
 			// The stage lifecycle uses an owned POSIX fake SSH transport here;
 			// Windows launcher bytes and handles have separate platform fixtures.
 			target := nativeRuntimeTestTarget(t, false, false)
@@ -222,7 +222,12 @@ func TestNativeWSLCommandCleanupOutcome(t *testing.T) {
 				staged = true
 				return nonce, nil
 			}
-			buildWSLStageLauncher = func(string, int64, [32]byte, wslStageShell) string { return remotePOSIXControlCommand("exit 23") }
+			buildWSLStageLauncher = func(string, int64, [32]byte, wslStageShell) string {
+				if tc.guestRefuse {
+					return remotePOSIXControlCommand("printf '%s\\n' " + shellQuote(spool.setupMarker+" failed lease") + " >&2; exit 7")
+				}
+				return remotePOSIXControlCommand("exit 23")
+			}
 			windowsCleanups := 0
 			cleanupPublishedWSLStage = func(ctx context.Context, _ SSHTarget, _ string, _ *wslStageSpool, budget, canceled time.Duration, _ string) error {
 				windowsCleanups++
@@ -234,6 +239,10 @@ func TestNativeWSLCommandCleanupOutcome(t *testing.T) {
 			}
 			workload := sshTransportPreparation{}
 			wantCode := 23
+			if tc.guestRefuse {
+				spool.setupMarker = workspaceOwnerSetupPrefix + "fixture"
+				wantCode = 7
+			}
 			if tc.refuse {
 				wantCode = 7
 				workload.beforeDispatch = &sshBeforeDispatch{admit: func(context.Context) (func(), func(), error) {
@@ -246,6 +255,9 @@ func TestNativeWSLCommandCleanupOutcome(t *testing.T) {
 			err = spool.run(ctx, &target, "2", "1", io.Discard, io.Discard, &workload)
 			if tc.refuse && (workload.dispatched || workload.retirementUnconfirmed != cleanupFails) {
 				t.Fatalf("refused workload lost retirement evidence: %+v", workload)
+			}
+			if tc.guestRefuse && (!workload.dispatched || workload.retirementUnconfirmed != cleanupFails) {
+				t.Fatalf("guest refusal lost retirement evidence: %+v", workload)
 			}
 			resultCode := exitCode(err)
 			if tc.refuse {

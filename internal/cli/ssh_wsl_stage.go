@@ -539,7 +539,8 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 	}
 	_, err = transport.runOnce(execCtx, *target, connectTimeout, attempts, stdout, stderr, false)
 	var preparation sshPreparationError
-	refused = errors.As(err, &preparation)
+	var setup *workspaceOwnerSetupError
+	refused = errors.As(err, &preparation) || !transport.retirementUnconfirmed && errors.As(err, &setup) && setup.phase == "lease"
 	if err == nil {
 		err = context.Cause(execCtx)
 	}

@@ -89,7 +89,9 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 		{"silent-start", started, "", ""},
 		{"other-invocation", workspaceOwnerSetupPrefix + "other failed registration\n", workspaceOwnerSetupPrefix + "other failed registration\n", ""},
 		{"partial", strings.TrimSuffix(failure, "\n"), strings.TrimSuffix(failure, "\n"), ""},
-		{"embedded", "warning: " + failure, "warning: " + failure, ""},
+		{"embedded", "warning: " + failure, "warning: ", "registration"},
+		{"unterminated-start", "loading" + started, "loading", ""},
+		{"unterminated-long", strings.Repeat("x", 1024*1024) + marker + " failed lease\n", strings.Repeat("x", 1024*1024), "lease"},
 		{"unknown-phase", marker + " failed arbitrary-output\n", marker + " failed arbitrary-output\n", ""},
 		{"bounded", strings.Repeat("x", 1024*1024) + "\n" + failure, strings.Repeat("x", 1024*1024) + "\n", "registration"},
 	} {
@@ -112,7 +114,7 @@ func TestWorkspaceOwnerSetupDiagnosticFraming(t *testing.T) {
 				if err := writer.flush(); err != nil {
 					t.Fatal(err)
 				}
-				if (starts == 1) != strings.HasPrefix(test.input, started) {
+				if (starts == 1) != strings.Contains(test.input, started) {
 					t.Fatalf("startup notification count=%d", starts)
 				}
 				if out.String() != test.output || writer.failure != test.phase {
