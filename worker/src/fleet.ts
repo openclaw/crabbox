@@ -29171,6 +29171,7 @@ export function leaseNeedsCleanup(lease: LeaseRecord, now: number): boolean {
   if (lease.state === "released" && lease.releaseDeletesServer === false) {
     return false;
   }
+  if (awsKeyCleanupWaitsForProvisioning(lease)) return false;
   return Boolean(
     !leaseIsLive(lease) &&
     ((lease.cloudID && (lease.cleanupError || lease.cleanupStartedAt)) ||
@@ -29439,6 +29440,17 @@ export function leaseMayNeedInterruptedProvisioningRecovery(lease: LeaseRecord):
   );
 }
 
+// AWS can finish key-only cleanup without observing an instance. Keep that
+// operation behind instance recovery for terminal leases that may still own one.
+function awsKeyCleanupWaitsForProvisioning(lease: LeaseRecord): boolean {
+  return (
+    lease.provider === "aws" &&
+    lease.providerKeyCleanupPending === true &&
+    !leaseIsLive(lease) &&
+    leaseMayNeedInterruptedProvisioningRecovery(lease)
+  );
+}
+
 function interruptedProvisioningRecoveryAt(
   lease: LeaseRecord,
   coordinatorGeneration: string,
@@ -29590,6 +29602,10 @@ export function nextLeaseAlarmTime(
         ? Math.min(expiresAt, deleteAlarm)
         : deleteAlarm,
     );
+  }
+  // A pending key must not wake a terminal lease ahead of its recovery window.
+  if (awsKeyCleanupWaitsForProvisioning(lease)) {
+    return interruptedProvisioningAt;
   }
   if (lease.providerKeyCleanupPending && !lease.cleanupStartedAt) {
     const retryAt = Date.parse(lease.cleanupRetryAt ?? "");
