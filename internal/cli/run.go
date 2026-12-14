@@ -2863,6 +2863,9 @@ retrySync:
 			}
 			fmt.Fprintf(a.Stderr, "git origin fallback reason=%s; using plain manifest sync\n", reason)
 		}
+		seededDeltaEligible := !overlayDecision.Requested && cfg.Sync.Delete && !cfg.Sync.Checksum &&
+			!isWindowsWSL2Target(target) && !isWindowsNativeTarget(target)
+		coherence.privateSeed = seededDeltaEligible && manifest.privateSeed
 		seedSucceeded := false
 		if !overlayDecision.Enabled && !plainManifestMode && coherence.seedEnabled() {
 			stepStart = time.Now()
@@ -2908,7 +2911,7 @@ retrySync:
 			timings.syncFallbackReason = overlayDecision.Reason
 		}
 		seededDelta := false
-		if seedSucceeded && !overlayDecision.Requested && cfg.Sync.Delete && !cfg.Sync.Checksum {
+		if seedSucceeded && seededDeltaEligible {
 			stepStart = time.Now()
 			if delta, files, size, reason := seededSyncTransfer(ctx, target, repo, manifest, coherence, workdir); reason == "" {
 				transferData, seededDelta = delta, true
