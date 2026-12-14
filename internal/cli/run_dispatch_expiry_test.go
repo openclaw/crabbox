@@ -29,7 +29,7 @@ func TestRunCommandLeaseValidityAtDispatch(t *testing.T) {
 			marker := filepath.Join(dir, "executed")
 			t.Setenv("DISPATCH_MARKER", marker)
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(dir, "ssh"), `#!/bin/sh
-case "$1" in *dispatch-marker*) if test -n "$CRABBOX_FAKE_LEASE_REFUSAL"; then : > "$DISPATCH_MARKER.refused"; marker=${1#*'CRABBOX_OWNER_SETUP_V1 '}; marker=$(printf '%.32s' "$marker"); printf 'CRABBOX_OWNER_SETUP_V1 %s failed lease\n' "$marker" >&2; exit 7; fi; printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n'; test -z "$CRABBOX_FAKE_NO_START" || sleep 6;; esac
+case "$1" in *dispatch-marker*) if test -n "$CRABBOX_FAKE_LEASE_REFUSAL"; then : > "$DISPATCH_MARKER.refused"; marker=${1#*'CRABBOX_OWNER_SETUP_V1 '}; marker=$(printf '%.32s' "$marker"); printf 'short setup diagnostic\n' >&2; printf 'CRABBOX_OWNER_SETUP_V1 %s failed lease\n' "$marker" >&2; exit 7; fi; printf 'executed\n' >> "$DISPATCH_MARKER"; printf 'executed\n'; test -z "$CRABBOX_FAKE_NO_START" || sleep 6;; esac
 exit 0
 `)
 			if missingStart || guestRefusal {
@@ -45,6 +45,7 @@ exit 0
 			var receipt terminalRunReceipt
 			var expires, ack time.Time
 			starts := 0
+			var retainedStderr strings.Builder
 			extended := false
 			released := false
 			provider := replacementRunProvider{}
@@ -113,6 +114,9 @@ exit 0
 						json.NewDecoder(req.Body).Decode(&input)
 						if input.Type == "command.started" {
 							starts++
+						}
+						if input.Type == "stderr" {
+							retainedStderr.WriteString(input.Data)
 						}
 						response = map[string]any{"event": CoordinatorRunEvent{RunID: run.ID, Seq: 1}}
 					case parts[3] == "finish":
@@ -187,8 +191,8 @@ exit 0
 				t.Fatalf("test lease not released: %v\n%s", err, stderr.String())
 			}
 			if guestRefusal {
-				if ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 {
-					t.Fatalf("guest refusal lost exit 7: receipt=%+v error=%v", receipt, err)
+				if ExitCodeForError(err, 1) != 7 || len(contents) != 0 || starts != 0 || !strings.Contains(retainedStderr.String(), "short setup diagnostic") {
+					t.Fatalf("guest refusal lost exit 7 or setup history: receipt=%+v error=%v", receipt, err)
 				}
 			} else if preparationFailure {
 				data, readErr := os.ReadFile(receiptPath)

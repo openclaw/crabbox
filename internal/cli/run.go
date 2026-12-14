@@ -3556,6 +3556,8 @@ afterSync:
 		announceStarted()
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
+	stdoutEvents.Flush()
+	stderrEvents.Flush()
 	if managedLease {
 		recorder.publisher.releaseOutput(recorder.runID)
 	}
