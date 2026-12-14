@@ -106,8 +106,11 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	return printCoordinatorShare(a.Stdout, updated, *jsonOut)
 }
 
-// shareLeaseID refuses a positional lease that differs from --id, so a sharing change never lands on a lease the caller did not mean.
+// shareLeaseID refuses extra positionals and a positional lease that differs from --id, so a sharing change never lands on a lease the caller did not mean.
 func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
+	if fs.NArg() > 1 {
+		return Exit(2, "%s", usage)
+	}
 	if *id != "" && fs.NArg() > 0 && fs.Arg(0) != *id {
 		return Exit(2, "lease given twice: --id %s and %s; pass one", *id, fs.Arg(0))
 	}

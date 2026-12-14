@@ -3642,9 +3642,15 @@ func TestParseInterspersedFlagsRejectsTrailingValueFlagWithoutValue(t *testing.T
 	fs := newFlagSet("checkpoint restore", io.Discard)
 	id := fs.String("id", "", "lease id")
 	fs.Bool("clear", true, "clear")
-	err := parseInterspersedFlags(fs, []string{"chk_123", "--clear=false", "--id"})
-	if err == nil || !strings.Contains(err.Error(), "flag needs an argument: -id") {
-		t.Fatalf("err=%v id=%q, want missing --id value", err, *id)
+	for _, args := range [][]string{
+		{"chk_123", "--clear=false", "--id"},
+		{"chk_123", "--id", "--clear=false"},
+	} {
+		*id = ""
+		err := parseInterspersedFlags(fs, args)
+		if err == nil || !strings.Contains(err.Error(), "flag needs an argument: -id") {
+			t.Fatalf("args=%q err=%v id=%q, want missing --id value", args, err, *id)
+		}
 	}
 }
 
