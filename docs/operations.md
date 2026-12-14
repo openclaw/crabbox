@@ -807,10 +807,15 @@ complete bundle configured for subsequent deployments. When both roles are
 enabled, rotate either token by supplying all five fields and running
 **Deploy Coordinator** again.
 
-Omission preserves deployed values for the entire bundle and for the optional
-lifecycle field. To disable a role, explicitly remove its token through the
-deployment owner. Remove the shared adapter ID after disabling both roles.
-Preserve the shared runtime owner and organization. Already-issued tickets,
+To disable a role, coordinate with other deployment writers and remove the
+token from the GitHub source first. To disable lifecycle access, remove its
+optional field from the bundle. To disable connector access, remove the
+entire bundle because the connector token is required by the bundle format.
+Verify the source change and drain earlier runs that could still upload that
+token. Then have the deployment owner explicitly delete the intended Worker
+token binding. Omission alone preserves deployed values.
+After disabling both roles, remove the shared adapter ID. Preserve the shared
+runtime owner and organization. Already-issued tickets,
 connected agents, adapter claims, and registered leases follow their existing
 lifecycles after token rotation or removal. The ordinary authenticated owner
 handles heartbeat and generation-less recovery.

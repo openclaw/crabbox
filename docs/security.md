@@ -576,7 +576,8 @@ repo:
   lowercase hexadecimal characters. Keep it separate from the connector and
   all other coordinator authentication secrets.
   The same deployment bundle accepts this optional fifth field. Omission
-  preserves a deployed value. Remove or replace the token explicitly before
+  preserves a deployed value. Follow the linked source-first removal procedure
+  to disable the credential. Remove or replace the token explicitly before
   changing the shared adapter ID, owner, or organization. Worker and Fleet
   must support the lifecycle scope before enabling it.
 - `CRABBOX_SHARED_TOKEN` — trusted operator automation only.
