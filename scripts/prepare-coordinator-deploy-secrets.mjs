@@ -35,6 +35,44 @@ if (bundle) {
   }
   for (const key of keys) secrets[key] = credentials[key];
 }
+
+const adapterBundle = process.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON;
+if (adapterBundle) {
+  const invalidAdapter =
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON requires the connector token, adapter ID, runtime owner and runtime organization, with only an optional distinct lifecycle token, in their supported formats.";
+  let adapter;
+  try {
+    adapter = JSON.parse(adapterBundle);
+  } catch {
+    fail(invalidAdapter);
+  }
+  const requiredKeys = [
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID",
+    "CRABBOX_RUNTIME_ADAPTER_OWNER",
+    "CRABBOX_RUNTIME_ADAPTER_ORG",
+  ];
+  const lifecycleKey = "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN";
+  const allowedKeys = [...requiredKeys, lifecycleKey];
+  if (
+    adapter === null ||
+    typeof adapter !== "object" ||
+    Array.isArray(adapter) ||
+    Object.keys(adapter).some((key) => !allowedKeys.includes(key)) ||
+    !requiredKeys.every((key) => typeof adapter[key] === "string") ||
+    !/^[a-f0-9]{64}$/.test(adapter.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN) ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(adapter.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID) ||
+    !validIdentity(adapter.CRABBOX_RUNTIME_ADAPTER_OWNER, 254) ||
+    !validIdentity(adapter.CRABBOX_RUNTIME_ADAPTER_ORG, 63) ||
+    (Object.hasOwn(adapter, lifecycleKey) &&
+      (typeof adapter[lifecycleKey] !== "string" ||
+        !/^[a-f0-9]{64}$/.test(adapter[lifecycleKey]) ||
+        adapter[lifecycleKey] === adapter.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN))
+  ) {
+    fail(invalidAdapter);
+  }
+  for (const key of Object.keys(adapter)) secrets[key] = adapter[key];
+}
 if (snapshot) secrets.CRABBOX_DAYTONA_SNAPSHOT = snapshot;
 
 if (Object.keys(secrets).length > 0) {
@@ -50,4 +88,15 @@ if (Object.keys(secrets).length > 0) {
   } catch {
     fail("Unable to prepare coordinator deploy secrets file.");
   }
+}
+
+// Match the runtime's explicit service owner and organization domain. Do not
+// trim or normalize identity: changing it can move workspace/adapter ownership.
+function validIdentity(value, maximum) {
+  return (
+    value.length > 0 &&
+    value.length <= maximum &&
+    value === value.trim() &&
+    !/[^\x20-\x7e]/.test(value)
+  );
 }

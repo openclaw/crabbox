@@ -759,6 +759,74 @@ Any owner in the organization can atomically adopt a matching spare. The
 coordinator replenishes adopted spares and drains them after the organization
 has no provisioning or ready workspaces.
 
+### Runtime adapter credential deployment
+
+Set the optional GitHub environment secret
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON` in `coordinator` for the
+**Deploy Coordinator** workflow. Use this format for a connector-only bundle.
+
+```json
+{
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN": "<64-lowercase-hex-characters>",
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID": "example-adapter",
+  "CRABBOX_RUNTIME_ADAPTER_OWNER": "<existing-runtime-service-owner>",
+  "CRABBOX_RUNTIME_ADAPTER_ORG": "<existing-runtime-service-organization>"
+}
+```
+
+The four fields are required together. To register leases and confirm release
+of an exact deleted generation for the same adapter and owner/org, also supply
+`CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN`.
+Deploy a coordinator revision that supports the lifecycle scope before
+enabling it.
+
+Extra fields and malformed values stop deployment before the secret file is
+written. Generate 32 independent random bytes for each token and encode them
+as 64 lowercase hexadecimal characters. The tokens must differ. The adapter
+ID must be a lowercase DNS-style name of 1–63 characters. Owner and
+organization must be nonempty printable ASCII without leading or trailing
+spaces, with limits of 254 and 63 characters respectively.
+
+Before enabling this input, compare the owner and organization with the
+current intended runtime service identity and any existing adapter claim.
+These settings also determine workspace ownership. Preserve the adapter ID,
+runtime owner, and runtime organization during ordinary rotation. Before
+changing any of them, explicitly remove or replace an existing token through the
+deployment owner. Omitting its optional field preserves the old token value
+and would otherwise retarget that credential's authority to the new scope.
+Do not reuse a workspace, shared, admin, session, or proxy secret for the
+adapter tokens. Runtime collision and route-scope checks still apply.
+
+Before adding either credential to the GitHub environment, configure exact
+approved **Deployment branches and tags**, normally a selected branch rule
+for `main`. The environment policy governs eligible manual dispatch refs.
+Read back its selected rules before adding or updating the secret.
+[GitHub deployment ref policy](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+
+Use the `coordinator` environment secret. Coordinate activation and rotation
+with other writers of this Worker, including the admin-token rotation job.
+The deployment workflow writes a private temporary file, passes it through
+Wrangler's `--secrets-file`, and removes it on success or failure. All supplied
+bindings ship in the same coordinator version used by Worker and Fleet,
+alongside any configured artifact credentials and Daytona snapshot. Keep the
+complete bundle configured for subsequent deployments. When both roles are
+enabled, rotate either token by supplying all five fields and running
+**Deploy Coordinator** again.
+
+To disable a role, coordinate with other deployment writers and remove the
+token from the GitHub source first. To disable lifecycle access, remove its
+optional field from the bundle. To disable connector access, remove the
+entire bundle because the connector token is required by the bundle format.
+Verify the source change and drain earlier runs that could still upload that
+token. Then have the deployment owner explicitly delete the intended Worker
+token binding. Omission alone preserves deployed values.
+After disabling both roles, remove the shared adapter ID. Preserve the shared
+runtime owner and organization. Already-issued tickets,
+connected agents, adapter claims, and registered leases follow their existing
+lifecycles after token rotation or removal. The ordinary authenticated owner
+handles heartbeat and generation-less recovery.
+[Adapter connection](commands/adapter.md#outbound-connection)
+
 ### Artifact backend
 
 The artifact backend vars are ordinary coordinator settings except
