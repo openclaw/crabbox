@@ -1181,7 +1181,7 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 				if !isWindowsNativeTarget(target) {
 					expires = expires.Truncate(time.Second)
 				}
-				if !expires.Equal(p.startup.expires) || !time.Now().Before(p.startup.expires) {
+				if expires.Before(p.startup.expires) || !time.Now().Before(p.startup.expires) {
 					return sshPreparationError{errSSHDispatchGrantChanged}
 				}
 			}

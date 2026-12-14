@@ -274,6 +274,37 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 	})
 }
 
+func TestRunLeaseDiscoversRenewalAfterExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		old := began.Add(4 * time.Second)
+		renewed := began.Add(time.Minute)
+		reads, puts := 0, 0
+		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			puts++
+			if puts == 1 {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			return coordinatorAsyncResponse(200, map[string]any{"run": CoordinatorRun{ID: "accepted"}})
+		})}}
+		grant := runLeaseGrant{expires: old, read: func(ctx context.Context) (time.Time, error) {
+			reads++
+			if reads == 1 {
+				return old, nil
+			}
+			if err := sleepContext(ctx, 2*time.Second); err != nil {
+				return time.Time{}, err
+			}
+			return renewed, nil
+		}}
+		run, err := client.bindRunLease(t.Context(), "run_fixture", "", "cbx_000000000001", grant)
+		if err != nil || run.ID != "accepted" || puts != 2 || time.Since(began) != 6*time.Second {
+			t.Fatalf("slow renewal lost: reads=%d puts=%d elapsed=%s error=%v", reads, puts, time.Since(began), err)
+		}
+	})
+}
+
 func TestRunLeaseRetriesRemainGrantBounded(t *testing.T) {
 	for _, status := range []int{429, 502, 504, 424} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {

@@ -3420,7 +3420,6 @@ afterSync:
 		}
 		return remoteCommandWithEnvFiles(workdir, runEnv, envFiles, command, startup...)
 	}
-	remote := buildRemote()
 	var logBuffer runLogBuffer
 	stdoutEvents := recorder.StreamWriter("stdout")
 	stderrEvents := recorder.StreamWriter("stderr")
@@ -3481,11 +3480,14 @@ afterSync:
 		buildRemote = func(startup ...sshCommandStartup) string {
 			return witness.command(workdir, runEnv, envFiles, witnessCommand, witnessShell, script, startup...)
 		}
-		remote = buildRemote()
 		stderr = witness
 		// A transport failure is ambiguous after dispatch. Do not replay this
 		// observed workload on another port; readiness already selected the port.
 		commandTarget.FallbackPorts = []string{}
+	}
+	remote := ""
+	if !managedLease {
+		remote = buildRemote()
 	}
 	beforeArtifacts, err := snapshotArtifactChanges(ctx, target, workdir, requiredArtifactChanges)
 	if err != nil {

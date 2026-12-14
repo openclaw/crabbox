@@ -88,10 +88,6 @@ func (p *sshTransportPreparation) runNative(ctx context.Context, target SSHTarge
 	// receives its reader, so controller exit still sends EOF on this channel.
 	_, runErr := p.runOnce(ctx, target, connectTimeout, attempts, stdout, stderr, false)
 	if !p.dispatched {
-		var preparation sshPreparationError
-		if errors.As(runErr, &preparation) {
-			p.retirementUnconfirmed = false
-		}
 		return errors.Join(runErr, context.Cause(ctx))
 	}
 	// Even a normal SSH exit is not a retained-stage retirement receipt.

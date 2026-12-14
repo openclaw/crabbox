@@ -2691,7 +2691,9 @@ func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, l
 		// that expired during the PUT may already have a legitimate renewal.
 		if grant.read != nil {
 			refreshDeadline := retryAt
-			if grant.expires.After(failedAt) && grant.expires.Before(refreshDeadline) {
+			if !grant.expires.After(failedAt) {
+				refreshDeadline = failedAt.Add(runRecorderRequestTimeout)
+			} else if grant.expires.Before(refreshDeadline) {
 				refreshDeadline = grant.expires
 			}
 			refreshCtx, cancel := context.WithDeadline(ctx, refreshDeadline)

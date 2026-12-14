@@ -6941,6 +6941,24 @@ func TestCommandIntentShellSourceKeepsExistingShell(t *testing.T) {
 	}
 }
 
+func TestSSHDispatchAcceptsExtendedGrant(t *testing.T) {
+	target := nativeRuntimeTestTarget(t, false, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	expires := time.Now().Add(time.Minute).Truncate(time.Second)
+	reads, starts := 0, 0
+	before := &sshBeforeDispatch{readExpiry: func(context.Context) (time.Time, error) {
+		reads++
+		expires = expires.Add(time.Second)
+		return expires, nil
+	}, admit: func(context.Context) (func(), func(), error) { return func() { starts++ }, nil, nil }}
+	var output bytes.Buffer
+	code, err := runSSHStreamResult(ctx, target, "printf executed", &output, io.Discard, before)
+	if err != nil || code != 0 || output.String() != "executed" || starts != 1 {
+		t.Fatalf("extended grant prevented dispatch: reads=%d starts=%d output=%q code=%d error=%v", reads, starts, output.String(), code, err)
+	}
+}
+
 func TestPlatformStreamsDispatchRefusal(t *testing.T) {
 	cmd := exec.Command("not-launched")
 	refused := errors.New("lease ended")
