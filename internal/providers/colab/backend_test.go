@@ -15,6 +15,7 @@ import (
 )
 
 type fakeRuntime struct {
+	stopDuringSetup       bool
 	duringCommand         func()
 	name, endpoint        string
 	uploads, stops, calls int
@@ -66,11 +67,17 @@ func (f *fakeRuntime) exec(ctx context.Context, n, e string, args []string, out,
 		return 1, errors.New("wrong endpoint")
 	}
 	f.calls++
-	if f.calls == 1 && strings.Contains(strings.Join(args, " "), "mkdir") {
+	if !f.stopDuringSetup && f.calls == 1 && strings.Contains(strings.Join(args, " "), "mkdir") {
 		return 0, nil
 	}
 	if f.duringCommand != nil {
 		f.duringCommand()
+		select {
+		case <-ctx.Done():
+			return 1, ctx.Err()
+		case <-time.After(4 * time.Second):
+			return 0, nil
+		}
 	}
 	if f.cancel != nil {
 		f.cancel()
@@ -176,15 +183,23 @@ func TestArchiveRun(t *testing.T) {
 	}
 }
 
-func TestStopWhileExecuting(t *testing.T) {
+func TestStopWhileExecuting(t *testing.T) { testInterrupt(t, false) }
+func TestStopDuringSetup(t *testing.T)    { testInterrupt(t, true) }
+func testInterrupt(t *testing.T, setup bool) {
+	t.Helper()
 	b, f, r := fixture(t)
+	f.stopDuringSetup = setup
 	var stopErr error
 	f.duringCommand = func() {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		stopErr = b.Stop(ctx, core.StopRequest{ID: "cbx_" + strings.TrimPrefix(f.name, "crabbox-")})
 	}
-	_, _ = b.Run(t.Context(), r)
+	started := time.Now()
+	_, err := b.Run(t.Context(), r)
+	if err == nil || time.Since(started) >= 4*time.Second {
+		t.Fatal("stopped command was not interrupted")
+	}
 	if stopErr != nil || f.stops != 1 {
 		t.Fatalf("concurrent stop: %v stops=%d", stopErr, f.stops)
 	}

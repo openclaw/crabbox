@@ -21,6 +21,8 @@ func fakeCLI(t *testing.T) *transport {
 	}
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	t.Setenv("CRABBOX_COLAB_IDENTITY", filepath.Join(dir, "testkey.pub"))
+	fakeFile(t, "testkey.pub", "fixture")
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("PATH", dir)
 	t.Setenv("PYTHONPATH", "untrusted")
@@ -54,8 +56,8 @@ stop)
  : > "$cfg";;
 upload) test "$2 $3 $4" = "-s lease --" && test "$5" = "$HOME/file name" && test "$6" = archive;;
 ssh)
- test "$2 $3 $4" = "-s lease --"
- test "$5" = printf && test "$6" = 'a b' && test "$7" = '--rm'
+ test "$2 $3 $4" = "-s lease --identity" && test "$5" = "$HOME/testkey.pub" && test "$6" = "--"
+ test "$7" = printf && test "$8" = 'a b' && test "$9" = '--rm'
  echo out; echo err >&2; exit 19;;
 *) exit 61;;
 esac
@@ -67,7 +69,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", "")
+	t.Setenv("PATH", "/usr/bin:/bin")
 	return tr
 }
 
@@ -104,6 +106,9 @@ func TestTransportPreflight(t *testing.T) {
 func TestTransportLifecycle(t *testing.T) {
 	tr := fakeCLI(t)
 	ctx := t.Context()
+	if err := tr.preflight(ctx); err != nil {
+		t.Fatal(err)
+	}
 	ep, err := tr.create(ctx, "lease", "T4")
 	if err != nil || ep != "cpu-example" {
 		t.Fatalf("created %q: %v", ep, err)
@@ -189,6 +194,7 @@ func TestTransportRejectsWorkspaceBinary(t *testing.T) {
 	if _, err := newTransport(); err == nil {
 		t.Fatal("accepted workspace executable")
 	}
+	t.Setenv("PATH", "/usr/bin:/bin")
 	if err := tr.preflight(t.Context()); err != nil {
 		t.Fatalf("did not retain pinned binary: %v", err)
 	}
@@ -224,5 +230,13 @@ func TestMissingBeforeStopIsNotProof(t *testing.T) {
 	}
 	if _, err = os.Stat(tr.config("lease")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNoIdentityBeforeAllocation(t *testing.T) {
+	tr := fakeCLI(t)
+	t.Setenv("CRABBOX_COLAB_IDENTITY", "")
+	if err := tr.preflight(t.Context()); err == nil {
+		t.Fatal("missing identity accepted")
 	}
 }

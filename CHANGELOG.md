@@ -4,6 +4,8 @@
 
 ### Added
 
+- Run one-shot Linux commands on Google Colab with optional GPU selection and verified runtime cleanup. [PR 3392](https://github.com/openclaw/crabbox/pull/3392). Thanks @VACInc.
+
 - Fresh PR runs: skip the initial default branch checkout before checking out the requested PR on Linux and Windows. [PR 3385](https://github.com/openclaw/crabbox/pull/3385).
 - AWS: compare worker sizing across released and expired leases by recorded keep flag with `--by-outcome`. [PR 3380](https://github.com/openclaw/crabbox/pull/3380).
 - AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).

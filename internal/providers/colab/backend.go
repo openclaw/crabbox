@@ -189,5 +189,30 @@ func execute(ctx context.Context, c runtimeClient, claim core.LeaseClaim, script
 	if err := core.WithLeaseClaimUnchangedContext(ctx, claim.LeaseID, claim, func() error { return nil }); err != nil {
 		return 1, err
 	}
-	return c.exec(ctx, claim.ProviderScope, claim.CloudID, []string{"bash", "-c", script}, out, errOut)
+	runCtx, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				current, present, err := core.ReadLeaseClaimWithPresence(claim.LeaseID)
+				if err != nil || !present || current.Revision != claim.Revision {
+					cancel(errors.New("Colab lease stopped or ownership changed"))
+					return
+				}
+			}
+		}
+	}()
+	code, err := c.exec(runCtx, claim.ProviderScope, claim.CloudID, []string{"bash", "-c", script}, out, errOut)
+	cancel(nil)
+	<-done
+	if err != nil && errors.Is(err, context.Canceled) {
+		return 1, context.Cause(runCtx)
+	}
+	return code, err
 }

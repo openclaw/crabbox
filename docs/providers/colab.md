@@ -8,6 +8,14 @@ SSH lease.
 
 Install `google-colab-cli` (0.8.1 or compatible) outside the repository and
 put `colab` on your PATH. Sign in through the Colab CLI and check `colab usage`.
+The CLI uses local OpenSSH for remote commands. Provide a matching local
+SSH identity: the default public keys are `~/.ssh/id_ed25519.pub` and
+`~/.ssh/id_ecdsa.pub`, in that order. For another key set
+`CRABBOX_COLAB_IDENTITY` to its absolute `.pub` path in your local environment.
+Only the public key goes to Colab. The corresponding private key must be
+usable by OpenSSH. The preflight checks for the public file, not whether
+authentication will succeed.
+
 Crabbox requires a positive compute-unit balance even for CPU runs.
 Runs can consume compute units. GPU availability depends on your account and
 current capacity. Do not put Google credentials in Crabbox configuration.

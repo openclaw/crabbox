@@ -11,14 +11,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	core "github.com/openclaw/crabbox/internal/cli"
 )
 
 type transport struct {
-	binary, dir string
-	env         []string
+	binary, dir, identity string
+	env                   []string
 }
 
 func newTransport() (*transport, error) {
@@ -114,6 +117,35 @@ func (t *transport) control(ctx context.Context, name string, args ...string) (s
 var balanceLine = regexp.MustCompile(`(?m)^Current balance: ([0-9]+\.[0-9]{2}) compute units\r?$`)
 
 func (t *transport) preflight(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		if err := core.ValidateLocalCommandProcessGroupJoin(ctx); err != nil {
+			return err
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	paths := []string{filepath.Join(home, ".ssh", "id_ed25519.pub"), filepath.Join(home, ".ssh", "id_ecdsa.pub")}
+	if key := os.Getenv("CRABBOX_COLAB_IDENTITY"); key != "" {
+		if !filepath.IsAbs(key) || !strings.HasSuffix(key, ".pub") {
+			return errors.New("CRABBOX_COLAB_IDENTITY must be an absolute public key path ending in .pub")
+		}
+		paths = []string{key}
+	}
+	t.identity = ""
+	for _, path := range paths {
+		if st, e := os.Stat(path); e == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			t.identity = path
+			break
+		}
+	}
+	if t.identity == "" {
+		return errors.New("missing Colab SSH public key; set CRABBOX_COLAB_IDENTITY to an existing absolute .pub path")
+	}
 	// usage is itself an authenticated API request; no identity output needed.
 	out, err := t.control(ctx, "account", "usage")
 	if err != nil {
@@ -293,18 +325,20 @@ func (t *transport) exec(ctx context.Context, name, endpoint string, argv []stri
 	if len(argv) == 1 {
 		argv = []string{"env", "--", argv[0]}
 	}
-	cmd := t.command(ctx, name, append([]string{"ssh", "-s", name, "--"}, argv...)...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
+	if t.identity == "" {
+		return 1, errors.New("Colab identity not verified")
+	}
+	cmd := t.command(ctx, name, append([]string{"ssh", "-s", name, "--identity", t.identity, "--"}, argv...)...)
+	result, err := core.RuntimeForProviderOperation(stderr).Exec.Run(ctx, core.LocalCommandRequest{
+		Name: cmd.Path, Args: cmd.Args[1:], Env: cmd.Env, Dir: cmd.Dir, Stdout: stdout, Stderr: stderr,
+		DisableOutputCapture: true, CancelGracePeriod: 2 * time.Second,
+		RequireProcessGroupJoin: runtime.GOOS == "linux" || runtime.GOOS == "darwin",
+	})
 	if ctx.Err() != nil {
 		return 1, ctx.Err()
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() > 0 {
-		return exit.ExitCode(), nil
-	}
-	if err != nil {
+	if err != nil && !core.IsPlainLocalCommandExit(result, err) {
 		return 1, err
 	}
-	return 0, nil
+	return result.ExitCode, nil
 }
