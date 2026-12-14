@@ -43,6 +43,9 @@ function snapshotClient() {
           },
         };
       }
+      if (action === "DeregisterImage") {
+        return { requestId: "test-deregistration", return: "true" };
+      }
       return {};
     },
   );
@@ -97,7 +100,11 @@ it("joins independent snapshot preparation before launching", async () => {
     expect.objectContaining({ ImageId: "ami-test" }),
     expect.anything(),
   );
-  expect(internal.ec2).toHaveBeenLastCalledWith("DeregisterImage", { ImageId: "ami-test" });
+  expect(internal.ec2).toHaveBeenLastCalledWith(
+    "DeregisterImage",
+    { ImageId: "ami-test", DeleteAssociatedSnapshots: "false" },
+    { exactResponseEnvelope: true },
+  );
 });
 
 it("rejects a key conflict before image or ingress preparation", async () => {
@@ -127,9 +134,11 @@ it.each(["ingress", "quota"])(
     expect(internal.ec2).not.toHaveBeenCalled();
     image.resolve("ami-late");
     expect(await pending).toMatchObject({ message: "preparation failed" });
-    expect(internal.ec2).toHaveBeenCalledExactlyOnceWith("DeregisterImage", {
-      ImageId: "ami-late",
-    });
+    expect(internal.ec2).toHaveBeenCalledExactlyOnceWith(
+      "DeregisterImage",
+      { ImageId: "ami-late", DeleteAssociatedSnapshots: "false" },
+      { exactResponseEnvelope: true },
+    );
   },
 );
 
@@ -146,7 +155,11 @@ it("joins late image registration when the ingress owner throws synchronously", 
   expect(internal.ec2).not.toHaveBeenCalled();
   image.resolve("ami-late");
   expect(await pending).toMatchObject({ message: "ingress owner failed" });
-  expect(internal.ec2).toHaveBeenCalledExactlyOnceWith("DeregisterImage", { ImageId: "ami-late" });
+  expect(internal.ec2).toHaveBeenCalledExactlyOnceWith(
+    "DeregisterImage",
+    { ImageId: "ami-late", DeleteAssociatedSnapshots: "false" },
+    { exactResponseEnvelope: true },
+  );
 });
 
 it("observes an early available AMI without a five-second sleep", async () => {

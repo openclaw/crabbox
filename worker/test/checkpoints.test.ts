@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { awsTransientAMIKey } from "../src/aws-transient-ami";
+import { EC2SpotClient } from "../src/aws";
+import {
+  awsTransientAMIKey,
+  awsTransientAMIRetryMs,
+  type AWSTransientAMIRecord,
+} from "../src/aws-transient-ami";
 import {
   CheckpointError,
   abortCheckpointProvisioningForLease,
@@ -6429,6 +6434,60 @@ describe("coordinator-managed checkpoints", () => {
     expect(
       storage.lists.some((entry) => entry.prefix === "checkpoint-due:" && entry.limit === 32),
     ).toBe(true);
+  });
+
+  it("continues AMI recovery when an expired checkpoint still holds its backing snapshot", async () => {
+    vi.useFakeTimers();
+    const start = Date.parse("2026-08-20T12:00:00.000Z");
+    vi.setSystemTime(start);
+    const { coordinator, storage, runtime, deleteImage } = await checkpointFixture("aws", {
+      AWS_ACCESS_KEY_ID: "test",
+      AWS_SECRET_ACCESS_KEY: "secret",
+    });
+    const id = "chk_expiry_waits_for_ami";
+    await createCheckpoint(coordinator, id, { mode: "expire-unused", unusedForSeconds: 60 });
+    const checkpoint = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id)))!;
+    const registration: AWSTransientAMIRecord = {
+      accountID: checkpoint.scope.accountID!,
+      region: checkpoint.scope.region,
+      snapshotID: checkpoint.image!.id,
+      nonce: "held-expiry",
+      name: "crabbox-transient-expiry",
+      leaseID: "cbx_000000000099",
+      leaseCreatedAt: new Date(start - 3600_000).toISOString(),
+      dispatchStartedAt: new Date(start - 3600_000).toISOString(),
+      coordinatorGeneration: "before-restart",
+      firstAbsentAt: start + 60_000 - awsTransientAMIRetryMs,
+      retryAt: start + 60_000,
+    };
+    const key = awsTransientAMIKey(registration);
+    await storage.put(key, registration);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (
+        new URL(input instanceof Request ? input.url : input).hostname !==
+        `sts.${registration.region}.amazonaws.com`
+      ) {
+        throw new Error("unexpected provider request");
+      }
+      return new Response(
+        `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::${registration.accountID}:user/test</Arn><UserId>TEST</UserId><Account>${registration.accountID}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+      );
+    });
+    const find = vi.spyOn(EC2SpotClient.prototype, "findTransientAMI").mockResolvedValue(undefined);
+
+    vi.setSystemTime(start + 60_000);
+    await coordinator.alarm();
+    expect(find).toHaveBeenCalledOnce();
+    expect(await storage.get(key)).toBeUndefined();
+    expect(deleteImage).not.toHaveBeenCalled();
+    const deferred = await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id));
+    expect(deferred?.state).toBe("ready");
+    expect(runtime.alarmTime).toBe(start + 120_000);
+
+    vi.setSystemTime(start + 120_000);
+    await coordinator.alarm();
+    expect(deleteImage).toHaveBeenCalledOnce();
+    expect(await storage.get(checkpointKey(id))).toMatchObject({ state: "deleted" });
   });
 
   it("recovers ambiguous provider creation using only its exact durable ownership claim", async () => {

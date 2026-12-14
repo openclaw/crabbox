@@ -6,9 +6,10 @@ import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
 import {
   awsTransientAMIKey,
-  awsTransientAMIPrefix,
-  awsTransientAMIRetryMs,
+  AWSTransientAMIMaintenance,
+  visitAWSTransientAMIWakes,
   awsTransientAMISettleMs,
+  awsTransientAMISnapshotPrefix,
   type AWSTransientAMIRecord,
 } from "./aws-transient-ami";
 import { AWSVPCCache } from "./aws-vpc-cache";
@@ -159,6 +160,7 @@ import {
   checkpointUseKey,
   checkpointVisibleTo,
   claimCheckpointDeletion,
+  deferCheckpointExpiry,
   deferCheckpointImageRefresh,
   expireCheckpointClaims,
   failCheckpointCreateDefinitively,
@@ -188,6 +190,7 @@ import {
   validCheckpointID,
   validCheckpointRetention,
   validateCheckpointUse,
+  type CheckpointDeletionHold,
   type CheckpointImageBackfill,
   type CheckpointPrincipal,
 } from "./checkpoints";
@@ -18438,6 +18441,14 @@ export class FleetCoordinator {
       checkpointID,
       principal,
       reason,
+      async (checkpoint, aliases, transaction) => {
+        const provider = this.provider(
+          checkpoint.provider,
+          checkpoint.scope.region,
+          checkpoint.scope.project,
+        );
+        return provider.checkpointDeletionHold?.(checkpoint, aliases, transaction);
+      },
     );
     if (claimed.checkpoint.state === "deleted") return json({ checkpointID, deleted: true });
     await this.scheduleCheckpointAlarm();
@@ -18577,10 +18588,17 @@ export class FleetCoordinator {
         checkpoint.retention.mode === "expire-unused" &&
         checkpoint.pinCount === 0 &&
         checkpoint.activeUseCount === 0 &&
+        !(Date.parse(checkpoint.unusedExpiryRetryAt ?? "") > now) &&
         Date.parse(checkpoint.lastUsedAt) + checkpoint.retention.unusedForSeconds * 1000 <= now
       ) {
-        await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
-        await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        const due = await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
+        try {
+          await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        } catch (error) {
+          if (!(error instanceof CheckpointError) || error.code !== "checkpoint_in_use")
+            throw error;
+          await deferCheckpointExpiry(this.state.storage, due);
+        }
         return;
       }
       if (
@@ -20102,8 +20120,8 @@ export class FleetCoordinator {
         awsIngressReconcileRecordKey,
         awsIngressAlarm.dueAt,
       );
-    await this.visitStorageRecords<AWSTransientAMIRecord>(awsTransientAMIPrefix, (record, key) =>
-      retainAlarm(Math.max(now + 1, record.retryAt), "aws-transient-ami", key, record.retryAt),
+    await this.provider("aws").visitCheckpointForkWakes?.((dueAt, source, key) =>
+      retainAlarm(Math.max(now + 1, dueAt), source, key, dueAt),
     );
     const nextCheckpoint = await this.state.storage.list<CoordinatorCheckpointDueIndex>({
       prefix: checkpointDuePrefix,
@@ -20404,32 +20422,15 @@ export class FleetCoordinator {
 
   private async runAWSTransientAMICleanups(): Promise<void> {
     await this.providerMaintenanceLock.run(async () => {
-      const now = Date.now();
-      let attempts = 0;
-      await this.visitStorageRecords<AWSTransientAMIRecord>(
-        awsTransientAMIPrefix,
-        async (record, key) => {
-          if (attempts >= 8 || record.retryAt > now || awsTransientAMIKey(record) !== key) return;
-          attempts += 1;
-          try {
-            await this.reconcileAWSTransientAMI(record, key);
-          } catch (error) {
-            console.warn(
-              "AWS transient AMI cleanup deferred:",
-              coordinatorErrorMessage(this.env, error),
-            );
-            await this.updateAWSTransientAMI(record, key, {
-              ...record,
-              retryAt: Date.now() + awsTransientAMIRetryMs,
-            });
-          }
-        },
-      );
+      await this.provider("aws").recoverCheckpointForks?.({
+        hasOwner: (identity, transaction) => this.providerRecoveryHasOwner(identity, transaction),
+        commitWake: (dueAt, write) => this.commitProviderWake(dueAt, write),
+      });
     });
   }
 
-  private async awsTransientAMIHasOwner(
-    record: AWSTransientAMIRecord,
+  private async providerRecoveryHasOwner(
+    record: ProviderRecoveryIdentity,
     storage: CoordinatorStorageView = this.state.storage,
   ): Promise<boolean> {
     if (await provisioningOwnsLease(storage, record.leaseID)) return true;
@@ -20474,85 +20475,6 @@ export class FleetCoordinator {
         }
         return changed;
       });
-    });
-  }
-
-  private async updateAWSTransientAMI(
-    expected: AWSTransientAMIRecord,
-    key: string,
-    replacement?: AWSTransientAMIRecord,
-    requireIdle = false,
-  ): Promise<boolean> {
-    return this.commitProviderWake(replacement?.retryAt, async (transaction) => {
-      const current = await transaction.get<AWSTransientAMIRecord>(key);
-      if (
-        !current ||
-        current.nonce !== expected.nonce ||
-        current.imageID !== expected.imageID ||
-        current.retryAt !== expected.retryAt ||
-        current.firstAbsentAt !== expected.firstAbsentAt ||
-        (requireIdle && (await this.awsTransientAMIHasOwner(current, transaction)))
-      ) {
-        return false;
-      }
-      if (replacement) await transaction.put(key, replacement);
-      else await transaction.delete(key);
-      return true;
-    });
-  }
-
-  private async reconcileAWSTransientAMI(
-    record: AWSTransientAMIRecord,
-    key: string,
-  ): Promise<void> {
-    const retry = () =>
-      this.updateAWSTransientAMI(record, key, {
-        ...record,
-        retryAt: Date.now() + awsTransientAMIRetryMs,
-      });
-    if (await this.awsTransientAMIHasOwner(record)) {
-      await retry();
-      return;
-    }
-    await new EC2SpotClient(this.env, record.region).withLeaseOperation(async (session) => {
-      const identity = await session.verifiedIdentity();
-      if (identity.account !== record.accountID || identity.region !== record.region) {
-        throw new AWSLeaseAuthorityError("AWS transient AMI cleanup scope changed");
-      }
-      const imageID = await session.client.findTransientAMI(
-        record,
-        record.accountID,
-        record.imageID,
-      );
-      if (await this.awsTransientAMIHasOwner(record)) {
-        await retry();
-        return;
-      }
-      if (imageID) {
-        const observed = { ...record, imageID, retryAt: Date.now() + awsTransientAMIRetryMs };
-        delete observed.firstAbsentAt;
-        // Keep the discovered identity if the process exits during deregistration.
-        if (
-          (await this.updateAWSTransientAMI(record, key, observed, true)) &&
-          !(await this.awsTransientAMIHasOwner(observed))
-        ) {
-          await session.client.deregisterTransientAMI(imageID);
-        }
-        return;
-      }
-      const observedAt = Date.now();
-      if (
-        record.firstAbsentAt !== undefined &&
-        observedAt - record.firstAbsentAt >= awsTransientAMIRetryMs
-      ) {
-        await this.updateAWSTransientAMI(record, key, undefined, true);
-      } else {
-        await this.updateAWSTransientAMI(record, key, {
-          ...record,
-          firstAbsentAt: record.firstAbsentAt ?? observedAt,
-          retryAt: observedAt + awsTransientAMIRetryMs,
-        });
-      }
     });
   }
 
@@ -30568,6 +30490,24 @@ interface ProviderProvisioningFailureEvidence {
   ownedKeyCleanupPending?: boolean;
 }
 
+interface ProviderRecoveryIdentity {
+  leaseID: string;
+  leaseCreatedAt: string;
+  dispatchStartedAt: string;
+  coordinatorGeneration: string;
+}
+
+export interface ProviderRecoveryContext {
+  hasOwner(
+    identity: ProviderRecoveryIdentity,
+    transaction?: CoordinatorStorageView,
+  ): Promise<boolean>;
+  commitWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean>;
+}
+
 export interface CloudProvider {
   blocksRetainedRelease?(lease: LeaseRecord): boolean;
   // No I/O or state mutation.
@@ -30703,6 +30643,11 @@ export interface CloudProvider {
   recoverCheckpointImage?(
     checkpoint: CoordinatorCheckpointRecord,
   ): Promise<ProviderImage | undefined>;
+  checkpointDeletionHold?: CheckpointDeletionHold;
+  recoverCheckpointForks?(context: ProviderRecoveryContext): Promise<void>;
+  visitCheckpointForkWakes?(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void>;
   deleteCheckpointImage?(checkpoint: CoordinatorCheckpointRecord): Promise<void>;
   checkpointImageNeedsRefresh?(image: Pick<ProviderImage, "kind" | "state">): boolean;
   getImage(imageID: string, kind?: string): Promise<ProviderImage>;
@@ -34416,6 +34361,41 @@ export class AWSProvider implements CloudProvider {
       );
     }
     return { ...image, accountID: identity.account };
+  }
+
+  recoverCheckpointForks(context: ProviderRecoveryContext): Promise<void> {
+    return new AWSTransientAMIMaintenance(this.env, this.storage, context).run();
+  }
+
+  visitCheckpointForkWakes(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void> {
+    return visitAWSTransientAMIWakes(this.storage, (dueAt, key) =>
+      visit(dueAt, "aws-transient-ami", key),
+    );
+  }
+
+  async checkpointDeletionHold(
+    checkpoint: CoordinatorCheckpointRecord,
+    aliases: Parameters<CheckpointDeletionHold>[1],
+    transaction: CoordinatorStorageView,
+  ): Promise<string | undefined> {
+    const { accountID, region } = checkpoint.scope;
+    if (!accountID) return undefined;
+    const holds = await Promise.all(
+      aliases
+        .filter((alias) => alias.kind === "aws-ebs-snapshot")
+        .map(({ id }) =>
+          transaction.list({
+            prefix: awsTransientAMISnapshotPrefix(accountID, region, id),
+            limit: 1,
+            noCache: true,
+          }),
+        ),
+    );
+    return holds.some((hold) => hold.size > 0)
+      ? "Checkpoint has pending AMI cleanup. The coordinator retries cleanup automatically. Retry deletion after cleanup finishes."
+      : undefined;
   }
 
   async deleteCheckpointImage(checkpoint: CoordinatorCheckpointRecord): Promise<void> {
