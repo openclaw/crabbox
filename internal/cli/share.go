@@ -20,13 +20,7 @@ func (a App) share(ctx context.Context, args []string) error {
 	role := fs.String("role", string(CoordinatorShareUse), "role: use or manage")
 	list := fs.Bool("list", false, "list current sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := requireShareFlagValues(fs, args); err != nil {
-		return err
-	}
-	if err := parseInterspersedFlags(fs, args); err != nil {
-		return err
-	}
-	if err := shareLeaseID(fs, id, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]"); err != nil {
+	if err := parseShareArgs(fs, id, args, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]"); err != nil {
 		return err
 	}
 	shareRole, err := parseCoordinatorShareRole(*role)
@@ -72,13 +66,7 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	org := fs.Bool("org", false, "remove org sharing")
 	all := fs.Bool("all", false, "remove all sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := requireShareFlagValues(fs, args); err != nil {
-		return err
-	}
-	if err := parseInterspersedFlags(fs, args); err != nil {
-		return err
-	}
-	if err := shareLeaseID(fs, id, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]"); err != nil {
+	if err := parseShareArgs(fs, id, args, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]"); err != nil {
 		return err
 	}
 	if len(users) == 0 && !*org && !*all {
@@ -112,25 +100,40 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	return printCoordinatorShare(a.Stdout, updated, *jsonOut)
 }
 
-// shareLeaseID refuses extra positionals and a positional lease that differs from --id, so a sharing change never lands on a lease the caller did not mean.
-func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
-	if fs.NArg() > 1 {
-		return Exit(2, "%s", usage)
+// parseShareArgs parses the flags-first form (the documented --id form) exactly as the plain parser always did, and reads flags after the lease only when the lease comes first. There it refuses a value flag without its own value, extra positionals, and any --id that names another lease, so a sharing change never lands on a lease the caller did not mean.
+func parseShareArgs(fs *flag.FlagSet, id *string, args []string, usage string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		if err := parseFlags(fs, args); err != nil {
+			return err
+		}
+		setIDFromFirstArg(fs, id)
+	} else {
+		lease, rest := args[0], args[1:]
+		if err := requireShareFlagValues(fs, rest); err != nil {
+			return err
+		}
+		if err := parseInterspersedFlags(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() > 0 {
+			return Exit(2, "%s", usage)
+		}
+		for _, value := range shareFlagValues(fs, rest, "id") {
+			if value != lease {
+				return Exit(2, "lease given twice: --id %s and %s; pass one", value, lease)
+			}
+		}
+		*id = lease
 	}
-	if *id != "" && fs.NArg() > 0 && fs.Arg(0) != *id {
-		return Exit(2, "lease given twice: --id %s and %s; pass one", *id, fs.Arg(0))
-	}
-	setIDFromFirstArg(fs, id)
 	if *id == "" {
 		return Exit(2, "%s", usage)
 	}
 	return nil
 }
 
-// requireShareFlagValues checks only the flags after the positional lease, which the plain parser used to ignore: a value flag there without its own value would otherwise take the lease, another flag or --help as its value. Flags before the lease keep the plain parser's literal values (owner --json in the --id form), and other dash-prefixed values such as owner -build-bot still work.
+// requireShareFlagValues rejects a value flag without its own value, so after reordering it never takes another flag, -- or a help token as its value; other dash-prefixed values such as owner -build-bot still work.
 func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
-	tail := argsAfterFirstPositional(fs, args)
-	for i, arg := range tail {
+	for i, arg := range args {
 		if arg == "--" {
 			break
 		}
@@ -141,29 +144,34 @@ func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
 		if fs.Lookup(name) == nil || isBoolFlag(fs, name) {
 			continue
 		}
-		if i+1 >= len(tail) || isShareFlagToken(fs, tail[i+1]) {
+		if i+1 >= len(args) || isShareFlagToken(fs, args[i+1]) {
 			return Exit(2, "flag needs an argument: -%s", name)
 		}
 	}
 	return nil
 }
 
-// argsAfterFirstPositional returns what follows the first positional argument as the plain flag parser sees it, or nil when there is none or it follows --.
-func argsAfterFirstPositional(fs *flag.FlagSet, args []string) []string {
+// shareFlagValues returns every value given for the named flag, pairing tokens as reorderInterspersedFlags does; the parser itself keeps only the last one.
+func shareFlagValues(fs *flag.FlagSet, args []string, flagName string) []string {
+	var values []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			return nil
+			break
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return args[i+1:]
+			continue
 		}
-		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		if !strings.Contains(arg, "=") && !isBoolFlag(fs, name) {
+		name, value, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !hasValue && !isBoolFlag(fs, name) && i+1 < len(args) {
 			i++
+			value = args[i]
+		}
+		if name == flagName {
+			values = append(values, value)
 		}
 	}
-	return nil
+	return values
 }
 
 func isShareFlagToken(fs *flag.FlagSet, arg string) bool {

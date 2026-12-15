@@ -19,6 +19,7 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		body     string
 		jsonOut  bool
 		wantErr  string
+		lease    string
 	}{
 		{name: "share user after lease", args: []string{"share", "swift-crab", "--user", "github:12345", "--role", "manage"}, requests: "GET PUT", body: `"github:12345":"manage"`},
 		{name: "share user with id flag", args: []string{"share", "--id", "swift-crab", "--user", "github:12345"}, requests: "GET PUT", body: `"github:12345":"use"`},
@@ -27,9 +28,12 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		{name: "unshare user after lease", args: []string{"unshare", "swift-crab", "--user", "github:12345"}, requests: "GET PUT", body: `"users":{"github:67890":"use"}`},
 		{name: "unshare all with trailing id and no value", args: []string{"unshare", "swift-crab", "--all", "--id"}, wantErr: "flag needs an argument: -id"},
 		{name: "share trailing user with no value", args: []string{"share", "swift-crab", "--user"}, wantErr: "flag needs an argument: -user"},
-		{name: "unshare id conflicts with positional lease", args: []string{"unshare", "--id", "blue-crab", "swift-crab", "--all"}, wantErr: "lease given twice"},
-		{name: "share id conflicts with positional lease", args: []string{"share", "--id", "blue-crab", "swift-crab", "--user", "github:12345"}, wantErr: "lease given twice"},
-		{name: "share id matches positional lease", args: []string{"share", "--id", "swift-crab", "swift-crab", "--list"}, requests: "GET"},
+		{name: "unshare id after lease names another lease", args: []string{"unshare", "swift-crab", "--id", "blue-crab", "--all"}, wantErr: "lease given twice"},
+		{name: "share id after lease names another lease", args: []string{"share", "swift-crab", "--id", "blue-crab", "--user", "github:12345"}, wantErr: "lease given twice"},
+		{name: "unshare repeated id after lease names another lease", args: []string{"unshare", "swift-crab", "--id", "blue-crab", "--id", "swift-crab", "--all"}, wantErr: "lease given twice"},
+		{name: "unshare id-first form keeps the explicit id", args: []string{"unshare", "--id", "blue-crab", "--all", "swift-crab", "--id", "swift-crab"}, lease: "blue-crab", requests: "DELETE"},
+		{name: "unshare id-first form ignores flags after a positional", args: []string{"unshare", "--id", "blue-crab", "swift-crab", "--all"}, wantErr: "usage: crabbox unshare"},
+		{name: "share id matches positional lease", args: []string{"share", "swift-crab", "--id", "swift-crab", "--list"}, requests: "GET"},
 		{name: "unshare two positional leases", args: []string{"unshare", "swift-crab", "blue-crab", "--all"}, wantErr: "usage: crabbox unshare"},
 		{name: "share two positional leases", args: []string{"share", "swift-crab", "blue-crab", "--user", "github:12345"}, wantErr: "usage: crabbox share"},
 		{name: "share user followed by another flag", args: []string{"share", "swift-crab", "--user", "--json"}, wantErr: "flag needs an argument: -user"},
@@ -47,8 +51,12 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 			var mu sync.Mutex
 			var requests []string
 			var body string
+			lease := tc.lease
+			if lease == "" {
+				lease = "swift-crab"
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/leases/swift-crab/share" {
+				if r.URL.Path != "/v1/leases/"+lease+"/share" {
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}
 				raw, _ := io.ReadAll(r.Body)
