@@ -149,17 +149,8 @@ func TestBoatExecRejectsChangedResourceAndPrivacy(t *testing.T) {
 }
 
 func TestBoatExecCommandPreservesArgumentsStreamsAndExit(t *testing.T) {
-	b, f, req, _ := fixedBoxFixture(t)
+	_, f, req, _ := fixedBoxFixture(t)
 	root, err := filepath.EvalSymlinks(req.Repo.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Repo.Root = root
-	lease, err := b.Acquire(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claim, err := core.ReadLeaseClaim(lease.LeaseID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +172,24 @@ exec /bin/sh -c "$command"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	f.prepareIDs = nil
 	var out, diagnostic bytes.Buffer
+	app := core.App{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &diagnostic}
+	if err := app.Run(t.Context(), []string{"warmup", "--provider", "boat", "--lease-id", f.leaseID, "--keep"}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := core.ReadLeaseClaim(f.leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Core deliberately clears static-target metadata on non-static claims.
+	if claim.TargetOS != "" {
+		t.Fatalf("warmup retained static-target metadata: %q", claim.TargetOS)
+	}
+	f.prepareIDs = nil
+	out.Reset()
+	diagnostic.Reset()
 	err = (core.App{Stdin: strings.NewReader("stdin\n"), Stdout: &out, Stderr: &diagnostic}).Run(t.Context(), []string{
-		"exec", "--provider", "boat", "--id", lease.LeaseID, "--", "/bin/sh", "-c",
+		"exec", "--provider", "boat", "--id", f.leaseID, "--", "/bin/sh", "-c",
 		`cat; printf '%s\n' "$1"; printf 'command stderr\n' >&2; exit 7`, "fixture", `literal $(false) ' quoted`,
 	})
 	if core.ExitCodeForError(err, 1) != 7 || out.String() != "stdin\nliteral $(false) ' quoted\n" || !strings.Contains(diagnostic.String(), "command stderr\n") {

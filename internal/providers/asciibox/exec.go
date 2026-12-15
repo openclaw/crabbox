@@ -15,7 +15,7 @@ func (b *backend) ResolveExecLeaseUnderClaim(ctx context.Context, req core.Resol
 		return core.LeaseTarget{}, err
 	}
 	if req.ID != claim.LeaseID || !core.IsCanonicalLeaseID(req.ID) || req.Repo.Root == "" || claim.RepoRoot == "" ||
-		claim.TargetOS != core.TargetLinux || req.Options.TargetOS != "" && req.Options.TargetOS != core.TargetLinux ||
+		req.Options.TargetOS != "" && req.Options.TargetOS != core.TargetLinux ||
 		req.Reclaim || req.ReleaseOnly || req.StatusOnly ||
 		!fixedBoxKind.IsFixedClaim(claim) || claim.FixedCreateIntent.State != "acquired" {
 		return core.LeaseTarget{}, core.Exit(4, "Boat exec requires a completed fixed-ID lease")
