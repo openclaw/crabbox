@@ -16973,7 +16973,8 @@ describe("fleet lease identity and idle", () => {
       afterScan.resolve(undefined);
       return resume.promise;
     };
-    const stalePlan = runtime.runExclusive(() => controller.scheduleAlarm());
+    // Some callers have a separate request lock, so the planner must own its fence.
+    const stalePlan = controller.scheduleAlarm();
     await afterScan.promise;
 
     const dueAt = Date.now() + 60_000;

@@ -6414,14 +6414,19 @@ describe("coordinator-managed checkpoints", () => {
   it("expires opted-in checkpoints through bounded indexed scheduler maintenance", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
-    const { coordinator, storage, runtime, deleteImage } = await checkpointFixture();
+    const { coordinator, storage, runtime, provider, env, deleteImage } = await checkpointFixture();
     await createCheckpoint(coordinator, "chk_scheduler_expiry", {
       mode: "expire-unused",
       unusedForSeconds: 60,
     });
     expect(runtime.alarmTime).toBe(Date.parse("2026-08-20T12:01:00.000Z"));
+    // Existing checkpoint rows have no AMI expiry retry field. Load one after restart.
+    expect(await storage.get(checkpointKey("chk_scheduler_expiry"))).not.toHaveProperty(
+      "unusedExpiryRetryAt",
+    );
+    const restarted = new FleetCoordinator(runtime, env, { aws: provider });
     vi.setSystemTime(new Date("2026-08-20T12:01:01.000Z"));
-    await coordinator.alarm();
+    await restarted.alarm();
     expect(deleteImage).toHaveBeenCalledTimes(1);
     expect(await storage.get(checkpointKey("chk_scheduler_expiry"))).toMatchObject({
       state: "deleted",

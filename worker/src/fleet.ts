@@ -1317,6 +1317,7 @@ export class FleetCoordinator {
   private readonly bridgeTickets: BridgeTickets;
   private readonly awsIngressOperationLock = new AsyncMutex();
   private readonly providerMaintenanceLock = new AsyncMutex();
+  private readonly alarmPlanLock = new AsyncMutex();
   private readonly webVNCCredentialHandoffs: WebVNCCredentialHandoffs;
   private readonly leaseProvisioning: LeaseProvisioningController;
   private capacityIndexRecovery = Promise.resolve();
@@ -19911,7 +19912,11 @@ export class FleetCoordinator {
     }
   }
 
-  private async scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+  private scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+    return this.alarmPlanLock.run(() => this.planAndSetAlarm(maintenanceArmRevision));
+  }
+
+  private async planAndSetAlarm(maintenanceArmRevision?: number): Promise<void> {
     if (maintenanceArmRevision === undefined) this.alarmArmRevision += 1;
     const now = Date.now();
     const candidates: Array<{ time: number; dueAt: number; source: string; key: string }> = [];
@@ -20457,23 +20462,25 @@ export class FleetCoordinator {
     dueAt: number | undefined,
     write: (transaction: CoordinatorStorageView) => Promise<boolean>,
   ): Promise<boolean> {
-    // scheduleAlarm scans then replaces the shared legacy wake under this same lock.
-    return this.state.runExclusive(async () => {
-      const runtime = this.state.provisioning;
-      if (!runtime) {
-        const changed = await this.state.storage.transaction(write);
-        if (changed && dueAt !== undefined) await this.scheduleAlarm();
-        return changed;
-      }
-      return runtime.commitAndWake(async (transaction) => {
-        const changed = await write(transaction);
-        if (changed && dueAt !== undefined) {
-          const wake = await transaction.get<number | null>(legacyAlarmKey);
-          await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+    // Request locks vary by runtime. Every alarm plan shares this lock with provider wakes.
+    return this.state.runExclusive(() =>
+      this.alarmPlanLock.run(async () => {
+        const runtime = this.state.provisioning;
+        if (!runtime) {
+          const changed = await this.state.storage.transaction(write);
+          if (changed && dueAt !== undefined) await this.planAndSetAlarm();
+          return changed;
         }
-        return changed;
-      });
-    });
+        return runtime.commitAndWake(async (transaction) => {
+          const changed = await write(transaction);
+          if (changed && dueAt !== undefined) {
+            const wake = await transaction.get<number | null>(legacyAlarmKey);
+            await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+          }
+          return changed;
+        });
+      }),
+    );
   }
 
   private async runAzureDeferredCleanups(): Promise<void> {
