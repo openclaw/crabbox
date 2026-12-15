@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
 )
@@ -144,6 +146,62 @@ func TestBoatExecRejectsChangedResourceAndPrivacy(t *testing.T) {
 				t.Fatal("changed resource reached SSH access")
 			}
 			assertClaimRetained(t, claim)
+		})
+	}
+}
+
+type boatExecReadinessAPI struct {
+	api
+	readiness *client
+}
+
+func (f *boatExecReadinessAPI) waitForBoxReady(ctx context.Context, box boxData) (boxData, error) {
+	return f.readiness.waitForBoxReady(ctx, box)
+}
+
+func TestBoatExecReadinessKeepsTheOriginalIdentityWindow(t *testing.T) {
+	for _, seconds := range []int{5, 6} {
+		t.Run(fmt.Sprintf("ready-offset-%d", seconds), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, f, req, _ := fixedBoxFixture(t)
+				lease, err := b.Acquire(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				claim, err := core.ReadLeaseClaim(lease.LeaseID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				created, err := time.Parse(time.RFC3339Nano, claim.CloudImmutableID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.box.CreatedAt = created.Add(4 * time.Second).Format(time.RFC3339Nano)
+				f.box.State, f.box.IP = "provisioning", ""
+				f.prepareIDs = nil
+				home := t.TempDir()
+				readiness := &client{apiKey: "test-credential", apiURL: "https://ascii.dev", cliPath: "box", home: home}
+				readiness.runner = boxCommandRunnerFunc(func(_ context.Context, command core.LocalCommandRequest) (core.LocalCommandResult, error) {
+					switch boxCLIAction(command.Args) {
+					case "status":
+						return core.LocalCommandResult{Stdout: fmt.Sprintf(`{"config":{"path":%q}}`, filepath.Join(home, "config.json"))}, nil
+					case "info":
+						return core.LocalCommandResult{Stdout: fmt.Sprintf(`{"box":{"id":"bx_1","state":"ready","ip":"203.0.113.10","createdAt":%q}}`, created.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano))}, nil
+					default:
+						return core.LocalCommandResult{}, fmt.Errorf("unexpected readiness command")
+					}
+				})
+				withFakeAPI(t, &boatExecReadinessAPI{api: f, readiness: readiness})
+				_, err = b.ResolveExecLeaseUnderClaim(t.Context(), core.ResolveRequest{ID: claim.LeaseID, Repo: req.Repo}, claim)
+				if seconds == 5 {
+					if err != nil || len(f.prepareIDs) != 1 {
+						t.Fatalf("allowed identity skew rejected: %v", err)
+					}
+				} else if err == nil || len(f.prepareIDs) != 0 {
+					t.Fatalf("readiness moved the identity window: err=%v SSH preparations=%v", err, f.prepareIDs)
+				}
+				assertClaimRetained(t, claim)
+			})
 		})
 	}
 }

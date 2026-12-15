@@ -52,6 +52,7 @@ func (b *backend) ResolveExecLeaseUnderClaim(ctx context.Context, req core.Resol
 	if err := validateBoxIdentity(box, boxData{ID: claim.CloudID, CreatedAt: claim.CloudImmutableID}); err != nil {
 		return core.LeaseTarget{}, err
 	}
+	box.claimCreatedAt = claim.CloudImmutableID
 	lease, err := b.prepareFixedBox(ctx, cfg, client, claim, box)
 	if err != nil {
 		return core.LeaseTarget{}, err
