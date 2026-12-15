@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { EC2SpotClient } from "../src/aws";
+import { EC2SpotClient, type AWSTransientAMILifecycle } from "../src/aws";
 import { leaseConfig } from "../src/config";
 
 const credentials = { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" };
@@ -14,6 +14,9 @@ function snapshotClient() {
   const client = new EC2SpotClient(credentials as never, "eu-west-1");
   const internal = client as unknown as {
     ensureSSHKey: () => Promise<void>;
+    snapshotBootMetadata: (
+      snapshotID: string,
+    ) => Promise<{ rootDeviceName: string; architecture: string }>;
     registerSnapshotImage: () => Promise<string>;
     waitForImageAvailable: (id: string) => Promise<string>;
     ensureSecurityGroup: () => Promise<string>;
@@ -21,6 +24,10 @@ function snapshotClient() {
     ec2: (action: string, params: Record<string, string>) => Promise<unknown>;
   };
   internal.ensureSSHKey = vi.fn<() => Promise<void>>(async () => {});
+  internal.snapshotBootMetadata = vi.fn<typeof internal.snapshotBootMetadata>(async () => ({
+    rootDeviceName: "/dev/sda1",
+    architecture: "x86_64",
+  }));
   internal.registerSnapshotImage = vi.fn<() => Promise<string>>(async () => "ami-test");
   internal.waitForImageAvailable = vi.fn<(id: string) => Promise<string>>(async (id) => id);
   internal.ensureSecurityGroup = vi.fn<() => Promise<string>>(async () => "sg-test");
@@ -42,6 +49,9 @@ function snapshotClient() {
             },
           },
         };
+      }
+      if (action === "DeregisterImage") {
+        return { requestId: "test-deregistration", return: "true" };
       }
       return {};
     },
@@ -97,7 +107,11 @@ it("joins independent snapshot preparation before launching", async () => {
     expect.objectContaining({ ImageId: "ami-test" }),
     expect.anything(),
   );
-  expect(internal.ec2).toHaveBeenLastCalledWith("DeregisterImage", { ImageId: "ami-test" });
+  expect(internal.ec2).toHaveBeenLastCalledWith(
+    "DeregisterImage",
+    { ImageId: "ami-test", DeleteAssociatedSnapshots: "false" },
+    { exactResponseEnvelope: true },
+  );
 });
 
 it("rejects a key conflict before image or ingress preparation", async () => {
@@ -108,6 +122,22 @@ it("rejects a key conflict before image or ingress preparation", async () => {
   await expect(start()).rejects.toThrow("key conflict");
   expect(internal.registerSnapshotImage).not.toHaveBeenCalled();
   expect(internal.ensureSecurityGroup).not.toHaveBeenCalled();
+  expect(internal.ec2).not.toHaveBeenCalled();
+});
+
+it("leaves no transient AMI hold when reading snapshot metadata fails", async () => {
+  const { internal, start } = snapshotClient();
+  vi.mocked(internal.snapshotBootMetadata).mockRejectedValueOnce(new Error("snapshot read failed"));
+  const transientAMIs = {
+    reserve: vi.fn<AWSTransientAMILifecycle["reserve"]>(),
+    capture: vi.fn<AWSTransientAMILifecycle["capture"]>(),
+    complete: vi.fn<AWSTransientAMILifecycle["complete"]>(),
+  };
+
+  await expect(start({ transientAMIs })).rejects.toThrow("snapshot read failed");
+  expect(internal.snapshotBootMetadata).toHaveBeenCalledExactlyOnceWith("snap-test");
+  expect(transientAMIs.reserve).not.toHaveBeenCalled();
+  expect(internal.registerSnapshotImage).not.toHaveBeenCalled();
   expect(internal.ec2).not.toHaveBeenCalled();
 });
 
@@ -127,9 +157,11 @@ it.each(["ingress", "quota"])(
     expect(internal.ec2).not.toHaveBeenCalled();
     image.resolve("ami-late");
     expect(await pending).toMatchObject({ message: "preparation failed" });
-    expect(internal.ec2).toHaveBeenCalledExactlyOnceWith("DeregisterImage", {
-      ImageId: "ami-late",
-    });
+    expect(internal.ec2).toHaveBeenCalledExactlyOnceWith(
+      "DeregisterImage",
+      { ImageId: "ami-late", DeleteAssociatedSnapshots: "false" },
+      { exactResponseEnvelope: true },
+    );
   },
 );
 
@@ -146,7 +178,11 @@ it("joins late image registration when the ingress owner throws synchronously", 
   expect(internal.ec2).not.toHaveBeenCalled();
   image.resolve("ami-late");
   expect(await pending).toMatchObject({ message: "ingress owner failed" });
-  expect(internal.ec2).toHaveBeenCalledExactlyOnceWith("DeregisterImage", { ImageId: "ami-late" });
+  expect(internal.ec2).toHaveBeenCalledExactlyOnceWith(
+    "DeregisterImage",
+    { ImageId: "ami-late", DeleteAssociatedSnapshots: "false" },
+    { exactResponseEnvelope: true },
+  );
 });
 
 it("observes an early available AMI without a five-second sleep", async () => {

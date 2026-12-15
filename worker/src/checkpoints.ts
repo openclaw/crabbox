@@ -34,6 +34,7 @@ const maxRetentionSeconds = 10 * 366 * 24 * 60 * 60;
 const maxAuditPruneBatch = 64;
 export const checkpointMaxCreateRecoveryAttempts = 8;
 export const checkpointImageRefreshIntervalMS = 60_000;
+const checkpointExpiryHoldRetryMS = 60_000;
 export const checkpointImageBackfillKey = "checkpoint-image-backfill:v1";
 export interface CheckpointImageBackfill {
   startAfter?: string;
@@ -81,6 +82,12 @@ export interface CheckpointPrincipal {
   org: string;
   admin?: boolean;
 }
+
+export type CheckpointDeletionHold = (
+  checkpoint: CoordinatorCheckpointRecord,
+  aliases: ReadonlyArray<{ kind: string; id: string }>,
+  transaction: CoordinatorStorageView,
+) => Promise<string | undefined>;
 
 export class CheckpointError extends Error {
   constructor(
@@ -274,7 +281,12 @@ async function nextCheckpointDeadline(
     ) {
       const lastUsed = Date.parse(record.lastUsedAt);
       if (Number.isFinite(lastUsed)) {
-        retainTime(lastUsed + record.retention.unusedForSeconds * 1000);
+        retainTime(
+          Math.max(
+            lastUsed + record.retention.unusedForSeconds * 1000,
+            Date.parse(record.unusedExpiryRetryAt ?? "") || 0,
+          ),
+        );
       }
     }
   }
@@ -1786,6 +1798,7 @@ export async function claimCheckpointDeletion(
   checkpointID: string,
   principal: CheckpointPrincipal | undefined,
   reason: CoordinatorCheckpointDeleteClaim["reason"],
+  providerHold?: CheckpointDeletionHold,
 ): Promise<{ checkpoint: CoordinatorCheckpointRecord; token: string }> {
   const token = crypto.randomUUID() + crypto.randomUUID();
   const tokenHash = await sha256Hex(token);
@@ -1839,8 +1852,9 @@ export async function claimCheckpointDeletion(
       );
     }
     const immutableID = previous.image.immutableID;
+    const aliases = checkpointResourceAliases(previous.image);
     await Promise.all(
-      checkpointResourceAliases(previous.image).map(async (alias) => {
+      aliases.map(async (alias) => {
         const key = checkpointResourceKey(previous.provider, previous.scope, alias.kind, alias.id);
         const claim = await transaction.get<CoordinatorCheckpointResourceClaim>(key);
         if (!claim || claim.checkpointID !== checkpointID || claim.immutableID !== immutableID) {
@@ -1851,6 +1865,9 @@ export async function claimCheckpointDeletion(
         }
       }),
     );
+    // The hold and deletion claim share one transaction with provider reservations.
+    const hold = await providerHold?.(previous, aliases, transaction);
+    if (hold) throw new CheckpointError("checkpoint_in_use", hold);
     const generation = previous.state === "ready" ? previous.generation + 1 : previous.generation;
     const next: CoordinatorCheckpointRecord = {
       ...previous,
@@ -1867,6 +1884,7 @@ export async function claimCheckpointDeletion(
       },
     };
     delete next.retryAt;
+    delete next.unusedExpiryRetryAt;
     return writeCheckpointTransition(
       transaction,
       previous,
@@ -2516,6 +2534,27 @@ export async function recordCheckpointExpiryDue(
   });
 }
 
+export async function deferCheckpointExpiry(
+  storage: CoordinatorStorage,
+  observed: CoordinatorCheckpointRecord,
+): Promise<void> {
+  await storage.transaction(async (transaction) => {
+    const current = await transaction.get<CoordinatorCheckpointRecord>(checkpointKey(observed.id));
+    if (current?.state !== "ready" || current.revision !== observed.revision) return;
+    await writeCheckpointTransition(
+      transaction,
+      current,
+      {
+        ...current,
+        unusedExpiryRetryAt: new Date(Date.now() + checkpointExpiryHoldRetryMS).toISOString(),
+      },
+      "checkpoint.expiry.deferred",
+      "system",
+      { reason: "unused-expiry" },
+    );
+  });
+}
+
 export async function pruneCheckpointTombstone(
   storage: CoordinatorStorage,
   checkpointID: string,
@@ -2576,9 +2615,16 @@ export async function repairCheckpointDueMarker(
 export function publicCheckpointRecord(
   record: CoordinatorCheckpointRecord,
 ): Record<string, unknown> {
-  const { createClaim: _createClaim, deleteClaim: _deleteClaim, org: _org, ...visible } = record;
+  const {
+    createClaim: _createClaim,
+    deleteClaim: _deleteClaim,
+    org: _org,
+    unusedExpiryRetryAt: _unusedExpiryRetryAt,
+    ...visible
+  } = record;
   void _createClaim;
   void _deleteClaim;
   void _org;
+  void _unusedExpiryRetryAt;
   return visible;
 }

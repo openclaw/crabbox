@@ -1096,6 +1096,7 @@ export interface CoordinatorCheckpointRecord {
   lastUsedAt: string;
   nextSweepAt?: string;
   imageRefreshAt?: string;
+  unusedExpiryRetryAt?: string;
   createClaim?: CoordinatorCheckpointCreateClaim;
   deleteClaim?: CoordinatorCheckpointDeleteClaim;
   deleteRequestedAt?: string;
