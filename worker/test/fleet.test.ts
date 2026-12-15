@@ -17054,7 +17054,22 @@ describe("fleet lease identity and idle", () => {
     expect(deregister).not.toHaveBeenCalled();
     expect(await storage.get(key)).toMatchObject({ retryAt: now + awsTransientAMIRetryMs });
 
-    await storage.delete(`lease:${record.leaseID}`);
+    // The original dispatch has settled, even while instance lookup backs off.
+    storage.seed(
+      `lease:${record.leaseID}`,
+      testLease({
+        id: record.leaseID,
+        provider: "aws",
+        cloudID: undefined,
+        state: "released",
+        releaseDeletesServer: true,
+        createdAt: record.leaseCreatedAt,
+        provisioningRequestStartedAt: record.dispatchStartedAt,
+        provisioningCoordinatorVersion: record.coordinatorGeneration,
+        provisioningRecoveryObservedAt: new Date(now).toISOString(),
+        cleanupRetryAt: new Date(now + 4 * awsTransientAMIRetryMs).toISOString(),
+      }),
+    );
     currentTime += awsTransientAMIRetryMs;
     find.mockResolvedValueOnce(imageID);
     await recover.runAWSTransientAMICleanups();

@@ -20445,13 +20445,11 @@ export class FleetCoordinator {
       return false;
     }
     if (!interruptedProvisioningVersionMismatch(lease, this.coordinatorGeneration)) return true;
-    // Recovery must first observe the lost owner and allow its provider call to settle.
+    // Wait for the abandoned dispatch to settle. Instance cleanup retries do not own its AMI.
     const observedAt = Date.parse(lease.provisioningRecoveryObservedAt ?? "");
     return (
       !Number.isFinite(observedAt) ||
-      Date.now() <
-        (interruptedProvisioningRecoveryAt(lease, this.coordinatorGeneration) ??
-          observedAt + interruptedProvisioningDeploySettleMs)
+      Date.now() < observedAt + interruptedProvisioningDeploySettleMs
     );
   }
 
