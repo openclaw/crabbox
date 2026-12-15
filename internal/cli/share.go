@@ -127,9 +127,10 @@ func shareLeaseID(fs *flag.FlagSet, id *string, usage string) error {
 	return nil
 }
 
-// requireShareFlagValues rejects a value flag without its own value before the flags are reordered, so it never takes the lease, another of its flags or --help as its value; other dash-prefixed values such as owner -build-bot still work.
+// requireShareFlagValues checks only the flags after the positional lease, which the plain parser used to ignore: a value flag there without its own value would otherwise take the lease, another flag or --help as its value. Flags before the lease keep the plain parser's literal values (owner --json in the --id form), and other dash-prefixed values such as owner -build-bot still work.
 func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
-	for i, arg := range args {
+	tail := argsAfterFirstPositional(fs, args)
+	for i, arg := range tail {
 		if arg == "--" {
 			break
 		}
@@ -140,8 +141,26 @@ func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
 		if fs.Lookup(name) == nil || isBoolFlag(fs, name) {
 			continue
 		}
-		if i+1 >= len(args) || isShareFlagToken(fs, args[i+1]) {
+		if i+1 >= len(tail) || isShareFlagToken(fs, tail[i+1]) {
 			return Exit(2, "flag needs an argument: -%s", name)
+		}
+	}
+	return nil
+}
+
+// argsAfterFirstPositional returns what follows the first positional argument as the plain flag parser sees it, or nil when there is none or it follows --.
+func argsAfterFirstPositional(fs *flag.FlagSet, args []string) []string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return nil
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			return args[i+1:]
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !strings.Contains(arg, "=") && !isBoolFlag(fs, name) {
+			i++
 		}
 	}
 	return nil
