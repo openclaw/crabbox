@@ -42,7 +42,6 @@ SLOW_TESTS = {
     "TestHeartbeatCoordinatorWaitsForAccessRefresh": 31,
     "TestRunGitOverlaySuccessFallbackAndLateLocalEdit": 31,
     "TestVNCPasswordSSHProductionDeadline": 31,
-    "TestWebVNCWebSocketHeaderDeadlineNetwork": 31,
     "TestFunctionalPOSIXPreflightOwner": 29,
     "TestStopCoordinatorStalledLookup": 21,
     "TestEgressOpenRemoteTimeoutLeaksPendingAndNeverClosesHostConn": 20,
