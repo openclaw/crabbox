@@ -121,24 +121,28 @@ export class AWSTransientAMIMaintenance {
       if (identity.account !== record.accountID || identity.region !== record.region) {
         throw new AWSLeaseAuthorityError("AWS transient AMI cleanup scope changed");
       }
-      const imageID = await session.client.findTransientAMI(
-        record,
-        record.accountID,
-        record.imageID,
-      );
+      const image = await session.client.findTransientAMI(record, record.accountID, record.imageID);
       if (await this.context.hasOwner(record)) {
         await retry();
         return;
       }
-      if (imageID) {
-        const observed = { ...record, imageID, retryAt: Date.now() + awsTransientAMIRetryMs };
+      if (image?.deregistered) {
+        await this.update(record, key, undefined, true);
+        return;
+      }
+      if (image) {
+        const observed = {
+          ...record,
+          imageID: image.id,
+          retryAt: Date.now() + awsTransientAMIRetryMs,
+        };
         delete observed.firstAbsentAt;
         // Keep the discovered identity if the process exits during deregistration.
         if (
           (await this.update(record, key, observed, true)) &&
           !(await this.context.hasOwner(observed))
         ) {
-          await session.client.deregisterTransientAMI(imageID);
+          await session.client.deregisterTransientAMI(image.id);
         }
         return;
       }

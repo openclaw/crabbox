@@ -17048,7 +17048,7 @@ describe("fleet lease identity and idle", () => {
           provisioningCoordinatorVersion: record.coordinatorGeneration,
         }),
       );
-      return imageID;
+      return { id: imageID, deregistered: false };
     });
     await recover.runAWSTransientAMICleanups();
     expect(deregister).not.toHaveBeenCalled();
@@ -17071,7 +17071,7 @@ describe("fleet lease identity and idle", () => {
       }),
     );
     currentTime += awsTransientAMIRetryMs;
-    find.mockResolvedValueOnce(imageID);
+    find.mockResolvedValueOnce({ id: imageID, deregistered: false });
     await recover.runAWSTransientAMICleanups();
     expect(deregister).toHaveBeenCalledExactlyOnceWith(imageID);
     expect(await storage.get(key)).toMatchObject({ imageID });
@@ -17084,6 +17084,13 @@ describe("fleet lease identity and idle", () => {
     currentTime += awsTransientAMIRetryMs;
     await recover.runAWSTransientAMICleanups();
     expect(await storage.get(key)).toBeUndefined();
+
+    // EC2 still returns an explicitly deregistered image for a short time.
+    storage.seed(key, { ...record, imageID, retryAt: currentTime });
+    find.mockResolvedValueOnce({ id: imageID, deregistered: true });
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+    expect(deregister).toHaveBeenCalledOnce();
   });
 
   it("does not postpone the first AWS orphan sweep alarm on repeated scheduling", async () => {

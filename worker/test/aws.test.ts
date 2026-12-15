@@ -4267,7 +4267,10 @@ describe("aws provider", () => {
     }));
     client.ec2 = api;
 
-    await expect(client.findTransientAMI(registration, account)).resolves.toBe(image.imageId);
+    await expect(client.findTransientAMI(registration, account)).resolves.toEqual({
+      id: image.imageId,
+      deregistered: false,
+    });
     expect(api).toHaveBeenCalledWith(
       "DescribeImages",
       expect.objectContaining({
@@ -4283,7 +4286,7 @@ describe("aws provider", () => {
 
     const mismatchedImages = [
       [image, { ...image, imageId: "ami-000000000002" }],
-      { ...image, imageOwnerId: "234567890123" },
+      { ...image, imageState: "deregistered", imageOwnerId: "234567890123" },
       {
         ...image,
         tagSet: { item: image.tagSet.item.filter((tag) => tag.value !== registration.nonce) },
@@ -4320,6 +4323,7 @@ describe("aws provider", () => {
     const responses = [
       `<DescribeImagesResponse><requestId>req-describe</requestId><imagesSet><item>
         <imageId>${imageID}</imageId><imageOwnerId>${accountID}</imageOwnerId><name>${registration.name}</name>
+        <imageState>deregistered</imageState>
         <rootDeviceName>/dev/sda1</rootDeviceName>
         <blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><snapshotId>${registration.snapshotID}</snapshotId></ebs></item></blockDeviceMapping>
         <tagSet>
@@ -4341,7 +4345,10 @@ describe("aws provider", () => {
       { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
       "eu-west-1",
     );
-    await expect(client.findTransientAMI(registration, accountID, imageID)).resolves.toBe(imageID);
+    await expect(client.findTransientAMI(registration, accountID, imageID)).resolves.toEqual({
+      id: imageID,
+      deregistered: true,
+    });
     await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("envelope");
     await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("did not confirm");
     await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("did not confirm");

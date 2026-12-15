@@ -3165,7 +3165,7 @@ export class EC2SpotClient {
     registration: AWSTransientAMIRegistration,
     accountID: string,
     imageID?: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ id: string; deregistered: boolean } | undefined> {
     const root = await this.ec2(
       "DescribeImages",
       {
@@ -3218,7 +3218,8 @@ export class EC2SpotClient {
     ) {
       throw new AWSLeaseObservationError("AWS transient AMI registration identity does not match");
     }
-    return id;
+    // An exact deregistered AMI can still appear briefly in DescribeImages.
+    return { id, deregistered: asString(image["imageState"]) === "deregistered" };
   }
 
   async deregisterTransientAMI(imageID: string): Promise<void> {

@@ -33437,7 +33437,8 @@ export class AWSProvider implements CloudProvider {
         });
       },
       complete: async (registration, imageID) => {
-        if (await operationClient.findTransientAMI(registration, accountID, imageID)) return;
+        const image = await operationClient.findTransientAMI(registration, accountID, imageID);
+        if (image && !image.deregistered) return;
         const key = keyFor(registration);
         await this.storage.transaction(async (transaction) => {
           const current = await transaction.get<AWSTransientAMIRecord>(key);
