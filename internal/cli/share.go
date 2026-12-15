@@ -167,15 +167,14 @@ func argsAfterFirstPositional(fs *flag.FlagSet, args []string) []string {
 }
 
 func isShareFlagToken(fs *flag.FlagSet, arg string) bool {
-	switch arg {
-	case "--", "-h", "-help", "--help":
+	if arg == "--" {
 		return true
 	}
 	if !strings.HasPrefix(arg, "-") {
 		return false
 	}
 	name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-	return fs.Lookup(name) != nil
+	return name == "h" || name == "help" || fs.Lookup(name) != nil
 }
 
 func shareCoordinator() (*CoordinatorClient, error) {

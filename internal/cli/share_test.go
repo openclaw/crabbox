@@ -34,6 +34,8 @@ func TestShareCommandsAcceptFlagsAfterPositionalLease(t *testing.T) {
 		{name: "share two positional leases", args: []string{"share", "swift-crab", "blue-crab", "--user", "github:12345"}, wantErr: "usage: crabbox share"},
 		{name: "share user followed by another flag", args: []string{"share", "swift-crab", "--user", "--json"}, wantErr: "flag needs an argument: -user"},
 		{name: "share user followed by help", args: []string{"share", "swift-crab", "--user", "--help"}, wantErr: "flag needs an argument: -user"},
+		{name: "share user followed by double-dash h", args: []string{"share", "swift-crab", "--user", "--h"}, wantErr: "flag needs an argument: -user"},
+		{name: "unshare user followed by help with a value", args: []string{"unshare", "swift-crab", "--user", "--help=true"}, wantErr: "flag needs an argument: -user"},
 		{name: "unshare dash-prefixed owner with id", args: []string{"unshare", "--id", "swift-crab", "--user", "-build-bot"}, requests: "GET PUT"},
 		{name: "share dash-prefixed owner after lease", args: []string{"share", "swift-crab", "--user", "-build-bot"}, requests: "GET PUT", body: `"-build-bot":"use"`},
 		{name: "unshare flag-named owner with id", args: []string{"unshare", "--id", "swift-crab", "--user", "--json"}, requests: "GET PUT"},
