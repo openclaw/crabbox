@@ -4,6 +4,7 @@
 
 ### Added
 
+- Boat: execute commands on completed fixed-ID Linux leases with `crabbox exec` and release them with repository-scoped `stop --current-repo`.
 - AWS: bind candidate developer-image bakes to one region before allocating their fixed leases. [PR 3395](https://github.com/openclaw/crabbox/pull/3395).
 - Coordinator: read an exact lease with `crabbox admin leases --id`, without scanning lease history. [PR 3393](https://github.com/openclaw/crabbox/pull/3393).
 - Run one-shot Linux commands on Google Colab with optional GPU selection and verified runtime cleanup. [PR 3392](https://github.com/openclaw/crabbox/pull/3392). Thanks @VACInc.

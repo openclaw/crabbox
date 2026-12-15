@@ -91,7 +91,7 @@ finishes first makes the previous repository's cleanup fail. A running
 Validated terminal tombstones are safe, side-effect-free successes even when a
 compact tombstone no longer retains a repository path.
 
-Direct Daytona fixed-ID leases initially support this mode. Other providers,
+Direct Daytona and Boat (`ascii-box`) fixed-ID leases support this mode. Other providers,
 ordinary non-fixed claims, coordinator routes, and recovery/controller identity
 flag combinations are rejected. Query `crabbox exec --check` before allocation
 and require `currentRepoStop: true` when integrating fixed-ID lifecycle cleanup.
