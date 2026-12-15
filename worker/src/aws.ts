@@ -1566,9 +1566,11 @@ export class EC2SpotClient {
                   snapshotID: config.awsSnapshot,
                   nonce,
                 };
+                const metadata = await this.snapshotBootMetadata(registration.snapshotID);
+                // A read failure leaves no AMI to reconcile or snapshot to hold.
                 await options.transientAMIs?.reserve(registration);
                 transientRegistration = registration;
-                transientImageID = await this.registerSnapshotImage(registration);
+                transientImageID = await this.registerSnapshotImage(registration, metadata);
                 await options.transientAMIs?.capture(registration, transientImageID);
                 return this.waitForImageAvailable(transientImageID);
               })()
@@ -3127,9 +3129,11 @@ export class EC2SpotClient {
     throw new Error(`aws root volume not found for instance ${instanceID}`);
   }
 
-  private async registerSnapshotImage(registration: AWSTransientAMIRegistration): Promise<string> {
+  private async registerSnapshotImage(
+    registration: AWSTransientAMIRegistration,
+    metadata: Awaited<ReturnType<EC2SpotClient["snapshotBootMetadata"]>>,
+  ): Promise<string> {
     const { name, snapshotID, nonce } = registration;
-    const metadata = await this.snapshotBootMetadata(snapshotID);
     const root = await this.ec2("RegisterImage", {
       Name: name,
       Architecture: metadata.architecture,

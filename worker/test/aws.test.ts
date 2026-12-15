@@ -4105,8 +4105,9 @@ describe("aws provider", () => {
 
     expect(calls).toEqual([
       "ensure-key",
-      "reserve-image",
+      "DescribeSnapshots:",
       "security-group",
+      "reserve-image",
       "register-snapshot",
       "capture:ami-transient",
       "wait:ami-transient",
@@ -4167,6 +4168,7 @@ describe("aws provider", () => {
 
     expect(calls).toEqual([
       "ensure-key",
+      "DescribeSnapshots:",
       "register-snapshot",
       "wait:ami-transient",
       "DeregisterImage:ami-transient",
@@ -4178,7 +4180,13 @@ describe("aws provider", () => {
       { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
       "eu-west-1",
     ) as unknown as EC2SpotClient & {
-      registerSnapshotImage: (registration: AWSTransientAMIRegistration) => Promise<string>;
+      snapshotBootMetadata: (
+        snapshotID: string,
+      ) => Promise<{ rootDeviceName: string; architecture: string }>;
+      registerSnapshotImage: (
+        registration: AWSTransientAMIRegistration,
+        metadata: { rootDeviceName: string; architecture: string },
+      ) => Promise<string>;
       ec2: (action: string, params?: Record<string, string>) => Promise<Record<string, unknown>>;
     };
     const registerParams: Record<string, string>[] = [];
@@ -4205,11 +4213,13 @@ describe("aws provider", () => {
       throw new Error(`unexpected ${action}`);
     };
 
-    const imageID = await client.registerSnapshotImage({
+    const registration = {
       name: "crabbox-fork",
       snapshotID: "snap-000000000001",
       nonce: "registration",
-    });
+    };
+    const metadata = await client.snapshotBootMetadata(registration.snapshotID);
+    const imageID = await client.registerSnapshotImage(registration, metadata);
 
     expect(imageID).toBe("ami-transient");
     expect(registerParams[0]).toMatchObject({
