@@ -24,6 +24,9 @@ import (
 
 // Real runtime, TCP reset, CONNECT and scoped Stop; the broker and SSH endpoint are local fixtures.
 func TestPairedEgressRunReset(t *testing.T) {
+	if runParallelCLIContract(t, 0) {
+		return
+	}
 	runtime := os.Getenv("CRABBOX_TEST_COMPILED_RUNTIME")
 	if runtime == "" {
 		runtime = buildTestRemoteRuntime(t)
