@@ -301,13 +301,19 @@ func (b *backend) resolveFixed(ctx context.Context, cfg core.Config, client api,
 		})
 }
 
-func (b *backend) releaseFixed(ctx context.Context, cfg core.Config, client api, claim core.LeaseClaim, beforeRelease func(boxData)) (core.ReleaseLeaseOutcome, error) {
+func (b *backend) releaseFixed(ctx context.Context, cfg core.Config, client api, claim core.LeaseClaim, repoRoot string, beforeRelease func(boxData)) (core.ReleaseLeaseOutcome, error) {
 	var outcome core.ReleaseLeaseOutcome
 	if err := validateFixedBoxClaim(cfg, claim); err != nil {
 		return outcome, err
 	}
+	policy := &core.FixedReleasePolicy{Outcome: &outcome, RepoRoot: repoRoot, LegacyRepoRoot: cfg.LegacyClaimRoot(), SkipTerminalObservation: true}
+	if repoRoot != "" {
+		// Integration cleanup cannot retire a checkpoint source. The engine
+		// checks this inside the same exclusive fence as repository ownership.
+		policy.CheckpointID = new(string)
+	}
 	err := core.DeleteFixedResource(ctx, fixedBoxKind, claim, core.FixedLeaseOperations[boxData]{
-		Release:      &core.FixedReleasePolicy{Outcome: &outcome, SkipTerminalObservation: true},
+		Release:      policy,
 		ObserveExact: fixedBoxObserver(cfg, client),
 		DeleteExact: func(ctx context.Context, tx *core.FixedTransaction, box boxData) error {
 			var witnessErr error

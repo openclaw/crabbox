@@ -1007,7 +1007,7 @@ const (
 	// while a hybrid backend may delegate ordinary commands.
 	FeatureSSHScriptRun Feature = "ssh-script-run"
 	// FeatureClaimExec requires ExecLeaseClaimResolver, private POSIX SSH execution,
-	// and provider-owned idle activity that does not require exclusive claim writes.
+	// and, where needed, provider-owned idle activity without exclusive claim writes.
 	FeatureClaimExec Feature = "claim-exec"
 	// FeatureFixedLeaseID advertises caller-supplied idempotent lease IDs.
 	FeatureFixedLeaseID Feature = "fixed-lease-id"
