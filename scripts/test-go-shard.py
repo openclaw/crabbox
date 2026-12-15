@@ -20,6 +20,7 @@ SLOW_SECONDS or more; the race shards' summaries calibrate SLOW_TESTS.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,10 +29,8 @@ from pathlib import Path
 
 # Rounded top-level seconds from the CI race shards' timing summaries; only
 # relative weights matter. List every test at SLOW_SECONDS or more: hashing
-# tests that large leaves shard totals uneven. Each shard's first
-# builtCLITestBinary caller also pays the one-time CLI build; every shard pays
-# it once, so leave it out of weights. Discovery fails while a listed test is
-# missing, so renaming one must update this list.
+# tests that large leaves shard totals uneven. Discovery fails while a listed
+# test is missing, so renaming one must update this list.
 SLOW_SECONDS = 15
 SLOW_TESTS = {
     # CI baseline 267s minus nine 20s fixture stop graces; poll savings add headroom.
@@ -58,14 +57,14 @@ SLOW_TESTS = {
 }
 
 
-def go_test(command):
+def go_test(command, *, env=None):
     """Hold each top-level test's output until it ends; print it only on failure.
 
     A timeout panic can be attributed to a test that already passed, and the
     hung test never ends, so output still held at exit is printed too.
     """
     held, timings, invalid = {}, [], False
-    with subprocess.Popen(command + ["-json"], stdout=subprocess.PIPE, text=True) as child:
+    with subprocess.Popen(command + ["-json"], stdout=subprocess.PIPE, text=True, env=env) as child:
         for line in child.stdout:
             try:
                 event = json.loads(line)
@@ -144,11 +143,12 @@ def main():
         sys.stderr.write(listing.stderr)
         return listing.returncode
     names = select_tests(listing.stdout, args.shard, args.count)
-    # Binary-contract tests share this build. Warm its cache before the package
-    # timeout starts, especially after a toolchain update invalidates the cache.
+    # Build before the package timeout and retain the output for binary tests.
+    # Some tests create companion binaries alongside this one.
     with tempfile.TemporaryDirectory(prefix="crabbox-shard-build-") as directory:
+        binary = Path(directory).absolute() / "crabbox"
         build = subprocess.run(
-            ["go", "build", "-trimpath", "-o", str(Path(directory) / "crabbox"), "./cmd/crabbox"],
+            ["go", "build", "-trimpath", "-o", str(binary), "./cmd/crabbox"],
             text=True,
             capture_output=True,
         )
@@ -156,11 +156,11 @@ def main():
             sys.stdout.write(build.stdout)
             sys.stderr.write(build.stderr)
             return build.returncode
-    print(f"CLI shard {args.shard + 1}/{args.count}: {len(names)} tests", flush=True)
-    command = common + ["-run", "^(" + "|".join(names) + ")$"]
-    if args.coverprofile:
-        command.append("-coverprofile=" + args.coverprofile)
-    return go_test(command)
+        print(f"CLI shard {args.shard + 1}/{args.count}: {len(names)} tests", flush=True)
+        command = common + ["-run", "^(" + "|".join(names) + ")$"]
+        if args.coverprofile:
+            command.append("-coverprofile=" + args.coverprofile)
+        return go_test(command, env={**os.environ, "CRABBOX_CI_PREBUILT_CLI": str(binary)})
 
 
 if __name__ == "__main__":
