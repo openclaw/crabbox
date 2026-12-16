@@ -69,8 +69,9 @@ function assertAuthority({ accountId, apiToken }) {
     throw new Error("Set the Cloudflare account and API token before verification.");
 }
 
-export async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, suffix) {
+async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, suffix) {
   assertAuthority({ accountId, apiToken });
+  const resource = suffix.startsWith("/versions/") ? "version" : suffix.slice(1);
   let response;
   try {
     response = await fetchImpl(
@@ -83,21 +84,21 @@ export async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fet
       },
     );
   } catch {
-    throw new Error("Cloudflare Worker settings request failed; deployment stopped.");
+    throw new Error(`Cloudflare Worker ${resource} request failed; deployment stopped.`);
   }
   if (!response.ok) {
-    throw new Error(`Cloudflare Worker settings request failed (HTTP ${response.status}).`);
+    throw new Error(
+      `Cloudflare Worker ${resource} request failed (HTTP ${response.status}). Check that the targeted resource exists and the configured token can read it.`,
+    );
   }
   let data;
   try {
     data = await response.json();
   } catch {
-    throw new Error("Cloudflare Worker settings returned invalid JSON; deployment stopped.");
+    throw new Error(`Cloudflare Worker ${resource} returned invalid JSON; deployment stopped.`);
   }
   if (data?.success !== true || !isRecord(data.result)) {
-    throw new Error(
-      "Cloudflare Worker settings did not confirm binding metadata; deployment stopped.",
-    );
+    throw new Error(`Cloudflare Worker ${resource} did not confirm API data; deployment stopped.`);
   }
   return data.result;
 }
