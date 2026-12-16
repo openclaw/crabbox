@@ -1,5 +1,9 @@
 import { setTimeout as sleepFor } from "node:timers/promises";
-import { policyDigest, readCoordinatorPolicySnapshot } from "./verify-coordinator-lease-policy.mjs";
+import {
+  policyDigest,
+  readCoordinatorPolicySnapshot,
+  runtimeAdapterIDBinding,
+} from "./verify-coordinator-lease-policy.mjs";
 
 // Only the anonymous health poll retries these errors. Never include a
 // transport error's raw message or a response body in workflow output.
@@ -157,7 +161,7 @@ export async function verifyCoordinatorDeployment({
   if (expectedPolicySHA256 !== undefined || expectRuntimeAdapterDisabled) {
     const policy = await readCoordinatorPolicySnapshot(
       { accountId, apiToken, fetchImpl },
-      expectRuntimeAdapterDisabled ? ["CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID"] : [],
+      expectRuntimeAdapterDisabled ? [runtimeAdapterIDBinding] : [],
     );
     if (
       policy.deploymentId !== before.deploymentId ||

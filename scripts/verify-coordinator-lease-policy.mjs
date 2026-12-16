@@ -6,6 +6,11 @@ import { isDeepStrictEqual } from "node:util";
 import { isLeasePolicyOverrides } from "../worker/src/lease-policy-overrides.mjs";
 
 export const bindingName = "CRABBOX_LEASE_POLICY_OVERRIDES";
+export const runtimeAdapterIDBinding = "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID";
+const runtimeAdapterCredentialBindings = [
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+  "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN",
+];
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function parseOverrides(text, label) {
@@ -166,12 +171,18 @@ export async function readCoordinatorPolicySnapshot(options, absentBindings = []
   ) {
     throw new Error("An expected-absent binding remains on the coordinator.");
   }
-  const retiredAdapterLifecycle = [settings.bindings, servingBindings].some(
-    (bindings) =>
-      bindings.some((binding) => binding?.name === "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN") &&
-      !bindings.some((binding) => binding?.name === "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID"),
+  const retiredAdapterCredentials = runtimeAdapterCredentialBindings.filter((name) =>
+    [settings.bindings, servingBindings].some(
+      (bindings) =>
+        bindings.some((binding) => binding?.name === name) &&
+        !bindings.some((binding) => binding?.name === runtimeAdapterIDBinding),
+    ),
   );
-  return { ...deployment, ...policy, ...(retiredAdapterLifecycle ? { retiredAdapterLifecycle } : {}) };
+  return {
+    ...deployment,
+    ...policy,
+    ...(retiredAdapterCredentials.length > 0 ? { retiredAdapterCredentials } : {}),
+  };
 }
 
 export function assertPolicySnapshotUnchanged(before, after) {

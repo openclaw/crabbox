@@ -832,10 +832,9 @@ both reserved token values at ingress. An older version can restore either the
 scoped roles or broader access through a shared token value.
 
 Before deleting or replacing a reserved token, retire any broader credential
-that shares its value. Re-enabling a disabled adapter with a retained lifecycle
-binding requires an explicit lifecycle token in the deployment bundle. For
-connector-only operation, safely remove the retired lifecycle binding before
-restoring the adapter ID. To disable only lifecycle access, remove the optional
+that shares its value. Re-enabling a disabled adapter requires an explicit
+replacement for each retained token. For connector-only operation, safely
+remove the retired lifecycle binding before restoring the adapter ID. To disable only lifecycle access, remove the optional
 lifecycle field from the bundle, drain earlier uploads, and have the deployment
 owner explicitly delete the lifecycle binding. A missing source value preserves
 the deployed binding. Already-issued tickets, connected agents, claims, and

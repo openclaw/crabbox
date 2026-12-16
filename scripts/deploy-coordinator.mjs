@@ -12,6 +12,7 @@ import {
   normalizeOverrides,
   policyDigest,
   readCoordinatorPolicySnapshot,
+  runtimeAdapterIDBinding,
   verifyCoordinatorLeasePolicy,
 } from "./verify-coordinator-lease-policy.mjs";
 
@@ -146,42 +147,27 @@ export async function deployCoordinator({
   });
   const options = { accountId, apiToken, fetchImpl };
   const baseline = await readCoordinatorPolicySnapshot(options);
+  const secretsPath = secretsFile ? path.resolve(workerDirectory, secretsFile) : undefined;
   let inspectedSecretsFile;
-  if (baseline.retiredAdapterLifecycle) {
+  if (baseline.retiredAdapterCredentials) {
     let secrets = {};
-    let isDotenv = false;
-    if (secretsFile) {
-      inspectedSecretsFile = fs.readFileSync(secretsFile, "utf8");
-      try {
-        secrets = JSON.parse(inspectedSecretsFile.replace(/^\uFEFF/, ""));
-      } catch {
-        // Wrangler uses this same parser for dotenv keys before expanding values.
-        secrets = require("dotenv").parse(inspectedSecretsFile);
-        isDotenv = true;
-      }
-      if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) {
-        throw new Error("Expected a JSON object or a dotenv secrets file.");
-      }
+    if (secretsPath) {
+      const { parseWranglerSecrets } = await import("../worker/scripts/parse-wrangler-secrets.mjs");
+      inspectedSecretsFile = fs.readFileSync(secretsPath);
+      secrets = parseWranglerSecrets(inspectedSecretsFile.toString("utf8"), childEnv);
     }
     const restoresAdapterID =
-      Object.hasOwn(secrets, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID") ||
-      Object.hasOwn(source.vars ?? {}, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID");
-    const lifecycleKey = "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN";
-    // Node passes the first case-insensitive match in sorted order to Windows children.
-    const lifecycleEnvKey =
-      process.platform === "win32"
-        ? Object.keys(childEnv).sort().find((key) => key.toUpperCase() === lifecycleKey)
-        : lifecycleKey;
-    const lifecycleToken =
-      isDotenv && lifecycleEnvKey && Object.hasOwn(secrets, lifecycleKey)
-        ? (childEnv[lifecycleEnvKey] ?? secrets[lifecycleKey])
-        : secrets[lifecycleKey];
+      Object.hasOwn(secrets, runtimeAdapterIDBinding) ||
+      Object.hasOwn(source.vars ?? {}, runtimeAdapterIDBinding);
     if (
       restoresAdapterID &&
-      (typeof lifecycleToken !== "string" || !/^[a-f0-9]{64}$/.test(lifecycleToken))
+      baseline.retiredAdapterCredentials.some((key) => {
+        const token = secrets[key];
+        return typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token);
+      })
     ) {
       throw new Error(
-        "Re-enabling this adapter requires an explicit lifecycle credential. Rotate it or safely retire the reserved lifecycle binding first.",
+        "Re-enabling this adapter requires an explicit credential for each reserved role. Rotate the role or safely retire its binding first.",
       );
     }
   }
@@ -216,7 +202,7 @@ export async function deployCoordinator({
     if (
       fs.readFileSync(configPath, "utf8") !== configBytes ||
       fs.readFileSync(sourcePath, "utf8") !== sourceBytes ||
-      (inspectedSecretsFile !== undefined && fs.readFileSync(secretsFile, "utf8") !== inspectedSecretsFile)
+      (inspectedSecretsFile !== undefined && !fs.readFileSync(secretsPath).equals(inspectedSecretsFile))
     )
       throw new Error("Deployment configuration changed after preparation; deployment stopped.");
     const outputPath = path.join(scratch, "wrangler-output.jsonl");
@@ -231,7 +217,7 @@ export async function deployCoordinator({
           configPath,
           "--tag",
           sha,
-          ...(secretsFile ? ["--secrets-file", secretsFile] : []),
+          ...(secretsPath ? ["--secrets-file", secretsPath] : []),
         ],
         {
           cwd: workerDirectory,

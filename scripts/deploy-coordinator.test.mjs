@@ -177,13 +177,57 @@ test("ordinary deployment preserves the complete live owner/org document in the 
 
 const lifecycleReservation = { name: "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN", type: "secret_text" };
 const connectorIDBinding = { name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID", type: "secret_text" };
+const connectorReservation = { name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN", type: "secret_text" };
 const connectorOnly = { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "synthetic-adapter" };
+
+test("the guarded parser uses the same pinned utility version as Wrangler", () => {
+  const lock = JSON.parse(fs.readFileSync(new URL("../worker/package-lock.json", import.meta.url)));
+  assert.equal(
+    lock.packages[""].devDependencies["@cloudflare/workers-utils"],
+    lock.packages["node_modules/wrangler"].dependencies["@cloudflare/workers-utils"],
+  );
+});
+
+test("guarded deploy resolves a relative secrets file from the Wrangler working directory", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const file = f.preparedSecrets({ UNRELATED: "fixture" });
+  await f.run({ secretsFile: path.basename(file) });
+  assert.equal(f.commands[1].args.at(-1), file);
+});
+
+for (const reservation of [connectorReservation, lifecycleReservation]) {
+  test(`restoration cannot inherit the reserved ${reservation.name}`, async (t) => {
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), reservation] } });
+    const file = f.preparedSecrets({ ...connectorOnly, [reservation.name]: null });
+    await assert.rejects(
+      f.run({ secretsFile: path.basename(file) }),
+      /requires an explicit credential for each reserved role/,
+    );
+    assert.equal(f.commands.length, 1);
+  });
+}
+
+test("a BOM-prefixed JSON restore still checks retired roles", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), connectorReservation] } });
+  const file = f.preparedSecrets("\uFEFF" + JSON.stringify(connectorOnly));
+  await assert.rejects(f.run({ secretsFile: file }), /requires an explicit credential for each reserved role/);
+  assert.equal(f.commands.length, 1);
+});
+
+test("dotenv re-enable can explicitly upload an expanded lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const file = f.preparedSecrets(
+    'CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${NEW_LIFECYCLE_TOKEN}\n',
+  );
+  await f.run({ secretsFile: file, env: { NEW_LIFECYCLE_TOKEN: "cd".repeat(32) } });
+  assert.equal(f.commands.length, 2);
+});
 
 test("connector-only restore rejects an inherited retired lifecycle credential", async (t) => {
   const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
   await assert.rejects(
     f.run({ secretsFile: f.preparedSecrets(connectorOnly) }),
-    /requires an explicit lifecycle credential/,
+    /requires an explicit credential for each reserved role/,
   );
   assert.equal(f.commands.length, 1);
 });
@@ -191,7 +235,7 @@ test("connector-only restore rejects an inherited retired lifecycle credential",
 test("dotenv connector-only restore also rejects the retired lifecycle credential", async (t) => {
   const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
   const secretsFile = f.preparedSecrets("export CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: synthetic-adapter\n");
-  await assert.rejects(f.run({ secretsFile }), /requires an explicit lifecycle credential/);
+  await assert.rejects(f.run({ secretsFile }), /requires an explicit credential for each reserved role/);
   assert.equal(f.commands.length, 1);
 });
 
@@ -209,7 +253,7 @@ for (const [platform, envKey] of [
     );
     await assert.rejects(
       f.run({ secretsFile, env: { [envKey]: "" } }),
-      /requires an explicit lifecycle credential/,
+      /requires an explicit credential for each reserved role/,
     );
     assert.equal(f.commands.length, 1);
   });
@@ -235,7 +279,7 @@ test("source configuration cannot restore an adapter over a reserved lifecycle c
     source: { vars: { GIT_OWNED_SETTING: "git-value", ...connectorOnly } },
     state: { bindings: [plaintext(scoped), lifecycleReservation] },
   });
-  await assert.rejects(f.run(), /requires an explicit lifecycle credential/);
+  await assert.rejects(f.run(), /requires an explicit credential for each reserved role/);
   assert.equal(f.commands.length, 1);
 });
 
@@ -246,6 +290,15 @@ for (const [label, adapterBindings, secrets] of [
     "restoration with an explicit replacement",
     [lifecycleReservation],
     { ...connectorOnly, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32) },
+  ],
+  [
+    "restoration explicitly replacing both roles",
+    [connectorReservation, lifecycleReservation],
+    {
+      ...connectorOnly,
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: "ab".repeat(32),
+      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32),
+    },
   ],
   ["unrelated secret deploy", [lifecycleReservation], { UNRELATED: "fixture" }],
   [
