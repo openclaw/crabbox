@@ -62,6 +62,8 @@ func (a App) Run(ctx context.Context, args []string) (err error) {
 		return a.namespaceInstanceProxy(ctx, args[1:])
 	case "__serve-relay-proxy":
 		return a.serveRelayProxy(ctx, args[1:])
+	case "__ssh-transport-owner":
+		return a.sshTransportOwner(ctx, args[1:])
 	case "__phala-proxy":
 		return a.phalaProxy(ctx, args[1:])
 	case "__herdr-plugin":

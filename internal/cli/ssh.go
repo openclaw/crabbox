@@ -339,6 +339,9 @@ func prepareSSHConnection(ctx context.Context, target SSHTarget) error {
 			return sshPreparationError{err}
 		}
 	}
+	if err := ensureOwnedSSHControlMaster(ctx, target); err != nil {
+		return sshPreparationError{err}
+	}
 	return nil
 }
 
@@ -1773,7 +1776,7 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 	if target.ownerControlPath != "" {
 		master, persist := "no", "no"
 		if target.ownerControlPersist {
-			master, persist = "auto", "10m"
+			master, persist = sshControlPersistence()
 		}
 		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
 	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
@@ -1792,9 +1795,10 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 			"-o", "ControlPersist=no",
 		)
 	} else {
+		master, persist := sshControlPersistence()
 		args = append(args,
-			"-o", "ControlMaster=auto",
-			"-o", "ControlPersist=10m",
+			"-o", "ControlMaster="+master,
+			"-o", "ControlPersist="+persist,
 			"-o", "ControlPath="+sshControlPath(target),
 		)
 	}

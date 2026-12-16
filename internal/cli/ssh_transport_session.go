@@ -1037,10 +1037,11 @@ func renderSSHTransportConfigWithRoute(target SSHTarget, localForward bool, rout
 	if target.ownerControlPath != "" && !localForward {
 		controlPath = strings.ReplaceAll(target.ownerControlPath, "%", "%%")
 		if target.ownerControlPersist {
-			master, persist = "auto", "10m"
+			master, persist = sshControlPersistence()
 		}
 	} else if !localForward && reusableLeaseSSHControl(target) {
-		master, persist, controlPath = "auto", "10m", sshControlPath(target)
+		master, persist = sshControlPersistence()
+		controlPath = sshControlPath(target)
 	}
 	b.WriteString("  ControlMaster " + master + "\n")
 	if controlPath == "none" {

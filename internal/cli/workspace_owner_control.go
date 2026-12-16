@@ -41,14 +41,18 @@ func startWorkspaceOwnerControl(ctx context.Context, target SSHTarget) (SSHTarge
 		if err := ensureSSHControlDirectory(target); err != nil {
 			return target, noop, err
 		}
-		// Include the endpoint as well as credentials and host trust. This socket
-		// must never be shared with workload channels or a replacement endpoint.
-		identity := sha256.Sum256([]byte(sshControlPath(target) + "\x00" + target.Host + "\x00" + target.Port))
-		target.ownerControlPath = filepath.Join(sshControlDirectory(sshControlLeaseDirectory(target)), "owner-"+base64.RawURLEncoding.EncodeToString(identity[:16]))
+		target.ownerControlPath = workspaceOwnerControlPath(target)
 		target.ownerControlPersist = true
 		return target, noop, nil
 	}
 	return startSSHControlMaster(ctx, target, workspaceOwnerSSHConnectTimeoutOption, workspaceOwnerSSHConnectionAttemptsOption)
+}
+
+func workspaceOwnerControlPath(target SSHTarget) string {
+	// Include the endpoint as well as credentials and host trust. This socket
+	// must never be shared with workload channels or a replacement endpoint.
+	identity := sha256.Sum256([]byte(sshControlPath(target) + "\x00" + target.Host + "\x00" + target.Port))
+	return filepath.Join(sshControlDirectory(sshControlLeaseDirectory(target)), "owner-"+base64.RawURLEncoding.EncodeToString(identity[:16]))
 }
 
 func startSSHControlMaster(ctx context.Context, target SSHTarget, connectTimeout, attempts string) (SSHTarget, func() error, error) {

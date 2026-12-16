@@ -272,6 +272,32 @@ do not exceed the macOS OpenSSH multiplexing message limit. Windows/WSL2,
 proxy/config-backed routes, provider-owned authoritative known-host files, and
 explicitly disabled multiplexing retain separate connections.
 
+### Supervised parents
+
+A parent that waits for every descendant of a Crabbox invocation, for example
+through a Linux child subreaper, would otherwise inherit the lease-owned
+workload and owner-control masters that OpenSSH places in the background. Such a
+parent can start `crabbox __ssh-transport-owner` outside the process tree it
+waits for, before the supervised CLI:
+
+- Keep the owner's stdin open as a pipe. The owner prints one line on stdout,
+  the absolute path of its private socket, once it accepts requests. It exits
+  after stdin reaches end-of-file or on interruption, removing that socket.
+- Run the supervised CLI with `CRABBOX_SSH_TRANSPORT_OWNER` set to that path.
+- Older releases reject the command before printing a path.
+
+With the variable set, Crabbox clients only join existing lease masters.
+Before each new connection, the CLI sends the owner the canonical lease route,
+credential paths, and host-trust inputs. The owner rebuilds the OpenSSH
+invocation itself, accepts only per-lease credentials or host trust, creates or
+recreates a missing master, and keeps the same socket names. Masters started
+by the owner keep their idle expiry and lease cleanup after the owner exits.
+If the owner cannot create a master, that command uses its own
+non-persistent connection. If the owner socket is unreachable, the command
+fails. Other routes keep their existing connection behavior. Routes with
+provider transport environment overrides already avoid lease-owned persistent
+masters, and the owner never receives those values.
+
 Linux, macOS, and native Windows readiness checks execute the ready command
 without a separate successful-login probe. A failed direct readiness check
 still probes transport to distinguish authentication from toolchain startup.

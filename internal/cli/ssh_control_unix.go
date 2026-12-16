@@ -135,22 +135,26 @@ func removeInactiveSSHControlSocket(ctx context.Context, path string) (bool, err
 	return true, os.Remove(path)
 }
 
+func sshControlOperation(ctx context.Context, path, operation string) (string, error) {
+	// OpenSSH can fall through to ssh_connect after a failed mux handshake.
+	// A nonconnecting proxy and explicit identity exclusions keep this local.
+	cmd := exec.CommandContext(ctx, directSSHExecutable(), "-F", os.DevNull,
+		"-o", "ProxyCommand=/usr/bin/false", "-o", "IdentityFile=none",
+		"-o", "CertificateFile=none", "-o", "IdentityAgent=none",
+		"-S", path, "-O", operation, "--", "localhost")
+	cmd.Env, cmd.WaitDelay = systemInspectionEnvironment(), sshCommandWaitDelay
+	out := boundedSSHOutput{limit: 1024}
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	if out.exceeded {
+		return "", ErrSSHOutputLimit
+	}
+	return strings.TrimSpace(out.String()), err
+}
+
 func closeSSHControlMaster(ctx context.Context, path string) error {
 	control := func(operation string) (string, error) {
-		// OpenSSH can fall through to ssh_connect after a failed mux handshake.
-		// A nonconnecting proxy and explicit identity exclusions keep cleanup local.
-		cmd := exec.CommandContext(ctx, directSSHExecutable(), "-F", os.DevNull,
-			"-o", "ProxyCommand=/usr/bin/false", "-o", "IdentityFile=none",
-			"-o", "CertificateFile=none", "-o", "IdentityAgent=none",
-			"-S", path, "-O", operation, "--", "localhost")
-		cmd.Env, cmd.WaitDelay = systemInspectionEnvironment(), sshCommandWaitDelay
-		out := boundedSSHOutput{limit: 1024}
-		cmd.Stdout, cmd.Stderr = &out, &out
-		err := cmd.Run()
-		if out.exceeded {
-			return "", ErrSSHOutputLimit
-		}
-		return strings.TrimSpace(out.String()), err
+		return sshControlOperation(ctx, path, operation)
 	}
 	output, err := control("check")
 	if err != nil {
