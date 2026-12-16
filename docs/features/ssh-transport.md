@@ -285,7 +285,8 @@ that owner to create or recreate the master on the usual socket and joins it.
 The owner resolves leases and the configured static host through the CLI's own
 configuration, lease lookup, and admission. It launches only a resolved route
 with matching credentials and endpoint. Its masters keep their usual idle
-expiry and cleanup. The owner prints its socket path on stdout once ready,
+expiry and cleanup. A command the owner cannot serve, or that cannot reach it,
+uses its own connection without a persistent master. The owner prints its socket path on stdout once ready,
 lists the flags it accepts with `--help`, and exits when its stdin closes. It
 must not be a descendant of the waiting process, because daemonized masters
 reparent to the nearest subreaper. This interface is internal and changes with

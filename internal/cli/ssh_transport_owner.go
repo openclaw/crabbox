@@ -42,6 +42,8 @@ type sshTransportOwnerRequest struct {
 	ControlPath  string `json:"controlPath"`
 }
 
+var sshTransportOwnerUnavailable sync.Once
+
 type sshTransportOwnerResponse struct {
 	Error string `json:"error,omitempty"`
 }
@@ -89,7 +91,11 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
 	if err != nil {
-		return fmt.Errorf("SSH transport owner is unavailable: %w", err)
+		// Without the owner this command keeps its own non-persistent connection.
+		sshTransportOwnerUnavailable.Do(func() {
+			fmt.Fprintf(os.Stderr, "crabbox: SSH transport owner is unavailable; connections are not shared: %v\n", err)
+		})
+		return context.Cause(ctx)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
@@ -172,6 +178,10 @@ type sshTransportOwner struct {
 	static  *SSHTarget
 	resolve func(context.Context, string) (SSHTarget, error)
 	leases  map[string]SSHTarget
+	// refused remembers requests that did not match a fresh resolution.
+	refused map[sshTransportOwnerRequest]error
+	paths   map[string]string
+	launch  chan struct{}
 }
 
 // newSSHTransportOwner parses the CLI's provider and target flags, given by the
@@ -203,7 +213,7 @@ func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshT
 		defer configMu.Unlock()
 		return loadPortsConfig(fs, *provider, providerFlags, targetFlags, id)
 	}
-	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, leases: map[string]SSHTarget{}}
+	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, leases: map[string]SSHTarget{}, launch: make(chan struct{}, 8)}
 	owner.resolve = func(ctx context.Context, id string) (SSHTarget, error) {
 		cfg, err := load(id)
 		if err != nil {
@@ -236,7 +246,7 @@ func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshT
 		}
 		return nil, err
 	}
-	if sharedSSHControl(target) && !reusableLeaseSSHControl(target) && target.ProxyCommand == "" && target.SSHJump == nil {
+	if sharedSSHControl(target) && !reusableLeaseSSHControl(target) {
 		owner.static = &target
 	}
 	return owner, nil
@@ -307,17 +317,36 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 		return cmd
 	}
 	// Resolve %C with the installed client so clients and cleanup share the socket.
-	resolved := boundedSSHOutput{limit: 4096}
-	err = command("-G", &resolved).Run()
-	path, ok := parseSSHTransportControlPath(resolved.String())
-	if err != nil || !ok || !strings.HasPrefix(path, socketDirectory) {
-		return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
+	o.mu.Lock()
+	path, ok := o.paths[key]
+	o.mu.Unlock()
+	if !ok {
+		resolved := boundedSSHOutput{limit: 4096}
+		err = command("-G", &resolved).Run()
+		path, ok = parseSSHTransportControlPath(resolved.String())
+		if err != nil || !ok || !strings.HasPrefix(path, socketDirectory) {
+			return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
+		}
+		o.mu.Lock()
+		if o.paths == nil {
+			o.paths = map[string]string{}
+		}
+		o.paths[key] = path
+		o.mu.Unlock()
 	}
 	if _, err := sshControlOperation(ctx, path, "check"); err == nil {
 		return nil
 	}
 	// With ControlPersist, OpenSSH detaches the authenticated master and this
 	// foreground process exits; the master keeps no descriptor from this owner.
+	if o.launch != nil {
+		select {
+		case o.launch <- struct{}{}:
+			defer func() { <-o.launch }()
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 	diagnostic := boundedSSHOutput{limit: 4096}
 	launch := command("-N", &diagnostic)
 	if err := launch.Start(); err != nil {
@@ -338,7 +367,9 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 		case <-time.After(50 * time.Millisecond):
 		}
 		// A master another process published first leaves this launch in the
-		// foreground without multiplexing; stop it and use that master.
+		// foreground without multiplexing; stop it and use that master. After
+		// our own launch detaches, the check names its forked master instead,
+		// which survives stopping the foreground client.
 		if output, err := sshControlOperation(ctx, path, "check"); err == nil && output != fmt.Sprintf("Master running (pid=%d)", launch.Process.Pid) {
 			_ = launch.Process.Kill()
 			<-done
@@ -382,19 +413,32 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 			return target, nil
 		}
 	}
+	o.mu.Lock()
+	refusal, refused := o.refused[r]
+	o.mu.Unlock()
+	if refused {
+		return SSHTarget{}, refusal
+	}
 	// Resolve once per lease, and again only when the route changed.
 	resolved, err := o.resolve(ctx, r.LeaseID)
 	if err != nil {
 		return SSHTarget{}, fmt.Errorf("resolve lease %s: %w", r.LeaseID, err)
 	}
-	if sshControlLeaseDirectory(resolved) != filepath.Dir(key) || !sharedSSHControl(resolved) {
-		return SSHTarget{}, fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
+	refusal = fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
+	if sshControlLeaseDirectory(resolved) == filepath.Dir(key) && sharedSSHControl(resolved) {
+		o.mu.Lock()
+		o.leases[r.LeaseID] = resolved
+		o.mu.Unlock()
+		if target, ok := selected(resolved); ok {
+			return target, nil
+		}
+		refusal = fmt.Errorf("lease %s resolved to a different SSH route than the requester", r.LeaseID)
 	}
 	o.mu.Lock()
-	o.leases[r.LeaseID] = resolved
-	o.mu.Unlock()
-	if target, ok := selected(resolved); ok {
-		return target, nil
+	if o.refused == nil {
+		o.refused = map[sshTransportOwnerRequest]error{}
 	}
-	return SSHTarget{}, fmt.Errorf("lease %s resolved to a different SSH route than the requester", r.LeaseID)
+	o.refused[r] = refusal
+	o.mu.Unlock()
+	return SSHTarget{}, refusal
 }
