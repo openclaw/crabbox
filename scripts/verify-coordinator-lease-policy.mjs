@@ -146,17 +146,26 @@ export async function readCoordinatorDeployment(options) {
 }
 
 // Bind readable policy to a stable serving deployment, not a staged version.
-export async function readCoordinatorPolicySnapshot(options) {
+export async function readCoordinatorPolicySnapshot(options, absentBindings = []) {
   const deployment = await readCoordinatorDeployment(options);
   const settings = await readCoordinatorJSON(options, "/settings");
   const version = await readCoordinatorJSON(options, `/versions/${deployment.versionId}`);
   const policy = policyBinding(settings.bindings);
-  const serving = policyBinding(version.resources?.bindings);
+  const servingBindings = version.resources?.bindings;
+  const serving = policyBinding(servingBindings);
   const after = await readCoordinatorDeployment(options);
   if (!isDeepStrictEqual(deployment, after))
     throw new Error("Coordinator deployment changed during policy capture; deployment stopped.");
   if (!isDeepStrictEqual(normalizeOverrides(policy.document), normalizeOverrides(serving.document)))
     throw new Error("Settings and serving lease policy differ; deployment stopped.");
+  if (
+    absentBindings.length > 0 &&
+    [settings.bindings, servingBindings].some((bindings) =>
+      bindings.some((binding) => absentBindings.includes(binding?.name)),
+    )
+  ) {
+    throw new Error("An expected-absent binding remains on the coordinator.");
+  }
   return { ...deployment, ...policy };
 }
 
@@ -215,17 +224,21 @@ export async function verifyCoordinatorLeasePolicy({
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    if (args.length === 1 && args[0] === "--snapshot") {
+    if (args.length === 1 && ["--snapshot", "--require-valid-snapshot"].includes(args[0])) {
       const snapshot = await readCoordinatorPolicySnapshot({
         accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
         apiToken: process.env.CLOUDFLARE_API_TOKEN,
       });
+      const valid = isLeasePolicyOverrides(snapshot.document);
+      if (args[0] === "--require-valid-snapshot" && !valid) {
+        throw new Error("Live lease policy is invalid; credential revocation stopped.");
+      }
       console.log(
         JSON.stringify({
           deploymentId: snapshot.deploymentId,
           versionId: snapshot.versionId,
           policySHA256: policyDigest(snapshot.document),
-          valid: isLeasePolicyOverrides(snapshot.document),
+          valid,
         }),
       );
     } else {

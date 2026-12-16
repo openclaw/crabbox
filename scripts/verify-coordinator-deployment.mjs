@@ -5,6 +5,12 @@ import { policyDigest, readCoordinatorPolicySnapshot } from "./verify-coordinato
 // transport error's raw message or a response body in workflow output.
 class TransientRequestError extends Error {}
 
+const runtimeAdapterCredentialBindings = [
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+  "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN",
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID",
+];
+
 function requestFailure(label, signal, error, fallback) {
   if (signal.aborted || error?.name === "TimeoutError")
     return new TransientRequestError(`${label} request timed out.`);
@@ -23,6 +29,7 @@ export async function verifyCoordinatorDeployment({
   apiToken,
   sha,
   expectedPolicySHA256,
+  expectRuntimeAdapterCleared = false,
   fetchImpl = fetch,
   // A busy Fleet can stay on the previous code for five minutes.
   timeoutMs = 420_000,
@@ -153,12 +160,15 @@ export async function verifyCoordinatorDeployment({
         `Coordinator health did not confirm the active version and requested commit on both Worker and Fleet within ${timeoutMs}ms; last reported version: ${lastVersion()}; inspect the route and deployment.`,
     );
   }
-  if (expectedPolicySHA256 !== undefined) {
-    const policy = await readCoordinatorPolicySnapshot({ accountId, apiToken, fetchImpl });
+  if (expectedPolicySHA256 !== undefined || expectRuntimeAdapterCleared) {
+    const policy = await readCoordinatorPolicySnapshot(
+      { accountId, apiToken, fetchImpl },
+      expectRuntimeAdapterCleared ? runtimeAdapterCredentialBindings : [],
+    );
     if (
       policy.deploymentId !== before.deploymentId ||
       policy.versionId !== before.versionId ||
-      policyDigest(policy.document) !== expectedPolicySHA256
+      (expectedPolicySHA256 !== undefined && policyDigest(policy.document) !== expectedPolicySHA256)
     )
       throw new Error(
         "Deployed lease policy or serving version changed; investigate production before retrying.",
@@ -181,6 +191,7 @@ if (import.meta.main) {
       apiToken: process.env.CLOUDFLARE_API_TOKEN,
       sha: process.env.GITHUB_SHA,
       expectedPolicySHA256: process.env.CRABBOX_EXPECTED_LEASE_POLICY_SHA256,
+      expectRuntimeAdapterCleared: process.env.CRABBOX_EXPECT_RUNTIME_ADAPTER_CLEARED === "true",
     });
     console.log(`Verified coordinator deployment: ${JSON.stringify(proof)}`);
   } catch (error) {

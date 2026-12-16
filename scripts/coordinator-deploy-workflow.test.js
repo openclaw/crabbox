@@ -57,6 +57,7 @@ function fixture(t, overrides = {}) {
       CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "",
       CRABBOX_DAYTONA_SNAPSHOT: "",
       CLEAR_DAYTONA_SNAPSHOT: "",
+      CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "",
       GITHUB_SHA: sha,
       CRABBOX_ARTIFACTS_ACCESS_KEY_ID: "synthetic-ignored-direct-access-id",
       CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY: "synthetic-ignored-direct-secret-key",
@@ -81,6 +82,10 @@ function runDeploy(t, overrides = {}) {
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const args = process.argv.slice(2);
+if (args[0]?.endsWith("/verify-coordinator-lease-policy.mjs")) {
+  fs.appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: "node", args }) + "\\n");
+  process.exit(Number(process.env.SNAPSHOT_EXIT_CODE || 0));
+}
 if (args[0]?.endsWith("/deploy-coordinator.mjs")) {
   const event = { command: "node", args };
   const index = args.indexOf("--secrets-file");
@@ -115,7 +120,7 @@ if (event.command === "npm") {
   event.secrets = JSON.parse(fs.readFileSync(0, "utf8"));
 }
 fs.appendFileSync(process.env.COMMAND_LOG, JSON.stringify(event) + "\\n");
-if (event.command === "npm") process.exit(Number(process.env.DEPLOY_EXIT_CODE || 0));
+process.exit(Number(process.env.BULK_EXIT_CODE || 0));
 `,
       { mode: 0o755 },
     );
@@ -600,6 +605,73 @@ for (const withArtifacts of [false, true]) {
     assertDeploy(result.events[0], withArtifacts ? artifactPair : undefined);
   });
 }
+
+test("adapter revocation deletes only its three credentials before the tagged deploy", (t) => {
+  const result = runDeploy(t, {
+    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.events.length, 3);
+  assert.deepEqual(result.events[0], {
+    command: "node",
+    args: ["../scripts/verify-coordinator-lease-policy.mjs", "--require-valid-snapshot"],
+  });
+  assert.deepEqual(result.events[1], {
+    command: "npx",
+    args: ["wrangler", "secret", "bulk", "--name", "crabbox-coordinator"],
+    secrets: {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: null,
+      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: null,
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: null,
+    },
+  });
+  assertDeploy(result.events[2], artifactPair);
+});
+
+test("adapter revocation rejects any populated source bundle without mutation", (t) => {
+  const result = runDeploy(t, {
+    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Remove CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON/);
+  assert.deepEqual(result.events, []);
+});
+
+test("adapter revocation rejects other production changes in the same dispatch", (t) => {
+  for (const other of [
+    { CLEAR_DAYTONA_SNAPSHOT: "true" },
+    { CRABBOX_ACKNOWLEDGE_LEASE_POLICY_REPLACEMENT: "1" },
+    { CRABBOX_LEASE_POLICY_REPLACEMENT: "{}" },
+    { CRABBOX_EXPECTED_LIVE_LEASE_POLICY_SHA256: "a".repeat(64) },
+  ]) {
+    const result = runDeploy(t, { CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true", ...other });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Dispatch runtime adapter revocation separately/);
+    assert.deepEqual(result.events, []);
+  }
+});
+
+test("adapter revocation stops before mutation after a failed policy snapshot", (t) => {
+  const result = runDeploy(t, {
+    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    SNAPSHOT_EXIT_CODE: "17",
+  });
+  assert.equal(result.status, 17);
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].command, "node");
+});
+
+test("adapter revocation stops after a failed bulk mutation", (t) => {
+  const result = runDeploy(t, {
+    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    BULK_EXIT_CODE: "17",
+  });
+  assert.equal(result.status, 17);
+  assert.equal(result.events.length, 2);
+  assert.equal(result.events[1].command, "npx");
+});
 
 test("invalid bundle prevents an otherwise valid clear request", (t) => {
   const result = runDeploy(t, {

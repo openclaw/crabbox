@@ -196,6 +196,15 @@ the new internal route before enabling the token. An older Fleet rejects
 that route, so release stays unconfirmed. Supply the token through the
 coordinator deployment owner.
 
+To revoke the scoped credentials, release and verify cleanup of their registered
+workspaces first. Remove `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON` from the
+coordinator environment, drain earlier runs that captured the bundle, then
+dispatch the protected coordinator deploy on the default branch with
+`clearRuntimeAdapterCredentials` by itself. The workflow clears the three
+credential bindings, preserves the workspace service owner and organization,
+and verifies credential absence on the serving version. If the deploy fails
+after the credentials are cleared, check the serving version before rerunning.
+
 Switch an existing adapter in place only when its durable claim has the exact
 owner and organization configured for the connector. A mismatch returns
 `409 adapter_id_conflict` when the connector requests a ticket and persists
