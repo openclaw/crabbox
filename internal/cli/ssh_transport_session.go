@@ -42,6 +42,9 @@ func newSSHTransportSession(ctx context.Context, target SSHTarget, localForward 
 		if err := ensureSSHControlDirectory(target); err != nil {
 			return nil, err
 		}
+		if err := ensureOwnedSSHControlMaster(ctx, target); err != nil {
+			return nil, err
+		}
 	}
 	dir, err := os.MkdirTemp("", "crabbox-ssh-transport-*")
 	if err != nil {

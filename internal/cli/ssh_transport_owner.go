@@ -62,8 +62,6 @@ func sshTransportOwnerRequestFor(target SSHTarget) (sshTransportOwnerRequest, bo
 	var request sshTransportOwnerRequest
 	leaseDir := sshControlLeaseDirectory(target)
 	switch {
-	case len(target.ChildEnv) != 0:
-		return request, false
 	case target.ownerControlPath != "":
 		if !target.ownerControlPersist {
 			return request, false
@@ -74,16 +72,19 @@ func sshTransportOwnerRequestFor(target SSHTarget) (sshTransportOwnerRequest, bo
 	case leaseDir != "":
 		request = sshTransportOwnerRequest{LeaseID: filepath.Base(leaseDir), ControlPath: sshControlPath(target)}
 	default:
-		request = sshTransportOwnerRequest{Static: true, User: target.User, Host: target.Host, ControlPath: sshControlPath(target)}
+		request = sshTransportOwnerRequest{Static: true, User: target.User, ControlPath: sshControlPath(target)}
 	}
-	request.Port = target.Port
+	request.Host, request.Port = target.Host, target.Port
 	return request, true
 }
 
 func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	endpoint := os.Getenv(sshTransportOwnerEnv)
+	if endpoint == "" {
+		return nil
+	}
 	request, ok := sshTransportOwnerRequestFor(target)
-	if endpoint == "" || !ok {
+	if !ok {
 		return nil
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
@@ -116,7 +117,11 @@ func (a App) sshTransportOwner(ctx context.Context, args []string) error {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	owner, err := newSSHTransportOwner(a, args, stderr)
+	stdout := a.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	owner, err := newSSHTransportOwner(a, args, stdout, stderr)
 	if err != nil {
 		return err
 	}
@@ -138,10 +143,6 @@ func (a App) sshTransportOwner(ctx context.Context, args []string) error {
 		cancel()
 	}()
 	context.AfterFunc(ctx, func() { _ = listener.Close() })
-	stdout := a.Stdout
-	if stdout == nil {
-		stdout = os.Stdout
-	}
 	if _, err := fmt.Fprintln(stdout, listener.Addr().String()); err != nil {
 		return err
 	}
@@ -176,9 +177,17 @@ type sshTransportOwner struct {
 // newSSHTransportOwner parses the CLI's provider and target flags, given by the
 // launching parent, once. Lease routes resolve through the same read-only
 // lookup the CLI uses; a static host is admitted at startup.
-func newSSHTransportOwner(a App, args []string, stderr io.Writer) (*sshTransportOwner, error) {
+func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshTransportOwner, error) {
 	defaults := defaultConfig()
 	fs := newFlagSet("__ssh-transport-owner", stderr)
+	fs.Usage = func() {
+		// Help lists exactly the flags this parser accepts, for the launching parent.
+		if slices.ContainsFunc(args, isHelpArg) {
+			fs.SetOutput(stdout)
+		}
+		fmt.Fprintln(fs.Output(), "Usage: crabbox __ssh-transport-owner [provider and target flags]")
+		fs.PrintDefaults()
+	}
 	provider := registerProviderSelectionFlag(fs, defaults, providerHelpAll())
 	providerFlags := registerProviderFlags(fs, defaults)
 	targetFlags := registerTargetFlags(fs, defaults)
@@ -290,18 +299,17 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	o.mu.Unlock()
 	lock.Lock()
 	defer lock.Unlock()
-	run := func(prefix ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, directSSHExecutable(), append(prefix, args...)...)
-		cmd.Env = childEnvironmentWithout(os.Environ(), target.ChildEnvDenylist...)
+	command := func(prefix string, output *boundedSSHOutput) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, directSSHExecutable(), append([]string{prefix}, args...)...)
+		applyTargetChildEnvironment(cmd, target)
 		cmd.WaitDelay = sshCommandWaitDelay
-		output := boundedSSHOutput{limit: 4096}
-		cmd.Stdout, cmd.Stderr = &output, &output
-		err := cmd.Run()
-		return output.String(), err
+		cmd.Stdout, cmd.Stderr = output, output
+		return cmd
 	}
 	// Resolve %C with the installed client so clients and cleanup share the socket.
-	resolved, err := run("-G")
-	path, ok := parseSSHTransportControlPath(resolved)
+	resolved := boundedSSHOutput{limit: 4096}
+	err = command("-G", &resolved).Run()
+	path, ok := parseSSHTransportControlPath(resolved.String())
 	if err != nil || !ok || !strings.HasPrefix(path, socketDirectory) {
 		return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
 	}
@@ -310,20 +318,40 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	}
 	// With ControlPersist, OpenSSH detaches the authenticated master and this
 	// foreground process exits; the master keeps no descriptor from this owner.
-	if diagnostic, err := run("-N"); err != nil {
-		return fmt.Errorf("start lease SSH master: %w: %s", err, redactSSHTransportDiagnostic(target, strings.TrimSpace(diagnostic)))
+	diagnostic := boundedSSHOutput{limit: 4096}
+	launch := command("-N", &diagnostic)
+	if err := launch.Start(); err != nil {
+		return fmt.Errorf("start lease SSH master: %w", err)
 	}
-	if _, err := sshControlOperation(ctx, path, "check"); err != nil {
-		return fmt.Errorf("lease SSH master did not remain available: %w", err)
+	done := make(chan error, 1)
+	go func() { done <- launch.Wait() }()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("start lease SSH master: %w: %s", err, redactSSHTransportDiagnostic(target, strings.TrimSpace(diagnostic.String())))
+			}
+			if _, err := sshControlOperation(ctx, path, "check"); err != nil {
+				return fmt.Errorf("lease SSH master did not remain available: %w", err)
+			}
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+		// A master another process published first leaves this launch in the
+		// foreground without multiplexing; stop it and use that master.
+		if output, err := sshControlOperation(ctx, path, "check"); err == nil && output != fmt.Sprintf("Master running (pid=%d)", launch.Process.Pid) {
+			_ = launch.Process.Kill()
+			<-done
+			return nil
+		}
 	}
-	return nil
 }
 
 var errSSHTransportOwnerUnadmitted = errors.New("SSH transport owner has not admitted this host")
 
 func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerRequest) (SSHTarget, error) {
 	selected := func(target SSHTarget) (SSHTarget, bool) {
-		if r.Port != target.Port && !slices.Contains(target.FallbackPorts, r.Port) {
+		if r.Host != target.Host || r.Port != target.Port && !slices.Contains(target.FallbackPorts, r.Port) {
 			return target, false
 		}
 		target.Port = r.Port
@@ -359,7 +387,7 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 	if err != nil {
 		return SSHTarget{}, fmt.Errorf("resolve lease %s: %w", r.LeaseID, err)
 	}
-	if sshControlLeaseDirectory(resolved) != filepath.Dir(key) || !sharedSSHControl(resolved) || len(resolved.ChildEnv) != 0 {
+	if sshControlLeaseDirectory(resolved) != filepath.Dir(key) || !sharedSSHControl(resolved) {
 		return SSHTarget{}, fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
 	}
 	o.mu.Lock()

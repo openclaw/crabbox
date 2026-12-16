@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -200,6 +201,7 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	before := handshakes()
 	invoke(endpoint, "lease")
 	workload, control := master(workloadPath), master(ownerPath)
+	// A file transfer, a command and owner control share two connections.
 	if workload == 0 || control == 0 || workload == control || handshakes()-before != 2 {
 		t.Fatalf("owner did not create separate workload and owner-control masters: workload=%d control=%d handshakes=%d", workload, control, handshakes()-before)
 	}
@@ -284,8 +286,9 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 		personal := resolved
 		personal.Key, personal.DisableHostKeyChecking = filepath.Join(t.TempDir(), "id_ed25519"), true
 		for refusal, request := range map[string]sshTransportOwnerRequest{
-			"other credentials": {LeaseID: request.LeaseID, Port: request.Port, ControlPath: sshControlPath(personal)},
-			"other endpoint":    {LeaseID: request.LeaseID, Port: "2222", ControlPath: request.ControlPath},
+			"other credentials": {LeaseID: request.LeaseID, Host: request.Host, Port: request.Port, ControlPath: sshControlPath(personal)},
+			"other port":        {LeaseID: request.LeaseID, Host: request.Host, Port: "2222", ControlPath: request.ControlPath},
+			"other host":        {LeaseID: request.LeaseID, Host: "203.0.113.11", Port: request.Port, ControlPath: request.ControlPath},
 		} {
 			if _, err := owner.target(t.Context(), request); err == nil {
 				t.Errorf("%s: owner accepted %s", name, refusal)
@@ -298,15 +301,49 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 	}
 }
 
+// Owners of separate supervised parents can race for one lease socket. The
+// launch that loses must not hold its requester until the launch limit.
+func TestSSHTransportOwnersShareOneRacedMaster(t *testing.T) {
+	isolateTestUserDirs(t)
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	server := newForwardSSHServer(t, sshTransportOwnerTestUser)
+	close(server.release)
+	key, _, err := EnsureTestboxKey(sshTransportOwnerTestLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = RemoveStoredTestboxConnectionArtifacts(sshTransportOwnerTestLease) })
+	target := SSHTarget{User: sshTransportOwnerTestUser, Host: "127.0.0.1", Port: strconv.Itoa(server.port()), Key: key, SSHHostKey: server.hostKey, TargetOS: targetLinux}
+	if err := prepareLeaseSSHTrust(&target, sshTransportOwnerTestLease); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := sshTransportOwnerRequestFor(target)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	results := make(chan error, 2)
+	for range 2 {
+		owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: io.Discard, leases: map[string]SSHTarget{},
+			resolve: func(context.Context, string) (SSHTarget, error) { return target, nil }}
+		go func() { results <- owner.ensure(ctx, request) }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatalf("racing owner did not join the published master: %v", err)
+		}
+	}
+}
+
 func sshTransportOwnerTestTarget(ctx context.Context, route, staticFlags string) (SSHTarget, error) {
 	if route == "static" {
-		owner, err := newSSHTransportOwner(App{Stderr: io.Discard}, strings.Fields(staticFlags), io.Discard)
+		owner, err := newSSHTransportOwner(App{}, strings.Fields(staticFlags), io.Discard, io.Discard)
 		if err != nil || owner.static == nil {
 			return SSHTarget{}, errors.Join(errors.New("static host was not admitted"), err)
 		}
 		return *owner.static, nil
 	}
-	owner, err := newSSHTransportOwner(App{Stderr: io.Discard}, nil, io.Discard)
+	owner, err := newSSHTransportOwner(App{}, nil, io.Discard, io.Discard)
 	if err != nil {
 		return SSHTarget{}, err
 	}
@@ -371,6 +408,17 @@ func runSSHTransportOwnerTestRole(role string) {
 		}
 		run := func(target SSHTarget) {
 			if output, err := sshCommandContext(ctx, target, sshArgsNoInput(target, "exit 0")...).CombinedOutput(); err != nil {
+				fail(fmt.Errorf("%w: %s", err, output))
+			}
+		}
+		if route == "lease" {
+			// File transfers use a private config on the same lease socket.
+			session, err := newSSHTransportSession(ctx, target, false)
+			if err != nil {
+				fail(err)
+			}
+			output, err := exec.CommandContext(ctx, directSSHExecutable(), append(session.commandPrefix(), session.host(), "exit 0")...).CombinedOutput()
+			if err := errors.Join(err, session.Close()); err != nil {
 				fail(fmt.Errorf("%w: %s", err, output))
 			}
 		}
