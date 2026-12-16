@@ -146,6 +146,33 @@ export async function deployCoordinator({
   });
   const options = { accountId, apiToken, fetchImpl };
   const baseline = await readCoordinatorPolicySnapshot(options);
+  let inspectedSecretsFile;
+  if (baseline.retiredAdapterLifecycle) {
+    let secrets = {};
+    if (secretsFile) {
+      try {
+        inspectedSecretsFile = fs.readFileSync(secretsFile, "utf8");
+        secrets = JSON.parse(inspectedSecretsFile);
+        if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) throw new Error();
+      } catch {
+        throw new Error(
+          "Use the prepared JSON secrets file while a retired adapter lifecycle credential is reserved.",
+        );
+      }
+    }
+    const restoresAdapterID =
+      Object.hasOwn(secrets, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID") ||
+      Object.hasOwn(source.vars ?? {}, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID");
+    const lifecycleToken = secrets.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN;
+    if (
+      restoresAdapterID &&
+      (typeof lifecycleToken !== "string" || !/^[a-f0-9]{64}$/.test(lifecycleToken))
+    ) {
+      throw new Error(
+        "Re-enabling this adapter requires an explicit lifecycle credential. Rotate it or safely retire the reserved lifecycle binding first.",
+      );
+    }
+  }
   if (replacing && policyDigest(baseline.document) !== expectedLivePolicySHA256)
     throw new Error(
       "Live lease policy no longer matches the reviewed replacement baseline; no deployment performed.",
@@ -176,7 +203,8 @@ export async function deployCoordinator({
     });
     if (
       fs.readFileSync(configPath, "utf8") !== configBytes ||
-      fs.readFileSync(sourcePath, "utf8") !== sourceBytes
+      fs.readFileSync(sourcePath, "utf8") !== sourceBytes ||
+      (inspectedSecretsFile !== undefined && fs.readFileSync(secretsFile, "utf8") !== inspectedSecretsFile)
     )
       throw new Error("Deployment configuration changed after preparation; deployment stopped.");
     const outputPath = path.join(scratch, "wrangler-output.jsonl");

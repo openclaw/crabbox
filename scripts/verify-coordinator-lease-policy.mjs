@@ -166,7 +166,12 @@ export async function readCoordinatorPolicySnapshot(options, absentBindings = []
   ) {
     throw new Error("An expected-absent binding remains on the coordinator.");
   }
-  return { ...deployment, ...policy };
+  const retiredAdapterLifecycle = [settings.bindings, servingBindings].some(
+    (bindings) =>
+      bindings.some((binding) => binding?.name === "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN") &&
+      !bindings.some((binding) => binding?.name === "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID"),
+  );
+  return { ...deployment, ...policy, ...(retiredAdapterLifecycle ? { retiredAdapterLifecycle } : {}) };
 }
 
 export function assertPolicySnapshotUnchanged(before, after) {

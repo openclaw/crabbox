@@ -124,6 +124,11 @@ function fixture(t, document = scoped, options = {}) {
   return {
     calls,
     commands,
+    preparedSecrets(secrets) {
+      const file = path.join(dir, "prep-secrets.json");
+      fs.writeFileSync(file, JSON.stringify(secrets), { mode: 0o600 });
+      return file;
+    },
     state,
     submitted: () => submitted,
     configPath: () => configPath,
@@ -167,6 +172,61 @@ test("ordinary deployment preserves the complete live owner/org document in the 
   );
   assert.equal(fs.existsSync(f.configPath()), false);
 });
+
+const lifecycleReservation = { name: "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN", type: "secret_text" };
+const connectorIDBinding = { name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID", type: "secret_text" };
+const connectorOnly = { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "synthetic-adapter" };
+
+test("connector-only restore rejects an inherited retired lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  await assert.rejects(
+    f.run({ secretsFile: f.preparedSecrets(connectorOnly) }),
+    /requires an explicit lifecycle credential/,
+  );
+  assert.equal(f.commands.length, 1);
+});
+
+test("adapter restoration stops if the inspected secrets change before upload", async (t) => {
+  const f = fixture(t, scoped, {
+    state: { bindings: [plaintext(scoped), lifecycleReservation] },
+    onRequest({ count, dir }) {
+      if (count === 7) fs.writeFileSync(path.join(dir, "prep-secrets.json"), JSON.stringify(connectorOnly));
+    },
+  });
+  const secretsFile = f.preparedSecrets({
+    ...connectorOnly,
+    CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32),
+  });
+  await assert.rejects(f.run({ secretsFile }), /configuration changed after preparation/);
+  assert.equal(f.commands.length, 1);
+});
+
+test("source configuration cannot restore an adapter over a reserved lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, {
+    source: { vars: { GIT_OWNED_SETTING: "git-value", ...connectorOnly } },
+    state: { bindings: [plaintext(scoped), lifecycleReservation] },
+  });
+  await assert.rejects(f.run(), /requires an explicit lifecycle credential/);
+  assert.equal(f.commands.length, 1);
+});
+
+for (const [label, adapterBindings, secrets] of [
+  ["first connector-only install", [], connectorOnly],
+  ["update of an existing adapter", [connectorIDBinding, lifecycleReservation], connectorOnly],
+  [
+    "restoration with an explicit replacement",
+    [lifecycleReservation],
+    { ...connectorOnly, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32) },
+  ],
+  ["unrelated secret deploy", [lifecycleReservation], { UNRELATED: "fixture" }],
+]) {
+  test(`guarded deployment allows ${label}`, async (t) => {
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), ...adapterBindings] } });
+    await f.run({ secretsFile: f.preparedSecrets(secrets) });
+    assert.equal(f.commands.length, 2);
+    assert.ok(f.commands[1].args.includes("--secrets-file"));
+  });
+}
 
 for (const [label, doc] of [
   ["absent", undefined],
