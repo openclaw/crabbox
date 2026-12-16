@@ -169,8 +169,7 @@ describe("coordinator auth", () => {
   ])("applies the effective GitHub admin grant to %s", async (owner, admin) => {
     const env = {
       CRABBOX_SESSION_SECRET: "session-secret",
-      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345",
-      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345,github:23456",
     } as Env;
     const token = await issueUserToken(env, {
       owner,
@@ -189,12 +188,12 @@ describe("coordinator auth", () => {
       await adminGrantVersion(env),
     );
 
-    const originalEnv = { ...env, CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: undefined };
-    const removed = await prepareCoordinatorRequest(request, originalEnv, allowGitHubMembership);
+    const reducedEnv = { ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345" };
+    const removed = await prepareCoordinatorRequest(request, reducedEnv, allowGitHubMembership);
     if ("response" in removed) throw new Error("member's GitHub token was rejected after removal");
     expect(removed.request.headers.get("x-crabbox-admin")).toBe(String(owner === "github:12345"));
     expect(removed.request.headers.get("x-crabbox-admin-grant-version")).toBe(
-      await adminGrantVersion(originalEnv),
+      await adminGrantVersion(reducedEnv),
     );
 
     const denied = await prepareCoordinatorRequest(request, env, {
@@ -205,33 +204,21 @@ describe("coordinator auth", () => {
     expect(denied).toMatchObject({ authenticated: false, response: { status: 401 } });
   });
 
-  it("changes the bridge generation only when the supplemental owner adds a grant", async () => {
+  it("changes the bridge generation when the GitHub admin owner list changes", async () => {
     const env = {
       CRABBOX_ADMIN_TOKEN: "fixture-admin",
-      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345,github:23456",
     };
     const version = await adminGrantVersion(env);
-    const supplementalVersion = await adminGrantVersion({
-      ...env,
-      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456",
-    });
-    expect(supplementalVersion).not.toBe(version);
-    expect(supplementalVersion).toBe(
-      await adminGrantVersion({ ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:23456,github:12345" }),
-    );
-    const unchangedVersions = await Promise.all(
-      [
-        "github:12345",
-        "github:23456,github:34567",
-        " github:23456",
-        "GITHUB:23456",
-        "github:023456",
-        "github:9007199254740992",
-        "operator@example.com",
-        { owner: "github:23456" } as unknown as string,
-      ].map((owner) => adminGrantVersion({ ...env, CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: owner })),
-    );
-    expect(unchangedVersions).toEqual(unchangedVersions.map(() => version));
+    expect(
+      await adminGrantVersion({
+        ...env,
+        CRABBOX_GITHUB_ADMIN_OWNERS: "github:23456,github:12345,github:23456",
+      }),
+    ).toBe(version);
+    expect(
+      await adminGrantVersion({ ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345" }),
+    ).not.toBe(version);
   });
 
   it("keeps colliding org labels distinct after coordinator authentication", async () => {
