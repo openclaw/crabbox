@@ -131,6 +131,12 @@ status also prints the latest best-effort
 [telemetry](../features/telemetry.md) snapshot: load, memory, disk, uptime, and
 capture age.
 
+In registered mode, the direct provider still determines readiness and lease
+state. For Linux and macOS, the CLI reads stored samples from the coordinator
+only for an active registration matching the lease ID, provider, target and SSH
+endpoint. If that lookup fails or times out, status still returns the direct
+result. With `--wait`, the lookup runs only on the final snapshot.
+
 `--json` emits the full status view. In addition to every field above, it
 includes SSH connection details, lease labels, and `telemetryHistory` when the
 coordinator has retained recent samples (bounded to the latest 60 per lease) for
