@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { verifyCoordinatorLeasePolicy } from "./verify-coordinator-lease-policy.mjs";
+import {
+  readCoordinatorPolicySnapshot,
+  verifyCoordinatorLeasePolicy,
+} from "./verify-coordinator-lease-policy.mjs";
 
 const bindingName = "CRABBOX_LEASE_POLICY_OVERRIDES";
 const desired = { orgs: { "example-org": { maxTTLSeconds: 7200 } } };
@@ -71,6 +74,36 @@ test("reads only exact Worker settings without forwarding credentials", async ()
   assert.ok(options.signal instanceof AbortSignal);
   assert.deepEqual(options.headers, { authorization: `Bearer ${config.apiToken}` });
 });
+
+for (const resource of ["deployments", "settings", "version"]) {
+  test(`identifies a failed ${resource} read without exposing the Cloudflare reply`, async () => {
+    const deploymentId = "11111111-1111-4111-8111-111111111111";
+    const versionId = "22222222-2222-4222-8222-222222222222";
+    const responses = {
+      deployments: {
+        deployments: [{ id: deploymentId, versions: [{ version_id: versionId, percentage: 100 }] }],
+      },
+      settings: { bindings: [] },
+      version: { resources: { bindings: [] } },
+    };
+    await assert.rejects(
+      readCoordinatorPolicySnapshot({
+        ...config,
+        fetchImpl: async (url) => {
+          const path = new URL(url).pathname.split("/crabbox-coordinator/")[1];
+          const read = path === `versions/${versionId}` ? "version" : path;
+          assert.ok(Object.hasOwn(responses, read), `unexpected Cloudflare resource ${path}`);
+          return read === resource
+            ? new Response("synthetic-private-reply", { status: 404 })
+            : Response.json({ success: true, result: responses[read] });
+        },
+      }),
+      {
+        message: `Cloudflare Worker ${resource} request failed (HTTP 404). Check that the targeted resource exists and the configured token can read it.`,
+      },
+    );
+  });
+}
 
 for (const [label, live, source] of [
   ["absent documents", settings(), undefined],
