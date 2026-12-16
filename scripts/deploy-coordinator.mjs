@@ -149,21 +149,33 @@ export async function deployCoordinator({
   let inspectedSecretsFile;
   if (baseline.retiredAdapterLifecycle) {
     let secrets = {};
+    let isDotenv = false;
     if (secretsFile) {
+      inspectedSecretsFile = fs.readFileSync(secretsFile, "utf8");
       try {
-        inspectedSecretsFile = fs.readFileSync(secretsFile, "utf8");
-        secrets = JSON.parse(inspectedSecretsFile);
-        if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) throw new Error();
+        secrets = JSON.parse(inspectedSecretsFile.replace(/^\uFEFF/, ""));
       } catch {
-        throw new Error(
-          "Use the prepared JSON secrets file while a retired adapter lifecycle credential is reserved.",
-        );
+        // Wrangler uses this same parser for dotenv keys before expanding values.
+        secrets = require("dotenv").parse(inspectedSecretsFile);
+        isDotenv = true;
+      }
+      if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) {
+        throw new Error("Expected a JSON object or a dotenv secrets file.");
       }
     }
     const restoresAdapterID =
       Object.hasOwn(secrets, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID") ||
       Object.hasOwn(source.vars ?? {}, "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID");
-    const lifecycleToken = secrets.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN;
+    const lifecycleKey = "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN";
+    // Node passes the first case-insensitive match in sorted order to Windows children.
+    const lifecycleEnvKey =
+      process.platform === "win32"
+        ? Object.keys(childEnv).sort().find((key) => key.toUpperCase() === lifecycleKey)
+        : lifecycleKey;
+    const lifecycleToken =
+      isDotenv && lifecycleEnvKey && Object.hasOwn(secrets, lifecycleKey)
+        ? (childEnv[lifecycleEnvKey] ?? secrets[lifecycleKey])
+        : secrets[lifecycleKey];
     if (
       restoresAdapterID &&
       (typeof lifecycleToken !== "string" || !/^[a-f0-9]{64}$/.test(lifecycleToken))

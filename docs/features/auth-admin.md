@@ -86,8 +86,11 @@ the coordinator environment and any applicable repository or organization
 scope. Drain earlier deploys that could have captured the grant before the
 deployment owner deletes the Worker binding. Verify the serving binding is
 absent and recheck the affected account's admin status through `GET /v1/whoami`
-with its signed session. Ordinary deploys preserve deployed Worker secrets
-when they are absent from the input.
+with its signed session. Recover by deploying forward with the grant absent.
+If rollback is needed, use a verified post-revocation version that excludes the
+supplemental grant and recheck the account's admin status after deployment.
+Ordinary deploys preserve deployed Worker secrets when they are absent from
+the input.
 
 ### Upgrading legacy email-owned resources
 

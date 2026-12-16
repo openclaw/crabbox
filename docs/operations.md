@@ -826,6 +826,10 @@ Dispatch **Deploy Coordinator** from `main` with `disableScopedRuntimeAdapter`
 as the sole change. It removes the adapter ID and verifies its absence while
 retaining both token reservations and the shared service identity. If a later
 deploy step fails, inspect the serving adapter binding before rerunning.
+Recover by deploying forward with the adapter ID absent. If rollback is needed,
+use a verified post-disable version that omits the adapter ID and still rejects
+both reserved token values at ingress. An older version can restore either the
+scoped roles or broader access through a shared token value.
 
 Before deleting or replacing a reserved token, retire any broader credential
 that shares its value. Re-enabling a disabled adapter with a retained lifecycle

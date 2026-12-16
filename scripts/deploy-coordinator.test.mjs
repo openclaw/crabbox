@@ -126,7 +126,9 @@ function fixture(t, document = scoped, options = {}) {
     commands,
     preparedSecrets(secrets) {
       const file = path.join(dir, "prep-secrets.json");
-      fs.writeFileSync(file, JSON.stringify(secrets), { mode: 0o600 });
+      fs.writeFileSync(file, typeof secrets === "string" ? secrets : JSON.stringify(secrets), {
+        mode: 0o600,
+      });
       return file;
     },
     state,
@@ -186,6 +188,33 @@ test("connector-only restore rejects an inherited retired lifecycle credential",
   assert.equal(f.commands.length, 1);
 });
 
+test("dotenv connector-only restore also rejects the retired lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const secretsFile = f.preparedSecrets("export CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: synthetic-adapter\n");
+  await assert.rejects(f.run({ secretsFile }), /requires an explicit lifecycle credential/);
+  assert.equal(f.commands.length, 1);
+});
+
+for (const [platform, envKey] of [
+  ["linux", "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"],
+  ["win32", "crabbox_runtime_adapter_lifecycle_token"],
+]) {
+  test(`dotenv re-enable checks the effective lifecycle override on ${platform}`, async (t) => {
+    const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { ...nativePlatform, value: platform });
+    t.after(() => Object.defineProperty(process, "platform", nativePlatform));
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+    const secretsFile = f.preparedSecrets(
+      `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${"cd".repeat(32)}\n`,
+    );
+    await assert.rejects(
+      f.run({ secretsFile, env: { [envKey]: "" } }),
+      /requires an explicit lifecycle credential/,
+    );
+    assert.equal(f.commands.length, 1);
+  });
+}
+
 test("adapter restoration stops if the inspected secrets change before upload", async (t) => {
   const f = fixture(t, scoped, {
     state: { bindings: [plaintext(scoped), lifecycleReservation] },
@@ -219,6 +248,16 @@ for (const [label, adapterBindings, secrets] of [
     { ...connectorOnly, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32) },
   ],
   ["unrelated secret deploy", [lifecycleReservation], { UNRELATED: "fixture" }],
+  [
+    "unrelated dotenv deploy",
+    [lifecycleReservation],
+    'UNRELATED="fixture\nCRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=metadata-only"\n',
+  ],
+  [
+    "explicit lifecycle replacement in dotenv",
+    [lifecycleReservation],
+    `export CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${"cd".repeat(32)}\n`,
+  ],
 ]) {
   test(`guarded deployment allows ${label}`, async (t) => {
     const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), ...adapterBindings] } });
