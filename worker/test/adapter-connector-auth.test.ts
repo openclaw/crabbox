@@ -220,6 +220,31 @@ describe("adapter connector credential", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps both scoped credentials denied after adapter disable (overlap: %s)",
+    async (overlap) => {
+      const lifecycleToken = "cd".repeat(32);
+      const disabled = {
+        ...env,
+        CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: undefined,
+        CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: lifecycleToken,
+        ...(overlap ? { CRABBOX_ADMIN_TOKEN: token, CRABBOX_SHARED_TOKEN: lifecycleToken } : {}),
+      };
+      const fleetFetch = vi.fn<(request: Request) => Promise<Response>>();
+      const requests = [
+        request(ticketPath, "POST", token),
+        request("/v1/leases/cbx_abcdef123456/registration", "PUT", lifecycleToken),
+        request("/v1/whoami", "GET", token),
+        request("/v1/whoami", "GET", lifecycleToken),
+      ];
+      const replies = await Promise.all(
+        requests.map((incoming) => routeCoordinatorRequest(incoming, disabled, fleetFetch)),
+      );
+      expect(replies.map((reply) => reply.status)).toEqual([403, 403, 403, 403]);
+      expect(fleetFetch).not.toHaveBeenCalled();
+    },
+  );
+
   it("leaves absent, wrong, ordinary, and one-use ticket credentials on their existing paths", async () => {
     const wrong = await prepareCoordinatorRequest(request(ticketPath, "POST", "wrong"), env);
     expect(wrong).toMatchObject({ authenticated: false, response: { status: 401 } });

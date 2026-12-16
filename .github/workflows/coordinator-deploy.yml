@@ -37,8 +37,8 @@ on:
         required: false
         default: false
         type: boolean
-      clearRuntimeAdapterCredentials:
-        description: Clear scoped runtime adapter credentials after releasing its leases and removing the environment secret
+      disableScopedRuntimeAdapter:
+        description: Disable the scoped adapter after releasing its leases, stopping the connector, and removing the environment secret
         required: false
         default: false
         type: boolean
@@ -99,10 +99,10 @@ jobs:
           trap 'rm -f "${SECRETS_FILE}"' EXIT
           node ../scripts/prepare-coordinator-deploy-secrets.mjs
 
-          if [ "${CLEAR_RUNTIME_ADAPTER_CREDENTIALS}" = "true" ]; then
+          if [ "${DISABLE_SCOPED_RUNTIME_ADAPTER}" = "true" ]; then
             node ../scripts/verify-coordinator-lease-policy.mjs --require-valid-snapshot
-            # Deploy the reviewed source after revocation to restore the exact revision tag.
-            printf '%s\n' '{"CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN":null,"CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN":null,"CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID":null}' |
+            # Retain the token bindings so overlapping values remain denied by ingress.
+            printf '%s\n' '{"CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID":null}' |
               npx wrangler secret bulk --name crabbox-coordinator
           fi
 
@@ -128,7 +128,7 @@ jobs:
           CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: ${{ secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON }}
           CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: ${{ secrets.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER }}
           CLEAR_DAYTONA_SNAPSHOT: ${{ inputs.clearDaytonaSnapshot }}
-          CLEAR_RUNTIME_ADAPTER_CREDENTIALS: ${{ inputs.clearRuntimeAdapterCredentials }}
+          DISABLE_SCOPED_RUNTIME_ADAPTER: ${{ inputs.disableScopedRuntimeAdapter }}
           # The helper reads replacement inputs from GITHUB_EVENT_PATH. Never
           # put policy JSON in step env/run text: Actions prints these first.
 
@@ -138,4 +138,4 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "91b59577e757131d68d55a471fe32aca"
           CRABBOX_EXPECTED_LEASE_POLICY_SHA256: ${{ steps.deploy.outputs.lease_policy_sha256 }}
-          CRABBOX_EXPECT_RUNTIME_ADAPTER_CLEARED: ${{ inputs.clearRuntimeAdapterCredentials }}
+          CRABBOX_EXPECT_RUNTIME_ADAPTER_DISABLED: ${{ inputs.disableScopedRuntimeAdapter }}

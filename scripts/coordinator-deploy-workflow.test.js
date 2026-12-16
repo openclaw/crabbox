@@ -57,7 +57,7 @@ function fixture(t, overrides = {}) {
       CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "",
       CRABBOX_DAYTONA_SNAPSHOT: "",
       CLEAR_DAYTONA_SNAPSHOT: "",
-      CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "",
+      DISABLE_SCOPED_RUNTIME_ADAPTER: "",
       GITHUB_SHA: sha,
       CRABBOX_ARTIFACTS_ACCESS_KEY_ID: "synthetic-ignored-direct-access-id",
       CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY: "synthetic-ignored-direct-secret-key",
@@ -606,9 +606,9 @@ for (const withArtifacts of [false, true]) {
   });
 }
 
-test("adapter revocation deletes only its three credentials before the tagged deploy", (t) => {
+test("adapter revocation removes only the scoped ID before the tagged deploy", (t) => {
   const result = runDeploy(t, {
-    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
     CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
   });
   assert.equal(result.status, 0, result.stderr);
@@ -620,18 +620,14 @@ test("adapter revocation deletes only its three credentials before the tagged de
   assert.deepEqual(result.events[1], {
     command: "npx",
     args: ["wrangler", "secret", "bulk", "--name", "crabbox-coordinator"],
-    secrets: {
-      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: null,
-      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: null,
-      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: null,
-    },
+    secrets: { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: null },
   });
   assertDeploy(result.events[2], artifactPair);
 });
 
 test("adapter revocation rejects any populated source bundle without mutation", (t) => {
   const result = runDeploy(t, {
-    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
     CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
   });
   assert.equal(result.status, 1);
@@ -646,7 +642,7 @@ test("adapter revocation rejects other production changes in the same dispatch",
     { CRABBOX_LEASE_POLICY_REPLACEMENT: "{}" },
     { CRABBOX_EXPECTED_LIVE_LEASE_POLICY_SHA256: "a".repeat(64) },
   ]) {
-    const result = runDeploy(t, { CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true", ...other });
+    const result = runDeploy(t, { DISABLE_SCOPED_RUNTIME_ADAPTER: "true", ...other });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Dispatch runtime adapter revocation separately/);
     assert.deepEqual(result.events, []);
@@ -655,7 +651,7 @@ test("adapter revocation rejects other production changes in the same dispatch",
 
 test("adapter revocation stops before mutation after a failed policy snapshot", (t) => {
   const result = runDeploy(t, {
-    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
     SNAPSHOT_EXIT_CODE: "17",
   });
   assert.equal(result.status, 17);
@@ -665,7 +661,7 @@ test("adapter revocation stops before mutation after a failed policy snapshot", 
 
 test("adapter revocation stops after a failed bulk mutation", (t) => {
   const result = runDeploy(t, {
-    CLEAR_RUNTIME_ADAPTER_CREDENTIALS: "true",
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
     BULK_EXIT_CODE: "17",
   });
   assert.equal(result.status, 17);
