@@ -44,6 +44,11 @@ type sshTransportOwnerRequest struct {
 
 var sshTransportOwnerUnavailable sync.Once
 
+type sshTransportOwnerRefusal struct {
+	err     error
+	expires time.Time
+}
+
 type sshTransportOwnerResponse struct {
 	Error string `json:"error,omitempty"`
 }
@@ -89,13 +94,19 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	if !ok {
 		return nil
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
-	if err != nil {
-		// Without the owner this command keeps its own non-persistent connection.
+	// Without an answer this command keeps its own non-persistent connection.
+	unavailable := func(err error) error {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
 		sshTransportOwnerUnavailable.Do(func() {
 			fmt.Fprintf(os.Stderr, "crabbox: SSH transport owner is unavailable; connections are not shared: %v\n", err)
 		})
-		return context.Cause(ctx)
+		return nil
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
+	if err != nil {
+		return unavailable(err)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
@@ -105,7 +116,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		err = json.NewDecoder(io.LimitReader(conn, sshTransportOwnerMessageLimit)).Decode(&response)
 	}
 	if err != nil {
-		return errors.Join(fmt.Errorf("SSH transport owner did not answer: %w", err), context.Cause(ctx))
+		return unavailable(err)
 	}
 	// A refused or failed master leaves this command on its own connection; the
 	// command then reports the authoritative connection failure.
@@ -178,8 +189,8 @@ type sshTransportOwner struct {
 	static  *SSHTarget
 	resolve func(context.Context, string) (SSHTarget, error)
 	leases  map[string]SSHTarget
-	// refused remembers requests that did not match a fresh resolution.
-	refused map[sshTransportOwnerRequest]error
+	// refused briefly remembers requests that did not match a fresh resolution.
+	refused map[sshTransportOwnerRequest]sshTransportOwnerRefusal
 	paths   map[string]string
 	launch  chan struct{}
 }
@@ -414,17 +425,17 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 		}
 	}
 	o.mu.Lock()
-	refusal, refused := o.refused[r]
+	remembered, refused := o.refused[r]
 	o.mu.Unlock()
-	if refused {
-		return SSHTarget{}, refusal
+	if refused && time.Now().Before(remembered.expires) {
+		return SSHTarget{}, remembered.err
 	}
 	// Resolve once per lease, and again only when the route changed.
 	resolved, err := o.resolve(ctx, r.LeaseID)
 	if err != nil {
 		return SSHTarget{}, fmt.Errorf("resolve lease %s: %w", r.LeaseID, err)
 	}
-	refusal = fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
+	refusal := fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
 	if sshControlLeaseDirectory(resolved) == filepath.Dir(key) && sharedSSHControl(resolved) {
 		o.mu.Lock()
 		o.leases[r.LeaseID] = resolved
@@ -436,9 +447,9 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 	}
 	o.mu.Lock()
 	if o.refused == nil {
-		o.refused = map[sshTransportOwnerRequest]error{}
+		o.refused = map[sshTransportOwnerRequest]sshTransportOwnerRefusal{}
 	}
-	o.refused[r] = refusal
+	o.refused[r] = sshTransportOwnerRefusal{refusal, time.Now().Add(time.Minute)}
 	o.mu.Unlock()
 	return SSHTarget{}, refusal
 }

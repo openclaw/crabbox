@@ -295,6 +295,11 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 			}
 		}
 	}
+	// A command that cannot reach the owner keeps its own connection.
+	t.Setenv(sshTransportOwnerEnv, filepath.Join(t.TempDir(), "absent"))
+	if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
+		t.Fatalf("unreachable owner failed the command: %v", err)
+	}
 	owner := &sshTransportOwner{leases: map[string]SSHTarget{}}
 	if _, err := owner.target(t.Context(), sshTransportOwnerRequest{Static: true, User: "crabbox", Host: "203.0.113.10", Port: "22"}); !errors.Is(err, errSSHTransportOwnerUnadmitted) {
 		t.Fatalf("owner without an admitted static host returned %v", err)
