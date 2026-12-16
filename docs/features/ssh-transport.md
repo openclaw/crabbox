@@ -280,10 +280,10 @@ workload and owner-control masters that OpenSSH places in the background. Such a
 parent can start `crabbox __ssh-transport-owner` outside the process tree it
 waits for, before the supervised CLI:
 
-- Start the owner with the same user and user-directory environment (`HOME`,
-  `XDG_CONFIG_HOME`, `XDG_STATE_HOME`) as the CLI, and not beneath any
-  subreaper whose descendants are waited for. Its masters reparent to the
-  nearest subreaper above it.
+- Start the owner as the same user, in the same working directory and with
+  the same environment as the CLI, and not beneath any subreaper whose
+  descendants are waited for. Its masters reparent to the nearest subreaper
+  above it.
 - Keep the owner's stdin open as a pipe. The owner prints one line on stdout,
   the absolute path of its private socket, once it accepts requests. It exits
   after stdin reaches end-of-file or on interruption, removing that socket.
@@ -292,13 +292,14 @@ waits for, before the supervised CLI:
 
 With the variable set, the CLI never starts a persistent master itself. Before
 each new lease connection it asks the owner to create or recreate the master
-on the usual lease socket, then joins it. The owner accepts only the lease's
-own key and trust files inside that lease directory, and logs refusals on its
-stderr. Masters it starts keep their idle expiry and lease cleanup after it
-exits. If the owner cannot create a master, that command uses its own
-connection; if the owner socket is unreachable, the command fails. Connections
-that are not lease-owned, such as static hosts, are not multiplexed while the
-variable is set.
+on the usual socket, then joins it. For leases, the owner accepts only the
+lease's own key and trust files inside that lease directory. For a static host,
+it loads configuration and applies static-host admission once at startup, and
+accepts only that host with the same credentials; static command-line flags
+are not visible to it. The owner logs refusals on its stderr. Masters it starts
+keep their usual idle expiry and cleanup after it exits. If the owner cannot
+create a master, that command uses its own connection; if the owner socket is
+unreachable, the command fails.
 
 Linux, macOS, and native Windows readiness checks execute the ready command
 without a separate successful-login probe. A failed direct readiness check

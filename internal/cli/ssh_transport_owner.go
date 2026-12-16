@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,11 @@ const (
 // sshTransportOwnerRequest carries only lease transport scope. The owner
 // rebuilds the OpenSSH invocation itself; it never runs requester argv.
 type sshTransportOwnerRequest struct {
-	OwnerControl           bool     `json:"ownerControl,omitempty"`
+	OwnerControl bool `json:"ownerControl,omitempty"`
+	// Static requests select the host the owner admitted from its own
+	// configuration; ControlPath must equal that target's shared socket.
+	Static                 bool     `json:"static,omitempty"`
+	ControlPath            string   `json:"controlPath,omitempty"`
 	User                   string   `json:"user"`
 	Host                   string   `json:"host"`
 	Port                   string   `json:"port"`
@@ -67,7 +72,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		if !target.ownerControlPersist {
 			return nil
 		}
-	} else if !reusableLeaseSSHControl(target) {
+	} else if !reusableLeaseSSHControl(target) && !sharedSSHControl(target) {
 		return nil
 	}
 	request := sshTransportOwnerRequest{
@@ -76,6 +81,9 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		Key: target.Key, CertificateFile: target.CertificateFile, KnownHostsFile: target.KnownHostsFile,
 		HostKeyAlias: target.HostKeyAlias, SSHHostKey: target.SSHHostKey,
 		DisableHostKeyChecking: target.DisableHostKeyChecking, ChildEnvDenylist: target.ChildEnvDenylist,
+	}
+	if target.ownerControlPath == "" && !reusableLeaseSSHControl(target) {
+		request = sshTransportOwnerRequest{Static: true, User: target.User, Host: target.Host, Port: target.Port, ControlPath: sshControlPath(target)}
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
 	if err != nil {
@@ -135,7 +143,7 @@ func (a App) sshTransportOwner(ctx context.Context, args []string) error {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr}
+	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, static: admittedStaticSSHTarget()}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -158,6 +166,21 @@ type sshTransportOwner struct {
 	mu     sync.Mutex
 	locks  map[string]*sync.Mutex
 	stderr io.Writer
+	static *SSHTarget
+}
+
+// admittedStaticSSHTarget applies the CLI's own static-host admission to the
+// owner's configuration once, at startup.
+func admittedStaticSSHTarget() *SSHTarget {
+	cfg, err := loadConfigWithOverrides("", staticProvider)
+	if err != nil || cfg.Static.Host == "" || validateProviderCredentialDestination(cfg) != nil {
+		return nil
+	}
+	_, target, _, err := staticLease(cfg)
+	if err != nil || !sharedSSHControl(target) || reusableLeaseSSHControl(target) || target.ProxyCommand != "" || target.SSHJump != nil {
+		return nil
+	}
+	return &target
 }
 
 func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
@@ -176,7 +199,7 @@ func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
 		cancel()
 	}()
 	var response sshTransportOwnerResponse
-	if err := o.ensure(ctx, request); err != nil {
+	if err := o.ensure(ctx, request, o.static); err != nil {
 		response.Error = err.Error()
 		o.mu.Lock()
 		fmt.Fprintf(o.stderr, "crabbox: SSH transport owner: %s\n", response.Error)
@@ -185,13 +208,17 @@ func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
 	_ = json.NewEncoder(conn).Encode(response)
 }
 
-func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwnerRequest) error {
-	target, err := request.target()
+func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwnerRequest, static *SSHTarget) error {
+	target, err := request.target(static)
 	if err != nil {
 		return err
 	}
 	if err := ensureSSHControlDirectory(target); err != nil {
 		return err
+	}
+	socketDirectory := sshControlDirectory(sshControlLeaseDirectory(target)) + string(filepath.Separator)
+	if request.Static {
+		socketDirectory = strings.TrimSuffix(sshControlPath(target), "%C")
 	}
 	// The owner runs without CRABBOX_SSH_TRANSPORT_OWNER, so these arguments
 	// select the persistent lease master. A readiness-sized budget keeps a
@@ -219,7 +246,7 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	// Resolve %C with the installed client so clients and cleanup share the socket.
 	resolved, err := run("-G")
 	path, ok := parseSSHTransportControlPath(resolved)
-	if err != nil || !ok || !strings.HasPrefix(path, sshControlDirectory(sshControlLeaseDirectory(target))+string(filepath.Separator)) {
+	if err != nil || !ok || !strings.HasPrefix(path, socketDirectory) {
 		return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
 	}
 	if _, err := sshControlOperation(ctx, path, "check"); err == nil {
@@ -236,9 +263,22 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	return nil
 }
 
-func (r sshTransportOwnerRequest) target() (SSHTarget, error) {
+func (r sshTransportOwnerRequest) target(static *SSHTarget) (SSHTarget, error) {
 	invalid := func(name string) (SSHTarget, error) {
 		return SSHTarget{}, fmt.Errorf("SSH transport owner refused %s", name)
+	}
+	if r.Static {
+		// Only the owner's admitted target is launched; the request merely selects it.
+		if static == nil || r.User != static.User || r.Host != static.Host ||
+			r.Port != static.Port && !slices.Contains(static.FallbackPorts, r.Port) {
+			return invalid("an unadmitted static host")
+		}
+		target := *static
+		target.Port = r.Port
+		if r.ControlPath != sshControlPath(target) {
+			return invalid("a static host with different credentials")
+		}
+		return target, nil
 	}
 	unsafe := func(value string, allowSpace bool) bool {
 		for _, char := range value {

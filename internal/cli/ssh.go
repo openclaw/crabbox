@@ -1751,6 +1751,15 @@ func sshForwardingDenyArgs() []string {
 	}
 }
 
+// sharedSSHControl reports whether ordinary SSH arguments multiplex through
+// sshControlPath. Windows OpenSSH does not support Unix domain sockets for
+// connection multiplexing; ControlMaster causes "getsockname failed: Not a
+// socket" errors.
+func sharedSSHControl(target SSHTarget) bool {
+	return runtime.GOOS != "windows" && !target.AuthSecret && !target.NoControlMaster &&
+		!target.AuthoritativeKnownHosts && target.SSHConfigFile == ""
+}
+
 func reusableLeaseSSHControl(target SSHTarget) bool {
 	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
 		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
@@ -1779,16 +1788,7 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 			master, persist = sshControlPersistence()
 		}
 		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
-	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
-		args = append(args,
-			"-o", "ControlMaster=no",
-			"-o", "ControlPath=none",
-			"-o", "ControlPersist=no",
-		)
-	} else if runtime.GOOS == "windows" {
-		// Windows OpenSSH does not support Unix domain sockets for
-		// connection multiplexing; ControlMaster causes
-		// "getsockname failed: Not a socket" errors.
+	} else if !sharedSSHControl(target) {
 		args = append(args,
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",

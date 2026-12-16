@@ -22,6 +22,7 @@ import (
 const (
 	sshTransportOwnerTestRole  = "CRABBOX_TEST_SSH_TRANSPORT_OWNER_ROLE"
 	sshTransportOwnerTestDirs  = "CRABBOX_TEST_SSH_TRANSPORT_OWNER_DIRS"
+	sshTransportOwnerTestHost  = "CRABBOX_TEST_SSH_TRANSPORT_OWNER_STATIC"
 	sshTransportOwnerTestLease = "cbx_0a1b2c3d4e5f"
 	sshTransportOwnerTestUser  = "synthetic-transport-owner"
 )
@@ -103,10 +104,10 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 		}
 		return pid
 	}
-	invoke := func(owner string) []string {
+	invoke := func(owner string, static bool) []string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree$")
-		cmd.Env = append(os.Environ(), sshTransportOwnerTestRole+"=guard", sshTransportOwnerEnv+"="+owner)
+		cmd.Env = append(os.Environ(), sshTransportOwnerTestRole+"=guard", sshTransportOwnerEnv+"="+owner, sshTransportOwnerTestHost+"="+strconv.FormatBool(static))
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		output, err := cmd.Output()
@@ -123,7 +124,7 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 
 	// The guard must observe the established failure: OpenSSH daemonizes the
 	// masters into the guarded tree when the CLI creates them itself.
-	if adopted := invoke(""); len(adopted) == 0 {
+	if adopted := invoke("", false); len(adopted) == 0 {
 		t.Fatal("guard did not adopt CLI-created persistent masters; the fixture cannot detect late writers")
 	}
 	if err := closeLeaseSSHControlMasters(ctx, filepath.Dir(target.Key)); err != nil {
@@ -131,6 +132,33 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 	}
 	if master(workloadPath) != 0 || master(ownerPath) != 0 {
 		t.Fatal("unsupervised masters survived lease control cleanup")
+	}
+
+	// A configured static host uses the shared non-lease socket, which has no
+	// lease cleanup. The owner admits it from the same trusted configuration.
+	staticKey := filepath.Join(t.TempDir(), "id_ed25519")
+	if output, err := exec.CommandContext(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", staticKey).CombinedOutput(); err != nil {
+		t.Fatalf("create static key: %v: %s", err, output)
+	}
+	t.Setenv("CRABBOX_STATIC_HOST", "127.0.0.1")
+	t.Setenv("CRABBOX_STATIC_PORT", strconv.Itoa(server.port()))
+	t.Setenv("CRABBOX_STATIC_USER", sshTransportOwnerTestUser)
+	t.Setenv("CRABBOX_SSH_KEY", staticKey)
+	staticTarget, err := sshTransportOwnerStaticTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = exec.CommandContext(ctx, "ssh", append(append([]string{"-G"}, sshBaseArgs(staticTarget)...), staticTarget.User+"@"+staticTarget.Host)...).Output()
+	staticPath, ok := parseSSHTransportControlPath(string(resolved))
+	if err != nil || !ok || !strings.HasPrefix(staticPath, "/tmp/crabbox-ssh-") {
+		t.Fatalf("resolve static control path %q: %v", staticPath, err)
+	}
+	t.Cleanup(func() { _, _ = sshControlOperation(context.Background(), staticPath, "exit") })
+	if adopted := invoke("", true); len(adopted) == 0 || master(staticPath) == 0 {
+		t.Fatal("guard did not adopt the CLI-created static master")
+	}
+	if err := closeSSHControlMaster(ctx, staticPath); err != nil {
+		t.Fatal(err)
 	}
 
 	owner := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree$")
@@ -159,7 +187,7 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 	}
 
 	before := handshakes()
-	if adopted := invoke(endpoint); len(adopted) != 0 {
+	if adopted := invoke(endpoint, false); len(adopted) != 0 {
 		t.Fatalf("guarded CLI left descendants with an external owner: %v", adopted)
 	}
 	workload, control := master(workloadPath), master(ownerPath)
@@ -170,7 +198,7 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 		t.Fatalf("first supervised invocation authenticated %d connections, want 2", got)
 	}
 
-	if adopted := invoke(endpoint); len(adopted) != 0 {
+	if adopted := invoke(endpoint, false); len(adopted) != 0 {
 		t.Fatalf("reused invocation left descendants: %v", adopted)
 	}
 	if master(workloadPath) != workload || master(ownerPath) != control || handshakes()-before != 2 {
@@ -185,7 +213,7 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 			t.Fatal("killed workload master remained reachable")
 		}
 	}
-	if adopted := invoke(endpoint); len(adopted) != 0 {
+	if adopted := invoke(endpoint, false); len(adopted) != 0 {
 		t.Fatalf("reconnecting invocation left descendants: %v", adopted)
 	}
 	replacement := master(workloadPath)
@@ -200,13 +228,26 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 			t.Fatal("killed owner-control master remained reachable")
 		}
 	}
-	if adopted := invoke(endpoint); len(adopted) != 0 {
+	if adopted := invoke(endpoint, false); len(adopted) != 0 {
 		t.Fatalf("reconnecting invocation left descendants: %v", adopted)
 	}
 	lostControl := control
 	control = master(ownerPath)
 	if control == 0 || control == lostControl || master(workloadPath) != replacement || handshakes()-before != 4 {
 		t.Fatalf("lost owner-control master was not replaced by the owner: old=%d new=%d handshakes=%d", lostControl, control, handshakes()-before)
+	}
+
+	first := handshakes()
+	if adopted := invoke(endpoint, true); len(adopted) != 0 {
+		t.Fatalf("static invocation left descendants: %v", adopted)
+	}
+	staticMaster := master(staticPath)
+	second := handshakes()
+	if adopted := invoke(endpoint, true); len(adopted) != 0 {
+		t.Fatalf("reused static invocation left descendants: %v", adopted)
+	}
+	if staticMaster == 0 || master(staticPath) != staticMaster || handshakes()-second != second-first-1 {
+		t.Fatalf("owner did not create and reuse the static master: pid=%d first=%d second=%d owner=%s", staticMaster, second-first, handshakes()-second, ownerStderr.String())
 	}
 
 	// The launcher lives only for the parent invocation; masters keep their lease lifetime.
@@ -219,8 +260,8 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(endpoint)); !os.IsNotExist(err) {
 		t.Fatalf("owner endpoint remained after exit: %v", err)
 	}
-	if master(workloadPath) != replacement || master(ownerPath) != control {
-		t.Fatal("lease masters did not outlive the owner process")
+	if master(workloadPath) != replacement || master(ownerPath) != control || master(staticPath) != staticMaster {
+		t.Fatal("masters did not outlive the owner process")
 	}
 	if err := RemoveStoredTestboxConnectionArtifacts(sshTransportOwnerTestLease); err != nil {
 		t.Fatal(err)
@@ -249,13 +290,35 @@ func TestSSHTransportOwnerRefusesCredentialsOutsideLease(t *testing.T) {
 		"outside certificate":           {Key: key, CertificateFile: personal + "-cert.pub"},
 	} {
 		request.User, request.Host, request.Port = "fixture", "127.0.0.1", "22"
-		if _, err := request.target(); err == nil {
+		if _, err := request.target(nil); err == nil {
 			t.Errorf("%s: owner accepted credentials outside the lease", name)
 		}
 	}
-	if _, err := (sshTransportOwnerRequest{User: "fixture", Host: "127.0.0.1", Port: "22", Key: key}).target(); err != nil {
+	if _, err := (sshTransportOwnerRequest{User: "fixture", Host: "127.0.0.1", Port: "22", Key: key}).target(nil); err != nil {
 		t.Fatalf("lease credentials were refused: %v", err)
 	}
+	static := SSHTarget{User: "fixture", Host: "127.0.0.1", Port: "22", Key: personal}
+	for name, request := range map[string]sshTransportOwnerRequest{
+		"unadmitted host":   {Host: "127.0.0.2"},
+		"other credentials": {ControlPath: sshControlPath(SSHTarget{User: "fixture", Key: key})},
+	} {
+		request.Static, request.User, request.Port = true, "fixture", "22"
+		if request.Host == "" {
+			request.Host = "127.0.0.1"
+		}
+		if _, err := request.target(&static); err == nil {
+			t.Errorf("%s: owner accepted a static request outside its admitted target", name)
+		}
+	}
+}
+
+func sshTransportOwnerStaticTarget() (SSHTarget, error) {
+	cfg, err := loadConfigWithOverrides("", staticProvider)
+	if err != nil {
+		return SSHTarget{}, err
+	}
+	_, target, _, err := staticLease(cfg)
+	return target, err
 }
 
 func sshTransportOwnerTestTarget() (SSHTarget, error) {
@@ -310,6 +373,9 @@ func runSSHTransportOwnerTestClient() {
 		os.Exit(1)
 	}
 	target, err := sshTransportOwnerTestTarget()
+	if os.Getenv(sshTransportOwnerTestHost) == "true" {
+		target, err = sshTransportOwnerStaticTarget()
+	}
 	if err != nil {
 		fail(err)
 	}
