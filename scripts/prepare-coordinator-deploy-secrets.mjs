@@ -13,6 +13,14 @@ if (process.env.CLEAR_DAYTONA_SNAPSHOT === "true" && snapshot) {
 }
 
 const secrets = {};
+const additionalAdminOwner = process.env.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER;
+if (additionalAdminOwner) {
+  const id = Number(additionalAdminOwner.slice("github:".length));
+  if (!Number.isSafeInteger(id) || id <= 0 || additionalAdminOwner !== `github:${id}`) {
+    fail("CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER must be one canonical github:<numeric-id>.");
+  }
+  secrets.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER = additionalAdminOwner;
+}
 const bundle = process.env.CRABBOX_ARTIFACTS_CREDENTIALS_JSON;
 if (bundle) {
   const invalidBundle =

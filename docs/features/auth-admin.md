@@ -79,6 +79,11 @@ one canonical `github:<numeric-id>` to add an administrator independently of
 that list. Both bindings use the same GitHub membership checks. Adding or
 removing an effective grant invalidates the previous admin bridge generation.
 
+For the protected GitHub deployment, set the supplemental grant as a secret in
+the coordinator environment and deploy from the default branch. To revoke the
+grant, remove the source secret and the deployed Worker binding. Ordinary
+deploys preserve existing Worker secrets when they are absent from the input.
+
 ### Upgrading legacy email-owned resources
 
 The immutable-owner upgrade intentionally does not infer a GitHub account from

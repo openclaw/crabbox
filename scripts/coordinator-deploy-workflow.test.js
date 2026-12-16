@@ -54,6 +54,7 @@ function fixture(t, overrides = {}) {
       RUNNER_TEMP: runnerTemp,
       CRABBOX_ARTIFACTS_CREDENTIALS_JSON: "",
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: "",
+      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "",
       CRABBOX_DAYTONA_SNAPSHOT: "",
       CLEAR_DAYTONA_SNAPSHOT: "",
       GITHUB_SHA: sha,
@@ -304,6 +305,11 @@ test("coordinator deploy keeps optional credentials with the serialized environm
     /secrets\.CRABBOX_RUNTIME_ADAPTER_(?:CONNECTOR_TOKEN|LIFECYCLE_TOKEN|CONNECTOR_ID|OWNER|ORG)/,
   );
   assert.doesNotMatch(workflow, /(?:vars|inputs)\.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON/);
+  assert.ok(
+    workflow.includes(
+      "CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: ${{ secrets.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER }}",
+    ),
+  );
   assert.match(
     workflow,
     /paths:\n(?:      - .*\n)*      - "scripts\/prepare-coordinator-deploy-secrets\.mjs"/,
@@ -316,7 +322,12 @@ test("coordinator deploy keeps optional credentials with the serialized environm
 });
 
 for (const [label, env, expected] of [
-  ["neither input", {}, undefined],
+  ["no inputs", {}, undefined],
+  [
+    "supplemental GitHub admin",
+    { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456" },
+    { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456" },
+  ],
   ["snapshot only", { CRABBOX_DAYTONA_SNAPSHOT: snapshot }, { CRABBOX_DAYTONA_SNAPSHOT: snapshot }],
   [
     "artifact only",
@@ -371,6 +382,11 @@ for (const [label, env, expected] of [
     assert.equal(deployed.stdout + deployed.stderr, "");
     assert.equal(deployed.events.length, 1);
     assertDeploy(deployed.events[0], expected);
+    const adminOwner = env.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER;
+    if (adminOwner) {
+      assert.ok(!(deployed.stdout + deployed.stderr).includes(adminOwner));
+      assert.ok(!JSON.stringify(deployed.events[0].args).includes(adminOwner));
+    }
   });
 }
 
@@ -495,6 +511,22 @@ for (const [label, bundle] of invalidAdapterBundles) {
     assert.deepEqual(deployed.events, []);
   });
 }
+
+test("a malformed supplemental GitHub owner stops the deployment", (t) => {
+  const env = { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456,github:34567" };
+  const prepared = runPrepare(t, env);
+  assert.equal(prepared.status, 1);
+  assert.equal(prepared.contents, "");
+  assert.equal(prepared.mode, 0o644);
+  assert.equal(
+    prepared.stderr,
+    "::error::CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER must be one canonical github:<numeric-id>.\n",
+  );
+  const deployed = runDeploy(t, env);
+  assert.equal(deployed.status, 1);
+  assert.equal(deployed.stderr, prepared.stderr);
+  assert.deepEqual(deployed.events, []);
+});
 
 test("connector identity boundary values are preserved exactly", (t) => {
   const expected = {

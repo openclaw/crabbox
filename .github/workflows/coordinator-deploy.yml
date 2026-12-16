@@ -114,6 +114,7 @@ jobs:
           CRABBOX_DAYTONA_SNAPSHOT: ${{ secrets.CRABBOX_DAYTONA_SNAPSHOT }}
           CRABBOX_ARTIFACTS_CREDENTIALS_JSON: ${{ secrets.CRABBOX_ARTIFACTS_CREDENTIALS_JSON }}
           CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: ${{ secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON }}
+          CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: ${{ secrets.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER }}
           CLEAR_DAYTONA_SNAPSHOT: ${{ inputs.clearDaytonaSnapshot }}
           # The helper reads replacement inputs from GITHUB_EVENT_PATH. Never
           # put policy JSON in step env/run text: Actions prints these first.
