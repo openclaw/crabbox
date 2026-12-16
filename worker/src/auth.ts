@@ -28,10 +28,7 @@ const userTokenVersion = 3;
 const accessKeySetCache = new Map<string, AccessKeySetCacheEntry>();
 const accessKeySetLoads = new Map<string, Promise<AccessKeySetCacheEntry>>();
 
-type GitHubAdminOwnerEnv = Pick<
-  Env,
-  "CRABBOX_GITHUB_ADMIN_OWNERS" | "CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER"
->;
+type GitHubAdminOwnerEnv = Pick<Env, "CRABBOX_GITHUB_ADMIN_OWNERS">;
 export type AdminGrantEnv = GitHubAdminOwnerEnv & Pick<Env, "CRABBOX_ADMIN_TOKEN">;
 
 type ScopedAdapterSecrets = Pick<
@@ -188,22 +185,11 @@ async function authenticateGitHubSession(
   return authContextForPayload(payload, env, payload.typ === "crabbox-portal");
 }
 
-function githubAdminOwners(env: GitHubAdminOwnerEnv): string[] {
-  const owners = envList(env.CRABBOX_GITHUB_ADMIN_OWNERS);
-  const additionalOwner = env.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER;
-  if (typeof additionalOwner === "string") {
-    // The supplemental binding grants at most one canonical immutable owner.
-    const accountID = githubAccountID(additionalOwner);
-    if (accountID !== undefined && additionalOwner === `github:${accountID}`) {
-      owners.push(additionalOwner);
-    }
-  }
-  return owners;
-}
-
 export function githubUserIsAdmin(payload: { owner: string }, env: GitHubAdminOwnerEnv): boolean {
   const owner = payload.owner.trim().toLowerCase();
-  return githubAccountID(owner) !== undefined && githubAdminOwners(env).includes(owner);
+  return (
+    githubAccountID(owner) !== undefined && envList(env.CRABBOX_GITHUB_ADMIN_OWNERS).includes(owner)
+  );
 }
 
 function authContextForPayload(
@@ -986,7 +972,7 @@ export async function adminGrantVersion(env: AdminGrantEnv): Promise<string> {
   return sha256Hex(
     JSON.stringify({
       tokenHash,
-      owners: [...new Set(githubAdminOwners(env))].toSorted(),
+      owners: [...new Set(envList(env.CRABBOX_GITHUB_ADMIN_OWNERS))].toSorted(),
     }),
   );
 }

@@ -15,7 +15,6 @@
 - AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).
 - AWS: rank smaller-machine benchmark candidates by sampled vCPU-hours with joint load, memory and coverage checks. [PR 3373](https://github.com/openclaw/crabbox/pull/3373).
 - AWS: compare sampled lease load, memory usage and telemetry coverage by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
-- Coordinator: grant admin access to one additional immutable GitHub owner through a deployment secret. [PR 3405](https://github.com/openclaw/crabbox/pull/3405).
 - Coordinator: disable a scoped runtime adapter while preserving its token reservations. [PR 3405](https://github.com/openclaw/crabbox/pull/3405).
 - Coordinator: support a separate non-admin connector credential restricted to ticket issuance for one configured runtime adapter. [PR 3378](https://github.com/openclaw/crabbox/pull/3378).
 - Coordinator: add an adapter-scoped credential for registered lease creation and generation-fenced release completion. [PR 3381](https://github.com/openclaw/crabbox/pull/3381).
@@ -25,6 +24,7 @@
 
 ### Fixed
 
+- Coordinator: manage GitHub admin grants through the single immutable-account allowlist.
 - AWS: recover temporary AMIs left by interrupted checkpoint forks and preserve their source snapshots during cleanup. Checkpoints awaiting AMI recovery defer expiry so scheduled cleanup can continue. [PR 3400](https://github.com/openclaw/crabbox/pull/3400).
 - Coordinator: clear the VM keep flag on new brokered AWS Linux and Windows leases while preserving bounded reuse. [PR 3396](https://github.com/openclaw/crabbox/pull/3396).
 - AWS: keep interrupted instance recovery pending when SSH key cleanup is queued. [PR 3390](https://github.com/openclaw/crabbox/pull/3390).

@@ -591,8 +591,6 @@ repo:
   owners in `github:<numeric-id>` form whose user tokens become admin at request
   time; set these per deployment, not in the reusable repo config. Mutable email
   and login grants are rejected and must be migrated explicitly.
-- `CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER` — optional supplemental grant for one
-  canonical immutable owner in `github:<numeric-id>` form.
 - `CRABBOX_TAILSCALE_CLIENT_ID`, `CRABBOX_TAILSCALE_CLIENT_SECRET` — minting
   one-off Tailscale auth keys for brokered `--tailscale` leases.
 - `CRABBOX_ARTIFACTS_ACCESS_KEY_ID`, `CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY`,
