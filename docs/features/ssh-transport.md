@@ -275,31 +275,17 @@ explicitly disabled multiplexing retain separate connections.
 ### Supervised parents
 
 A parent that waits for every descendant of a Crabbox invocation, for example
-through a Linux child subreaper, would otherwise inherit the lease-owned
-workload and owner-control masters that OpenSSH places in the background. Such a
-parent can start `crabbox __ssh-transport-owner` outside the process tree it
-waits for, before the supervised CLI:
-
-- Start the owner as the same user, in the same working directory and with
-  the same environment as the CLI, and not beneath any subreaper whose
-  descendants are waited for. Its masters reparent to the nearest subreaper
-  above it.
-- Keep the owner's stdin open as a pipe. The owner prints one line on stdout,
-  the absolute path of its private socket, once it accepts requests. It exits
-  after stdin reaches end-of-file or on interruption, removing that socket.
-- Run the supervised CLI with `CRABBOX_SSH_TRANSPORT_OWNER` set to that path.
-- Older releases reject the command before printing a path.
-
-With the variable set, the CLI never starts a persistent master itself. Before
-each new lease connection it asks the owner to create or recreate the master
-on the usual socket, then joins it. For leases, the owner accepts only the
-lease's own key and trust files inside that lease directory. For a static host,
-it applies the CLI's configuration and static-host admission once at startup,
-including any provider and static flags passed to the owner command itself,
-and accepts only that host with the same credentials. The owner logs refusals on its stderr. Masters it starts
-keep their usual idle expiry and cleanup after it exits. If the owner cannot
-create a master, that command uses its own connection; if the owner socket is
-unreachable, the command fails.
+through a Linux child subreaper, would otherwise inherit the persistent SSH
+masters that OpenSSH places in the background. An integration that owns such a
+parent can run the hidden `crabbox __ssh-transport-owner` command outside the
+tree it waits for, with the same user, working directory, environment, and
+provider and target flags as the supervised command. The supervised command
+then never starts a persistent master itself. Before a new connection, it asks
+that owner to create or recreate the master on the usual socket and joins it.
+The owner resolves leases and the configured static host through the CLI's own
+configuration, lease lookup, and admission. It launches only a resolved route
+with matching credentials and endpoint. Its masters keep their usual idle
+expiry and cleanup. This interface is internal and changes with the CLI.
 
 Linux, macOS, and native Windows readiness checks execute the ready command
 without a separate successful-login probe. A failed direct readiness check
