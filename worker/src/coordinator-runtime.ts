@@ -115,7 +115,10 @@ export async function setLegacyWake(storage: CoordinatorStorageView, time?: numb
 
 export interface ProvisioningRuntime {
   commitAndWake<T>(callback: (transaction: CoordinatorStorageView) => Promise<T>): Promise<T>;
-  registerProvisioningTick(tick: () => Promise<void>): void;
+  registerProvisioningTick(
+    tick: () => Promise<void>,
+    initializeStorage?: () => Promise<void>,
+  ): void;
   ownMaintenance(operation: Promise<void>): void;
 }
 
@@ -613,10 +616,14 @@ export class CloudflareCoordinatorRuntime implements CoordinatorRuntime {
     });
   }
 
-  registerProvisioningTick(_tick: () => Promise<void>): void {
+  registerProvisioningTick(
+    _tick: () => Promise<void>,
+    initializeStorage?: () => Promise<void>,
+  ): void {
     // Constructor recovery is storage-only; provider I/O belongs to a later alarm.
     this.state.blockConcurrencyWhile(async () => {
       await this.commitAndWake(async () => undefined);
+      await initializeStorage?.();
     });
   }
 

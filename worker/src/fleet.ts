@@ -1436,10 +1436,19 @@ export class FleetCoordinator {
           });
       },
     );
-    state.provisioning?.registerProvisioningTick(async () => {
-      await this.leaseProvisioning.tick();
-      await this.poolAccess.maintain();
-    });
+    state.provisioning?.registerProvisioningTick(
+      async () => {
+        await this.leaseProvisioning.tick();
+        await this.poolAccess.maintain();
+      },
+      async () => {
+        await this.initializeRuntimeAdapterRequesterBindings().catch(() => {
+          console.error(
+            "runtime adapter requester policy load failed; request admission will retry",
+          );
+        });
+      },
+    );
     this.bridgeTickets = new BridgeTickets(state.storage, {
       withLock: (operation) => this.bridgeTicketLock.run(operation),
       getLease: (id) => this.getLease(id),
@@ -23650,11 +23659,6 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     super(runtime, env, testProviders, {}, coordinatorGeneration, admissionDeadlineMs);
     this.runtime = runtime;
     this.deploymentVersion = env.CF_VERSION_METADATA;
-    void state.blockConcurrencyWhile(async () => {
-      await this.initializeRuntimeAdapterRequesterBindings().catch(() => {
-        console.error("runtime adapter requester policy load failed; request admission will retry");
-      });
-    });
     this.startCapacityIndexRecovery();
   }
 
