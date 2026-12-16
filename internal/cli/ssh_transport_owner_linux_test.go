@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -273,6 +274,8 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 	for name, resolved := range map[string]SSHTarget{
 		"provider proxy": route(func(target *SSHTarget) { target.ProxyCommand = "provider-proxy %h %p" }),
 		"windows target": route(func(target *SSHTarget) { target.TargetOS = targetWindows }),
+		"provider key": {User: "crabbox", Host: "203.0.113.10", Port: "22", TargetOS: targetLinux,
+			Key: filepath.Join(t.TempDir(), "provider_ed25519"), leaseID: sshTransportOwnerTestLease},
 	} {
 		owner := &sshTransportOwner{leases: map[string]SSHTarget{}, resolve: func(context.Context, string) (SSHTarget, error) { return resolved, nil }}
 		request, ok := sshTransportOwnerRequestFor(resolved)
@@ -295,10 +298,32 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 			}
 		}
 	}
-	// A command that cannot reach the owner keeps its own connection.
-	t.Setenv(sshTransportOwnerEnv, filepath.Join(t.TempDir(), "absent"))
-	if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
-		t.Fatalf("unreachable owner failed the command: %v", err)
+	// A command that cannot reach the owner, or gets no answer, keeps its own connection.
+	// Unix socket paths are short; the per-test temporary directory may not be.
+	socketDir, err := os.MkdirTemp("/tmp", "cbx-owner-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	closing, err := net.Listen("unix", filepath.Join(socketDir, "closing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closing.Close() })
+	go func() {
+		for {
+			conn, err := closing.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	for _, endpoint := range []string{filepath.Join(t.TempDir(), "absent"), closing.Addr().String()} {
+		t.Setenv(sshTransportOwnerEnv, endpoint)
+		if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
+			t.Fatalf("owner without an answer failed the command: %v", err)
+		}
 	}
 	owner := &sshTransportOwner{leases: map[string]SSHTarget{}}
 	if _, err := owner.target(t.Context(), sshTransportOwnerRequest{Static: true, User: "crabbox", Host: "203.0.113.10", Port: "22"}); !errors.Is(err, errSSHTransportOwnerUnadmitted) {

@@ -78,6 +78,8 @@ func sshTransportOwnerRequestFor(target SSHTarget) (sshTransportOwnerRequest, bo
 		return request, false
 	case leaseDir != "":
 		request = sshTransportOwnerRequest{LeaseID: filepath.Base(leaseDir), ControlPath: sshControlPath(target)}
+	case target.leaseID != "":
+		request = sshTransportOwnerRequest{LeaseID: target.leaseID, ControlPath: sshControlPath(target)}
 	default:
 		request = sshTransportOwnerRequest{Static: true, User: target.User, ControlPath: sshControlPath(target)}
 	}
@@ -302,10 +304,11 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	if err := ensureSSHControlDirectory(target); err != nil {
 		return err
 	}
-	socketDirectory := sshControlDirectory(sshControlLeaseDirectory(target)) + string(filepath.Separator)
-	if request.Static {
-		socketDirectory = strings.TrimSuffix(sshControlPath(target), "%C")
+	socket := target.ownerControlPath
+	if socket == "" {
+		socket = sshControlPath(target)
 	}
+	socket = strings.TrimSuffix(socket, "%C")
 	// The owner runs without CRABBOX_SSH_TRANSPORT_OWNER, so these arguments
 	// select the persistent lease master. A readiness-sized budget keeps a
 	// booting host from doubling each client probe.
@@ -335,7 +338,7 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 		resolved := boundedSSHOutput{limit: 4096}
 		err = command("-G", &resolved).Run()
 		path, ok = parseSSHTransportControlPath(resolved.String())
-		if err != nil || !ok || !strings.HasPrefix(path, socketDirectory) {
+		if err != nil || !ok || !strings.HasPrefix(path, socket) {
 			return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
 		}
 		o.mu.Lock()
@@ -435,8 +438,9 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 	if err != nil {
 		return SSHTarget{}, fmt.Errorf("resolve lease %s: %w", r.LeaseID, err)
 	}
-	refusal := fmt.Errorf("lease %s does not use a lease-owned persistent route", r.LeaseID)
-	if sshControlLeaseDirectory(resolved) == filepath.Dir(key) && sharedSSHControl(resolved) {
+	// The resolution owns credentials; a lease directory, when present, must be this lease's.
+	refusal := fmt.Errorf("lease %s does not use a shared persistent route", r.LeaseID)
+	if leaseDir := sshControlLeaseDirectory(resolved); sharedSSHControl(resolved) && (leaseDir == "" || leaseDir == filepath.Dir(key)) {
 		o.mu.Lock()
 		o.leases[r.LeaseID] = resolved
 		o.mu.Unlock()

@@ -75,6 +75,7 @@ type SSHTarget struct {
 	NoControlMaster        bool
 	ownerControlPath       string // Control-only master, separate from workload channels.
 	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
+	leaseID                string // Resolved lease; lets an external transport owner resolve it too.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
 	SSHConfigProxy         bool
