@@ -96,6 +96,8 @@ type CoordinatorLeasePolicy struct {
 }
 
 type CoordinatorLease struct {
+	RuntimeAdapterDeleteRequestedAt string `json:"runtimeAdapterDeleteRequestedAt,omitempty"`
+
 	PricingFallback              *CoordinatorPriceFallback          `json:"pricingFallback,omitempty"`
 	LeasePolicy                  *CoordinatorLeasePolicy            `json:"leasePolicy,omitempty"`
 	PolicyNotice                 string                             `json:"policyNotice,omitempty"`
@@ -1467,19 +1469,32 @@ func (c *CoordinatorClient) ReleaseLease(ctx context.Context, id string, deleteS
 }
 
 func (c *CoordinatorClient) ReleaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string) (CoordinatorLease, error) {
-	var res struct {
-		Lease CoordinatorLease `json:"lease"`
-	}
+	res, err := c.releaseLeaseForProvider(ctx, id, deleteServer, expectedProvider, nil)
+	return res.Lease, err
+}
+
+type coordinatorLeaseReleaseResponse struct {
+	Lease  CoordinatorLease `json:"lease"`
+	Status string           `json:"status,omitempty"`
+}
+
+func (c *CoordinatorClient) releaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string, binding *coordinatorAdapterReleaseBinding) (coordinatorLeaseReleaseResponse, error) {
+	var res coordinatorLeaseReleaseResponse
 	expectedProvider, err := canonicalCoordinatorMutationProvider(expectedProvider)
 	if err != nil {
-		return res.Lease, err
+		return res, err
 	}
 	body := map[string]any{"delete": deleteServer}
 	if expectedProvider != "" {
 		body["expectedProvider"] = expectedProvider
 	}
-	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/release", body, &res)
-	return res.Lease, err
+	action := "release"
+	if binding != nil {
+		action = "adapter-release"
+		body["expectedRuntimeAdapterBinding"] = binding
+	}
+	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/"+action, body, &res)
+	return res, err
 }
 
 func (c *CoordinatorClient) CancelLeaseCreate(ctx context.Context, id, createAttemptID string) (CoordinatorCanceledCreateResult, error) {

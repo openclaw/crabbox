@@ -500,6 +500,14 @@ import {
   type RuntimeAdapterRelayResponse,
 } from "./runtime-adapter-relay";
 import {
+  confirmRuntimeAdapterRequesterBinding,
+  loadRuntimeAdapterRequesterBindings,
+  parseRuntimeAdapterRequesterPolicy,
+  restrictRuntimeAdapterRequesterLease,
+  runtimeAdapterRequesterAccess,
+  runtimeAdapterRequesterLeaseIsRestricted,
+} from "./runtime-adapter-requester";
+import {
   InvalidLeaseSlugError,
   leaseSlugFromID,
   normalizeLeaseSlug,
@@ -792,6 +800,7 @@ interface CodeViewerSessionRevocationRecord {
 }
 
 interface RuntimeAdapterTicketRecord {
+  scopedConnector?: true;
   ticket: string;
   adapterID: string;
   owner: string;
@@ -1202,6 +1211,7 @@ type BridgeAttachment =
     })
   | {
       kind: "runtime-adapter-agent";
+      scopedConnector?: true;
       adapterID: string;
       owner: string;
       org: string;
@@ -1278,6 +1288,13 @@ export class FleetCoordinator {
   private readonly replacedEgressSessions = new Map<string, string[]>();
   private readonly hydratedEgressSessionState = new Set<string>();
   private readonly egressSessionStateHydrations = new Map<string, Promise<void>>();
+  private readonly runtimeAdapterRequesterPolicy: ReturnType<
+    typeof parseRuntimeAdapterRequesterPolicy
+  >;
+  private runtimeAdapterRequesterBindings: Awaited<
+    ReturnType<typeof loadRuntimeAdapterRequesterBindings>
+  > = {};
+  private runtimeAdapterRequesterLoad: Promise<void> | undefined;
   private readonly runtimeAdapterAgents = new Map<string, WebSocket>();
   private readonly runtimeAdapterPending = new Map<string, RuntimeAdapterPendingRequest>();
   private readonly runtimeAdapterDeleteLocks = new KeyedAsyncMutex<string>();
@@ -1336,6 +1353,10 @@ export class FleetCoordinator {
     private readonly coordinatorGeneration: string = crypto.randomUUID(),
     private readonly admissionDeadlineMs: number = leaseAdmissionDeadlineMs,
   ) {
+    this.runtimeAdapterRequesterPolicy = parseRuntimeAdapterRequesterPolicy(
+      env.CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON,
+      env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ?? "",
+    );
     if (leasePolicyOverridesInvalid(env))
       console.error(
         JSON.stringify({
@@ -1347,6 +1368,7 @@ export class FleetCoordinator {
       owner: requestOwner,
       org: (request) => requestOrg(request, env),
       authorized: (lease, request) =>
+        !this.leaseRequesterIsRestricted(lease) &&
         this.leaseManageableByRequest(lease, request, isAdminRequest(request)),
       matches: readyPoolEntryMatches,
       identityEqual: readyPoolIdentityEqual,
@@ -1470,6 +1492,14 @@ export class FleetCoordinator {
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
     // Capacity reads must not trigger restoration or unrelated maintenance.
     if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") return;
+    try {
+      await this.initializeRuntimeAdapterRequesterBindings();
+    } catch {
+      return json(
+        { error: "runtime_adapter_policy_unavailable" },
+        { status: 503, headers: { "retry-after": "1" } },
+      );
+    }
     if (isCreateRetirementPreview(request)) return;
     await this.reconcileAdminGrantVersion(request);
     if (await this.restoredBridgesReady()) return;
@@ -2280,6 +2310,21 @@ export class FleetCoordinator {
       this.rejectRestoredBridgeSocket(socket, undefined);
       return;
     }
+    if (attachment.kind !== "runtime-adapter-agent") {
+      try {
+        await this.initializeRuntimeAdapterRequesterBindings();
+      } catch {
+        this.rejectRestoredBridgeSocket(socket, attachment);
+        return;
+      }
+      if (this.hasRuntimeAdapterRequesterRestrictions() && "leaseID" in attachment) {
+        const lease = await this.getLease(attachment.leaseID);
+        if (lease && this.leaseRequesterIsRestricted(lease)) {
+          this.rejectRestoredBridgeSocket(socket, attachment);
+          return;
+        }
+      }
+    }
     await this.handleBridgeMessage(socket, attachment, message);
   }
 
@@ -2328,6 +2373,7 @@ export class FleetCoordinator {
   }
 
   private async reconcileRestoredBridgeSockets(): Promise<void> {
+    await this.initializeRuntimeAdapterRequesterBindings();
     const leaseIDs = new Set<string>();
     const egressLeaseIDs = new Set<string>();
     for (const socket of this.restoredBridgeSockets) {
@@ -3125,7 +3171,13 @@ export class FleetCoordinator {
     const events = await this.state.runExclusive(async () => {
       const run = runID ? await this.getRun(runID) : undefined;
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToControl(run, attachment, lease)) return undefined;
+      if (
+        !run ||
+        (await this.runRequesterIsRestricted(run)) ||
+        !this.runReadableToControl(run, attachment, lease)
+      ) {
+        return undefined;
+      }
       return this.runEvents(runID, after, limit);
     });
     if (!events) {
@@ -3408,6 +3460,13 @@ export class FleetCoordinator {
     attachment: BridgeAttachment,
     force = false,
   ): Promise<boolean> {
+    if (this.hasRuntimeAdapterRequesterRestrictions() && "leaseID" in attachment) {
+      const lease = await this.getLease(attachment.leaseID);
+      if (lease && this.leaseRequesterIsRestricted(lease)) {
+        await this.closeRevokedUserBridge(socket, attachment, "runtime adapter scope restricted");
+        return false;
+      }
+    }
     if (attachment.kind === "webvnc-viewer" && webVNCViewerSessionAttachment(attachment)) {
       const now = Date.now();
       if (Date.parse(attachment.viewerSessionExpiresAt) <= now) {
@@ -8573,6 +8632,9 @@ export class FleetCoordinator {
     if (method === "POST" && action === "release") {
       return this.releaseLease(request, leaseID, false);
     }
+    if (method === "POST" && action === "adapter-release") {
+      return this.releaseRuntimeAdapterLease(request, leaseID);
+    }
     if (action === "share") {
       return await this.shareLeaseRoute(request, leaseID);
     }
@@ -8644,6 +8706,13 @@ export class FleetCoordinator {
       return createAttemptIDConflictResponse();
     }
     const existing = await this.getLease(leaseID);
+    if (
+      !scopedAdapterID &&
+      (this.adapterRequesterAccess(runtimeAdapterID) === false ||
+        this.adapterRequesterAccess(existing?.runtimeAdapterID) === false)
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
     // This read and registration share the lifecycle queue with ordinary registration.
     // A scoped credential may refresh its binding, never adopt an unbound or sibling row.
     if (
@@ -8885,7 +8954,16 @@ export class FleetCoordinator {
     if (!existing || !leaseIsLive(existing)) {
       clearRuntimeAdapterDeleteMetadata(record);
     }
-    await this.putLease(record);
+    if (this.leaseRequesterIsRestricted(record)) {
+      this.applyCurrentLeasePolicy(record);
+      await this.state.storage.transaction(async (storage) => {
+        // Preserve run attribution even when the original lease record is gone.
+        await restrictRuntimeAdapterRequesterLease(storage, record.id);
+        await putLeaseRecord(storage, record);
+      });
+    } else {
+      await this.putLease(record);
+    }
     if (runtimeAdapterIdentity) {
       await this.confirmRuntimeAdapterIdentity(runtimeAdapterIdentity, nowISO);
     }
@@ -9235,6 +9313,48 @@ export class FleetCoordinator {
     );
   }
 
+  private async releaseRuntimeAdapterLease(request: Request, leaseID: string): Promise<Response> {
+    if (
+      pathParts(request).length !== 4 ||
+      request.headers.get("x-crabbox-auth") !== "github" ||
+      !validRegisteredLeaseID(leaseID)
+    ) {
+      return notFound();
+    }
+    const input = await optionalJson<{
+      delete?: boolean;
+      expectedProvider?: unknown;
+      expectedRuntimeAdapterBinding?: Partial<Omit<RuntimeAdapterDeleteCompletion, "status">>;
+    }>(request);
+    const binding = input?.expectedRuntimeAdapterBinding;
+    if (
+      input?.delete !== true ||
+      typeof input.expectedProvider !== "string" ||
+      !input.expectedProvider ||
+      !binding ||
+      !validRuntimeAdapterID(binding.adapterID) ||
+      !validRuntimeAdapterID(binding.workspaceID) ||
+      !validRuntimeAdapterID(binding.registrationID)
+    ) {
+      return json({ error: "invalid_runtime_adapter_release_binding" }, { status: 400 });
+    }
+    const lease = await this.resolveLease(leaseID, request, false);
+    if (!lease || lease.id !== leaseID || !this.leaseManageableByRequest(lease, request, false)) {
+      return notFound();
+    }
+    if (
+      !isRegisteredLease(lease) ||
+      lease.runtimeAdapterID !== binding.adapterID ||
+      lease.runtimeAdapterWorkspaceID !== binding.workspaceID ||
+      lease.runtimeAdapterRegistrationID !== binding.registrationID
+    ) {
+      return json({ error: "runtime_adapter_binding_changed" }, { status: 409 });
+    }
+    const providerError = mutationExpectedProviderError(input.expectedProvider, lease);
+    if (providerError) return providerError;
+    return this.deleteRegisteredRuntimeAdapterWorkspace(request, lease, input.expectedProvider);
+  }
+
   private async releaseLease(
     request: Request,
     leaseID: string,
@@ -9348,6 +9468,18 @@ export class FleetCoordinator {
       typeof body.expectedProvider === "string" ? body.expectedProvider : undefined;
     if (lease.workspaceID) {
       return workspaceManagedLeaseResponse();
+    }
+    if (this.leaseRequesterIsRestricted(lease)) {
+      // The requester may start deletion, while only the scoped lifecycle can attest absence.
+      if (
+        body.runtimeAdapterDeleteCompletion !== undefined ||
+        body.runtimeAdapterLegacyDeleteCompletion !== undefined
+      ) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      if (body.delete !== true) {
+        return json({ error: "runtime_adapter_delete_required" }, { status: 409 });
+      }
     }
     const runtimeAdapterCompletion = runtimeAdapterDeleteCompletion(
       body.runtimeAdapterDeleteCompletion,
@@ -9636,7 +9768,7 @@ export class FleetCoordinator {
     const method = request.method.toUpperCase();
     const admin = isAdminRequest(request);
     const lease = await this.resolveLease(leaseID, request, admin);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return notFound();
     }
     if (!this.leaseManageableByRequest(lease, request, admin)) {
@@ -10000,7 +10132,7 @@ export class FleetCoordinator {
       if (!tab || parts[3] !== undefined) {
         return json({ error: "not_found" }, { status: 404 });
       }
-      return portalAdmin(await this.portalAdminView(), request, tab);
+      return portalAdmin(await this.portalAdminView(request), request, tab);
     }
     if (method === "GET" && parts[1] === "runs" && parts[2]) {
       return await this.portalRunRoute(request, parts[2], parts[3]);
@@ -10165,7 +10297,7 @@ export class FleetCoordinator {
     const limit = clampLimit(new URL(request.url).searchParams.get("limit"), 100);
     const matches = this.leaseListFilter(request);
     await this.visitLeaseRecords((lease) => {
-      if (!isAdminRequest(request) && !this.leaseVisibleToRequest(lease, request, false)) return;
+      if (!this.leaseVisibleToRequest(lease, request, isAdminRequest(request))) return;
       if (lease.state === "active" && lease.target === "macos") hosts.push(lease);
       if (limit > 0 && matches(lease)) retainRecentLease(recent, lease, limit);
     });
@@ -10249,10 +10381,12 @@ export class FleetCoordinator {
     );
   }
 
-  private async portalAdminView(): Promise<PortalAdminView> {
+  private async portalAdminView(request: Request): Promise<PortalAdminView> {
     const leases: PortalAdminLeaseSummary[] = [];
     await this.visitLeaseRecords((lease) => {
-      leases.push(...this.portalAdminLeaseSummaries([lease]));
+      if (this.leaseVisibleToRequest(lease, request, true)) {
+        leases.push(...this.portalAdminLeaseSummaries([lease]));
+      }
     });
     leases.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const providers = await this.portalAdminProviderStatuses(leases);
@@ -11076,7 +11210,7 @@ export class FleetCoordinator {
 
   private async portalShareLeasePage(request: Request, identifier: string): Promise<Response> {
     const lease = await this.resolvePortalLease(identifier, request);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return portalError(
         "Lease not found",
         "That lease is not active or is not visible to you.",
@@ -11102,7 +11236,7 @@ export class FleetCoordinator {
 
   private async portalShareLeaseAction(request: Request, identifier: string): Promise<Response> {
     const lease = await this.resolvePortalLease(identifier, request);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return portalError(
         "Lease not found",
         "That lease is not active or is not visible to you.",
@@ -11172,7 +11306,7 @@ export class FleetCoordinator {
   ): Promise<Response> {
     const run = await this.getRun(runID);
     const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-    if (!run || !this.runReadableToRequest(run, request, lease)) {
+    if (!run || !(await this.runReadableToRequest(run, request, lease))) {
       return notFound();
     }
     if (request.method.toUpperCase() !== "GET") {
@@ -11537,12 +11671,60 @@ export class FleetCoordinator {
     });
   }
 
+  initializeRuntimeAdapterRequesterBindings(): Promise<void> {
+    return this.runtimeAdapterRequesterLoad ?? this.reloadRuntimeAdapterRequesterBindings();
+  }
+
+  private reloadRuntimeAdapterRequesterBindings(): Promise<void> {
+    // A Fleet owns one live snapshot. Only startup and governed connector
+    // confirmation load durable state, so ordinary requests do not reread it.
+    const loading = (async () => {
+      this.runtimeAdapterRequesterBindings = await loadRuntimeAdapterRequesterBindings(
+        this.state.storage,
+        this.runtimeAdapterRequesterPolicy,
+      );
+    })();
+    this.runtimeAdapterRequesterLoad = loading;
+    void loading.catch(() => {
+      if (this.runtimeAdapterRequesterLoad === loading)
+        this.runtimeAdapterRequesterLoad = undefined;
+    });
+    return loading;
+  }
+
+  private adapterRequesterAccess(
+    adapterID: string | undefined,
+    request?: Request,
+  ): boolean | undefined {
+    return runtimeAdapterRequesterAccess(
+      this.runtimeAdapterRequesterPolicy,
+      this.runtimeAdapterRequesterBindings,
+      adapterID,
+      request,
+    );
+  }
+
+  private leaseRequesterIsRestricted(lease: LeaseRecord): boolean {
+    return this.adapterRequesterAccess(lease.runtimeAdapterID) === false;
+  }
+
+  private hasRuntimeAdapterRequesterRestrictions(): boolean {
+    return (
+      this.runtimeAdapterRequesterPolicy.state !== "off" ||
+      Object.keys(this.runtimeAdapterRequesterBindings).length > 0
+    );
+  }
+
   private async createRuntimeAdapterTicket(request: Request, adapterID: string): Promise<Response> {
     if (request.method.toUpperCase() !== "POST") {
       return notFound();
     }
     if (!validRuntimeAdapterID(adapterID)) {
       return json({ error: "invalid_adapter_id" }, { status: 400 });
+    }
+    const scopedConnector = request.headers.get("x-crabbox-adapter-connector-id") === adapterID;
+    if (this.adapterRequesterAccess(adapterID) === false && !scopedConnector) {
+      return json({ error: "runtime_adapter_forbidden" }, { status: 403 });
     }
     let rawInput: unknown;
     try {
@@ -11620,6 +11802,7 @@ export class FleetCoordinator {
       org,
       createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + runtimeAdapterTicketTTLSeconds * 1000).toISOString(),
+      ...(scopedConnector ? { scopedConnector: true } : {}),
       ...(input.desktopTimeoutMs === undefined ? {} : { desktopTimeoutMs: input.desktopTimeoutMs }),
     };
     await this.state.storage.put(runtimeAdapterTicketKey(ticket.ticket), ticket);
@@ -11648,6 +11831,9 @@ export class FleetCoordinator {
       );
     }
     const { ticket } = consumed;
+    if (this.adapterRequesterAccess(adapterID) === false && !ticket.scopedConnector) {
+      return json({ error: "adapter_ticket_required" }, { status: 401 });
+    }
     const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
       runtimeAdapterIdentityKey(adapterID),
     );
@@ -11667,6 +11853,18 @@ export class FleetCoordinator {
       );
     }
     await this.confirmRuntimeAdapterIdentity(identity, new Date().toISOString());
+    if (
+      ticket.scopedConnector &&
+      this.runtimeAdapterRequesterPolicy.state === "bound" &&
+      this.runtimeAdapterRequesterPolicy.adapterID === adapterID
+    ) {
+      await confirmRuntimeAdapterRequesterBinding(
+        this.state.storage,
+        this.runtimeAdapterRequesterPolicy,
+        adapterID,
+      );
+      await this.reloadRuntimeAdapterRequesterBindings();
+    }
     const upgrade = this.state.createWebSocketUpgrade({
       maxPayload: runtimeAdapterRelayFrameLimit,
     });
@@ -11682,6 +11880,7 @@ export class FleetCoordinator {
       adapterID,
       owner: ticket.owner,
       org: ticket.org,
+      ...(ticket.scopedConnector ? { scopedConnector: true } : {}),
       ...(ticket.desktopTimeoutMs === undefined
         ? {}
         : { desktopTimeoutMs: ticket.desktopTimeoutMs }),
@@ -11693,6 +11892,8 @@ export class FleetCoordinator {
     if (!validRuntimeAdapterID(adapterID)) {
       return notFound();
     }
+    const requester = this.adapterRequesterAccess(adapterID, request);
+    if (requester === false) return json({ adapterID, connected: false });
     const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
       runtimeAdapterIdentityKey(adapterID),
     );
@@ -11707,7 +11908,9 @@ export class FleetCoordinator {
       attachment?.kind !== "runtime-adapter-agent" ||
       attachment.owner !== identity.owner ||
       attachment.org !== identity.org ||
-      (!isAdminRequest(request) &&
+      (requester === true && attachment.scopedConnector !== true) ||
+      (requester === undefined &&
+        !isAdminRequest(request) &&
         (identity.owner !== requestOwner(request) ||
           identity.org !== requestOrg(request, this.env)))
     ) {
@@ -11721,6 +11924,9 @@ export class FleetCoordinator {
     adapterID: string,
     proxyParts: string[],
   ): Promise<Response> {
+    if (this.adapterRequesterAccess(adapterID, request) === false) {
+      return json({ error: "runtime_adapter_forbidden" }, { status: 403 });
+    }
     const path = runtimeAdapterProxyPath(proxyParts);
     const method = request.method.toUpperCase();
     if (path && method === "DELETE" && runtimeAdapterRelayMethodAllowed(method, path)) {
@@ -11797,10 +12003,17 @@ export class FleetCoordinator {
         ),
       };
     }
+    // Internal release already carries the exact registration generation and machine scope.
+    const requester = scope ? undefined : this.adapterRequesterAccess(adapterID, request);
     const identityMismatch = scope
       ? identity.owner !== scope.owner || identity.org !== scope.org
       : identity.owner !== requestOwner(request) || identity.org !== requestOrg(request, this.env);
-    if (identityMismatch && (scope !== undefined || !isAdminRequest(request))) {
+    if (
+      requester === false ||
+      (requester === undefined &&
+        identityMismatch &&
+        (scope !== undefined || !isAdminRequest(request)))
+    ) {
       return {
         origin: "relay",
         dispatched: false,
@@ -11865,7 +12078,11 @@ export class FleetCoordinator {
         ),
       };
     }
-    if (attachment.owner !== identity.owner || attachment.org !== identity.org) {
+    if (
+      attachment.owner !== identity.owner ||
+      attachment.org !== identity.org ||
+      (requester === true && attachment.scopedConnector !== true)
+    ) {
       return {
         origin: "relay",
         dispatched: false,
@@ -12430,6 +12647,7 @@ export class FleetCoordinator {
     const admin = isAdminRequest(request);
     const lease = await this.resolveLease(identifier, request, admin);
     if (!lease) return notFound();
+    if (this.leaseRequesterIsRestricted(lease)) return notFound();
     if (!this.leaseManageableByRequest(lease, request, admin)) {
       return json({ error: "forbidden", message: "lease manage access required" }, { status: 403 });
     }
@@ -15581,7 +15799,7 @@ export class FleetCoordinator {
         ? // oxlint-disable-next-line eslint/no-await-in-loop -- hydrate only this bounded index page.
           await this.getLease(key.slice(index.prefix.length), { noCache: true })
         : (value as LeaseRecord);
-      if (lease && (admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
+      if (lease && this.leaseVisibleToRequest(lease, request, admin) && matches(lease)) {
         leases.push(project(lease));
       }
     }
@@ -15645,7 +15863,7 @@ export class FleetCoordinator {
         )
           continue;
         const lease = this.applyCurrentLeasePolicy(raw);
-        if ((admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
+        if (this.leaseVisibleToRequest(lease, request, admin) && matches(lease)) {
           retainRecentLease(leases, summary ? leaseListSummary(lease) : lease, limit);
         }
       }
@@ -16477,7 +16695,9 @@ export class FleetCoordinator {
     if (method === "GET" && action === undefined) {
       if (!validLeaseID(leaseID)) return notFound();
       const lease = await this.getLease(leaseID, { noCache: true, allowConcurrency: true });
-      return lease ? json({ lease: this.leaseForListRequest(lease, request, true) }) : notFound();
+      return lease && this.leaseVisibleToRequest(lease, request, true)
+        ? json({ lease: this.leaseForListRequest(lease, request, true) })
+        : notFound();
     }
     if (method === "GET" && action === "lifetime-readback") {
       const lease = await this.resolveLease(leaseID, request, true);
@@ -16521,7 +16741,7 @@ export class FleetCoordinator {
   private async usageResolution(request: Request, leaseID: string): Promise<Response> {
     if (request.method === "GET") {
       const lease = await this.getLease(leaseID);
-      return lease
+      return lease && this.leaseVisibleToRequest(lease, request, true)
         ? json({ leaseID: lease.id, resolutions: lease.accountingResolutions ?? [] })
         : notFound();
     }
@@ -16557,7 +16777,7 @@ export class FleetCoordinator {
     return this.state.runExclusive(() =>
       this.state.storage.transaction(async (storage) => {
         const lease = await storage.get<LeaseRecord>(leaseKey(leaseID));
-        if (!lease) return notFound();
+        if (!lease || !this.leaseVisibleToRequest(lease, request, true)) return notFound();
         if (!lease.pricingFallback)
           return json(
             { error: "no_pricing_fallback", message: "lease has no recorded pricing fallback" },
@@ -16669,7 +16889,13 @@ export class FleetCoordinator {
     const committed = await this.state.storage.transaction(async (storage) => {
       const existing = await storage.get<RunRecord>(runKey(id));
       if (existing) {
-        if (existing.owner !== owner || existing.org !== org) return { kind: "missing" as const };
+        if (
+          existing.owner !== owner ||
+          existing.org !== org ||
+          (await this.runRequesterIsRestricted(existing, storage))
+        ) {
+          return { kind: "missing" as const };
+        }
         if (!createRequestSHA256 || existing.createRequestSHA256 !== createRequestSHA256) {
           return { kind: "conflict" as const };
         }
@@ -16678,7 +16904,9 @@ export class FleetCoordinator {
       const lease = leaseID ? await this.getLeaseFrom(storage, leaseID) : undefined;
       if (
         (input.leaseBinding === true && leaseID && !lease) ||
-        (lease && !this.leaseVisibleToRequest(lease, request, false))
+        (lease &&
+          (this.leaseRequesterIsRestricted(lease) ||
+            !this.leaseVisibleToRequest(lease, request, false)))
       ) {
         return { kind: "missing" as const };
       }
@@ -16783,14 +17011,14 @@ export class FleetCoordinator {
     if (method === "GET" && action === undefined) {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      return run && this.runReadableToRequest(run, request, lease)
+      return run && (await this.runReadableToRequest(run, request, lease))
         ? json({ run: publicRunRecord(run) })
         : notFound();
     }
     if (method === "GET" && action === "logs") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       return this.runLogResponse(runID);
@@ -16798,7 +17026,7 @@ export class FleetCoordinator {
     if (method === "GET" && action === "receipt") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       return run.terminalReceipt
@@ -16808,7 +17036,7 @@ export class FleetCoordinator {
     if (method === "GET" && action === "events") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       const url = new URL(request.url);
@@ -16843,11 +17071,16 @@ export class FleetCoordinator {
     }
     const result = await this.state.storage.transaction(async (storage) => {
       const run = await storage.get<RunRecord>(runKey(runID));
-      if (!run || !this.runWritableByRequest(run, request)) return "missing";
+      if (!run || !(await this.runWritableByRequest(run, request, storage))) return "missing";
       if (!run.leaseBinding || run.state !== "running") return "conflict";
       const lease = await this.getLeaseFrom(storage, leaseID);
-      if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request)))
+      if (
+        !lease ||
+        this.leaseRequesterIsRestricted(lease) ||
+        !this.leaseManageableByRequest(lease, request, isAdminRequest(request))
+      ) {
         return "missing";
+      }
       if (run.leaseID === leaseID) return run; // Lost acknowledgement.
       if (run.leaseID !== previous || run.leaseIDs?.includes(leaseID)) return "conflict";
       run.leaseID = lease.id;
@@ -16863,7 +17096,7 @@ export class FleetCoordinator {
 
   private async appendRunTelemetry(request: Request, runID: string): Promise<Response> {
     const run = await this.getRun(runID);
-    if (!run || !this.runWritableByRequest(run, request)) {
+    if (!run || !(await this.runWritableByRequest(run, request))) {
       return notFound();
     }
     let input: RunTelemetryRequest | null;
@@ -16880,7 +17113,8 @@ export class FleetCoordinator {
     }
     const updated = await this.state.storage.transaction(async (storage) => {
       const current = await storage.get<RunRecord>(runKey(runID));
-      if (!current || !this.runWritableByRequest(current, request)) return undefined;
+      if (!current || !(await this.runWritableByRequest(current, request, storage)))
+        return undefined;
       current.telemetry = appendRunTelemetrySample(current.telemetry, telemetry);
       await storage.put(runKey(runID), current);
       return current;
@@ -16890,7 +17124,7 @@ export class FleetCoordinator {
 
   private async finishRun(request: Request, runID: string): Promise<Response> {
     const run = await this.getRun(runID);
-    if (!run || !this.runWritableByRequest(run, request)) {
+    if (!run || !(await this.runWritableByRequest(run, request))) {
       return notFound();
     }
     const input = await readJson<RunFinishRequest>(request);
@@ -16920,7 +17154,14 @@ export class FleetCoordinator {
       org = requestOrg(request, this.env);
     const fingerprint = await runAdmissionFingerprint(input.admission);
     const existing = await this.getRun(runID);
-    if (existing && (existing.owner !== owner || existing.org !== org)) return notFound();
+    if (
+      existing &&
+      (existing.owner !== owner ||
+        existing.org !== org ||
+        (await this.runRequesterIsRestricted(existing)))
+    ) {
+      return notFound();
+    }
     if (
       existing &&
       (existing.createRequestSHA256 !== fingerprint ||
@@ -17040,7 +17281,9 @@ export class FleetCoordinator {
             const lease = run.leaseID ? await this.getLeaseFrom(storage, run.leaseID) : undefined;
             if (
               (admission!.input.leaseBinding === true && run.leaseID && !lease) ||
-              (lease && !this.leaseVisibleToRequest(lease, request, false))
+              (lease &&
+                (this.leaseRequesterIsRestricted(lease) ||
+                  !this.leaseVisibleToRequest(lease, request, false)))
             )
               return { kind: "missing" as const };
             current = this.initialRunRecord(
@@ -17055,7 +17298,8 @@ export class FleetCoordinator {
             current.createRequestSHA256 = admissionFingerprint;
           }
         }
-        if (!current) return { kind: "missing" as const };
+        if (!current || (await this.runRequesterIsRestricted(current, storage)))
+          return { kind: "missing" as const };
         if (current.state !== "running") {
           return current.terminalFinishSHA256 === requestedFingerprint
             ? { kind: "duplicate" as const, run: current }
@@ -17271,7 +17515,7 @@ export class FleetCoordinator {
       possible,
       async (run) => {
         if (!matches(run)) return false;
-        if (admin && !leaseID) {
+        if (admin && !leaseID && !this.hasRuntimeAdapterRequesterRestrictions()) {
           return true;
         }
         let currentLease = await this.ensureRunLeaseAttribution(run);
@@ -17281,7 +17525,7 @@ export class FleetCoordinator {
         if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
           currentLease = await this.getLease(run.leaseID);
         }
-        return admin || this.runReadableToRequest(run, request, currentLease);
+        return this.runReadableToRequest(run, request, currentLease);
       },
       state,
       JSON.stringify([admin, viewer, viewerOrg, owner, org, state, leaseID]),
@@ -21981,10 +22225,11 @@ export class FleetCoordinator {
     request: Request,
     lease: LeaseRecord | undefined,
   ): boolean {
-    if (isAdminRequest(request)) {
-      return true;
-    }
-    return Boolean(lease && this.leaseVisibleToRequest(lease, request, false));
+    if (!lease && this.hasRuntimeAdapterRequesterRestrictions()) return false;
+    if (lease && this.leaseRequesterIsRestricted(lease)) return false;
+    return lease
+      ? this.leaseVisibleToRequest(lease, request, isAdminRequest(request))
+      : isAdminRequest(request);
   }
 
   private leaseManageableByRequest(lease: LeaseRecord, request: Request, admin: boolean): boolean {
@@ -22273,6 +22518,8 @@ export class FleetCoordinator {
     request: Request,
     admin: boolean,
   ): "owner" | LeaseShareRole | "device" | undefined {
+    const requester = this.adapterRequesterAccess(lease.runtimeAdapterID, request);
+    if (requester !== undefined) return requester ? "owner" : undefined;
     const role = this.leaseAccessRoleForPrincipal(lease, {
       owner: requestOwner(request),
       org: requestOrg(request, this.env),
@@ -22285,6 +22532,8 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     principal: { owner: string; org: string; admin: boolean },
   ): "owner" | LeaseShareRole | undefined {
+    // Legacy bridge grants do not carry the current authenticated request.
+    if (this.adapterRequesterAccess(lease.runtimeAdapterID) === false) return undefined;
     if (principal.admin) {
       return "owner";
     }
@@ -22307,15 +22556,57 @@ export class FleetCoordinator {
     return undefined;
   }
 
-  private runWritableByRequest(run: RunRecord, request: Request): boolean {
+  private async runRequesterIsRestricted(
+    run: RunRecord,
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<boolean> {
+    if (!this.hasRuntimeAdapterRequesterRestrictions()) return false;
+    const ids = new Set(run.leaseIDs);
+    if (validLeaseID(run.leaseID)) ids.add(run.leaseID);
+    // Older rows can carry previous lease IDs only in retained run events.
+    if (!run.leaseIDs) {
+      for await (const [, event] of coordinatorStorageEntries<RunEventRecord>(storage, {
+        prefix: runEventPrefix(run.id),
+        limit: storageRecordScanBatchSize,
+      })) {
+        if (validLeaseID(event.leaseID)) ids.add(event.leaseID);
+      }
+    }
+    for (const id of ids) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Read only until the first restricted lease.
+      const lease = await this.getLeaseFrom(storage, id);
+      if (lease && this.leaseRequesterIsRestricted(lease)) return true;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Bind missing or replaced historical rows to their exact marker.
+      if (await runtimeAdapterRequesterLeaseIsRestricted(storage, id)) return true;
+    }
+    return false;
+  }
+
+  private runPrincipalCanWrite(run: RunRecord, request: Request): boolean {
     return (
       isAdminRequest(request) ||
       (run.owner === requestOwner(request) && run.org === requestOrg(request, this.env))
     );
   }
 
-  private runReadableToRequest(run: RunRecord, request: Request, lease?: LeaseRecord): boolean {
-    if (this.runWritableByRequest(run, request)) {
+  private async runWritableByRequest(
+    run: RunRecord,
+    request: Request,
+    storage?: CoordinatorStorageView,
+  ): Promise<boolean> {
+    return (
+      this.runPrincipalCanWrite(run, request) &&
+      !(await this.runRequesterIsRestricted(run, storage))
+    );
+  }
+
+  private async runReadableToRequest(
+    run: RunRecord,
+    request: Request,
+    lease?: LeaseRecord,
+  ): Promise<boolean> {
+    if (await this.runRequesterIsRestricted(run)) return false;
+    if (this.runPrincipalCanWrite(run, request)) {
       return true;
     }
     const owner = requestOwner(request);
@@ -22429,6 +22720,7 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     attachment: Extract<BridgeAttachment, { kind: "control" }>,
   ): boolean {
+    if (this.adapterRequesterAccess(lease.runtimeAdapterID) === false) return false;
     return Boolean(
       attachment.admin ||
       (lease.owner === attachment.owner && sameOrgIdentityKey(lease.org, attachment.org)),
@@ -22543,7 +22835,8 @@ export class FleetCoordinator {
     const now = new Date().toISOString();
     const committed = await this.state.storage.transaction(async (storage) => {
       const run = await storage.get<RunRecord>(runKey(runID));
-      if (!run || !this.runWritableByRequest(run, request)) return { kind: "missing" as const };
+      if (!run || !(await this.runWritableByRequest(run, request, storage)))
+        return { kind: "missing" as const };
       const identityKey = id ? `runevent-id:${runID}:${id}` : undefined;
       if (identityKey) {
         const retained = await storage.get<{ seq: number; fingerprint: string }>(identityKey);
@@ -22559,7 +22852,11 @@ export class FleetCoordinator {
         const lease = validLeaseID(input.leaseID)
           ? await this.getLeaseFrom(storage, input.leaseID)
           : undefined;
-        if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request))) {
+        if (
+          !lease ||
+          this.leaseRequesterIsRestricted(lease) ||
+          !this.leaseManageableByRequest(lease, request, isAdminRequest(request))
+        ) {
           return { kind: "missing" as const };
         }
       }
@@ -22601,6 +22898,7 @@ export class FleetCoordinator {
   }
 
   private async broadcastRunEvent(run: RunRecord, event: RunEventRecord): Promise<void> {
+    if (!this.controlSockets.size || (await this.runRequesterIsRestricted(run))) return;
     for (const [clientID, socket] of this.controlSockets) {
       if (socket.readyState !== WebSocket.OPEN) {
         continue;
@@ -23352,6 +23650,11 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     super(runtime, env, testProviders, {}, coordinatorGeneration, admissionDeadlineMs);
     this.runtime = runtime;
     this.deploymentVersion = env.CF_VERSION_METADATA;
+    void state.blockConcurrencyWhile(async () => {
+      await this.initializeRuntimeAdapterRequesterBindings().catch(() => {
+        console.error("runtime adapter requester policy load failed; request admission will retry");
+      });
+    });
     this.startCapacityIndexRecovery();
   }
 

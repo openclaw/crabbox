@@ -284,6 +284,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
       path[3] === "extend" ||
       path[3] === "tailscale" ||
       path[3] === "release" ||
+      path[3] === "adapter-release" ||
       path[3] === "cancel-create")
   ) {
     return "direct";

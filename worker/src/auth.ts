@@ -49,6 +49,7 @@ export interface AuthContext {
   tokenExpiresAt?: string;
   githubGrant?: GitHubUserGrant;
   runtimeAdapterLifecycleID?: string;
+  runtimeAdapterConnectorID?: string;
 }
 
 export interface GitHubUserGrant {
@@ -233,6 +234,11 @@ export function requestWithAuthContext(request: Request, auth: AuthContext): Req
   headers.set("x-crabbox-admin", auth.admin ? "true" : "false");
   headers.set("x-crabbox-owner", auth.owner);
   headers.set("x-crabbox-org", auth.org);
+  if (auth.runtimeAdapterConnectorID) {
+    headers.set("x-crabbox-adapter-connector-id", auth.runtimeAdapterConnectorID);
+  } else {
+    headers.delete("x-crabbox-adapter-connector-id");
+  }
   if (auth.runtimeAdapterLifecycleID) {
     headers.set("x-crabbox-adapter-lifecycle-id", auth.runtimeAdapterLifecycleID);
   } else {
@@ -287,6 +293,7 @@ export function requestWithoutTrustedHeaders(request: Request): Request {
     !request.headers.has("x-crabbox-internal") &&
     !request.headers.has("x-crabbox-proxy-secret") &&
     !request.headers.has("x-crabbox-adapter-lifecycle-id") &&
+    !request.headers.has("x-crabbox-adapter-connector-id") &&
     !request.headers.has("x-crabbox-admin-grant-version") &&
     !request.headers.has("x-crabbox-github-token-id") &&
     !request.headers.has("x-crabbox-github-sealed-credential") &&
@@ -299,6 +306,7 @@ export function requestWithoutTrustedHeaders(request: Request): Request {
   headers.delete("x-crabbox-internal");
   headers.delete("x-crabbox-proxy-secret");
   headers.delete("x-crabbox-adapter-lifecycle-id");
+  headers.delete("x-crabbox-adapter-connector-id");
   headers.delete("x-crabbox-admin-grant-version");
   headers.delete("x-crabbox-github-token-id");
   headers.delete("x-crabbox-github-sealed-credential");
