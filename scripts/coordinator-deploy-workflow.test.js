@@ -666,3 +666,70 @@ test("secrets preparation reports file failures without paths or values", (t) =>
   assert.equal(result.stderr, "::error::Unable to prepare coordinator deploy secrets file.\n");
   assert.deepEqual(fs.readdirSync(f.runnerTemp), []);
 });
+
+const requesterBinding = "CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON";
+const requesterConfig = {
+  adapterID: connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID,
+  githubAccountID: 9_000_000_000_001,
+  githubOrg: "synthetic-requester-org",
+};
+
+test("private requester config travels only through the protected environment secret file", (t) => {
+  assert.match(workflow, /CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: \$\{\{ secrets\.CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON \}\}/);
+  assert.doesNotMatch(workflow, /(?:vars|inputs)\.CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON/);
+  const input = JSON.stringify({ ...requesterConfig }, null, 2);
+  const env = {
+    [requesterBinding]: input,
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
+  };
+  const expected = { ...lifecycleConfig, [requesterBinding]: JSON.stringify(requesterConfig) };
+  const prepared = runPrepare(t, env);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.equal(prepared.mode, 0o600);
+  assert.deepEqual(JSON.parse(prepared.contents), expected);
+  const deployed = runDeploy(t, env);
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.equal(deployed.events.length, 1);
+  assertDeploy(deployed.events[0], expected);
+});
+
+test("connector disable keeps the distinct private requester source", (t) => {
+  const value = JSON.stringify(requesterConfig);
+  const prepared = runPrepare(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    [requesterBinding]: value,
+  });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.deepEqual(JSON.parse(prepared.contents), { [requesterBinding]: value });
+  const deployed = runDeploy(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    [requesterBinding]: value,
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.equal(deployed.events.length, 3);
+  assert.deepEqual(deployed.events[1].secrets, { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: null });
+  assertDeploy(deployed.events[2], { [requesterBinding]: value });
+});
+
+test("invalid, mismatched or unscoped requester input stops before secrets or deploy", (t) => {
+  for (const [value, connector] of [
+    ["{", lifecycleConfig],
+    [JSON.stringify({ ...requesterConfig, githubAccountID: Number.MAX_SAFE_INTEGER + 1 }), lifecycleConfig],
+    [JSON.stringify({ ...requesterConfig, githubOrg: "invalid.org" }), lifecycleConfig],
+    [JSON.stringify({ ...requesterConfig, extra: true }), lifecycleConfig],
+    [JSON.stringify({ ...requesterConfig, adapterID: "different-fixture" }), lifecycleConfig],
+    [JSON.stringify(requesterConfig), connectorConfig],
+  ]) {
+    const env = {
+      [requesterBinding]: value,
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(connector),
+    };
+    const prepared = runPrepare(t, env);
+    assert.equal(prepared.status, 1);
+    assert.equal(prepared.contents, "");
+    assert.equal(prepared.mode, 0o644);
+    const deployed = runDeploy(t, env);
+    assert.equal(deployed.status, 1);
+    assert.deepEqual(deployed.events, []);
+  }
+});

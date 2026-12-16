@@ -59,7 +59,12 @@ runtime.setOperationRunner((callback) => lifecycleMutex.run(callback));
 await awsDeployment.start();
 await runtime.start(
   () => coordinator.alarm(),
-  () => coordinator.startCapacityIndexRecovery(),
+  () => {
+    void coordinator.initializeRuntimeAdapterRequesterBindings().catch(() => {
+      console.error("runtime adapter requester policy load failed; request admission will retry");
+    });
+    coordinator.startCapacityIndexRecovery();
+  },
 );
 
 const server = createServer((request, response) => {
