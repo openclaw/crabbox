@@ -12,7 +12,7 @@ export function parseWranglerSecrets(contents, env) {
     if (process.platform === "win32") {
       // Node gives the child the first case-insensitive match in sorted order.
       childEnv = caseInsensitiveEnv();
-      for (const key of Object.keys(env).sort()) {
+      for (const key of Object.keys(env).toSorted()) {
         if (!Object.hasOwn(childEnv, key)) childEnv[key] = env[key];
       }
     }
