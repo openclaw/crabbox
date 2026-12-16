@@ -55,6 +55,7 @@ describe("adapter connector credential", () => {
       "x-crabbox-portal-session",
       "x-crabbox-proxy-secret",
       "x-crabbox-adapter-lifecycle-id",
+      "x-crabbox-adapter-connector-id",
     ]) {
       incoming.headers.set(name, "caller-assertion");
     }
@@ -70,6 +71,7 @@ describe("adapter connector credential", () => {
           "x-crabbox-owner": "alice@example.com",
           "x-crabbox-org": "example-org",
           "x-crabbox-admin-grant-version": await adminGrantVersion(env),
+          "x-crabbox-adapter-connector-id": "example-adapter",
         });
         return Response.json({ ticket: "synthetic-one-use-ticket" });
       },

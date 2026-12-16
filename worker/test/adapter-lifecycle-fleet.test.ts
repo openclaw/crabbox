@@ -111,6 +111,43 @@ function deferred() {
 }
 
 describe("scoped lifecycle through the Fleet Durable Object owner", () => {
+  it("rejects a stale requester generation before any delete claim or relay", async () => {
+    const f = await fixture();
+    expect((await f.register()).status).toBe(201);
+    const previous = await f.lease();
+    const path = `https://example.test/v1/leases/${leaseID}/adapter-release`;
+    // This goes directly to Fleet as the sanitized, already authenticated edge request.
+    const request = new Request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-crabbox-auth": "github",
+        "x-crabbox-owner": "alice@example.com",
+        "x-crabbox-org": "example-org",
+      },
+      body: JSON.stringify({
+        delete: true,
+        expectedProvider: "external",
+        expectedRuntimeAdapterBinding: {
+          adapterID: adapter,
+          workspaceID: binding.runtimeAdapterWorkspaceID,
+          registrationID: "stale-generation",
+        },
+      }),
+    });
+    expect(coordinatorRequestQueue(request)).toBe("direct");
+    const malformed = await f.fleet.fetch(
+      new Request(path, { method: "POST", headers: request.headers, body: "null" }),
+    );
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toEqual({ error: "invalid_runtime_adapter_release_binding" });
+    const response = await f.fleet.fetch(request);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "runtime_adapter_binding_changed" });
+    expect(await f.lease()).toEqual(previous);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
   it("registers, refreshes, completes and replays one exact generation", async () => {
     const f = await fixture();
     expect((await f.register()).status).toBe(201);

@@ -617,10 +617,25 @@ type configSetBrokerKongCmd struct {
 }
 
 type adapterKongCmd struct {
-	Serve   controllerServeKongCmd `cmd:"" passthrough:"" help:"Serve the authenticated workspace lifecycle API."`
-	Connect adapterConnectKongCmd  `cmd:"" passthrough:"" help:"Connect a local Unix-socket runtime adapter to the configured coordinator."`
-	Ingress adapterIngressKongCmd  `cmd:"" passthrough:"" help:"Serve an authenticated ingress for a loopback adapter or fleet service."`
-	State   controllerStateKongCmd `cmd:"" help:"Inspect adapter state without lifecycle side effects."`
+	Workspace adapterWorkspaceKongCmd `cmd:"" help:"Create, inspect or release a coordinator adapter workspace."`
+	Serve     controllerServeKongCmd  `cmd:"" passthrough:"" help:"Serve the authenticated workspace lifecycle API."`
+	Connect   adapterConnectKongCmd   `cmd:"" passthrough:"" help:"Connect a local Unix-socket runtime adapter to the configured coordinator."`
+	Ingress   adapterIngressKongCmd   `cmd:"" passthrough:"" help:"Serve an authenticated ingress for a loopback adapter or fleet service."`
+	State     controllerStateKongCmd  `cmd:"" help:"Inspect adapter state without lifecycle side effects."`
+}
+type adapterWorkspaceKongCmd struct {
+	Create  adapterWorkspaceCreateKongCmd  `cmd:"" passthrough:"" help:"Create a workspace with an explicit stable ID."`
+	Status  adapterWorkspaceStatusKongCmd  `cmd:"" passthrough:"" help:"Read the exact workspace state."`
+	Release adapterWorkspaceReleaseKongCmd `cmd:"" passthrough:"" help:"Release the workspace through its registered lease."`
+}
+type adapterWorkspaceCreateKongCmd struct {
+	Args []string `arg:"" optional:""`
+}
+type adapterWorkspaceStatusKongCmd struct {
+	Args []string `arg:"" optional:""`
+}
+type adapterWorkspaceReleaseKongCmd struct {
+	Args []string `arg:"" optional:""`
 }
 type adapterConnectKongCmd struct {
 	Args []string `arg:"" optional:""`
@@ -981,6 +996,15 @@ func (c *controllerStateValidateKongCmd) Run(app App) error {
 	return app.controllerStateValidate(stripKongCommandPath(c.Args, "adapter", "state", "validate"))
 }
 
+func (c *adapterWorkspaceCreateKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "create", stripKongCommandPath(c.Args, "adapter", "workspace", "create"))
+}
+func (c *adapterWorkspaceStatusKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "status", stripKongCommandPath(c.Args, "adapter", "workspace", "status"))
+}
+func (c *adapterWorkspaceReleaseKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "release", stripKongCommandPath(c.Args, "adapter", "workspace", "release"))
+}
 func (c *adapterConnectKongCmd) Run(ctx context.Context, app App) error {
 	return app.adapterConnect(ctx, stripKongCommandPath(c.Args, "adapter", "connect"))
 }

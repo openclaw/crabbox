@@ -132,6 +132,10 @@ func (a App) adapterConnect(ctx context.Context, args []string) error {
 }
 
 func configuredAdapterCoordinatorClient() (*CoordinatorClient, error) {
+	return configuredCoordinatorForAdapterCommand("adapter connect")
+}
+
+func configuredCoordinatorForAdapterCommand(command string) (*CoordinatorClient, error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return nil, err
@@ -141,10 +145,10 @@ func configuredAdapterCoordinatorClient() (*CoordinatorClient, error) {
 		return nil, err
 	}
 	if !configured || coord == nil || strings.TrimSpace(coord.BaseURL) == "" {
-		return nil, Exit(2, "adapter connect requires a configured coordinator; run crabbox login --url <coordinator-url> first")
+		return nil, Exit(2, "%s requires a configured coordinator; run crabbox login --url <coordinator-url> first", command)
 	}
 	if !coord.hasConfiguredAuth() {
-		return nil, Exit(2, "adapter connect requires coordinator authentication; run crabbox login --url <coordinator-url> first")
+		return nil, Exit(2, "%s requires coordinator authentication; run crabbox login --url <coordinator-url> first", command)
 	}
 	return coord, nil
 }

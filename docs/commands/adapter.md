@@ -204,6 +204,44 @@ the default branch. The workflow clears the adapter ID and verifies its
 absence on the serving version. Both token values remain reserved at ingress,
 so an overlapping value still fails broader authentication.
 
+### Private requester
+
+To restrict an adapter to one human, set the coordinator's
+`CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON` to one binding, for example
+`{"adapterID":"private-fixture","githubAccountID":9000000000001,"githubOrg":"fixture-org"}`.
+Use an immutable GitHub account ID and the exact GitHub organization. The
+requester uses a signed GitHub session for adapter status, workspace requests,
+and ordinary registered lease release. Set this value as a secret in the
+protected `coordinator` deployment environment. The connector and lifecycle
+roles continue to own registration and generation-fenced cleanup.
+
+After `crabbox login` to the configured coordinator, choose an explicit adapter
+and workspace:
+
+```sh
+crabbox adapter workspace create --adapter private-fixture --id build-fixture --runtime linux
+crabbox adapter workspace status --adapter private-fixture --id build-fixture
+crabbox adapter workspace release --adapter private-fixture --id build-fixture
+```
+
+If creation was interrupted, inspect that workspace ID before repeating the
+same create request. Release requires the workspace's registered lease and
+checks the exact adapter, workspace, provider, and generation. A
+`release-pending` response means deletion was accepted. Run status again or
+repeat the same release to confirm it has finished. The command leaves
+unregistered workspaces to their configured lifetime and reports that state.
+
+Enable this policy on an unused adapter ID. The coordinator records the
+restriction before admitting requests and records the private lease identity
+with its registration.
+Reconnect through the adapter-scoped connector to confirm the claim. Removing
+or changing the setting denies access to the previously bound adapter and its
+existing registered leases. To change the requester, use a new adapter ID and
+retain the old binding while its records exist. Use coordinator versions that
+enforce the durable binding whenever those records remain. Shared leases,
+ready-pool operations, and legacy lease bridges and run/control routes are
+unavailable for the restricted adapter.
+
 Switch an existing adapter in place only when its durable claim has the exact
 owner and organization configured for the connector. A mismatch returns
 `409 adapter_id_conflict` when the connector requests a ticket and persists
