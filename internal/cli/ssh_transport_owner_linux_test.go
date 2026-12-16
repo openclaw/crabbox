@@ -288,11 +288,15 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 		}
 		personal := resolved
 		personal.Key, personal.DisableHostKeyChecking = filepath.Join(t.TempDir(), "id_ed25519"), true
-		for refusal, request := range map[string]sshTransportOwnerRequest{
+		refusals := map[string]sshTransportOwnerRequest{
 			"other credentials": {LeaseID: request.LeaseID, Host: request.Host, Port: request.Port, ControlPath: sshControlPath(personal)},
 			"other port":        {LeaseID: request.LeaseID, Host: request.Host, Port: "2222", ControlPath: request.ControlPath},
 			"other host":        {LeaseID: request.LeaseID, Host: "203.0.113.11", Port: request.Port, ControlPath: request.ControlPath},
-		} {
+		}
+		if sshControlLeaseDirectory(resolved) == "" {
+			refusals["owner control"] = sshTransportOwnerRequest{LeaseID: request.LeaseID, OwnerControl: true, Host: request.Host, Port: request.Port, ControlPath: workspaceOwnerControlPath(resolved)}
+		}
+		for refusal, request := range refusals {
 			if _, err := owner.target(t.Context(), request); err == nil {
 				t.Errorf("%s: owner accepted %s", name, refusal)
 			}
@@ -324,6 +328,12 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 		if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
 			t.Fatalf("owner without an answer failed the command: %v", err)
 		}
+	}
+	// A configured static host is admitted at owner startup, never by lease lookup.
+	static := SSHTarget{User: "crabbox", Host: "203.0.113.20", Port: "22", Key: filepath.Join(t.TempDir(), "id_ed25519")}
+	applyResolvedLeaseConfig(&Config{}, Server{Provider: staticProvider, Labels: map[string]string{"lease": "static_fixture"}}, &static)
+	if request, ok := sshTransportOwnerRequestFor(static); !ok || !request.Static {
+		t.Fatalf("static host did not select static admission: %+v", request)
 	}
 	owner := &sshTransportOwner{leases: map[string]SSHTarget{}}
 	if _, err := owner.target(t.Context(), sshTransportOwnerRequest{Static: true, User: "crabbox", Host: "203.0.113.10", Port: "22"}); !errors.Is(err, errSSHTransportOwnerUnadmitted) {

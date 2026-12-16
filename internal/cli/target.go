@@ -671,7 +671,10 @@ func applyResolvedLeaseConfig(cfg *Config, server Server, target *SSHTarget) {
 	if cfg == nil || target == nil {
 		return
 	}
-	target.leaseID = server.Labels["lease"]
+	if server.Provider != staticProvider {
+		// Static hosts are admitted by configuration, not by lease lookup.
+		target.leaseID = server.Labels["lease"]
+	}
 	configuredSSHUser := cfg.SSHUser
 	if targetOS := firstNonBlank(server.Labels["target"], target.TargetOS); targetOS != "" {
 		cfg.TargetOS = targetOS

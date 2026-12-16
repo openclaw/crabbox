@@ -401,6 +401,10 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 		}
 		target.Port = r.Port
 		if r.OwnerControl {
+			// Owner control always uses the lease's private socket directory.
+			if sshControlLeaseDirectory(target) == "" {
+				return target, false
+			}
 			target.ownerControlPath, target.ownerControlPersist = workspaceOwnerControlPath(target), true
 			return target, r.ControlPath == target.ownerControlPath
 		}
