@@ -126,7 +126,7 @@ status also prints the tailnet host and state. The selected
 [network mode](../features/network.md) is always shown in both human and JSON
 output.
 
-For coordinator-backed Linux leases that have received a recent heartbeat,
+For coordinator-backed Linux or macOS leases that have received a recent heartbeat,
 status also prints the latest best-effort
 [telemetry](../features/telemetry.md) snapshot: load, memory, disk, uptime, and
 capture age.

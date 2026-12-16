@@ -44,17 +44,23 @@ func collectLeaseTelemetry(ctx context.Context, target SSHTarget) (*LeaseTelemet
 	if target.Host == "" {
 		return nil, nil
 	}
-	if target.TargetOS != "" && target.TargetOS != targetLinux {
+	var script, source string
+	switch target.TargetOS {
+	case "", targetLinux:
+		script, source = remoteLeaseTelemetryScript(), "ssh-linux"
+	case targetMacOS:
+		script, source = remoteMacOSLeaseTelemetryScript(), "ssh-macos"
+	default:
 		return nil, nil
 	}
 	// Telemetry only observes the lease; sharing a command witness can replace
 	// an exited workload's identity before its owner finishes cleanup.
 	ctx = contextWithoutNativeRuntimeAdmission(contextWithoutWorkspaceOwner(ctx))
-	output, err := runSSHOutput(ctx, target, remoteLeaseTelemetryScript())
+	output, err := runSSHOutput(ctx, target, script)
 	if err != nil {
 		return nil, err
 	}
-	return parseLeaseTelemetry(output, time.Now().UTC(), "ssh-linux"), nil
+	return parseLeaseTelemetry(output, time.Now().UTC(), source), nil
 }
 
 func collectLeaseTelemetryBestEffort(ctx context.Context, collector leaseTelemetryCollector) *LeaseTelemetry {
@@ -88,6 +94,44 @@ if [ -r /proc/meminfo ]; then awk '
   }' /proc/meminfo; fi
 df -PB1 / 2>/dev/null | awk 'NR==2 { print "diskTotalBytes="$2; print "diskUsedBytes="$3; if ($2 > 0) printf "diskPercent=%.2f\n", $3*100/$2 }'
 if [ -r /proc/uptime ]; then awk '{printf "uptimeSeconds=%.0f\n", $1}' /proc/uptime; fi`
+}
+
+// Use the same available-page estimate as the serve agent. APFS volumes share
+// space, so subtract available blocks from capacity to include sibling volumes.
+func remoteMacOSLeaseTelemetryScript() string {
+	return `set +e
+export LC_ALL=C
+{
+  sysctl hw.logicalcpu hw.memsize vm.loadavg kern.boottime
+  vm_stat
+  df -kP /System/Volumes/Data || df -kP /
+} 2>/dev/null | awk -v now="$(date +%s)" '
+  $1 == "hw.logicalcpu:" && $2 ~ /^[0-9]+$/ && $2 > 0 { print "cpuCount="$2 }
+  $1 == "vm.loadavg:" && $2 == "{" { print "load1="$3; print "load5="$4; print "load15="$5 }
+  $1 == "kern.boottime:" && $3 == "sec" && $5 ~ /^[0-9]+,$/ {
+    boot=$5+0
+    if (boot > 0 && now >= boot) printf "uptimeSeconds=%.0f\n", now-boot
+  }
+  $1 == "hw.memsize:" && $2 ~ /^[0-9]+$/ { total=$2 }
+  /^Mach Virtual Memory Statistics: \(page size of / { size=$8 }
+  /^Pages free:/ && $NF ~ /^[0-9]+\.$/ { freePages=$NF }
+  /^Pages inactive:/ && $NF ~ /^[0-9]+\.$/ { inactive=$NF }
+  /^Pages speculative:/ && $NF ~ /^[0-9]+\.$/ { speculative=$NF }
+  $1 ~ /^\/dev\// && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $2 > 0 && $4 <= $2 {
+    printf "diskTotalBytes=%.0f\n", $2*1024
+    printf "diskUsedBytes=%.0f\n", ($2-$4)*1024
+    printf "diskPercent=%.2f\n", ($2-$4)*100/$2
+  }
+  END {
+    if (total > 0 && size ~ /^[0-9]+$/ && size > 0 && freePages != "" && inactive != "" && speculative != "") {
+      used=total-(freePages+inactive+speculative)*size
+      if (used >= 0) {
+        printf "memoryTotalBytes=%.0f\n", total
+        printf "memoryUsedBytes=%.0f\n", used
+        printf "memoryPercent=%.2f\n", used*100/total
+      }
+    }
+  }'`
 }
 
 func parseLeaseTelemetry(output string, capturedAt time.Time, source string) *LeaseTelemetry {
