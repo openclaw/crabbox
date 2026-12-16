@@ -28,6 +28,12 @@ const userTokenVersion = 3;
 const accessKeySetCache = new Map<string, AccessKeySetCacheEntry>();
 const accessKeySetLoads = new Map<string, Promise<AccessKeySetCacheEntry>>();
 
+type GitHubAdminOwnerEnv = Pick<
+  Env,
+  "CRABBOX_GITHUB_ADMIN_OWNERS" | "CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER"
+>;
+export type AdminGrantEnv = GitHubAdminOwnerEnv & Pick<Env, "CRABBOX_ADMIN_TOKEN">;
+
 type ScopedAdapterSecrets = Pick<
   Env,
   "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN" | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
@@ -80,28 +86,27 @@ interface UserTokenPayload {
 
 export async function authenticateRequest(
   request: Request,
-  env: Pick<
-    Env,
-    | "CRABBOX_SHARED_TOKEN"
-    | "CRABBOX_SHARED_OWNER"
-    | "CRABBOX_ADMIN_TOKEN"
-    | "CRABBOX_SESSION_SECRET"
-    | "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN"
-    | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
-    | "CRABBOX_DEFAULT_ORG"
-    | "CRABBOX_ACCESS_TEAM_DOMAIN"
-    | "CRABBOX_ACCESS_AUD"
-    | "CRABBOX_GITHUB_ADMIN_OWNERS"
-    | "CRABBOX_GITHUB_ALLOWED_ORG"
-    | "CRABBOX_GITHUB_ALLOWED_ORGS"
-    | "CRABBOX_GITHUB_ALLOWED_TEAM"
-    | "CRABBOX_GITHUB_ALLOWED_TEAMS"
-    | "CRABBOX_GITHUB_REVOKED_USERS"
-    | "CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS"
-    | "CRABBOX_TRUSTED_USER_HEADER"
-    | "CRABBOX_TRUSTED_USER_ORG"
-    | "CRABBOX_TRUSTED_PROXY_SECRET"
-  >,
+  env: AdminGrantEnv &
+    Pick<
+      Env,
+      | "CRABBOX_SHARED_TOKEN"
+      | "CRABBOX_SHARED_OWNER"
+      | "CRABBOX_SESSION_SECRET"
+      | "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN"
+      | "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"
+      | "CRABBOX_DEFAULT_ORG"
+      | "CRABBOX_ACCESS_TEAM_DOMAIN"
+      | "CRABBOX_ACCESS_AUD"
+      | "CRABBOX_GITHUB_ALLOWED_ORG"
+      | "CRABBOX_GITHUB_ALLOWED_ORGS"
+      | "CRABBOX_GITHUB_ALLOWED_TEAM"
+      | "CRABBOX_GITHUB_ALLOWED_TEAMS"
+      | "CRABBOX_GITHUB_REVOKED_USERS"
+      | "CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS"
+      | "CRABBOX_TRUSTED_USER_HEADER"
+      | "CRABBOX_TRUSTED_USER_ORG"
+      | "CRABBOX_TRUSTED_PROXY_SECRET"
+    >,
   context: AuthRequestContext = {},
   portalCookieToken?: string,
 ): Promise<AuthContext | undefined> {
@@ -154,7 +159,7 @@ export async function authenticateRequest(
 
 async function authenticateGitHubSession(
   payload: UserTokenPayload,
-  env: GitHubMembershipEnv & Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  env: GitHubMembershipEnv & GitHubAdminOwnerEnv & Pick<Env, "CRABBOX_SHARED_TOKEN">,
   context: AuthRequestContext,
   portalProxyIdentity?: AuthContext,
 ): Promise<AuthContext | undefined> {
@@ -183,19 +188,27 @@ async function authenticateGitHubSession(
   return authContextForPayload(payload, env, payload.typ === "crabbox-portal");
 }
 
-export function githubUserIsAdmin(
-  payload: { owner: string },
-  env: Pick<Env, "CRABBOX_GITHUB_ADMIN_OWNERS">,
-): boolean {
+function githubAdminOwners(env: GitHubAdminOwnerEnv): string[] {
+  const owners = envList(env.CRABBOX_GITHUB_ADMIN_OWNERS);
+  const additionalOwner = env.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER;
+  if (typeof additionalOwner === "string") {
+    // The supplemental binding grants at most one canonical immutable owner.
+    const accountID = githubAccountID(additionalOwner);
+    if (accountID !== undefined && additionalOwner === `github:${accountID}`) {
+      owners.push(additionalOwner);
+    }
+  }
+  return owners;
+}
+
+export function githubUserIsAdmin(payload: { owner: string }, env: GitHubAdminOwnerEnv): boolean {
   const owner = payload.owner.trim().toLowerCase();
-  return (
-    githubAccountID(owner) !== undefined && envList(env.CRABBOX_GITHUB_ADMIN_OWNERS).includes(owner)
-  );
+  return githubAccountID(owner) !== undefined && githubAdminOwners(env).includes(owner);
 }
 
 function authContextForPayload(
   payload: UserTokenPayload,
-  env: Pick<Env, "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  env: GitHubAdminOwnerEnv,
   portalSession = false,
 ): AuthContext {
   const expiresAt = new Date(payload.exp * 1000).toISOString();
@@ -276,7 +289,7 @@ export function requestGitHubCredential(request: Request): string | undefined {
 
 export async function requestWithAdminGrantVersion(
   request: Request,
-  env: Pick<Env, "CRABBOX_ADMIN_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  env: AdminGrantEnv,
 ): Promise<Request> {
   const headers = new Headers(request.headers);
   headers.set("x-crabbox-admin-grant-version", await adminGrantVersion(env));
@@ -419,7 +432,7 @@ export async function verifiedPortalTokenExpiresAtForRevocation(
 // Logout must remain available when GitHub membership revalidation is unavailable or revoked.
 export async function authenticateUserTokenForRevocation(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  env: GitHubAdminOwnerEnv & SessionAuthEnv,
 ): Promise<AuthContext | undefined> {
   const payload = await verifyUserToken(token, env).catch(() => undefined);
   if (!payload) return undefined;
@@ -441,7 +454,7 @@ export async function authenticateUserTokenForRevocation(
 
 export async function authenticatePortalTokenForRevocation(
   token: string,
-  env: Pick<Env, "CRABBOX_SHARED_TOKEN" | "CRABBOX_SESSION_SECRET" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
+  env: GitHubAdminOwnerEnv & SessionAuthEnv,
 ): Promise<AuthContext | undefined> {
   const payload = await verifyPortalToken(token, env).catch(() => undefined);
   if (!payload) return undefined;
@@ -968,14 +981,12 @@ async function userTokenCredentialKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", material, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-export async function adminGrantVersion(
-  env: Pick<Env, "CRABBOX_ADMIN_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">,
-): Promise<string> {
+export async function adminGrantVersion(env: AdminGrantEnv): Promise<string> {
   const tokenHash = env.CRABBOX_ADMIN_TOKEN ? await sha256Hex(env.CRABBOX_ADMIN_TOKEN) : "";
   return sha256Hex(
     JSON.stringify({
       tokenHash,
-      owners: [...new Set(envList(env.CRABBOX_GITHUB_ADMIN_OWNERS))].toSorted(),
+      owners: [...new Set(githubAdminOwners(env))].toSorted(),
     }),
   );
 }

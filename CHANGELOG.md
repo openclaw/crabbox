@@ -15,6 +15,7 @@
 - AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).
 - AWS: rank smaller-machine benchmark candidates by sampled vCPU-hours with joint load, memory and coverage checks. [PR 3373](https://github.com/openclaw/crabbox/pull/3373).
 - AWS: compare sampled lease load, memory usage and telemetry coverage by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
+- Coordinator: grant admin access to one additional immutable GitHub owner through a deployment secret.
 - Coordinator: support a separate non-admin connector credential restricted to ticket issuance for one configured runtime adapter. [PR 3378](https://github.com/openclaw/crabbox/pull/3378).
 - Coordinator: add an adapter-scoped credential for registered lease creation and generation-fenced release completion. [PR 3381](https://github.com/openclaw/crabbox/pull/3381).
 - Deployment: pass optional scoped runtime adapter credentials through the existing coordinator deployment workflow. [PR 3383](https://github.com/openclaw/crabbox/pull/3383).

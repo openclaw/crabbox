@@ -74,7 +74,10 @@ CLI calls `whoami` to confirm the credential works.
 GitHub user tokens create and use normal leases by default. The token payload
 can never carry an `admin` claim; deployments may grant admin at request time by
 listing immutable `github:<numeric-id>` values in
-`CRABBOX_GITHUB_ADMIN_OWNERS`.
+`CRABBOX_GITHUB_ADMIN_OWNERS`. Set `CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER` to
+one canonical `github:<numeric-id>` to add an administrator independently of
+that list. Both bindings use the same GitHub membership checks. Adding or
+removing an effective grant invalidates the previous admin bridge generation.
 
 ### Upgrading legacy email-owned resources
 
