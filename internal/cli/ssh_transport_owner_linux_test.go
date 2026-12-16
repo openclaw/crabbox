@@ -43,7 +43,8 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 	}
 	switch os.Getenv(sshTransportOwnerTestRole) {
 	case "owner":
-		if err := (App{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(context.Background(), []string{"__ssh-transport-owner"}); err != nil {
+		args := append([]string{"__ssh-transport-owner"}, strings.Fields(os.Getenv("CRABBOX_TEST_SSH_TRANSPORT_OWNER_ARGS"))...)
+		if err := (App{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(context.Background(), args); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -161,8 +162,11 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The launching parent selects the static host with the CLI's own flags;
+	// the owner's environment does not name it.
 	owner := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree$")
-	owner.Env = append(os.Environ(), sshTransportOwnerTestRole+"=owner")
+	owner.Env = append(childEnvironmentWithout(os.Environ(), "CRABBOX_STATIC_HOST", "CRABBOX_STATIC_PORT", "CRABBOX_STATIC_USER"), sshTransportOwnerTestRole+"=owner",
+		"CRABBOX_TEST_SSH_TRANSPORT_OWNER_ARGS=--provider=ssh --static-host=127.0.0.1 --static-port="+strconv.Itoa(server.port())+" --static-user="+sshTransportOwnerTestUser)
 	ownerInput, err := owner.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

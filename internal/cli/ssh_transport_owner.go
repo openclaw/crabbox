@@ -105,13 +105,18 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 }
 
 func (a App) sshTransportOwner(ctx context.Context, args []string) error {
-	if len(args) != 0 {
-		return Exit(2, "usage: crabbox __ssh-transport-owner")
-	}
 	if runtime.GOOS == "windows" {
 		return Exit(2, "SSH transport owner requires Unix control sockets")
 	}
 	if err := os.Unsetenv(sshTransportOwnerEnv); err != nil {
+		return err
+	}
+	stderr := a.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	static, err := admittedStaticSSHTarget(args, stderr)
+	if err != nil {
 		return err
 	}
 	// Darwin's Unix socket path limit is shorter than its default temp directory.
@@ -139,11 +144,7 @@ func (a App) sshTransportOwner(ctx context.Context, args []string) error {
 	if _, err := fmt.Fprintln(stdout, listener.Addr().String()); err != nil {
 		return err
 	}
-	stderr := a.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, static: admittedStaticSSHTarget()}
+	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, static: static}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -169,18 +170,43 @@ type sshTransportOwner struct {
 	static *SSHTarget
 }
 
-// admittedStaticSSHTarget applies the CLI's own static-host admission to the
-// owner's configuration once, at startup.
-func admittedStaticSSHTarget() *SSHTarget {
-	cfg, err := loadConfigWithOverrides("", staticProvider)
-	if err != nil || cfg.Static.Host == "" || validateProviderCredentialDestination(cfg) != nil {
-		return nil
+// admittedStaticSSHTarget applies the CLI's own configuration, provider and
+// target flags, and static-host admission once, at startup. Flags come from the
+// launching parent, never from a requester.
+func admittedStaticSSHTarget(args []string, stderr io.Writer) (*SSHTarget, error) {
+	defaults := defaultConfig()
+	fs := newFlagSet("__ssh-transport-owner", stderr)
+	provider := registerProviderSelectionFlag(fs, defaults, providerHelpAll())
+	providerFlags := registerProviderFlags(fs, defaults)
+	targetFlags := registerTargetFlags(fs, defaults)
+	if err := parseFlags(fs, args); err != nil {
+		return nil, err
 	}
-	_, target, _, err := staticLease(cfg)
-	if err != nil || !sharedSSHControl(target) || reusableLeaseSSHControl(target) || target.ProxyCommand != "" || target.SSHJump != nil {
-		return nil
+	if fs.NArg() != 0 {
+		return nil, Exit(2, "usage: crabbox __ssh-transport-owner [provider and target flags]")
 	}
-	return &target
+	cfg, err := loadPortsConfig(fs, *provider, providerFlags, targetFlags, "")
+	if err == nil && cfg.Provider != staticProvider {
+		return nil, nil
+	}
+	if err == nil {
+		err = validateProviderCredentialDestination(cfg)
+	}
+	var target SSHTarget
+	if err == nil {
+		_, target, _, err = staticLease(cfg)
+	}
+	if err != nil {
+		if len(args) == 0 {
+			// Lease routes do not depend on static configuration.
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !sharedSSHControl(target) || reusableLeaseSSHControl(target) || target.ProxyCommand != "" || target.SSHJump != nil {
+		return nil, nil
+	}
+	return &target, nil
 }
 
 func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {

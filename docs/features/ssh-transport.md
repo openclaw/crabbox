@@ -294,9 +294,9 @@ With the variable set, the CLI never starts a persistent master itself. Before
 each new lease connection it asks the owner to create or recreate the master
 on the usual socket, then joins it. For leases, the owner accepts only the
 lease's own key and trust files inside that lease directory. For a static host,
-it loads configuration and applies static-host admission once at startup, and
-accepts only that host with the same credentials; static command-line flags
-are not visible to it. The owner logs refusals on its stderr. Masters it starts
+it applies the CLI's configuration and static-host admission once at startup,
+including any provider and static flags passed to the owner command itself,
+and accepts only that host with the same credentials. The owner logs refusals on its stderr. Masters it starts
 keep their usual idle expiry and cleanup after it exits. If the owner cannot
 create a master, that command uses its own connection; if the owner socket is
 unreachable, the command fails.
