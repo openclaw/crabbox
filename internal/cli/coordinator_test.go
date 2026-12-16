@@ -1448,6 +1448,35 @@ func TestCoordinatorEnsureLeaseUsesFailClosedFixedIDRoute(t *testing.T) {
 	}
 }
 
+func TestCoordinatorEnsureRegionBoundLeaseHasNoLegacyFallback(t *testing.T) {
+	const id = "cbx_abcdef123456"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPut || r.URL.Path != "/v1/leases/"+id+"/region-bound" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body["awsRegion"] != "eu-west-1" || body["leaseID"] != id {
+			t.Errorf("request did not bind region and lease ID: %#v", body)
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	cfg := baseConfig()
+	cfg.Provider, cfg.AWSRegion, cfg.awsRegionOnly = "aws", "eu-west-1", true
+	client := &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}
+	if _, err := client.CreateLease(t.Context(), cfg, "ssh-ed25519 test", false, id, "region-bound"); err == nil || calls.Load() != 0 {
+		t.Fatalf("ordinary create accepted a region-bound request: calls=%d err=%v", calls.Load(), err)
+	}
+	if _, err := client.EnsureLease(t.Context(), cfg, "ssh-ed25519 test", false, id, "region-bound"); err == nil || calls.Load() != 1 {
+		t.Fatalf("region-bound create did not fail closed: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
 func TestCoordinatorCreateLeaseSendsImageRequirementsOnFailClosedRoute(t *testing.T) {
 	var body struct {
 		ImageRequirements imageRequirements `json:"imageRequirements"`

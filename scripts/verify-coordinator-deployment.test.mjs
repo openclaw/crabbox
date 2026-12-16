@@ -53,6 +53,39 @@ test("final workflow verification checks the complete policy after optional secr
   }
 });
 
+test("final verification accepts a disabled adapter with credential reservations intact", async () => {
+  const replies = policyReplies(scopedPolicy);
+  const retainedBindings = [
+    "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+    "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN",
+    "CRABBOX_RUNTIME_ADAPTER_OWNER",
+    "CRABBOX_RUNTIME_ADAPTER_ORG",
+  ].map((name) => ({ name, type: "secret_text" }));
+  replies[1].result.bindings.push(...retainedBindings);
+  replies[2].result.resources.bindings.push(...retainedBindings);
+  const f = fixture([api(), health, ...replies, api()]);
+  assert.deepEqual(
+    await f.run({
+      expectedPolicySHA256: policyDigest(scopedPolicy),
+      expectRuntimeAdapterDisabled: true,
+    }),
+    { sha, deploymentId: deployment.id, versionId },
+  );
+});
+
+test("final verification rejects a retained adapter ID on the serving version", async () => {
+  const replies = policyReplies(scopedPolicy);
+  replies[2].result.resources.bindings.push({
+    name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID",
+    type: "secret_text",
+  });
+  const f = fixture([api(), health, ...replies]);
+  await assert.rejects(
+    f.run({ expectRuntimeAdapterDisabled: true }),
+    /expected-absent binding remains/,
+  );
+});
+
 test("final verification detects a lost or changed policy even when the requested commit serves", async () => {
   const f = fixture([api(), health, ...policyReplies({})]);
   await assert.rejects(

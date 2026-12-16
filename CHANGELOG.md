@@ -4,14 +4,18 @@
 
 ### Added
 
+- Boat: execute commands on completed fixed-ID Linux leases with `crabbox exec` and release them with repository-scoped `stop --current-repo`. [PR 3404](https://github.com/openclaw/crabbox/pull/3404).
+- AWS: bind candidate developer-image bakes to one region before allocating their fixed leases. [PR 3395](https://github.com/openclaw/crabbox/pull/3395).
 - Coordinator: read an exact lease with `crabbox admin leases --id`, without scanning lease history. [PR 3393](https://github.com/openclaw/crabbox/pull/3393).
 - Run one-shot Linux commands on Google Colab with optional GPU selection and verified runtime cleanup. [PR 3392](https://github.com/openclaw/crabbox/pull/3392). Thanks @VACInc.
 
 - Fresh PR runs: skip the initial default branch checkout before checking out the requested PR on Linux and Windows. [PR 3385](https://github.com/openclaw/crabbox/pull/3385).
 - AWS: compare worker sizing across released and expired leases by recorded keep flag with `--by-outcome`. [PR 3380](https://github.com/openclaw/crabbox/pull/3380).
+- AWS: report the provisioned size of EBS volumes attached to stopped workers in the regional watchdog. [PR 3399](https://github.com/openclaw/crabbox/pull/3399).
 - AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).
 - AWS: rank smaller-machine benchmark candidates by sampled vCPU-hours with joint load, memory and coverage checks. [PR 3373](https://github.com/openclaw/crabbox/pull/3373).
 - AWS: compare sampled lease load, memory usage and telemetry coverage by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
+- Coordinator: disable a scoped runtime adapter while preserving its token reservations. [PR 3405](https://github.com/openclaw/crabbox/pull/3405).
 - Coordinator: support a separate non-admin connector credential restricted to ticket issuance for one configured runtime adapter. [PR 3378](https://github.com/openclaw/crabbox/pull/3378).
 - Coordinator: add an adapter-scoped credential for registered lease creation and generation-fenced release completion. [PR 3381](https://github.com/openclaw/crabbox/pull/3381).
 - Deployment: pass optional scoped runtime adapter credentials through the existing coordinator deployment workflow. [PR 3383](https://github.com/openclaw/crabbox/pull/3383).
@@ -20,8 +24,10 @@
 
 ### Fixed
 
+- Coordinator: manage GitHub admin grants through the single immutable-account allowlist. [PR 3406](https://github.com/openclaw/crabbox/pull/3406).
+- AWS: recover temporary AMIs left by interrupted checkpoint forks and preserve their source snapshots during cleanup. Checkpoints awaiting AMI recovery defer expiry so scheduled cleanup can continue. [PR 3400](https://github.com/openclaw/crabbox/pull/3400).
+- Coordinator: clear the VM keep flag on new brokered AWS Linux and Windows leases while preserving bounded reuse. [PR 3396](https://github.com/openclaw/crabbox/pull/3396).
 - Deployment: identify which Cloudflare API read failed when verifying coordinator lease policy. [PR 3394](https://github.com/openclaw/crabbox/pull/3394).
-
 - AWS: keep interrupted instance recovery pending when SSH key cleanup is queued. [PR 3390](https://github.com/openclaw/crabbox/pull/3390).
 - Sync: skip redundant rsync work after seeding a Git checkout with matching private file and directory modes. [PR 3387](https://github.com/openclaw/crabbox/pull/3387).
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
@@ -38,6 +44,7 @@
 - CLI: keep confirming an already granted lease during coordinator overload when the retry fits the remaining deadline. [PR 3357](https://github.com/openclaw/crabbox/pull/3357). Thanks @daniel-lxs.
 - Boat: keep Crabbox's API key separate from your personal Boat CLI login. [PR 3346](https://github.com/openclaw/crabbox/pull/3346). Thanks @hschne.
 - Coordinator: avoid repeatedly reading settled lease history during admission and capacity fallback while retaining monthly budget checks. [PR 3355](https://github.com/openclaw/crabbox/pull/3355).
+- AWS image qualification: verify the seeded promotion on the exact refresh source lease while preserving the existing AWS authority limits. [PR 3398](https://github.com/openclaw/crabbox/pull/3398).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
 ## 0.85.1 - 2026-12-08

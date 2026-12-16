@@ -307,6 +307,12 @@ deployment; complete the Node deployment-proof checklist in
 [Portable Coordinator Runtime](plan/portable-coordinator.md) before production
 cutover.
 
+**Upgrade the coordinator before the CLI.** Older coordinators ignore
+`projection=summary` on single-lease reads and can wait for the provider.
+If that takes ten seconds, `crabbox run` can exit 7 before starting a command
+even when its lease is valid. Update all coordinator instances before rolling
+out the new CLI. Older clients can keep using the updated coordinator.
+
 ### Cloudflare Worker
 
 The `Deploy Coordinator` workflow deploys Worker runtime, configuration, and
@@ -812,18 +818,28 @@ complete bundle configured for subsequent deployments. When both roles are
 enabled, rotate either token by supplying all five fields and running
 **Deploy Coordinator** again.
 
-To disable a role, coordinate with other deployment writers and remove the
-token from the GitHub source first. To disable lifecycle access, remove its
-optional field from the bundle. To disable connector access, remove the
-entire bundle because the connector token is required by the bundle format.
-Verify the source change and drain earlier runs that could still upload that
-token. Then have the deployment owner explicitly delete the intended Worker
-token binding. Omission alone preserves deployed values.
-After disabling both roles, remove the shared adapter ID. Preserve the shared
-runtime owner and organization. Already-issued tickets,
-connected agents, adapter claims, and registered leases follow their existing
-lifecycles after token rotation or removal. The ordinary authenticated owner
-handles heartbeat and generation-less recovery.
+To disable both scoped roles, release their registered workspaces, verify
+cleanup, and stop the connector. Coordinate with deployment writers, remove
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON` from the protected environment and any
+applicable repository or organization scope, and drain runs that captured it.
+Dispatch **Deploy Coordinator** from `main` with `disableScopedRuntimeAdapter`
+as the sole change. It removes the adapter ID and verifies its absence while
+retaining both token reservations and the shared service identity. If a later
+deploy step fails, inspect the serving adapter binding before rerunning.
+Recover by deploying forward with the adapter ID absent. If rollback is needed,
+use a verified post-disable version that omits the adapter ID and still rejects
+both reserved token values at ingress. An older version can restore either the
+scoped roles or broader access through a shared token value.
+
+Before deleting or replacing a reserved token, retire any broader credential
+that shares its value. Re-enabling a disabled adapter requires an explicit
+replacement for each retained token. For connector-only operation, safely
+remove the retired lifecycle binding before restoring the adapter ID. To disable only lifecycle access, remove the optional
+lifecycle field from the bundle, drain earlier uploads, and have the deployment
+owner explicitly delete the lifecycle binding. A missing source value preserves
+the deployed binding. Already-issued tickets, connected agents, claims, and
+registered leases retain their existing lifecycles. The ordinary authenticated
+owner handles heartbeat and generation-less recovery.
 [Adapter connection](commands/adapter.md#outbound-connection)
 
 ### Artifact backend
@@ -1091,12 +1107,15 @@ lease past that tag. Before acting,
 check current lease and instance IDs, region, owner and ongoing work in the
 coordinator. Never use these metrics alone to authorize deletion.
 
-The `Crabbox/Capacity` namespace publishes up to ten gauges per `Stack`.
+The `Crabbox/Capacity` namespace publishes up to eleven gauges per `Stack`.
 
 - `StoppedEBSAttachments` counts EBS mappings with status `attached` on stopped
   instances. A shared volume can count more than once. Review the volume IDs,
-  sizes and retention decisions with the owners before cleanup. Stopped
-  instances contribute only to this gauge.
+  sizes and retention decisions with the owners before cleanup.
+- `StoppedEBSGiB` sums provisioned GiB across the distinct EBS volumes observed
+  attached to stopped instances. Zero means no attached volumes were observed.
+  The scan omits this metric when volume sizes cannot be resolved in full.
+  Stopped instances contribute only to the two storage gauges.
 - `RunningVCPUs` uses configured cores times threads per core.
 - `UnknownCPUInstances` counts missing or invalid CPU configurations. A nonzero
   value suppresses all four vCPU gauges for this scan. Do not substitute an
@@ -1110,8 +1129,9 @@ The `Crabbox/Capacity` namespace publishes up to ten gauges per `Stack`.
   It cannot establish continuous use, billed waste or abandonment. Use the
   latest value rather than summing successive scans. If EC2 omits a candidate's
   launch time, both age-based gauges are omitted for that scan.
-- `ScanComplete` accompanies a full inventory, including an empty region.
-  A failed page prevents the entire publication.
+- `ScanComplete` accompanies a full instance inventory, including an empty region.
+  A failed instance page prevents publication. Optional EBS reads follow the
+  heartbeat, and incomplete volume data omits only `StoppedEBSGiB`.
 
 The three CloudWatch alarms evaluate independently.
 
@@ -1170,10 +1190,11 @@ For an existing installation, use an UPDATE change set with the current stack
 ID and previous parameter values. Review it for unexpected changes before
 execution and wait for `stack-update-complete`.
 
-Check the first scheduled `ScanComplete=1`, compare the latest `RunningVCPUs`
-and `StoppedEBSAttachments` with EC2 inventory and inspect all three alarm states. Validate any notification
-route separately. A typical day schedules 96 invocations plus retries. Budget
-for Scheduler, Lambda duration and requests, up to ten custom metrics, three alarms,
+Check the first scheduled `ScanComplete=1`. Compare the latest `RunningVCPUs`,
+`StoppedEBSAttachments`, and `StoppedEBSGiB` with EC2 inventory, and inspect all
+three alarm states. Validate any notification route separately. A typical day
+schedules 96 invocations plus retries. Budget for Scheduler, Lambda duration
+and requests, up to eleven custom metrics, three alarms,
 metric API calls, logs (14-day retention) and any SNS delivery. Review regional
 pricing before deployment. To remove the watchdog, verify the account, region,
 stack ID and resources, then delete only this CloudFormation stack. This also

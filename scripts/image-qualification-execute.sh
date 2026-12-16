@@ -68,10 +68,10 @@ printf 'Authorization: Bearer %s\n' "$QUALIFICATION_EXECUTOR_TOKEN" >"$relay_hea
 chmod 600 "$relay_headers"
 scope_query="provider=aws&target=linux&region=$QUALIFICATION_AWS_REGION"
 scope_args=(--provider aws --target linux --region "$QUALIFICATION_AWS_REGION" --type t3.small)
+scope_query+="&serverType=t3.small&architecture=x86_64&os=ubuntu%3A24.04"
+scope_args+=(--architecture x86_64 --os ubuntu:24.04)
 expected_launches=3
 if [[ "${QUALIFICATION_MODE:-mint}" == retained ]]; then
-  scope_query+="&serverType=t3.small&architecture=x86_64&os=ubuntu%3A24.04"
-  scope_args+=(--architecture x86_64 --os ubuntu:24.04)
   expected_launches=1
 fi
 
@@ -201,7 +201,7 @@ retained_qualification() (
   lease=$(retained_lease)
   curl --fail --silent --show-error --max-time 30 -H "@$relay_headers" \
     "$QUALIFICATION_RELAY_URL/v1/leases/$lease?providerMetadata=authoritative" >"$raw/selection.json"
-  node "$ROOT/scripts/image-qualification-control.mjs" retained-selection \
+  node "$ROOT/scripts/image-qualification-control.mjs" promoted-selection \
     "$raw/selection.json" "$receipt" "$raw/selection-proof.json"
   "$CRABBOX_BIN" run --provider aws --target linux --id "$lease" --no-sync \
     --script "$QUALIFICATION_ARTIFACT_DIR/candidate/scripts/linux-readiness.generated.sh" \
@@ -229,13 +229,31 @@ if [[ "${QUALIFICATION_MODE:-mint}" == retained ]]; then
   mint_status=$?
   set -e
 else
-  "$QUALIFICATION_ARTIFACT_DIR/candidate/scripts/mint-aws-devtools-image.sh" \
+  CRABBOX_OS=ubuntu:24.04 "$QUALIFICATION_ARTIFACT_DIR/candidate/scripts/mint-aws-devtools-image.sh" \
     --target linux --region "$QUALIFICATION_AWS_REGION" --type t3.small --no-desktop --no-browser --run \
     >"$raw/mint.stdout" 2>"$raw/mint.stderr" || mint_status=$?
 fi
 if [[ "$mint_status" -ne 86 ]]; then
   printf 'qualification execution failed before successful full-smoke injection (exit %s)\n' "$mint_status" >&2
   exit 1
+fi
+if [[ "${QUALIFICATION_MODE:-mint}" == mint ]]; then
+  # The source is already stopped. Read its recorded selection from the
+  # isolated coordinator and match the seed's exact revision.
+  source_lease=$(node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.argv[1];
+const sources = fs.readdirSync(dir).filter((file) => file.endsWith("-source.json"));
+if (sources.length !== 1) process.exit(1);
+const { leaseId } = JSON.parse(fs.readFileSync(path.join(dir, sources[0]), "utf8"));
+if (!/^cbx_[a-f0-9]{12}$/.test(leaseId ?? "")) process.exit(1);
+process.stdout.write(leaseId);
+' "$raw/mint")
+  curl --fail --silent --show-error --max-time 30 -H "@$relay_headers" \
+    "$QUALIFICATION_RELAY_URL/v1/admin/leases/$source_lease" >"$raw/source-selection.json"
+  node "$ROOT/scripts/image-qualification-control.mjs" promoted-selection \
+    "$raw/source-selection.json" "$raw/seed-readback.json" "$raw/selection-proof.json"
 fi
 [[ -f "$QUALIFICATION_ADAPTER_STATE/injected" ]]
 [[ -f "$QUALIFICATION_ADAPTER_STATE/promotion-receipt.json" ]]
@@ -301,7 +319,7 @@ node "$ROOT/scripts/image-qualification-control.mjs" verify-catalog \
 release_retained_lease
 node -e '
 const fs = require("node:fs");
-const selection = Number(process.argv[2]) === 1 ? JSON.parse(fs.readFileSync(process.argv[1])) : {};
+const selection = JSON.parse(fs.readFileSync(process.argv[1]));
 console.log(JSON.stringify({
   mintExit: 86, injectedAfterPromotedSmoke: true,
   launchCount: Number(process.argv[2]), smokeCount: Number(process.argv[3]), ...selection,

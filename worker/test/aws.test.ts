@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  type AWSTransientAMIRegistration,
   EC2SpotClient,
   addRunInstancesTagSpecifications,
   applyAWSRunInstanceTargetOptions,
@@ -2820,6 +2821,22 @@ describe("aws provider", () => {
     ).toEqual(["eu-central-1", "eu-west-1", "us-east-1"]);
   });
 
+  it("keeps a region-bound AWS launch in the explicit region", () => {
+    const env = {
+      CRABBOX_AWS_REGION: "eu-central-1",
+      CRABBOX_CAPACITY_REGIONS: "us-west-2,us-east-1",
+    };
+    const config = {
+      awsRegionOnly: true as const,
+      awsRegion: "eu-west-1",
+      capacityRegions: ["us-east-2", "eu-west-2"],
+    };
+    expect(awsRegionCandidates(config, env, "eu-west-3")).toEqual(["eu-west-1"]);
+    expect(() => awsRegionCandidates({ ...config, awsRegion: "" }, env)).toThrow(
+      "awsRegion must be an AWS region name",
+    );
+  });
+
   it("rejects invalid regions before constructing signed endpoints", () => {
     expect(
       () =>
@@ -3997,7 +4014,7 @@ describe("aws provider", () => {
     expect(result.server.hostID).toBe("h-mac2-b");
   });
 
-  it("waits for transient AMIs before launching from EBS snapshots", async () => {
+  it.each([true, false])("settles the transient AMI record (%s)", async (deregistered) => {
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       expect(new URL(request.url).hostname).toBe("servicequotas.eu-west-1.amazonaws.com");
@@ -4032,6 +4049,10 @@ describe("aws provider", () => {
     };
     client.ec2 = async (action, params) => {
       calls.push(`${action}:${params?.ImageId ?? ""}`);
+      if (action === "DeregisterImage") {
+        if (!deregistered) throw new Error("provider busy");
+        return { requestId: "req-deregister", return: true };
+      }
       if (action === "DescribeInstanceTypes") {
         return {
           instanceTypeSet: {
@@ -4067,16 +4088,33 @@ describe("aws provider", () => {
       "cbx_123456789abc",
       "blue-lobster",
       "owner",
+      {
+        transientAMIs: {
+          reserve: async () => {
+            calls.push("reserve-image");
+          },
+          capture: async (_registration, id) => {
+            calls.push(`capture:${id}`);
+          },
+          complete: async () => {
+            calls.push("complete-image");
+          },
+        },
+      },
     );
 
     expect(calls).toEqual([
       "ensure-key",
-      "register-snapshot",
+      "DescribeSnapshots:",
       "security-group",
+      "reserve-image",
+      "register-snapshot",
+      "capture:ami-transient",
       "wait:ami-transient",
       "DescribeInstanceTypes:",
       "RunInstances:ami-transient",
       "DeregisterImage:ami-transient",
+      ...(deregistered ? ["complete-image"] : []),
     ]);
     expect(await gunzipBase64(userData)).not.toContain("\napt:\n");
   });
@@ -4130,6 +4168,7 @@ describe("aws provider", () => {
 
     expect(calls).toEqual([
       "ensure-key",
+      "DescribeSnapshots:",
       "register-snapshot",
       "wait:ami-transient",
       "DeregisterImage:ami-transient",
@@ -4141,7 +4180,13 @@ describe("aws provider", () => {
       { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
       "eu-west-1",
     ) as unknown as EC2SpotClient & {
-      registerSnapshotImage: (snapshotID: string, leaseID: string) => Promise<string>;
+      snapshotBootMetadata: (
+        snapshotID: string,
+      ) => Promise<{ rootDeviceName: string; architecture: string }>;
+      registerSnapshotImage: (
+        registration: AWSTransientAMIRegistration,
+        metadata: { rootDeviceName: string; architecture: string },
+      ) => Promise<string>;
       ec2: (action: string, params?: Record<string, string>) => Promise<Record<string, unknown>>;
     };
     const registerParams: Record<string, string>[] = [];
@@ -4168,14 +4213,146 @@ describe("aws provider", () => {
       throw new Error(`unexpected ${action}`);
     };
 
-    const imageID = await client.registerSnapshotImage("snap-000000000001", "cbx_123456789abc");
+    const registration = {
+      name: "crabbox-fork",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+    };
+    const metadata = await client.snapshotBootMetadata(registration.snapshotID);
+    const imageID = await client.registerSnapshotImage(registration, metadata);
 
     expect(imageID).toBe("ami-transient");
     expect(registerParams[0]).toMatchObject({
       Architecture: "arm64",
       RootDeviceName: "/dev/xvda",
       "BlockDeviceMapping.1.DeviceName": "/dev/xvda",
+      "TagSpecification.1.Tag.4.Key": "crabbox_transient_ami_registration",
+      "TagSpecification.1.Tag.4.Value": "registration",
     });
+  });
+
+  it("recovers only one self-owned AMI with the reserved name, nonce and root snapshot", async () => {
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "eu-west-1",
+    ) as unknown as EC2SpotClient & {
+      ec2: (action: string, params?: Record<string, string>) => Promise<Record<string, unknown>>;
+    };
+    const registration = {
+      name: "crabbox-cbx-123456789abc-registration",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+    };
+    const account = "123456789012";
+    const image = {
+      imageId: "ami-000000000001",
+      imageOwnerId: account,
+      name: registration.name,
+      rootDeviceName: "/dev/sda1",
+      blockDeviceMapping: {
+        item: { deviceName: "/dev/sda1", ebs: { snapshotId: registration.snapshotID } },
+      },
+      tagSet: {
+        item: [
+          { key: "crabbox", value: "true" },
+          { key: "created_by", value: "crabbox" },
+          { key: "crabbox_transient_ami_registration", value: registration.nonce },
+          { key: "transient_checkpoint_snapshot", value: registration.snapshotID },
+        ],
+      },
+    };
+    const api = vi.fn<typeof client.ec2>(async () => ({
+      requestId: "req-lookup",
+      imagesSet: { item: image },
+    }));
+    client.ec2 = api;
+
+    await expect(client.findTransientAMI(registration, account)).resolves.toEqual({
+      id: image.imageId,
+      deregistered: false,
+    });
+    expect(api).toHaveBeenCalledWith(
+      "DescribeImages",
+      expect.objectContaining({
+        "Owner.1": "self",
+        "Filter.1.Name": "name",
+        "Filter.1.Value.1": registration.name,
+      }),
+      { exactResponseEnvelope: true },
+    );
+
+    api.mockResolvedValueOnce({ requestId: "req-lookup", imagesSet: "" });
+    await expect(client.findTransientAMI(registration, account)).resolves.toBeUndefined();
+
+    const mismatchedImages = [
+      [image, { ...image, imageId: "ami-000000000002" }],
+      { ...image, imageState: "deregistered", imageOwnerId: "234567890123" },
+      {
+        ...image,
+        tagSet: { item: image.tagSet.item.filter((tag) => tag.value !== registration.nonce) },
+      },
+      { ...image, rootDeviceName: "/dev/sdb" },
+    ];
+    await Promise.all(
+      mismatchedImages.map((item) => {
+        api.mockResolvedValueOnce({ requestId: "req-lookup", imagesSet: { item } });
+        return expect(client.findTransientAMI(registration, account)).rejects.toThrow("identity");
+      }),
+    );
+
+    api.mockResolvedValueOnce({ requestId: "req-lookup" });
+    await expect(client.findTransientAMI(registration, account)).rejects.toThrow("incomplete");
+
+    api.mockResolvedValueOnce({ requestId: "req-deregister", return: true });
+    await client.deregisterTransientAMI(image.imageId);
+    expect(api).toHaveBeenLastCalledWith(
+      "DeregisterImage",
+      { ImageId: image.imageId, DeleteAssociatedSnapshots: "false" },
+      { exactResponseEnvelope: true },
+    );
+  });
+
+  it("validates transient AMI ownership and deregistration through the EC2 XML parser", async () => {
+    const accountID = "012345678901";
+    const imageID = "ami-000000000001";
+    const registration = {
+      name: "crabbox-cbx-123456789abc-registration",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+    };
+    const responses = [
+      `<DescribeImagesResponse><requestId>req-describe</requestId><imagesSet><item>
+        <imageId>${imageID}</imageId><imageOwnerId>${accountID}</imageOwnerId><name>${registration.name}</name>
+        <imageState>deregistered</imageState>
+        <rootDeviceName>/dev/sda1</rootDeviceName>
+        <blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><snapshotId>${registration.snapshotID}</snapshotId></ebs></item></blockDeviceMapping>
+        <tagSet>
+          <item><key>crabbox</key><value>true</value></item>
+          <item><key>created_by</key><value>crabbox</value></item>
+          <item><key>crabbox_transient_ami_registration</key><value>${registration.nonce}</value></item>
+          <item><key>transient_checkpoint_snapshot</key><value>${registration.snapshotID}</value></item>
+        </tagSet></item></imagesSet></DescribeImagesResponse>`,
+      "<OtherResponse><requestId>req-other</requestId><return>true</return></OtherResponse>",
+      "<DeregisterImageResponse><requestId>req-empty</requestId></DeregisterImageResponse>",
+      "<DeregisterImageResponse><requestId>req-false</requestId><return>false</return></DeregisterImageResponse>",
+      "<DeregisterImageResponse><requestId>req-done</requestId><return>true</return></DeregisterImageResponse>",
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => ec2XMLResponse(responses.shift() ?? "")),
+    );
+    const client = new EC2SpotClient(
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" } as never,
+      "eu-west-1",
+    );
+    await expect(client.findTransientAMI(registration, accountID, imageID)).resolves.toEqual({
+      id: imageID,
+      deregistered: true,
+    });
+    await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("envelope");
+    await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("did not confirm");
+    await expect(client.deregisterTransientAMI(imageID)).rejects.toThrow("did not confirm");
+    await expect(client.deregisterTransientAMI(imageID)).resolves.toBeUndefined();
   });
 
   it("stores source boot metadata on EBS snapshot checkpoints", async () => {

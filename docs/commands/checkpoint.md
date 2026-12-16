@@ -808,6 +808,11 @@ removed, retry the same checkpoint deletion to finish its recorded cleanup.
 An unavailable backing mapping or failed discovery retains the checkpoint;
 it does not count as completed cleanup.
 
+For brokered AWS forks from disk snapshots, the coordinator records temporary
+AMI cleanup before registration. If provisioning is interrupted, maintenance
+retries the deregistration and preserves the backing snapshot. Checkpoint
+deletion reports `checkpoint_in_use` while the cleanup record is unresolved.
+
 Direct Azure OS-disk deletion requires the ARM resource ID and Azure `uniqueId`
 saved when the snapshot was captured. Crabbox reads the current snapshot before
 deleting it and compares both values. A replacement at the same name, missing

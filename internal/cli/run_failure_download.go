@@ -31,6 +31,20 @@ func newRunExitWitness(output io.Writer) (*runExitWitness, error) {
 	return &runExitWitness{prefix: []byte("\x1eCRABBOX_RUN_" + nonce + ":"), output: output}, nil
 }
 
+func (w *runExitWitness) discardRefusedSetup() error {
+	if w == nil {
+		return nil
+	}
+	if w.started || w.invalid || len(w.pending) != 0 || w.exited && w.code != 7 {
+		return Exit(7, "SSH setup retry lacks an unstarted workload witness")
+	}
+	next, err := newRunExitWitness(w.output)
+	if err == nil {
+		*w = *next
+	}
+	return err
+}
+
 func (w *runExitWitness) Write(data []byte) (int, error) {
 	w.pending = append(w.pending, data...)
 	for len(w.pending) > 0 {
@@ -107,7 +121,7 @@ func (w *runExitWitness) finish(ctx context.Context, transportCode int, transpor
 	return w.code, nil, w.started && w.code != 0
 }
 
-func (w *runExitWitness) command(workdir string, env map[string]string, envFiles []string, command []string, shell bool, script *RunScriptSpec) string {
+func (w *runExitWitness) command(workdir string, env map[string]string, envFiles []string, command []string, shell bool, script *RunScriptSpec, startup ...sshCommandStartup) string {
 	var body string
 	var args []string
 	if script != nil {
@@ -123,7 +137,11 @@ func (w *runExitWitness) command(workdir string, env map[string]string, envFiles
 		body, args = `exec "$@"`, command
 	}
 	start := "printf " + shellQuote(string(w.prefix)+"start\x1f") + " >&2; "
-	inner := "bash -lc " + shellQuote(remoteBashLoginScript("{ "+start+"\n"+body+"\n}")) + " bash \"$1\""
+	body = "{ " + start + "\n" + body + "\n}"
+	if len(startup) > 0 {
+		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
+	}
+	inner := "bash -lc " + shellQuote(remoteBashLoginScript(body)) + " bash \"$1\""
 	for _, arg := range args {
 		inner += " " + shellQuote(arg)
 	}

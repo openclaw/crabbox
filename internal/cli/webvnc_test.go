@@ -541,6 +541,18 @@ func TestConnectWebVNCBridgeTransportRefusalClosesVNC(t *testing.T) {
 
 func TestWebVNCWebSocketHeaderDeadlineNetwork(t *testing.T) {
 	t.Parallel()
+	const headerBudget = time.Second
+	fixtureDialOptions := func(t *testing.T) *websocket.DialOptions {
+		t.Helper()
+		options, err := webVNCWebSocketDialOptions(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The dial-options test checks the production duration. Exercise the
+		// same transport behavior on real sockets with a shorter fixture budget.
+		options.HTTPClient.Transport.(*http.Transport).ResponseHeaderTimeout = headerBudget
+		return options
+	}
 	// Keep socket waits concurrent within one test slot, even on small runners.
 	var checks sync.WaitGroup
 	defer checks.Wait()
@@ -573,25 +585,22 @@ func TestWebVNCWebSocketHeaderDeadlineNetwork(t *testing.T) {
 			<-r.Context().Done()
 		}))
 		t.Cleanup(server.Close)
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		t.Cleanup(cancel)
-		options, err := webVNCWebSocketDialOptions(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		options := fixtureDialOptions(t)
 		start := time.Now()
 		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), options)
 		if conn != nil {
 			conn.CloseNow()
 		}
 		var timeout net.Error
-		if err == nil || !errors.As(err, &timeout) || !timeout.Timeout() || ctx.Err() != nil || time.Since(start) < 29*time.Second {
+		if err == nil || !errors.As(err, &timeout) || !timeout.Timeout() || ctx.Err() != nil || time.Since(start) < headerBudget {
 			t.Fatalf("header deadline elapsed=%s conn=%v err=%v caller=%v", time.Since(start), conn, err, ctx.Err())
 		}
 		t.Logf("actual header timeout after %s, caller deadline still live", time.Since(start))
 	})
 	run("upgraded session survives", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var handlers sync.WaitGroup
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handlers.Add(1)
@@ -617,17 +626,14 @@ func TestWebVNCWebSocketHeaderDeadlineNetwork(t *testing.T) {
 			// Server.Close does not join handlers for upgraded WebSockets.
 			handlers.Wait()
 		})
-		options, err := webVNCWebSocketDialOptions(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		options := fixtureDialOptions(t)
 		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), options)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer conn.CloseNow()
 		select {
-		case <-time.After(31 * time.Second):
+		case <-time.After(headerBudget + 100*time.Millisecond):
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -640,7 +646,7 @@ func TestWebVNCWebSocketHeaderDeadlineNetwork(t *testing.T) {
 			t.Fatalf("upgraded session failed after handshake limit: kind=%v payload=%q err=%v", kind, got, err)
 		}
 		handlers.Wait()
-		t.Log("actual upgraded websocket echoed data after 31 seconds")
+		t.Log("actual upgraded websocket echoed data after the header budget")
 	})
 }
 

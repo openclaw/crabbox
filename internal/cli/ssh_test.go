@@ -1630,11 +1630,13 @@ func TestRunSSHStreamRetriesOnlyMultiplexDescriptorFailures(t *testing.T) {
 		noControlMaster bool
 		authSecret      bool
 		failStderr      bool
+		refuseRetry     bool
 		wantCalls       int
 		wantCode        int
 		wantDirect      bool
 	}{
 		{name: "first multiplex retry succeeds", mode: "retry", wantCalls: 2},
+		{name: "expiry refuses mux retry before startup", mode: "retry", refuseRetry: true, wantCalls: 1, wantCode: 7},
 		{name: "repeated multiplex failure disables control master", mode: "fallback", wantCalls: 3, wantDirect: true},
 		{name: "generic transport failure is not replayed", mode: "generic", wantCalls: 1, wantCode: 255},
 		{name: "remote failure is not replayed", mode: "remote", wantCalls: 1, wantCode: 7},
@@ -1716,6 +1718,17 @@ printf 'executed once\n'
 			if test.failStderr {
 				stderrWriter = failingWriter{}
 			}
+			checks, started, finished := 0, 0, 0
+			var before *sshBeforeDispatch
+			if test.refuseRetry {
+				before = &sshBeforeDispatch{admit: func(context.Context) (func(), func(), error) {
+					checks++
+					if checks > 1 {
+						return nil, nil, Exit(7, "lease expired")
+					}
+					return func() { started++ }, func() { finished++ }, nil
+				}}
+			}
 			code, err := runSSHStreamResult(t.Context(), SSHTarget{
 				User:            "crabbox",
 				Host:            "203.0.113.10",
@@ -1723,7 +1736,10 @@ printf 'executed once\n'
 				FallbackPorts:   []string{},
 				NoControlMaster: test.noControlMaster,
 				AuthSecret:      test.authSecret,
-			}, "true", &stdout, stderrWriter)
+			}, "true", &stdout, stderrWriter, before)
+			if test.refuseRetry && (checks != 2 || finished != 1 || started != 0 || stdout.Len() != 0) {
+				t.Fatalf("refused mux retry: checks=%d started=%d finished=%d output=%q", checks, started, finished, stdout.String())
+			}
 			if code != test.wantCode {
 				t.Fatalf("exit=%d err=%v stderr=%q, want exit %d", code, err, stderr.String(), test.wantCode)
 			}
@@ -6922,5 +6938,43 @@ func TestCommandIntentShellSourceKeepsExistingShell(t *testing.T) {
 		if got := intent.ShellSource(); got != tc.want {
 			t.Fatalf("empty source shell=%t got=%q want=%q", tc.shell, got, tc.want)
 		}
+	}
+}
+
+func TestSSHDispatchAcceptsExtendedGrant(t *testing.T) {
+	target := nativeRuntimeTestTarget(t, false, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	expires := time.Now().Add(time.Minute).Truncate(time.Second)
+	reads, starts := 0, 0
+	before := &sshBeforeDispatch{readExpiry: func(context.Context) (time.Time, error) {
+		reads++
+		expires = expires.Add(time.Second)
+		return expires, nil
+	}, admit: func(context.Context) (func(), func(), error) { return func() { starts++ }, nil, nil }}
+	var output bytes.Buffer
+	code, err := runSSHStreamResult(ctx, target, "printf executed", &output, io.Discard, before)
+	if err != nil || code != 0 || output.String() != "executed" || reads != 2 || starts != 1 {
+		t.Fatalf("extended grant prevented dispatch: reads=%d starts=%d output=%q code=%d error=%v", reads, starts, output.String(), code, err)
+	}
+}
+
+func TestPlatformStreamsDispatchRefusal(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^$")
+	refused := errors.New("lease ended")
+	checked := false
+	err = runCommandWithPlatformStreams(cmd, io.Discard, io.Discard, func() error {
+		checked = true
+		if cmd.Stdout == nil || cmd.Stderr == nil {
+			t.Fatal("streams not prepared before validation")
+		}
+		return refused
+	})
+	if !checked || !errors.Is(err, refused) || cmd.Process != nil {
+		t.Fatalf("refused dispatch started: %v, %v", cmd.Process, err)
 	}
 }

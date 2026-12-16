@@ -4,6 +4,14 @@ import { AsyncMutex, KeyedAsyncMutex } from "./async-mutex";
 import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
+import {
+  awsTransientAMIKey,
+  AWSTransientAMIMaintenance,
+  visitAWSTransientAMIWakes,
+  awsTransientAMISettleMs,
+  awsTransientAMISnapshotPrefix,
+  type AWSTransientAMIRecord,
+} from "./aws-transient-ami";
 import { AWSVPCCache } from "./aws-vpc-cache";
 import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
@@ -80,6 +88,7 @@ import {
   requestGitHubCredential,
   verifiedPortalTokenExpiresAtForRevocation,
   verifiedUserTokenExpiresAtForRevocation,
+  type AdminGrantEnv,
   type AuthContext,
   type AuthRequestContext,
   type GitHubUserGrant,
@@ -106,6 +115,8 @@ import {
   type AWSMacHost,
   type AWSIngressConfig,
   type AWSPrivateWorkspaceConfig,
+  type AWSTransientAMILifecycle,
+  type AWSTransientAMIRegistration,
 } from "./aws";
 import {
   awsCleanupAuditMatchesLease,
@@ -144,11 +155,13 @@ import {
   checkpointImageBackfillKey,
   checkpointEventKey,
   checkpointKey,
+  checkpointResourceKey,
   checkpointLeaseSourceIdentity,
   checkpointLimits,
   checkpointUseKey,
   checkpointVisibleTo,
   claimCheckpointDeletion,
+  deferCheckpointExpiry,
   deferCheckpointImageRefresh,
   expireCheckpointClaims,
   failCheckpointCreateDefinitively,
@@ -178,6 +191,7 @@ import {
   validCheckpointID,
   validCheckpointRetention,
   validateCheckpointUse,
+  type CheckpointDeletionHold,
   type CheckpointImageBackfill,
   type CheckpointPrincipal,
 } from "./checkpoints";
@@ -334,7 +348,12 @@ import {
   putLeaseRecord,
   type LeaseIndexDescriptor,
 } from "./lease-record-store";
-import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
+import {
+  isRegisteredLease,
+  leaseHasEffectiveKeep,
+  leaseIsLive,
+  validRegisteredLeaseID,
+} from "./lease-state";
 import {
   MarketplaceInputError,
   marketplaceQuote,
@@ -514,6 +533,7 @@ import type {
   CoordinatorCheckpointRetention,
   CoordinatorCheckpointScope,
   CoordinatorCheckpointUseClaim,
+  CoordinatorCheckpointResourceClaim,
   CreateAttemptRecord,
   Env,
   ExternalRunnerInput,
@@ -1298,6 +1318,7 @@ export class FleetCoordinator {
   private readonly bridgeTickets: BridgeTickets;
   private readonly awsIngressOperationLock = new AsyncMutex();
   private readonly providerMaintenanceLock = new AsyncMutex();
+  private readonly alarmPlanLock = new AsyncMutex();
   private readonly webVNCCredentialHandoffs: WebVNCCredentialHandoffs;
   private readonly leaseProvisioning: LeaseProvisioningController;
   private capacityIndexRecovery = Promise.resolve();
@@ -1692,7 +1713,7 @@ export class FleetCoordinator {
         parts[0] === "v1" &&
         parts[1] === "leases" &&
         parts[2] &&
-        parts[3] === "resource-constrained" &&
+        (parts[3] === "resource-constrained" || parts[3] === "region-bound") &&
         parts.length === 4
       ) {
         return await this.createLease(request, undefined, undefined, undefined, parts[2]);
@@ -3735,6 +3756,7 @@ export class FleetCoordinator {
     await this.pruneExternalRunners();
     await this.maintainCheckpoints();
     await this.runAzureDeferredCleanups();
+    await this.runAWSTransientAMICleanups();
     await this.runAWSOrphanSweepIfDue("alarm");
     await this.runAzureOrphanSweepIfDue("alarm");
     await this.reconcileAWSIngressIfIdle();
@@ -4325,6 +4347,21 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const input = await readJson<LeaseRequest>(request);
+    if (input.awsRegionOnly !== undefined) {
+      return json({ error: "region_binding_requires_qualified_route" }, { status: 400 });
+    }
+    if (fixedLeaseID && pathParts(request)[3] === "region-bound") {
+      if (input.provider !== "aws" || !sanitizeAWSRegion(input.awsRegion)) {
+        return json(
+          {
+            error: "invalid_region_binding",
+            message: "Region-bound leases require AWS and an explicit awsRegion.",
+          },
+          { status: 400 },
+        );
+      }
+      input.awsRegionOnly = true;
+    }
     if (input.lifetimePolicy !== undefined && !isAdminRequest(request)) {
       return json(
         { error: "forbidden", message: "lifetime canary requires admin authentication" },
@@ -4919,7 +4956,8 @@ export class FleetCoordinator {
         sshFallbackPorts: config.sshFallbackPorts,
         ...(injectsSSHHostKey ? { sshHostKey: sshPublicKeyIdentity(config.sshHostPublicKey) } : {}),
         workRoot: config.workRoot,
-        keep: config.keep,
+        keep: config.keepSuppressed ?? config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
         // Capped offers require deletion at expiry and cannot enter stop-and-retain.
         lifetimePolicy: cost.pricingFallback?.maxHourlyUSD ? undefined : lifetimePolicy,
         ...(config.policyNotice ? { policyNotice: config.policyNotice } : {}),
@@ -5355,6 +5393,13 @@ export class FleetCoordinator {
         return true;
       },
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
+      dispatchIdentity: dispatched,
+      commitProviderWake: async (dueAt, callback) => {
+        await this.commitProviderWake(dueAt, async (transaction) => {
+          await callback(transaction);
+          return true;
+        });
+      },
       onProviderKeyCleanupPending: async (existingKey) => {
         const active = await this.state.runExclusive(async () => {
           const current = await this.getLease(dispatched.id);
@@ -5799,7 +5844,8 @@ export class FleetCoordinator {
         sshPort: config.sshPort,
         sshFallbackPorts: config.sshFallbackPorts,
         workRoot: config.workRoot,
-        keep: config.keep,
+        keep: config.keepSuppressed ?? config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
         lifetimePolicy: newLeaseLifetime(
           this.env,
           now,
@@ -6908,7 +6954,7 @@ export class FleetCoordinator {
         code: lease.code ?? false,
         ttlSeconds: lease.ttlSeconds,
         idleTimeoutSeconds: lease.idleTimeoutSeconds ?? lease.ttlSeconds,
-        keep: lease.keep,
+        keep: leaseHasEffectiveKeep(lease),
         ...(workspaceCapability
           ? workspaceCapability.recoveryLeaseRequestFields(workspace, recoveredServer)
           : {
@@ -8437,6 +8483,12 @@ export class FleetCoordinator {
       if (lease && requestAuthType(request) === "device") {
         return json({ lease: this.deviceLeaseRecord(lease) });
       }
+      const params = new URL(request.url).searchParams;
+      const authoritative = params.get("providerMetadata") === "authoritative";
+      // Run handoff needs the current grant, not new access or provider observations.
+      if (lease?.id === leaseID && !authoritative && params.get("projection") === "summary") {
+        return json({ lease: this.leaseForListRequest(leaseListSummary(lease), request, admin) });
+      }
       const refreshed =
         lease && this.leaseProviderAccessVisibleToRequest(lease, request, admin)
           ? await this.refreshLeaseAccessForResolution(lease)
@@ -8445,7 +8497,7 @@ export class FleetCoordinator {
         return notFound();
       }
       if (
-        new URL(request.url).searchParams.get("providerMetadata") === "authoritative" &&
+        authoritative &&
         leaseIsLive(refreshed) &&
         managedLeaseProvider(refreshed) === "aws" &&
         refreshed.cloudID
@@ -9376,6 +9428,16 @@ export class FleetCoordinator {
     }
     if (lease.runtimeAdapterDeleteRequestedAt) {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
+    }
+    // A legacy keep request must never turn an omitted delete choice into deletion.
+    if (lease.keepSuppressed && typeof body.delete !== "boolean") {
+      return json(
+        {
+          error: "explicit_release_required",
+          message: "Choose deletion explicitly with delete: true, or leave the lease to expire.",
+        },
+        { status: 409 },
+      );
     }
     const shouldDelete = body.delete ?? !lease.keep;
     if (!shouldDelete && this.blocksRetainedRelease(lease)) {
@@ -18381,6 +18443,14 @@ export class FleetCoordinator {
       checkpointID,
       principal,
       reason,
+      async (checkpoint, aliases, transaction) => {
+        const provider = this.provider(
+          checkpoint.provider,
+          checkpoint.scope.region,
+          checkpoint.scope.project,
+        );
+        return provider.checkpointDeletionHold?.(checkpoint, aliases, transaction);
+      },
     );
     if (claimed.checkpoint.state === "deleted") return json({ checkpointID, deleted: true });
     await this.scheduleCheckpointAlarm();
@@ -18520,10 +18590,17 @@ export class FleetCoordinator {
         checkpoint.retention.mode === "expire-unused" &&
         checkpoint.pinCount === 0 &&
         checkpoint.activeUseCount === 0 &&
+        !(Date.parse(checkpoint.unusedExpiryRetryAt ?? "") > now) &&
         Date.parse(checkpoint.lastUsedAt) + checkpoint.retention.unusedForSeconds * 1000 <= now
       ) {
-        await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
-        await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        const due = await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
+        try {
+          await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        } catch (error) {
+          if (!(error instanceof CheckpointError) || error.code !== "checkpoint_in_use")
+            throw error;
+          await deferCheckpointExpiry(this.state.storage, due);
+        }
         return;
       }
       if (
@@ -19836,7 +19913,11 @@ export class FleetCoordinator {
     }
   }
 
-  private async scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+  private scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+    return this.alarmPlanLock.run(() => this.planAndSetAlarm(maintenanceArmRevision));
+  }
+
+  private async planAndSetAlarm(maintenanceArmRevision?: number): Promise<void> {
     if (maintenanceArmRevision === undefined) this.alarmArmRevision += 1;
     const now = Date.now();
     const candidates: Array<{ time: number; dueAt: number; source: string; key: string }> = [];
@@ -20045,6 +20126,9 @@ export class FleetCoordinator {
         awsIngressReconcileRecordKey,
         awsIngressAlarm.dueAt,
       );
+    await this.provider("aws").visitCheckpointForkWakes?.((dueAt, source, key) =>
+      retainAlarm(Math.max(now + 1, dueAt), source, key, dueAt),
+    );
     const nextCheckpoint = await this.state.storage.list<CoordinatorCheckpointDueIndex>({
       prefix: checkpointDuePrefix,
       limit: 1,
@@ -20342,6 +20426,64 @@ export class FleetCoordinator {
     );
   }
 
+  private async runAWSTransientAMICleanups(): Promise<void> {
+    await this.providerMaintenanceLock.run(async () => {
+      await this.provider("aws").recoverCheckpointForks?.({
+        hasOwner: (identity, transaction) => this.providerRecoveryHasOwner(identity, transaction),
+        commitWake: (dueAt, write) => this.commitProviderWake(dueAt, write),
+      });
+    });
+  }
+
+  private async providerRecoveryHasOwner(
+    record: ProviderRecoveryIdentity,
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<boolean> {
+    if (await provisioningOwnsLease(storage, record.leaseID)) return true;
+    const lease = await storage.get<LeaseRecord>(leaseKey(record.leaseID), { noCache: true });
+    if (
+      !lease ||
+      lease.createdAt !== record.leaseCreatedAt ||
+      lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+      lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+      Number.isFinite(Date.parse(lease.provisioningRequestSettledAt ?? ""))
+    ) {
+      return false;
+    }
+    if (!interruptedProvisioningVersionMismatch(lease, this.coordinatorGeneration)) return true;
+    // Wait for the abandoned dispatch to settle. Instance cleanup retries do not own its AMI.
+    const observedAt = Date.parse(lease.provisioningRecoveryObservedAt ?? "");
+    return (
+      !Number.isFinite(observedAt) ||
+      Date.now() < observedAt + interruptedProvisioningDeploySettleMs
+    );
+  }
+
+  private async commitProviderWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean> {
+    // Request locks vary by runtime. Every alarm plan shares this lock with provider wakes.
+    return this.state.runExclusive(() =>
+      this.alarmPlanLock.run(async () => {
+        const runtime = this.state.provisioning;
+        if (!runtime) {
+          const changed = await this.state.storage.transaction(write);
+          if (changed && dueAt !== undefined) await this.planAndSetAlarm();
+          return changed;
+        }
+        return runtime.commitAndWake(async (transaction) => {
+          const changed = await write(transaction);
+          if (changed && dueAt !== undefined) {
+            const wake = await transaction.get<number | null>(legacyAlarmKey);
+            await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+          }
+          return changed;
+        });
+      }),
+    );
+  }
+
   private async runAzureDeferredCleanups(): Promise<void> {
     const now = Date.now();
     await this.visitStorageRecords<AzureDeferredCleanupRecord>(
@@ -20583,7 +20725,7 @@ export class FleetCoordinator {
           activeAWSLeases.push(lease);
           return;
         }
-        if (lease.keep || !lease.region) {
+        if (leaseHasEffectiveKeep(lease) || !lease.region) {
           return;
         }
         if (lease.cloudID && lease.releaseDeletesServer !== false) {
@@ -21913,7 +22055,7 @@ export class FleetCoordinator {
       pond: lease.pond,
       exposedPorts: lease.exposedPorts,
       market: lease.market,
-      keep: lease.keep,
+      keep: leaseHasEffectiveKeep(lease),
       ttlSeconds: lease.ttlSeconds,
       idleTimeoutSeconds: lease.idleTimeoutSeconds,
       estimatedHourlyUSD: lease.estimatedHourlyUSD,
@@ -26874,8 +27016,6 @@ function copyBridgeGrant(principal: CachedBridgeGrant): CachedBridgeGrant {
   };
 }
 
-type AdminGrantEnv = Pick<Env, "CRABBOX_ADMIN_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">;
-
 interface AdminGrantValidation {
   env: AdminGrantEnv;
   adminTokenHash?: string;
@@ -29025,7 +29165,7 @@ function pinnedHostConflict(config: LeaseConfig, leases: LeaseRecord[]): Respons
       (!lease.region || lease.region === providerRegionForConfig(config)) &&
       (leaseIsLive(lease) ||
         (!leaseProviderCleanupConfirmed(lease) &&
-          (lease.keep ||
+          (leaseHasEffectiveKeep(lease) ||
             lease.releaseDeletesServer === false ||
             Boolean(lease.cloudID) ||
             lease.provisioningResourceMayExist === true))),
@@ -30354,6 +30494,24 @@ interface ProviderProvisioningFailureEvidence {
   ownedKeyCleanupPending?: boolean;
 }
 
+interface ProviderRecoveryIdentity {
+  leaseID: string;
+  leaseCreatedAt: string;
+  dispatchStartedAt: string;
+  coordinatorGeneration: string;
+}
+
+export interface ProviderRecoveryContext {
+  hasOwner(
+    identity: ProviderRecoveryIdentity,
+    transaction?: CoordinatorStorageView,
+  ): Promise<boolean>;
+  commitWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean>;
+}
+
 export interface CloudProvider {
   blocksRetainedRelease?(lease: LeaseRecord): boolean;
   // No I/O or state mutation.
@@ -30489,6 +30647,11 @@ export interface CloudProvider {
   recoverCheckpointImage?(
     checkpoint: CoordinatorCheckpointRecord,
   ): Promise<ProviderImage | undefined>;
+  checkpointDeletionHold?: CheckpointDeletionHold;
+  recoverCheckpointForks?(context: ProviderRecoveryContext): Promise<void>;
+  visitCheckpointForkWakes?(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void>;
   deleteCheckpointImage?(checkpoint: CoordinatorCheckpointRecord): Promise<void>;
   checkpointImageNeedsRefresh?(image: Pick<ProviderImage, "kind" | "state">): boolean;
   getImage(imageID: string, kind?: string): Promise<ProviderImage>;
@@ -30599,6 +30762,14 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
+  dispatchIdentity?: Pick<
+    LeaseRecord,
+    "createdAt" | "provisioningRequestStartedAt" | "provisioningCoordinatorVersion"
+  >;
+  commitProviderWake?: (
+    dueAt: number,
+    callback: (transaction: CoordinatorStorageView) => Promise<void>,
+  ) => Promise<void>;
   canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
   providerScope?: string;
@@ -32798,6 +32969,21 @@ export class AWSProvider implements CloudProvider {
   async prepareLeaseConfig(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>> {
+    // Keep remains a client-local reuse choice. Strip it after replay checks so
+    // new brokered AWS VMs stay on the ordinary cleanup and orphan-sweep paths.
+    if (config.keep && config.target !== "macos") {
+      config = {
+        ...config,
+        keep: false,
+        keepSuppressed: true,
+        policyNotice: [
+          config.policyNotice,
+          "AWS lease policy ignores keep for the VM. The active lease remains reusable until expiry.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
+    }
     if (
       config.awsAMI ||
       this.env.CRABBOX_AWS_AMI?.trim() ||
@@ -33172,6 +33358,104 @@ export class AWSProvider implements CloudProvider {
     }
   }
 
+  private transientAMILifecycle(
+    leaseID: string,
+    accountID: string,
+    region: string,
+    operationClient: EC2SpotClient,
+    provisioning: ProviderProvisioningContext,
+  ): AWSTransientAMILifecycle {
+    const { dispatchIdentity: dispatch, commitProviderWake } = provisioning;
+    if (
+      !dispatch?.provisioningRequestStartedAt ||
+      !dispatch.provisioningCoordinatorVersion ||
+      !commitProviderWake
+    ) {
+      throw new Error("AWS transient AMI registration requires a persisted dispatch identity");
+    }
+    const scope = { accountID, region };
+    const identity = {
+      ...scope,
+      leaseID,
+      leaseCreatedAt: dispatch.createdAt,
+      dispatchStartedAt: dispatch.provisioningRequestStartedAt,
+      coordinatorGeneration: dispatch.provisioningCoordinatorVersion,
+    };
+    const keyFor = (registration: AWSTransientAMIRegistration) =>
+      awsTransientAMIKey({ ...scope, ...registration });
+    return {
+      reserve: async (registration) => {
+        const record = {
+          ...identity,
+          ...registration,
+          retryAt: Date.now() + awsTransientAMISettleMs,
+        };
+        await commitProviderWake(record.retryAt, async (transaction) => {
+          const lease = await transaction.get<LeaseRecord>(leaseKey(leaseID));
+          if (
+            !lease ||
+            lease.provider !== "aws" ||
+            lease.state !== "provisioning" ||
+            lease.createdAt !== record.leaseCreatedAt ||
+            lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+            lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+            awsProviderScopeAccount(lease.providerScope) !== accountID ||
+            Date.parse(lease.expiresAt) <= Date.now()
+          ) {
+            throw new CreateAttemptCanceledError();
+          }
+          const resource = await transaction.get<CoordinatorCheckpointResourceClaim>(
+            checkpointResourceKey("aws", scope, "aws-ebs-snapshot", registration.snapshotID),
+          );
+          if (resource || lease.checkpointID) {
+            const checkpoint = resource
+              ? await transaction.get<CoordinatorCheckpointRecord>(
+                  checkpointKey(resource.checkpointID),
+                )
+              : undefined;
+            if (
+              !checkpoint ||
+              checkpoint.state !== "ready" ||
+              checkpoint.generation !== resource?.generation ||
+              (lease.checkpointID && lease.checkpointID !== checkpoint.id)
+            ) {
+              throw new CheckpointError(
+                "checkpoint_in_use",
+                "AWS checkpoint cannot accept a transient AMI registration",
+              );
+            }
+          }
+          const key = awsTransientAMIKey(record);
+          if (await transaction.get(key)) {
+            throw new Error("AWS transient AMI registration already reserved");
+          }
+          await transaction.put(key, record);
+        });
+      },
+      capture: async (registration, imageID) => {
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (!current || (current.imageID && current.imageID !== imageID)) {
+            throw new Error("AWS transient AMI registration reservation changed");
+          }
+          await transaction.put(key, { ...current, imageID });
+        });
+      },
+      complete: async (registration, imageID) => {
+        const image = await operationClient.findTransientAMI(registration, accountID, imageID);
+        if (image && !image.deregistered) return;
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (current && (!current.imageID || current.imageID === imageID)) {
+            await transaction.delete(key);
+          }
+        });
+      },
+    };
+  }
+
   async createServerWithFallback(
     config: ReturnType<typeof leaseConfig>,
     leaseID: string,
@@ -33251,6 +33535,17 @@ export class AWSProvider implements CloudProvider {
                   ? { reserveCandidate: provisioning.reserveCandidate }
                   : {}),
                 vpcCache: new AWSVPCCache(this.storage, authenticatedAccount, region),
+                ...(config.awsSnapshot
+                  ? {
+                      transientAMIs: this.transientAMILifecycle(
+                        leaseID,
+                        authenticatedAccount,
+                        region,
+                        operationClient,
+                        provisioning,
+                      ),
+                    }
+                  : {}),
                 onOwnedKeyCleanupRequired: async (existingKey: boolean) => {
                   await provisioning.onProviderKeyCleanupPending?.(existingKey);
                   ownedKeyRequiresCleanup = true;
@@ -34071,6 +34366,41 @@ export class AWSProvider implements CloudProvider {
       );
     }
     return { ...image, accountID: identity.account };
+  }
+
+  recoverCheckpointForks(context: ProviderRecoveryContext): Promise<void> {
+    return new AWSTransientAMIMaintenance(this.env, this.storage, context).run();
+  }
+
+  visitCheckpointForkWakes(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void> {
+    return visitAWSTransientAMIWakes(this.storage, (dueAt, key) =>
+      visit(dueAt, "aws-transient-ami", key),
+    );
+  }
+
+  async checkpointDeletionHold(
+    checkpoint: CoordinatorCheckpointRecord,
+    aliases: Parameters<CheckpointDeletionHold>[1],
+    transaction: CoordinatorStorageView,
+  ): Promise<string | undefined> {
+    const { accountID, region } = checkpoint.scope;
+    if (!accountID) return undefined;
+    const holds = await Promise.all(
+      aliases
+        .filter((alias) => alias.kind === "aws-ebs-snapshot")
+        .map(({ id }) =>
+          transaction.list({
+            prefix: awsTransientAMISnapshotPrefix(accountID, region, id),
+            limit: 1,
+            noCache: true,
+          }),
+        ),
+    );
+    return holds.some((hold) => hold.size > 0)
+      ? "Checkpoint has pending AMI cleanup. The coordinator retries cleanup automatically. Retry deletion after cleanup finishes."
+      : undefined;
   }
 
   async deleteCheckpointImage(checkpoint: CoordinatorCheckpointRecord): Promise<void> {

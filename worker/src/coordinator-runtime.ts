@@ -203,7 +203,8 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
     path[1] === "leases" &&
     path[2] &&
     (path.length === 3 ||
-      (path.length === 4 && ["from-checkpoint", "resource-constrained"].includes(path[3] ?? "")))
+      (path.length === 4 &&
+        ["from-checkpoint", "resource-constrained", "region-bound"].includes(path[3] ?? "")))
   ) {
     return "direct";
   }

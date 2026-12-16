@@ -1,6 +1,6 @@
 import type { CoordinatorStorageView } from "./coordinator-runtime";
 import { leaseProviderCleanupConfirmed } from "./lease-cleanup";
-import { isRegisteredLease, leaseIsLive } from "./lease-state";
+import { isRegisteredLease, leaseHasEffectiveKeep, leaseIsLive } from "./lease-state";
 import type { LeaseRecord } from "./types";
 
 export const leaseMaintenancePrefix = "lease-maintenance:";
@@ -13,7 +13,8 @@ export const leaseCurrentKey = (leaseID: string): string => `${leaseCurrentPrefi
 export function leaseIsListedCurrent(lease: LeaseRecord): boolean {
   return Boolean(
     leaseIsLive(lease) ||
-    ((lease.keep || lease.releaseDeletesServer === false) && !leaseProviderCleanupConfirmed(lease)),
+    ((leaseHasEffectiveKeep(lease) || lease.releaseDeletesServer === false) &&
+      !leaseProviderCleanupConfirmed(lease)),
   );
 }
 

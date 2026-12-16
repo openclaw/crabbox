@@ -32,6 +32,8 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 		wantRejected         bool
 	}{
 		{name: "fixed AWS", provider: "aws", wantRejected: true},
+		{name: "region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, wantRejected: true},
+		{name: "ambiguous region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, ambiguousFirst: true},
 		{name: "fixed Azure", provider: "azure", wantRejected: true},
 		{name: "resource constrained", provider: "aws", flags: []string{"--min-vcpus", "4"}, wantRejected: true},
 		{name: "timing opt out", provider: "aws", withoutTiming: true},
@@ -61,7 +63,9 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 			var creates, reads, redirects atomic.Int32
 			path := "/v1/leases/" + leaseID
 			method := http.MethodPut
-			if len(tc.flags) > 0 {
+			if len(tc.flags) > 0 && tc.flags[0] == "--aws-region-only" {
+				path += "/region-bound"
+			} else if len(tc.flags) > 0 {
 				path += "/resource-constrained"
 			}
 			if tc.withoutFixedID {

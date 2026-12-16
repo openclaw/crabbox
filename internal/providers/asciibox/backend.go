@@ -360,7 +360,7 @@ func (b *backend) ReleaseLeaseWithOutcome(ctx context.Context, req core.ReleaseL
 		ctx, cancel := context.WithTimeout(ctx, boxReleaseTimeout)
 		defer cancel()
 		ctx = withBoxCleanupProgress(ctx, b.rt.Stderr)
-		return b.releaseFixed(ctx, cfg, client, claim, func(box boxData) {
+		return b.releaseFixed(ctx, cfg, client, claim, "", func(box boxData) {
 			if req.GuardedRemoteCleanup != nil {
 				lease := req.Lease
 				lease.Server = fixedBoxServer(cfg, box, claim)

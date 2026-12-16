@@ -909,7 +909,7 @@ exit 0
 					}
 					ids = append(ids, body.LeaseID)
 					events = append(events, "acquire:"+body.LeaseID)
-					lease := CoordinatorLease{ID: body.LeaseID, Slug: body.Slug, Provider: provider.Spec().Name, TargetOS: targetLinux, Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: port, SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc", WorkRoot: "/work", State: "active"}
+					lease := CoordinatorLease{ID: body.LeaseID, Slug: body.Slug, Provider: provider.Spec().Name, TargetOS: targetLinux, Host: "127.0.0.1", SSHUser: "crabbox", SSHPort: port, SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICFNHmH+uXzuQadD4Pg9JhPQvl5fkM4L9spUDQ/mI+pc", WorkRoot: "/work", State: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339Nano)}
 					if len(ids) == 2 {
 						lease.SSHUser = "replacement"
 					}

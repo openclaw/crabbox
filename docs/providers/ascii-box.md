@@ -138,6 +138,12 @@ policy. Reclaim cannot move claims that have entered cleanup or whose recorded
 no-env policy is incompatible with the request. Status and stop do not transfer
 repository ownership.
 
+Completed fixed-ID Linux leases also support [`exec`](../commands/exec.md) without
+workspace sync and [`stop --current-repo`](../commands/stop.md#repository-scoped-cleanup).
+Execution verifies the current repository, native identity, and creation privacy
+policy. It holds the claim through SSH cleanup, so a concurrent release waits.
+Commands do not extend Boat's absolute stop deadline.
+
 ### Native identity and timestamp tolerance
 
 Identity requires an exact Box `id` match and a valid API `createdAt` within

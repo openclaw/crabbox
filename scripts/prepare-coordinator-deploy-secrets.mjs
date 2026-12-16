@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { policyReplacementOptions } from "./deploy-coordinator.mjs";
 
 function fail(message) {
   console.error(`::error::${message}`);
@@ -37,6 +38,26 @@ if (bundle) {
 }
 
 const adapterBundle = process.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON;
+if (process.env.DISABLE_SCOPED_RUNTIME_ADAPTER === "true") {
+  if (adapterBundle) {
+    fail(
+      "Remove CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON from the coordinator GitHub environment before disabling the scoped adapter.",
+    );
+  }
+  try {
+    const replacement = policyReplacementOptions();
+    if (
+      replacement.acknowledgeReplacement ||
+      replacement.replacementOverrides ||
+      replacement.expectedLivePolicySHA256 ||
+      process.env.CLEAR_DAYTONA_SNAPSHOT === "true"
+    ) {
+      fail("Dispatch runtime adapter revocation separately from other production changes.");
+    }
+  } catch (error) {
+    fail(error.message);
+  }
+}
 if (adapterBundle) {
   const invalidAdapter =
     "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON requires the connector token, adapter ID, runtime owner and runtime organization, with only an optional distinct lifecycle token, in their supported formats.";
