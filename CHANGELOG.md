@@ -4,7 +4,7 @@
 
 ### Added
 
-- Coordinator: restrict an individual runtime adapter and its registered leases to one signed GitHub requester. Add explicit CLI workspace create, status, and generation-fenced release.
+- Coordinator: restrict an individual runtime adapter and its registered leases to one signed GitHub requester. Add explicit CLI workspace create, status, and generation-fenced release. [PR 3408](https://github.com/openclaw/crabbox/pull/3408)
 - Boat: execute commands on completed fixed-ID Linux leases with `crabbox exec` and release them with repository-scoped `stop --current-repo`. [PR 3404](https://github.com/openclaw/crabbox/pull/3404).
 - AWS: bind candidate developer-image bakes to one region before allocating their fixed leases. [PR 3395](https://github.com/openclaw/crabbox/pull/3395).
 - Coordinator: read an exact lease with `crabbox admin leases --id`, without scanning lease history. [PR 3393](https://github.com/openclaw/crabbox/pull/3393).
