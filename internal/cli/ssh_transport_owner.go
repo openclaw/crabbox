@@ -41,7 +41,6 @@ type sshTransportOwnerRequest struct {
 	HostKeyAlias           string   `json:"hostKeyAlias,omitempty"`
 	SSHHostKey             string   `json:"sshHostKey,omitempty"`
 	DisableHostKeyChecking bool     `json:"disableHostKeyChecking,omitempty"`
-	TargetOS               string   `json:"targetOS,omitempty"`
 	ChildEnvDenylist       []string `json:"childEnvDenylist,omitempty"`
 }
 
@@ -76,8 +75,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		User:         target.User, Host: target.Host, Port: target.Port,
 		Key: target.Key, CertificateFile: target.CertificateFile, KnownHostsFile: target.KnownHostsFile,
 		HostKeyAlias: target.HostKeyAlias, SSHHostKey: target.SSHHostKey,
-		DisableHostKeyChecking: target.DisableHostKeyChecking, TargetOS: target.TargetOS,
-		ChildEnvDenylist: target.ChildEnvDenylist,
+		DisableHostKeyChecking: target.DisableHostKeyChecking, ChildEnvDenylist: target.ChildEnvDenylist,
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
 	if err != nil {
@@ -174,7 +172,7 @@ func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
 	defer cancel()
 	// A requester that disconnects abandons its pending master launch.
 	go func() {
-		_, _ = conn.Read(make([]byte, 1))
+		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
 	var response sshTransportOwnerResponse
@@ -195,8 +193,10 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	if err := ensureSSHControlDirectory(target); err != nil {
 		return err
 	}
-	args := append([]string{"-o", "ControlMaster=auto", "-o", "ControlPersist=10m"}, sshBaseArgsWithOptions(target, "10", "1")...)
-	args = append(args, "--", target.User+"@"+target.Host)
+	// The owner runs without CRABBOX_SSH_TRANSPORT_OWNER, so these arguments
+	// select the persistent lease master. A readiness-sized budget keeps a
+	// booting host from doubling each client probe.
+	args := append(sshBaseArgsWithOptions(target, "5", "1"), "--", target.User+"@"+target.Host)
 	key := strings.Join(args, "\x00")
 	o.mu.Lock()
 	lock := o.locks[key]
@@ -269,12 +269,20 @@ func (r sshTransportOwnerRequest) target() (SSHTarget, error) {
 			return invalid("environment")
 		}
 	}
+	// Only the lease's own key, and trust files inside that lease directory,
+	// may own a persistent master.
+	leaseDir := filepath.Dir(r.Key)
+	key, err := TestboxKeyPath(filepath.Base(leaseDir))
+	if err != nil || leaseDir != filepath.Dir(key) ||
+		r.KnownHostsFile != "" && r.KnownHostsFile != filepath.Join(leaseDir, "known_hosts") ||
+		r.CertificateFile != "" && filepath.Dir(r.CertificateFile) != leaseDir {
+		return invalid("a non-lease transport")
+	}
 	target := SSHTarget{
 		User: r.User, Host: r.Host, Port: r.Port, Key: r.Key, CertificateFile: r.CertificateFile,
 		KnownHostsFile: r.KnownHostsFile, HostKeyAlias: r.HostKeyAlias, SSHHostKey: r.SSHHostKey,
-		DisableHostKeyChecking: r.DisableHostKeyChecking, TargetOS: r.TargetOS, ChildEnvDenylist: r.ChildEnvDenylist,
+		DisableHostKeyChecking: r.DisableHostKeyChecking, ChildEnvDenylist: r.ChildEnvDenylist,
 	}
-	// Only canonical lease credentials and host trust may own a persistent master.
 	if !reusableLeaseSSHControl(target) {
 		return invalid("a non-lease transport")
 	}

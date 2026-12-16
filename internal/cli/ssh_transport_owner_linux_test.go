@@ -192,6 +192,22 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 	if replacement == 0 || replacement == workload || master(ownerPath) != control || handshakes()-before != 3 {
 		t.Fatalf("lost workload master was not replaced by the owner: old=%d new=%d handshakes=%d", workload, replacement, handshakes()-before)
 	}
+	if err := syscall.Kill(control, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for master(ownerPath) != 0 {
+		if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+			t.Fatal("killed owner-control master remained reachable")
+		}
+	}
+	if adopted := invoke(endpoint); len(adopted) != 0 {
+		t.Fatalf("reconnecting invocation left descendants: %v", adopted)
+	}
+	lostControl := control
+	control = master(ownerPath)
+	if control == 0 || control == lostControl || master(workloadPath) != replacement || handshakes()-before != 4 {
+		t.Fatalf("lost owner-control master was not replaced by the owner: old=%d new=%d handshakes=%d", lostControl, control, handshakes()-before)
+	}
 
 	// The launcher lives only for the parent invocation; masters keep their lease lifetime.
 	if err := ownerInput.Close(); err != nil {
@@ -216,6 +232,29 @@ func TestSSHTransportOwnerKeepsLeaseMastersOutsideGuardedTree(t *testing.T) {
 		if unix.Kill(pid, 0) == nil && !sshTransportOwnerTestZombie(pid) {
 			t.Fatalf("lease cleanup left master %d running", pid)
 		}
+	}
+}
+
+func TestSSHTransportOwnerRefusesCredentialsOutsideLease(t *testing.T) {
+	isolateTestUserDirs(t)
+	key, _, err := EnsureTestboxKey(sshTransportOwnerTestLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaseDir := filepath.Dir(key)
+	personal := filepath.Join(t.TempDir(), "id_ed25519")
+	for name, request := range map[string]sshTransportOwnerRequest{
+		"personal key with lease trust": {Key: personal, KnownHostsFile: filepath.Join(leaseDir, "known_hosts")},
+		"lease key with outside trust":  {Key: key, KnownHostsFile: filepath.Join(t.TempDir(), "known_hosts")},
+		"outside certificate":           {Key: key, CertificateFile: personal + "-cert.pub"},
+	} {
+		request.User, request.Host, request.Port = "fixture", "127.0.0.1", "22"
+		if _, err := request.target(); err == nil {
+			t.Errorf("%s: owner accepted credentials outside the lease", name)
+		}
+	}
+	if _, err := (sshTransportOwnerRequest{User: "fixture", Host: "127.0.0.1", Port: "22", Key: key}).target(); err != nil {
+		t.Fatalf("lease credentials were refused: %v", err)
 	}
 }
 
