@@ -74,7 +74,23 @@ CLI calls `whoami` to confirm the credential works.
 GitHub user tokens create and use normal leases by default. The token payload
 can never carry an `admin` claim; deployments may grant admin at request time by
 listing immutable `github:<numeric-id>` values in
-`CRABBOX_GITHUB_ADMIN_OWNERS`.
+`CRABBOX_GITHUB_ADMIN_OWNERS`. Set `CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER` to
+one canonical `github:<numeric-id>` to add an administrator independently of
+that list. Both bindings use the same GitHub membership checks. Adding or
+removing an effective grant invalidates the previous admin bridge generation.
+
+For the protected GitHub deployment, set the supplemental grant as a secret in
+the coordinator environment and deploy from the default branch. To revoke the
+grant, coordinate with deployment writers and remove the GitHub secret from
+the coordinator environment and any applicable repository or organization
+scope. Drain earlier deploys that could have captured the grant before the
+deployment owner deletes the Worker binding. Verify the serving binding is
+absent and recheck the affected account's admin status through `GET /v1/whoami`
+with its signed session. Recover by deploying forward with the grant absent.
+If rollback is needed, use a verified post-revocation version that excludes the
+supplemental grant and recheck the account's admin status after deployment.
+Ordinary deploys preserve deployed Worker secrets when they are absent from
+the input.
 
 ### Upgrading legacy email-owned resources
 

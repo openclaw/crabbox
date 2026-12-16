@@ -88,6 +88,7 @@ import {
   requestGitHubCredential,
   verifiedPortalTokenExpiresAtForRevocation,
   verifiedUserTokenExpiresAtForRevocation,
+  type AdminGrantEnv,
   type AuthContext,
   type AuthRequestContext,
   type GitHubUserGrant,
@@ -27014,8 +27015,6 @@ function copyBridgeGrant(principal: CachedBridgeGrant): CachedBridgeGrant {
     ...(principal.githubGrant ? { githubGrant: principal.githubGrant } : {}),
   };
 }
-
-type AdminGrantEnv = Pick<Env, "CRABBOX_ADMIN_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">;
 
 interface AdminGrantValidation {
   env: AdminGrantEnv;

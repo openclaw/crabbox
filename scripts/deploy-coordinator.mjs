@@ -12,6 +12,7 @@ import {
   normalizeOverrides,
   policyDigest,
   readCoordinatorPolicySnapshot,
+  runtimeAdapterIDBinding,
   verifyCoordinatorLeasePolicy,
 } from "./verify-coordinator-lease-policy.mjs";
 
@@ -146,6 +147,30 @@ export async function deployCoordinator({
   });
   const options = { accountId, apiToken, fetchImpl };
   const baseline = await readCoordinatorPolicySnapshot(options);
+  const secretsPath = secretsFile ? path.resolve(workerDirectory, secretsFile) : undefined;
+  let inspectedSecretsFile;
+  if (baseline.retiredAdapterCredentials) {
+    let secrets = {};
+    if (secretsPath) {
+      const { parseWranglerSecrets } = await import("../worker/scripts/parse-wrangler-secrets.mjs");
+      inspectedSecretsFile = fs.readFileSync(secretsPath);
+      secrets = parseWranglerSecrets(inspectedSecretsFile.toString("utf8"), childEnv);
+    }
+    const restoresAdapterID =
+      Object.hasOwn(secrets, runtimeAdapterIDBinding) ||
+      Object.hasOwn(source.vars ?? {}, runtimeAdapterIDBinding);
+    if (
+      restoresAdapterID &&
+      baseline.retiredAdapterCredentials.some((key) => {
+        const token = secrets[key];
+        return typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token);
+      })
+    ) {
+      throw new Error(
+        "Re-enabling this adapter requires an explicit credential for each reserved role. Rotate the role or safely retire its binding first.",
+      );
+    }
+  }
   if (replacing && policyDigest(baseline.document) !== expectedLivePolicySHA256)
     throw new Error(
       "Live lease policy no longer matches the reviewed replacement baseline; no deployment performed.",
@@ -176,7 +201,8 @@ export async function deployCoordinator({
     });
     if (
       fs.readFileSync(configPath, "utf8") !== configBytes ||
-      fs.readFileSync(sourcePath, "utf8") !== sourceBytes
+      fs.readFileSync(sourcePath, "utf8") !== sourceBytes ||
+      (inspectedSecretsFile !== undefined && !fs.readFileSync(secretsPath).equals(inspectedSecretsFile))
     )
       throw new Error("Deployment configuration changed after preparation; deployment stopped.");
     const outputPath = path.join(scratch, "wrangler-output.jsonl");
@@ -191,7 +217,7 @@ export async function deployCoordinator({
           configPath,
           "--tag",
           sha,
-          ...(secretsFile ? ["--secrets-file", secretsFile] : []),
+          ...(secretsPath ? ["--secrets-file", secretsPath] : []),
         ],
         {
           cwd: workerDirectory,

@@ -16,6 +16,7 @@ import {
 import { codeOriginForLease } from "../src/code-origin";
 import { prepareCoordinatorRequest } from "../src/coordinator-entry";
 import { base64URL } from "../src/encoding";
+import { GitHubAuthorizationError } from "../src/github-membership";
 import { errorMessage, json, redactDiagnosticSecrets, requestOwner } from "../src/http";
 import { MISSING_ORG_KEY, requestOrg, requestOrgLabel } from "../src/org-identity";
 import type { Env } from "../src/types";
@@ -160,6 +161,78 @@ describe("coordinator auth", () => {
       expect(api.request.headers.get("x-crabbox-admin")).toBe("true");
     },
   );
+
+  it.each([
+    ["github:12345", true],
+    ["github:23456", true],
+    ["github:34567", false],
+  ])("applies the effective GitHub admin grant to %s", async (owner, admin) => {
+    const env = {
+      CRABBOX_SESSION_SECRET: "session-secret",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345",
+      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456",
+    } as Env;
+    const token = await issueUserToken(env, {
+      owner,
+      ownerSource: "github-verified-email",
+      org: "example-org",
+      login: "example-user",
+      githubAccessToken: "github-access-token",
+    });
+    const request = new Request("https://example.test/v1/whoami", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const prepared = await prepareCoordinatorRequest(request, env, allowGitHubMembership);
+    if ("response" in prepared) throw new Error("member's GitHub token was rejected");
+    expect(prepared.request.headers.get("x-crabbox-admin")).toBe(String(admin));
+    expect(prepared.request.headers.get("x-crabbox-admin-grant-version")).toBe(
+      await adminGrantVersion(env),
+    );
+
+    const originalEnv = { ...env, CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: undefined };
+    const removed = await prepareCoordinatorRequest(request, originalEnv, allowGitHubMembership);
+    if ("response" in removed) throw new Error("member's GitHub token was rejected after removal");
+    expect(removed.request.headers.get("x-crabbox-admin")).toBe(String(owner === "github:12345"));
+    expect(removed.request.headers.get("x-crabbox-admin-grant-version")).toBe(
+      await adminGrantVersion(originalEnv),
+    );
+
+    const denied = await prepareCoordinatorRequest(request, env, {
+      githubMembership: async () => {
+        throw new GitHubAuthorizationError("membership denied");
+      },
+    });
+    expect(denied).toMatchObject({ authenticated: false, response: { status: 401 } });
+  });
+
+  it("changes the bridge generation only when the supplemental owner adds a grant", async () => {
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345",
+    };
+    const version = await adminGrantVersion(env);
+    const supplementalVersion = await adminGrantVersion({
+      ...env,
+      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456",
+    });
+    expect(supplementalVersion).not.toBe(version);
+    expect(supplementalVersion).toBe(
+      await adminGrantVersion({ ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:23456,github:12345" }),
+    );
+    const unchangedVersions = await Promise.all(
+      [
+        "github:12345",
+        "github:23456,github:34567",
+        " github:23456",
+        "GITHUB:23456",
+        "github:023456",
+        "github:9007199254740992",
+        "operator@example.com",
+        { owner: "github:23456" } as unknown as string,
+      ].map((owner) => adminGrantVersion({ ...env, CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: owner })),
+    );
+    expect(unchangedVersions).toEqual(unchangedVersions.map(() => version));
+  });
 
   it("keeps colliding org labels distinct after coordinator authentication", async () => {
     const sharedEnv = {

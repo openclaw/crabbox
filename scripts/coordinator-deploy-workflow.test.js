@@ -54,8 +54,10 @@ function fixture(t, overrides = {}) {
       RUNNER_TEMP: runnerTemp,
       CRABBOX_ARTIFACTS_CREDENTIALS_JSON: "",
       CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: "",
+      CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "",
       CRABBOX_DAYTONA_SNAPSHOT: "",
       CLEAR_DAYTONA_SNAPSHOT: "",
+      DISABLE_SCOPED_RUNTIME_ADAPTER: "",
       GITHUB_SHA: sha,
       CRABBOX_ARTIFACTS_ACCESS_KEY_ID: "synthetic-ignored-direct-access-id",
       CRABBOX_ARTIFACTS_SECRET_ACCESS_KEY: "synthetic-ignored-direct-secret-key",
@@ -80,6 +82,10 @@ function runDeploy(t, overrides = {}) {
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const args = process.argv.slice(2);
+if (args[0]?.endsWith("/verify-coordinator-lease-policy.mjs")) {
+  fs.appendFileSync(process.env.COMMAND_LOG, JSON.stringify({ command: "node", args }) + "\\n");
+  process.exit(Number(process.env.SNAPSHOT_EXIT_CODE || 0));
+}
 if (args[0]?.endsWith("/deploy-coordinator.mjs")) {
   const event = { command: "node", args };
   const index = args.indexOf("--secrets-file");
@@ -114,7 +120,7 @@ if (event.command === "npm") {
   event.secrets = JSON.parse(fs.readFileSync(0, "utf8"));
 }
 fs.appendFileSync(process.env.COMMAND_LOG, JSON.stringify(event) + "\\n");
-if (event.command === "npm") process.exit(Number(process.env.DEPLOY_EXIT_CODE || 0));
+process.exit(Number(process.env.BULK_EXIT_CODE || 0));
 `,
       { mode: 0o755 },
     );
@@ -304,6 +310,11 @@ test("coordinator deploy keeps optional credentials with the serialized environm
     /secrets\.CRABBOX_RUNTIME_ADAPTER_(?:CONNECTOR_TOKEN|LIFECYCLE_TOKEN|CONNECTOR_ID|OWNER|ORG)/,
   );
   assert.doesNotMatch(workflow, /(?:vars|inputs)\.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON/);
+  assert.ok(
+    workflow.includes(
+      "CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: ${{ secrets.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER }}",
+    ),
+  );
   assert.match(
     workflow,
     /paths:\n(?:      - .*\n)*      - "scripts\/prepare-coordinator-deploy-secrets\.mjs"/,
@@ -316,7 +327,12 @@ test("coordinator deploy keeps optional credentials with the serialized environm
 });
 
 for (const [label, env, expected] of [
-  ["neither input", {}, undefined],
+  ["no inputs", {}, undefined],
+  [
+    "supplemental GitHub admin",
+    { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456" },
+    { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456" },
+  ],
   ["snapshot only", { CRABBOX_DAYTONA_SNAPSHOT: snapshot }, { CRABBOX_DAYTONA_SNAPSHOT: snapshot }],
   [
     "artifact only",
@@ -371,6 +387,11 @@ for (const [label, env, expected] of [
     assert.equal(deployed.stdout + deployed.stderr, "");
     assert.equal(deployed.events.length, 1);
     assertDeploy(deployed.events[0], expected);
+    const adminOwner = env.CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER;
+    if (adminOwner) {
+      assert.ok(!(deployed.stdout + deployed.stderr).includes(adminOwner));
+      assert.ok(!JSON.stringify(deployed.events[0].args).includes(adminOwner));
+    }
   });
 }
 
@@ -496,6 +517,22 @@ for (const [label, bundle] of invalidAdapterBundles) {
   });
 }
 
+test("a malformed supplemental GitHub owner stops the deployment", (t) => {
+  const env = { CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER: "github:23456,github:34567" };
+  const prepared = runPrepare(t, env);
+  assert.equal(prepared.status, 1);
+  assert.equal(prepared.contents, "");
+  assert.equal(prepared.mode, 0o644);
+  assert.equal(
+    prepared.stderr,
+    "::error::CRABBOX_GITHUB_ADDITIONAL_ADMIN_OWNER must be one canonical github:<numeric-id>.\n",
+  );
+  const deployed = runDeploy(t, env);
+  assert.equal(deployed.status, 1);
+  assert.equal(deployed.stderr, prepared.stderr);
+  assert.deepEqual(deployed.events, []);
+});
+
 test("connector identity boundary values are preserved exactly", (t) => {
   const expected = {
     ...connectorConfig,
@@ -568,6 +605,69 @@ for (const withArtifacts of [false, true]) {
     assertDeploy(result.events[0], withArtifacts ? artifactPair : undefined);
   });
 }
+
+test("adapter revocation removes only the scoped ID before the tagged deploy", (t) => {
+  const result = runDeploy(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    CRABBOX_ARTIFACTS_CREDENTIALS_JSON: JSON.stringify(artifactPair),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.events.length, 3);
+  assert.deepEqual(result.events[0], {
+    command: "node",
+    args: ["../scripts/verify-coordinator-lease-policy.mjs", "--require-valid-snapshot"],
+  });
+  assert.deepEqual(result.events[1], {
+    command: "npx",
+    args: ["wrangler", "secret", "bulk", "--name", "crabbox-coordinator"],
+    secrets: { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: null },
+  });
+  assertDeploy(result.events[2], artifactPair);
+});
+
+test("adapter revocation rejects any populated source bundle without mutation", (t) => {
+  const result = runDeploy(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Remove CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON/);
+  assert.deepEqual(result.events, []);
+});
+
+test("adapter revocation rejects other production changes in the same dispatch", (t) => {
+  for (const other of [
+    { CLEAR_DAYTONA_SNAPSHOT: "true" },
+    { CRABBOX_ACKNOWLEDGE_LEASE_POLICY_REPLACEMENT: "1" },
+    { CRABBOX_LEASE_POLICY_REPLACEMENT: "{}" },
+    { CRABBOX_EXPECTED_LIVE_LEASE_POLICY_SHA256: "a".repeat(64) },
+  ]) {
+    const result = runDeploy(t, { DISABLE_SCOPED_RUNTIME_ADAPTER: "true", ...other });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Dispatch runtime adapter revocation separately/);
+    assert.deepEqual(result.events, []);
+  }
+});
+
+test("adapter revocation stops before mutation after a failed policy snapshot", (t) => {
+  const result = runDeploy(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    SNAPSHOT_EXIT_CODE: "17",
+  });
+  assert.equal(result.status, 17);
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].command, "node");
+});
+
+test("adapter revocation stops after a failed bulk mutation", (t) => {
+  const result = runDeploy(t, {
+    DISABLE_SCOPED_RUNTIME_ADAPTER: "true",
+    BULK_EXIT_CODE: "17",
+  });
+  assert.equal(result.status, 17);
+  assert.equal(result.events.length, 2);
+  assert.equal(result.events[1].command, "npx");
+});
 
 test("invalid bundle prevents an otherwise valid clear request", (t) => {
   const result = runDeploy(t, {

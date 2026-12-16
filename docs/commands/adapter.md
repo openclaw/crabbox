@@ -196,6 +196,14 @@ the new internal route before enabling the token. An older Fleet rejects
 that route, so release stays unconfirmed. Supply the token through the
 coordinator deployment owner.
 
+To disable both scoped roles, release and verify cleanup of their registered
+workspaces, then stop the connector. Follow the
+[coordinator deployment procedure](../operations.md#runtime-adapter-credential-deployment)
+to remove the source bundle and dispatch `disableScopedRuntimeAdapter` from
+the default branch. The workflow clears the adapter ID and verifies its
+absence on the serving version. Both token values remain reserved at ingress,
+so an overlapping value still fails broader authentication.
+
 Switch an existing adapter in place only when its durable claim has the exact
 owner and organization configured for the connector. A mismatch returns
 `409 adapter_id_conflict` when the connector requests a ticket and persists
