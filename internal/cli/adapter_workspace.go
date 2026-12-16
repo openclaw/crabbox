@@ -139,8 +139,9 @@ func (c *CoordinatorClient) releaseAdapterWorkspace(ctx context.Context, adapter
 		return result, nil
 	}
 	if adapterWorkspaceLeaseEnded(lease) {
-		if workspace.Status != "stopped" {
-			return result, fmt.Errorf("lease %q has ended, but the adapter has not confirmed the workspace is stopped", lease.ID)
+		// The adapter publishes expired only after cleanup settles.
+		if workspace.Status != "stopped" && workspace.Status != "expired" {
+			return result, fmt.Errorf("lease %q has ended, but the adapter has not confirmed workspace cleanup", lease.ID)
 		}
 		result.Status = lease.State
 		return result, nil

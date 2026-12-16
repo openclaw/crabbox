@@ -128,14 +128,18 @@ func TestAdapterWorkspaceReleaseFencesRegistration(t *testing.T) {
 	}
 }
 
-func TestAdapterWorkspaceReadbackRequiresNativeStop(t *testing.T) {
+func TestAdapterWorkspaceReadbackRequiresNativeCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name, workspace, lease, pending, want string
 	}{
 		{name: "retained despite broker release", workspace: "ready", lease: "released"},
+		{name: "stopping despite broker expiry", workspace: "stopping", lease: "expired"},
 		{name: "confirmed release", workspace: "stopped", lease: "released", want: "released"},
-		{name: "confirmed expiry", workspace: "stopped", lease: "expired", want: "expired"},
+		{name: "confirmed stop after broker expiry", workspace: "stopped", lease: "expired", want: "expired"},
+		{name: "confirmed adapter expiry after broker release", workspace: "expired", lease: "released", want: "released"},
+		{name: "confirmed adapter and broker expiry", workspace: "expired", lease: "expired", want: "expired"},
 		{name: "expiry cleanup pending", workspace: "stopping", lease: "expired", pending: "2026-01-01T00:00:00Z", want: "release-pending"},
+		{name: "pending deletion wins over confirmed adapter expiry", workspace: "expired", lease: "expired", pending: "2026-01-01T00:00:00Z", want: "release-pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
