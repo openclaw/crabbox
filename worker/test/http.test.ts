@@ -1185,20 +1185,22 @@ describe("coordinator auth", () => {
       if (!("request" in result)) throw new Error("expected authorized scrape");
       expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
       expect([...result.request.headers]).toEqual([]);
-      for (const change of [
-        { audience: "other" },
-        { clientID: "other" },
-        { owner: "other" },
-        { org: "other" },
-        { adapterID: "other" },
-      ]) {
-        expect(
-          await prepare(path, {
-            ...env,
-            CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify({ ...policy, ...change }),
-          }),
-        ).toMatchObject({ response: { status: 403 } });
-      }
+      await Promise.all(
+        [
+          { audience: "other" },
+          { clientID: "other" },
+          { owner: "other" },
+          { org: "other" },
+          { adapterID: "other" },
+        ].map(async (change) => {
+          expect(
+            await prepare(path, {
+              ...env,
+              CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify({ ...policy, ...change }),
+            }),
+          ).toMatchObject({ response: { status: 403 } });
+        }),
+      );
       expect(await prepare(path, env, { authorization: "Bearer synthetic" })).toMatchObject({
         response: { status: 403 },
       });
