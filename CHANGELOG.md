@@ -25,9 +25,9 @@
 
 ### Fixed
 
-- AWS: apply explicit disk sizes to the AMI's actual root device, preventing launches from attaching an unintended second disk. [PR 3322](https://github.com/openclaw/crabbox/pull/3322). Thanks @ggettert.
 - Coordinator: manage GitHub admin grants through the single immutable-account allowlist. [PR 3406](https://github.com/openclaw/crabbox/pull/3406).
 - AWS: recover temporary AMIs left by interrupted checkpoint forks and preserve their source snapshots during cleanup. Checkpoints awaiting AMI recovery defer expiry so scheduled cleanup can continue. [PR 3400](https://github.com/openclaw/crabbox/pull/3400).
+- AWS: apply explicit disk sizes to the AMI's actual root device, preventing launches from attaching an unintended second disk. [PR 3322](https://github.com/openclaw/crabbox/pull/3322). Thanks @ggettert.
 - Coordinator: clear the VM keep flag on new brokered AWS Linux and Windows leases while preserving bounded reuse. [PR 3396](https://github.com/openclaw/crabbox/pull/3396).
 - Deployment: identify which Cloudflare API read failed when verifying coordinator lease policy. [PR 3394](https://github.com/openclaw/crabbox/pull/3394).
 - AWS: keep interrupted instance recovery pending when SSH key cleanup is queued. [PR 3390](https://github.com/openclaw/crabbox/pull/3390).
