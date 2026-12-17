@@ -134,10 +134,12 @@ func readWebVNCDaemonLogTail(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	start := max(int64(0), info.Size()-webVNCDaemonLogTailBytes)
-	data, err := io.ReadAll(io.NewSectionReader(file, start, webVNCDaemonLogTailBytes))
-	if start > 0 {
-		// Do not present a clipped first line as a complete diagnostic event.
+	// Include the preceding byte so a newline immediately before the tail
+	// preserves its first complete diagnostic.
+	size := info.Size()
+	start := max(int64(0), size-webVNCDaemonLogTailBytes-1)
+	data, err := io.ReadAll(io.NewSectionReader(file, start, size-start))
+	if size > webVNCDaemonLogTailBytes {
 		if newline := bytes.IndexByte(data, '\n'); newline >= 0 {
 			data = data[newline+1:]
 		} else {
