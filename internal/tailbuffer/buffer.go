@@ -8,6 +8,7 @@ package tailbuffer
 type Buffer struct {
 	data     []byte
 	limit    int
+	start    int
 	exceeded bool
 }
 
@@ -26,23 +27,41 @@ func (b *Buffer) Write(p []byte) (int, error) {
 	if n >= b.limit {
 		b.exceeded = b.exceeded || len(b.data) > 0 || n > b.limit
 		b.data = append(b.data[:0], p[n-b.limit:]...)
+		b.start = 0
 		return n, nil
 	}
-	if overflow := n - (b.limit - len(b.data)); overflow > 0 {
-		copy(b.data, b.data[overflow:])
-		b.data = b.data[:len(b.data)-overflow]
+	fill := min(n, b.limit-len(b.data))
+	b.data = append(b.data, p[:fill]...)
+	p = p[fill:]
+	if len(p) > 0 {
 		b.exceeded = true
+		written := copy(b.data[b.start:], p)
+		b.start += written
+		if b.start == b.limit {
+			b.start = copy(b.data, p[written:])
+		}
 	}
-	b.data = append(b.data, p...)
 	return n, nil
 }
 
 // Bytes returns a borrowed view of the retained raw tail. Treat it as read-only;
 // it is valid only until the next Write.
-func (b *Buffer) Bytes() []byte { return b.data }
+func (b *Buffer) Bytes() []byte {
+	if b.start != 0 {
+		// Linearize only when a caller needs a contiguous borrowed view.
+		var scratch [4096]byte
+		tail := append(scratch[:0], b.data[:b.start]...)
+		copy(b.data, b.data[b.start:])
+		copy(b.data[len(b.data)-b.start:], tail)
+		b.start = 0
+	}
+	return b.data
+}
 
 // String returns the raw retained bytes without text normalization or a marker.
-func (b *Buffer) String() string { return string(b.data) }
+func (b *Buffer) String() string {
+	return string(b.data[b.start:]) + string(b.data[:b.start])
+}
 
 // Exceeded reports whether any input bytes have been discarded, including bytes
 // evicted by a later Write. Exact fill alone does not exceed the limit.
