@@ -608,6 +608,7 @@ function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): b
 }
 
 interface AccessIdentity {
+  clientID?: string;
   email?: string;
   subject?: string;
 }
@@ -663,6 +664,7 @@ function hasControlCharacter(value: string): boolean {
 }
 
 interface AccessJwtPayload {
+  common_name?: string;
   aud?: string | string[];
   email?: string;
   exp?: number;
@@ -696,6 +698,49 @@ interface AccessKeySetCacheEntry {
 interface AccessKeySetLookup {
   entry: AccessKeySetCacheEntry;
   fromCache: boolean;
+}
+
+// This capability authorizes exactly one aggregate read. It never constructs a
+// user, connector, admin or lifecycle principal.
+export async function poolMetricsAuthorized(request: Request, env: Env): Promise<boolean> {
+  const grant = env.CRABBOX_POOL_METRICS_ACCESS_JSON;
+  if (
+    !grant ||
+    !env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+    !env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+    !env.CRABBOX_RUNTIME_ADAPTER_ORG
+  )
+    return false;
+  try {
+    const policy: unknown = JSON.parse(grant);
+    if (!policy || typeof policy !== "object" || Array.isArray(policy)) return false;
+    const { teamDomain, audience, clientID, adapterID, owner, org } = policy as Record<
+      string,
+      unknown
+    >;
+    if (
+      Object.keys(policy).length !== 6 ||
+      typeof teamDomain !== "string" ||
+      !/^[a-z0-9-]+[.]cloudflareaccess[.]com$/.test(teamDomain) ||
+      typeof audience !== "string" ||
+      !audience.trim() ||
+      audience !== audience.trim() ||
+      audience === env.CRABBOX_ACCESS_AUD?.trim() ||
+      typeof clientID !== "string" ||
+      !clientID.trim() ||
+      adapterID !== env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+      owner !== env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+      org !== env.CRABBOX_RUNTIME_ADAPTER_ORG
+    )
+      return false;
+    const identity = await verifiedAccessIdentity(request, {
+      CRABBOX_ACCESS_TEAM_DOMAIN: teamDomain,
+      CRABBOX_ACCESS_AUD: audience,
+    });
+    return identity?.clientID === clientID && !identity.email;
+  } catch {
+    return false;
+  }
 }
 
 async function verifiedAccessIdentity(
@@ -751,6 +796,7 @@ async function verifiedAccessIdentity(
     return undefined;
   }
   const identity: AccessIdentity = {};
+  if (typeof payload.common_name === "string") identity.clientID = payload.common_name;
   if (typeof payload.email === "string" && payload.email !== "") {
     identity.email = payload.email;
   }

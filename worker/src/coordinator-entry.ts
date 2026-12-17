@@ -2,6 +2,7 @@ import {
   authenticatePortalTokenForRevocation,
   authenticateUserTokenForRevocation,
   authenticateRequest,
+  poolMetricsAuthorized,
   requestWithAdminGrantVersion,
   requestWithAuthContext,
   requestWithoutTrustedHeaders,
@@ -96,6 +97,33 @@ export async function prepareCoordinatorRequest(
   fleetFetch?: CoordinatorFetch,
 ): Promise<PreparedCoordinatorRequest> {
   const url = new URL(request.url);
+  // Only this dispatch can produce the internal read. Never forward caller
+  // identity headers or pass a metrics token through normal authentication.
+  const path = pathParts(request).join("/");
+  if (path === "v1/internal/pool-metrics" || path === "v1/metrics/pools") {
+    if (
+      request.method !== "GET" ||
+      url.href !== url.origin + "/v1/metrics/pools" ||
+      !env.CRABBOX_POOL_METRICS_ACCESS_JSON
+    ) {
+      return { response: json({ error: "not_found" }, { status: 404 }), authenticated: false };
+    }
+    if (
+      request.headers.has("authorization") ||
+      request.headers.has("cookie") ||
+      request.headers.has("upgrade") ||
+      !(await poolMetricsAuthorized(request, env))
+    ) {
+      return {
+        response: json({ error: "metrics_forbidden" }, { status: 403 }),
+        authenticated: false,
+      };
+    }
+    return {
+      request: new Request("https://crabbox.internal/v1/internal/pool-metrics"),
+      authenticated: true,
+    };
+  }
   // Reserve scoped bearers before public, ticket, and fallback authentication.
   // Invalid configuration must never turn either into a broader credential.
   const adapterScope = runtimeAdapterScopedAuthorization(request.headers.get("authorization"), env);

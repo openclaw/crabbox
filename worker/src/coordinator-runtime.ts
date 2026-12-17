@@ -165,6 +165,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
       "v1/whoami",
       "v1/capacity",
       "v1/metrics",
+      "v1/internal/pool-metrics",
       "v1/capacity/run-logs",
       "v1/leases",
       "v1/admin/leases",

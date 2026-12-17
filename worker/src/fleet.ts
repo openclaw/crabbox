@@ -200,7 +200,7 @@ import {
   codeProxyRequestBodyBytes,
   isIsolatedCodeRequest,
 } from "./code-origin";
-import { ownerMetrics } from "./compute-metrics";
+import { ownerMetrics, PoolSamples } from "./compute-metrics";
 import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
@@ -1296,6 +1296,7 @@ export class FleetCoordinator {
     ReturnType<typeof loadRuntimeAdapterRequesterBindings>
   > = {};
   private runtimeAdapterRequesterLoad: Promise<void> | undefined;
+  private readonly poolSamples = new PoolSamples();
   private readonly runtimeAdapterAgents = new Map<string, WebSocket>();
   private readonly runtimeAdapterPending = new Map<string, RuntimeAdapterPendingRequest>();
   private readonly runtimeAdapterDeleteLocks = new KeyedAsyncMutex<string>();
@@ -1503,7 +1504,9 @@ export class FleetCoordinator {
     // Capacity reads must not trigger restoration or unrelated maintenance.
     if (
       request.method === "GET" &&
-      ["v1/capacity", "v1/metrics"].includes(pathParts(request).join("/"))
+      ["v1/capacity", "v1/metrics", "v1/internal/pool-metrics"].includes(
+        pathParts(request).join("/"),
+      )
     )
       return;
     try {
@@ -1547,6 +1550,29 @@ export class FleetCoordinator {
       }
       // The lifecycle request queue already holds the admission snapshot boundary.
       // This read must not trigger bridge reconciliation or other maintenance.
+      if (
+        request.method === "GET" &&
+        request.url === "https://crabbox.internal/v1/internal/pool-metrics"
+      ) {
+        const id = this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
+        if (!id || !this.env.CRABBOX_POOL_METRICS_ACCESS_JSON) return notFound();
+        const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
+          runtimeAdapterIdentityKey(id),
+        );
+        const org = this.env.CRABBOX_RUNTIME_ADAPTER_ORG;
+        if (
+          identity &&
+          (!org ||
+            identity.adapterID !== id ||
+            identity.owner !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+            identity.org !== orgKeyForLabel(org))
+        )
+          return notFound();
+        return this.poolSamples.render(
+          identity ? this.poolSocket(id) : undefined,
+          Math.floor(Date.now() / 1000),
+        );
+      }
       if (pathParts(request).join("/") === "v1/metrics") {
         if (request.method !== "GET" || this.env.CRABBOX_OWNER_METRICS !== "true")
           return notFound();
@@ -11910,6 +11936,28 @@ export class FleetCoordinator {
     return upgrade.response;
   }
 
+  private poolSocket(adapterID: string): WebSocket | undefined {
+    const agent = this.runtimeAdapterAgents.get(adapterID);
+    if (
+      !agent ||
+      agent.readyState !== WebSocket.OPEN ||
+      adapterID !== this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID
+    )
+      return;
+    const attachment = this.bridgeAttachment(agent);
+    const org = this.env.CRABBOX_RUNTIME_ADAPTER_ORG;
+    if (
+      attachment?.kind !== "runtime-adapter-agent" ||
+      !attachment.scopedConnector ||
+      attachment.adapterID !== adapterID ||
+      attachment.owner !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+      !org ||
+      attachment.org !== orgKeyForLabel(org)
+    )
+      return;
+    return agent;
+  }
+
   private async runtimeAdapterStatus(request: Request, adapterID: string): Promise<Response> {
     if (!validRuntimeAdapterID(adapterID)) {
       return notFound();
@@ -12261,6 +12309,18 @@ export class FleetCoordinator {
       const text = typeof raw === "string" ? raw : fatalTextDecoder.decode(raw);
       input = JSON.parse(text);
     } catch {
+      return;
+    }
+    // Unsolicited samples cannot complete a pending workspace operation.
+    if (
+      input &&
+      typeof input === "object" &&
+      "type" in input &&
+      input.type === "telemetry.snapshot"
+    ) {
+      if (messageBytes <= 16384 && this.poolSocket(adapterID) === socket) {
+        this.poolSamples.accept(socket, input, Math.floor(Date.now() / 1000));
+      }
       return;
     }
     const id =
