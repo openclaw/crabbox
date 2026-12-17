@@ -237,8 +237,8 @@ func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshT
 		if err != nil {
 			return SSHTarget{}, err
 		}
-		// The CLI's read-only lookup, without its transport probe: the request
-		// already names the endpoint, so resolving adds no connection.
+		// Resolve credentials and network selection in the owner. Any tailnet
+		// probes stay outside the supervised client's ancestry.
 		server, target, _, err := a.resolveLeaseTargetWithRequestConfig(ctx, &cfg, ResolveRequest{ID: id, NoLocalStateMutations: true})
 		if err != nil {
 			return SSHTarget{}, err

@@ -153,10 +153,7 @@ func sshControlOperation(ctx context.Context, path, operation string) (string, e
 }
 
 func closeSSHControlMaster(ctx context.Context, path string) error {
-	control := func(operation string) (string, error) {
-		return sshControlOperation(ctx, path, operation)
-	}
-	output, err := control("check")
+	output, err := sshControlOperation(ctx, path, "check")
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -182,7 +179,7 @@ func closeSSHControlMaster(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("inspect SSH master start identity: %w", err)
 	}
-	_, exitErr := control("exit")
+	_, exitErr := sshControlOperation(ctx, path, "exit")
 	for {
 		current, err := inspectProcessSnapshot(pid)
 		// Orphaned masters can remain zombies under a non-reaping container PID 1.

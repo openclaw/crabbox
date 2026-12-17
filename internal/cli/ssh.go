@@ -1762,9 +1762,8 @@ func sharedSSHControl(target SSHTarget) bool {
 }
 
 func reusableLeaseSSHControl(target SSHTarget) bool {
-	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
-		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
-		!target.SSHConfigProxy && target.SSHConfigFile == "" && target.SSHConfigData == nil && target.ProxyCommand == ""
+	return sharedSSHControl(target) && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
+		!target.SSHConfigProxy && target.SSHConfigData == nil && target.ProxyCommand == ""
 }
 
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
