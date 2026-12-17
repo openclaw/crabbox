@@ -16,7 +16,6 @@ func configureWebVNCDaemonChildCancellation(cmd *exec.Cmd) {
 	// Signal only this unreaped child. Group signaling would also hit the
 	// supervisor, and a second TERM can interrupt the child's deferred cleanup.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
 }
 
 func stopWebVNCDaemonProcessTree(identity webVNCDaemonIdentity, path string) error {

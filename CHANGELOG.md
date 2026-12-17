@@ -25,6 +25,8 @@
 
 ### Fixed
 
+- WebVNC: bound each newly started local daemon log to 8 MiB, retaining recent diagnostics and readiness while discarding older output. Status reads are bounded even for older oversized logs.
+
 - Coordinator: manage GitHub admin grants through the single immutable-account allowlist. [PR 3406](https://github.com/openclaw/crabbox/pull/3406).
 - AWS: recover temporary AMIs left by interrupted checkpoint forks and preserve their source snapshots during cleanup. Checkpoints awaiting AMI recovery defer expiry so scheduled cleanup can continue. [PR 3400](https://github.com/openclaw/crabbox/pull/3400).
 - Coordinator: clear the VM keep flag on new brokered AWS Linux and Windows leases while preserving bounded reuse. [PR 3396](https://github.com/openclaw/crabbox/pull/3396).
