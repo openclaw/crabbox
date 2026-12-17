@@ -47,18 +47,12 @@ type sshTransportOwnerRequest struct {
 }
 
 // After one unanswered request, later commands in this process stop asking.
-var (
-	sshTransportOwnerUnavailable sync.Once
-	sshTransportOwnerSkipped     atomic.Bool
-)
+var sshTransportOwnerSkipped atomic.Bool
 
 type sshTransportOwnerRefusal struct {
 	err     error
 	expires time.Time
 }
-
-// The owner answers once the master is available or the attempt has ended.
-type sshTransportOwnerResponse struct{}
 
 // sshControlPersistence returns the multiplexing mode for a lease-owned socket.
 // Under an external owner, clients only join existing masters; a missing master
@@ -108,10 +102,9 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
 		}
-		sshTransportOwnerSkipped.Store(true)
-		sshTransportOwnerUnavailable.Do(func() {
+		if sshTransportOwnerSkipped.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "crabbox: SSH transport owner is unavailable; connections are not shared: %v\n", err)
-		})
+		}
 		return nil
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
@@ -122,7 +115,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	_ = conn.SetDeadline(time.Now().Add(sshTransportOwnerAnswerLimit))
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
-	var response sshTransportOwnerResponse
+	var response struct{}
 	if err = json.NewEncoder(conn).Encode(request); err == nil {
 		err = json.NewDecoder(io.LimitReader(conn, sshTransportOwnerMessageLimit)).Decode(&response)
 	}
@@ -294,7 +287,7 @@ func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
 		fmt.Fprintf(o.stderr, "crabbox: SSH transport owner: %v\n", err)
 		o.mu.Unlock()
 	}
-	_ = json.NewEncoder(conn).Encode(sshTransportOwnerResponse{})
+	_ = json.NewEncoder(conn).Encode(struct{}{})
 }
 
 func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwnerRequest) error {
@@ -421,15 +414,13 @@ func (o *sshTransportOwner) target(ctx context.Context, r sshTransportOwnerReque
 	}
 	o.mu.Lock()
 	cached, ok := o.leases[r.LeaseID]
+	remembered, refused := o.refused[r]
 	o.mu.Unlock()
 	if ok {
 		if target, ok := selected(cached); ok {
 			return target, nil
 		}
 	}
-	o.mu.Lock()
-	remembered, refused := o.refused[r]
-	o.mu.Unlock()
 	if refused && time.Now().Before(remembered.expires) {
 		return SSHTarget{}, remembered.err
 	}

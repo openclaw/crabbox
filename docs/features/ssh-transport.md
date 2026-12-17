@@ -279,8 +279,10 @@ through a Linux child subreaper, would otherwise inherit the persistent SSH
 masters that OpenSSH places in the background. An integration that owns such a
 parent can run the hidden `crabbox __ssh-transport-owner` command outside the
 tree it waits for, with the same user, working directory, environment, and
-provider and target flags as the supervised command. The supervised command
-then never starts a persistent master itself. Before a new connection, it asks
+provider and target flags as the supervised command. Once the owner prints its
+ready socket path, pass that path as `CRABBOX_SSH_TRANSPORT_OWNER` to every
+supervised Crabbox command. The supervised command then never starts a
+persistent master itself. Before a new connection, it asks
 that owner to create or recreate the master on the usual socket and joins it.
 The owner resolves leases and the configured static host through the CLI's own
 configuration, lease lookup, and admission. It launches only a resolved route
