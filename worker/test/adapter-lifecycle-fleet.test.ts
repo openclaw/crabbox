@@ -46,7 +46,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function fixture() {
+async function fixture(overrides: Partial<Env> = {}) {
+  const config = { ...env, ...overrides } as Env;
   vi.stubGlobal(
     "fetch",
     vi.fn<() => never>(() => {
@@ -68,13 +69,13 @@ async function fixture() {
         maintenance.push(promise);
       },
     } as unknown as DurableObjectState,
-    env,
+    config,
     {},
     "scoped-lifecycle-test",
   );
   await Promise.all(initializers);
   const workerEnv = {
-    ...env,
+    ...config,
     FLEET: {
       idFromName: () => "default",
       get: () => ({ fetch: (request: Request) => fleet.fetch(request) }),
@@ -92,6 +93,7 @@ async function fixture() {
   expect((await send(`/v1/adapters/${adapter}/ticket`, "POST", {}, connector)).status).toBe(200);
   return {
     fleet,
+    workerEnv,
     storage,
     send,
     runtime: (fleet as unknown as { runtime: CloudflareCoordinatorRuntime }).runtime,
@@ -430,4 +432,76 @@ describe("scoped lifecycle through the Fleet Durable Object owner", () => {
       "direct",
     );
   });
+});
+
+it("accepts only the current scoped generation and drops its samples on replacement", async () => {
+  const { fleet, workerEnv, runtime } = await fixture({
+    CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify({
+      teamDomain: "demo.cloudflareaccess.com",
+      audience: "pool",
+      clientID: "reader.access",
+      adapterID: adapter,
+      owner: env.CRABBOX_RUNTIME_ADAPTER_OWNER,
+      org: env.CRABBOX_RUNTIME_ADAPTER_ORG,
+    }),
+  });
+  const agents = (fleet as unknown as { runtimeAdapterAgents: Map<string, WebSocket> })
+    .runtimeAdapterAgents;
+  const connect = (generation: string) => {
+    const socket = { readyState: WebSocket.OPEN } as WebSocket;
+    runtime.setSocketAttachment(socket, {
+      kind: "runtime-adapter-agent",
+      adapterID: adapter,
+      owner: env.CRABBOX_RUNTIME_ADAPTER_OWNER,
+      org: orgKeyForLabel("example-org"),
+      scopedConnector: true,
+      poolGeneration: generation,
+    });
+    agents.set(adapter, socket);
+  };
+  const body = JSON.stringify({
+    type: "telemetry.snapshot",
+    version: 1,
+    sequence: 1,
+    observedAt: Math.floor(Date.now() / 1000),
+    capacity: {
+      workers: 8,
+      fresh: 8,
+      paused: 0,
+      slots: 16,
+      assigned: 1,
+      cores: 128,
+      memoryBytes: 1024,
+    },
+  });
+  const post = (generation: string, bearer = connector, payload = body) =>
+    worker.fetch(
+      new Request("https://example.test/v1/adapters/" + adapter + "/snapshot", {
+        method: "POST",
+        headers: { authorization: "Bearer " + bearer, "x-crabbox-pool-generation": generation },
+        body: payload,
+      }),
+      workerEnv,
+    );
+  const read = async () =>
+    (await fleet.fetch(new Request("https://crabbox.internal/v1/internal/pool-metrics"))).text();
+  const first = "a".repeat(32),
+    second = "b".repeat(32);
+  expect((await post(first)).status).toBe(409);
+  connect(first);
+  expect((await post(first, token)).status).toBe(403);
+  expect((await post(first, "ordinary-token")).status).toBe(403);
+  expect((await post(first, connector, "x".repeat(16385))).status).toBe(413);
+  expect((await post(first)).status).toBe(204);
+  expect((await post(first)).status).toBe(400);
+  expect(await read()).toContain("crabbox_pool_workers 8");
+  connect(second);
+  expect((await post(first)).status).toBe(409);
+  expect(await read()).not.toContain("crabbox_pool_workers ");
+  expect((await post(second)).status).toBe(204);
+  expect(
+    coordinatorRequestQueue(
+      new Request("https://crabbox.internal/v1/internal/pool-metrics", { method: "POST" }),
+    ),
+  ).toBe("direct");
 });

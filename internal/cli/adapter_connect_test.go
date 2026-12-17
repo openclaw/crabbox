@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -280,6 +282,14 @@ func TestConfiguredAdapterCoordinatorClientAcceptsTokenCommand(t *testing.T) {
 }
 
 func TestAdapterRelayServesDeleteWhileDesktopRequestIsInFlight(t *testing.T) {
+	file := t.TempDir() + "/metrics.json"
+	if err := os.WriteFile(file, []byte(`{"observedAt":`+strconv.FormatInt(time.Now().Unix(), 10)+`,"capacity":{"workers":8,"fresh":7,"paused":1,"slots":16,"assigned":3,"cores":256,"memoryBytes":1234}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRABBOX_ADAPTER_METRICS_FILE", file)
+	posting := make(chan string, 1)
+	done := make(chan struct{})
+	defer close(done)
 	desktopStarted := make(chan struct{})
 	releaseDesktop := make(chan struct{})
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +310,17 @@ func TestAdapterRelayServesDeleteWhileDesktopRequestIsInFlight(t *testing.T) {
 	serverErr := make(chan error, 1)
 	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v1/adapters/mac-lab/snapshot":
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer coordinator-token" {
+				t.Error("invalid snapshot request")
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			posting <- r.Header.Get("X-Crabbox-Pool-Generation")
+			select {
+			case <-r.Context().Done():
+			case <-done:
+			case <-time.After(6 * time.Second):
+			}
 		case "/v1/adapters/mac-lab/ticket":
 			_, _ = io.WriteString(w, `{"ticket":"adapter-ticket"}`)
 		case "/v1/adapters/mac-lab/agent":
@@ -317,6 +338,16 @@ func TestAdapterRelayServesDeleteWhileDesktopRequestIsInFlight(t *testing.T) {
 				}
 			}
 			defer release()
+			select {
+			case generation := <-posting:
+				if len(generation) != 32 || generation != r.Header.Get("X-Crabbox-Pool-Generation") {
+					serverErr <- errors.New("snapshot generation mismatch")
+					return
+				}
+			case <-time.After(2 * time.Second):
+				serverErr <- errors.New("missing parallel snapshot")
+				return
+			}
 			requests := []string{
 				`{"type":"request","id":"desktop","method":"POST","path":"/v1/workspaces/fleet-a-is-101/connections/desktop","deadlineMs":4102444800000}`,
 				`{"type":"request","id":"delete","method":"DELETE","path":"/v1/workspaces/fleet-a-is-101","deadlineMs":4102444800000}`,

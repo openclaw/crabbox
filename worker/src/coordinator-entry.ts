@@ -3,6 +3,7 @@ import {
   authenticateUserTokenForRevocation,
   authenticateRequest,
   poolMetricsAuthorized,
+  poolMetricsGrant,
   requestWithAdminGrantVersion,
   requestWithAuthContext,
   requestWithoutTrustedHeaders,
@@ -12,7 +13,7 @@ import {
 import { codeProxyRequestBodyBytes, isIsolatedCodeRequest } from "./code-origin";
 import { cookieValue, portalSessionCookieName } from "./cookies";
 import { GitHubTransientError } from "./github-request";
-import { bearerToken, json, pathParts } from "./http";
+import { bearerToken, json, pathParts, readBoundedRequestText } from "./http";
 import { validRegisteredLeaseID } from "./lease-state";
 import { InvalidOrgLabelError, orgKeyForLabel } from "./org-identity";
 import {
@@ -127,6 +128,43 @@ export async function prepareCoordinatorRequest(
   // Reserve scoped bearers before public, ticket, and fallback authentication.
   // Invalid configuration must never turn either into a broader credential.
   const adapterScope = runtimeAdapterScopedAuthorization(request.headers.get("authorization"), env);
+  // Reserve the upload before any fallback identity, including tickets and admins.
+  if (/^v1\/adapters\/[^/]+\/snapshot$/.test(path)) {
+    const generation = request.headers.get("x-crabbox-pool-generation") ?? "";
+    if (
+      adapterScope !== "connector" ||
+      !/^[a-f0-9]{32}$/.test(generation) ||
+      !runtimeAdapterScopedAuth(request, env, url, adapterScope) ||
+      !poolMetricsGrant(env)
+    ) {
+      return {
+        response: json({ error: "adapter_connector_scope_forbidden" }, { status: 403 }),
+        authenticated: false,
+      };
+    }
+    // Finish the bounded read before dispatch so a slow sender cannot occupy Fleet.
+    try {
+      const body = await readBoundedRequestText(request, 16384, "pool snapshot");
+      // Node prepares request metadata first and attaches the bounded body afterwards.
+      return {
+        request: new Request("https://crabbox.internal/v1/internal/pool-metrics", {
+          method: "POST",
+          headers: { "x-crabbox-pool-generation": generation },
+          body,
+        }),
+        authenticated: true,
+        bodyLimit: 16384,
+      };
+    } catch (error) {
+      return {
+        response: json(
+          { error: "invalid_snapshot" },
+          { status: error instanceof RangeError ? 413 : 400 },
+        ),
+        authenticated: false,
+      };
+    }
+  }
   if (adapterScope) {
     const auth = runtimeAdapterScopedAuth(request, env, url, adapterScope);
     if (!auth) {
@@ -553,7 +591,11 @@ function runtimeAdapterScopedAuth(
     return undefined;
   }
   if (scope === "connector") {
-    if (request.method !== "POST" || url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket`)
+    if (
+      request.method !== "POST" ||
+      (url.href !== `${url.origin}/v1/adapters/${adapterID}/ticket` &&
+        url.href !== `${url.origin}/v1/adapters/${adapterID}/snapshot`)
+    )
       return undefined;
   } else {
     const parts = url.pathname.split("/");

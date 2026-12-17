@@ -700,9 +700,7 @@ interface AccessKeySetLookup {
   fromCache: boolean;
 }
 
-// This capability authorizes exactly one aggregate read. It never constructs a
-// user, connector, admin or lifecycle principal.
-export async function poolMetricsAuthorized(request: Request, env: Env): Promise<boolean> {
+export function poolMetricsGrant(env: Env) {
   const grant = env.CRABBOX_POOL_METRICS_ACCESS_JSON;
   if (
     !grant ||
@@ -710,10 +708,10 @@ export async function poolMetricsAuthorized(request: Request, env: Env): Promise
     !env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
     !env.CRABBOX_RUNTIME_ADAPTER_ORG
   )
-    return false;
+    return undefined;
   try {
     const policy: unknown = JSON.parse(grant);
-    if (!policy || typeof policy !== "object" || Array.isArray(policy)) return false;
+    if (!policy || typeof policy !== "object" || Array.isArray(policy)) return undefined;
     const { teamDomain, audience, clientID, adapterID, owner, org } = policy as Record<
       string,
       unknown
@@ -732,7 +730,20 @@ export async function poolMetricsAuthorized(request: Request, env: Env): Promise
       owner !== env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
       org !== env.CRABBOX_RUNTIME_ADAPTER_ORG
     )
-      return false;
+      return undefined;
+    return { teamDomain, audience, clientID };
+  } catch {
+    return undefined;
+  }
+}
+
+// This capability authorizes exactly one aggregate read. It never constructs a
+// user, connector, admin or lifecycle principal.
+export async function poolMetricsAuthorized(request: Request, env: Env): Promise<boolean> {
+  const grant = poolMetricsGrant(env);
+  if (!grant) return false;
+  const { teamDomain, audience, clientID } = grant;
+  try {
     const identity = await verifiedAccessIdentity(request, {
       CRABBOX_ACCESS_TEAM_DOMAIN: teamDomain,
       CRABBOX_ACCESS_AUD: audience,

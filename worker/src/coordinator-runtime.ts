@@ -156,6 +156,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   )
     return "direct";
   if (path[0] === "v1" && (path[1] === "serve" || path[1] === "ssh-hosts")) return "direct";
+  if (method === "POST" && path.join("/") === "v1/internal/pool-metrics") return "direct";
   if (method === "POST" && path.join("/") === "v1/admin/tailscale-preflight") {
     return "direct";
   }

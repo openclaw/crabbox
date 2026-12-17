@@ -247,8 +247,11 @@ every 30 seconds after a complete observation. Use Unix seconds and integer coun
 ```
 
 The relay sends a version 1 `telemetry.snapshot` with a per-connection sequence
-on its existing outbound socket. It skips contended writes. A transport error
-can reconnect the relay. No RPC or historical backfill is required.
+via a separate HTTPS POST to `/v1/adapters/{id}/snapshot`. A random generation
+sent at WebSocket upgrade binds each upload to the current scoped connector.
+The generation is an identifier. Each POST also requires connector authentication
+and an enabled pool grant. A three-second timeout drops the current upload.
+The next tick reads the latest file. No sample uses the workspace socket.
 
 Check `crabbox_adapter_connected` and `crabbox_pool_snapshot_fresh` before
 using capacity. Missing, disconnected or expired samples omit capacity gauges.
@@ -259,5 +262,5 @@ do not establish scheduler availability.
 To revoke access, disable the Access grant, deploy with the pool secret set
 to the literal `disabled` and remove the adapter file setting on the next
 connector rollout. Set the independent owner metrics variable to `false`
-to revoke that route. Removing a deployment input alone can leave an existing
-Worker binding in place.
+to revoke that route. The managed coordinator workflow sends explicit off values when these
+inputs are absent. For manual deployments, revoke both bindings explicitly.

@@ -1213,6 +1213,7 @@ type BridgeAttachment =
   | {
       kind: "runtime-adapter-agent";
       scopedConnector?: true;
+      poolGeneration?: string;
       adapterID: string;
       owner: string;
       org: string;
@@ -1501,6 +1502,11 @@ export class FleetCoordinator {
   }
 
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
+    if (
+      request.method === "POST" &&
+      request.url === "https://crabbox.internal/v1/internal/pool-metrics"
+    )
+      return;
     // Capacity reads must not trigger restoration or unrelated maintenance.
     if (
       request.method === "GET" &&
@@ -1551,7 +1557,7 @@ export class FleetCoordinator {
       // The lifecycle request queue already holds the admission snapshot boundary.
       // This read must not trigger bridge reconciliation or other maintenance.
       if (
-        request.method === "GET" &&
+        (request.method === "GET" || request.method === "POST") &&
         request.url === "https://crabbox.internal/v1/internal/pool-metrics"
       ) {
         const id = this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
@@ -1568,10 +1574,25 @@ export class FleetCoordinator {
             identity.org !== orgKeyForLabel(org))
         )
           return notFound();
-        return this.poolSamples.render(
-          identity ? this.poolSocket(id) : undefined,
-          Math.floor(Date.now() / 1000),
-        );
+        const input =
+          request.method === "POST"
+            ? await request.json<unknown>().catch(() => undefined)
+            : undefined;
+        // Resolve the current generation after all awaits. Replacement invalidates late uploads.
+        const socket = identity ? this.poolSocket(id) : undefined;
+        const now = Math.floor(Date.now() / 1000);
+        if (request.method === "GET") return this.poolSamples.render(socket, now);
+        const attachment = socket && this.bridgeAttachment(socket);
+        if (
+          !socket ||
+          attachment?.kind !== "runtime-adapter-agent" ||
+          !attachment.poolGeneration ||
+          attachment.poolGeneration !== request.headers.get("x-crabbox-pool-generation")
+        )
+          return json({ error: "inactive_adapter" }, { status: 409 });
+        return this.poolSamples.accept(socket, input, now)
+          ? new Response(null, { status: 204 })
+          : json({ error: "invalid_snapshot" }, { status: 400 });
       }
       if (pathParts(request).join("/") === "v1/metrics") {
         if (request.method !== "GET" || this.env.CRABBOX_OWNER_METRICS !== "true")
@@ -11923,12 +11944,16 @@ export class FleetCoordinator {
       closeSocket(previous, 1012, "replaced by a newer runtime adapter agent");
     }
     this.runtimeAdapterAgents.set(adapterID, agent);
+    const generation = request.headers.get("x-crabbox-pool-generation");
     this.acceptBridgeWebSocket(agent, {
       kind: "runtime-adapter-agent",
       adapterID,
       owner: ticket.owner,
       org: ticket.org,
       ...(ticket.scopedConnector ? { scopedConnector: true } : {}),
+      ...(ticket.scopedConnector && generation && /^[a-f0-9]{32}$/.test(generation)
+        ? { poolGeneration: generation }
+        : {}),
       ...(ticket.desktopTimeoutMs === undefined
         ? {}
         : { desktopTimeoutMs: ticket.desktopTimeoutMs }),
@@ -12309,18 +12334,6 @@ export class FleetCoordinator {
       const text = typeof raw === "string" ? raw : fatalTextDecoder.decode(raw);
       input = JSON.parse(text);
     } catch {
-      return;
-    }
-    // Unsolicited samples cannot complete a pending workspace operation.
-    if (
-      input &&
-      typeof input === "object" &&
-      "type" in input &&
-      input.type === "telemetry.snapshot"
-    ) {
-      if (messageBytes <= 16384 && this.poolSocket(adapterID) === socket) {
-        this.poolSamples.accept(socket, input, Math.floor(Date.now() / 1000));
-      }
       return;
     }
     const id =
