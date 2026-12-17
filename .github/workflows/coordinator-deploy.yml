@@ -127,8 +127,8 @@ jobs:
           CRABBOX_ARTIFACTS_CREDENTIALS_JSON: ${{ secrets.CRABBOX_ARTIFACTS_CREDENTIALS_JSON }}
           CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: ${{ secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON }}
           CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: ${{ secrets.CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON }}
-          CRABBOX_POOL_METRICS_ACCESS_JSON: ${{ secrets.CRABBOX_POOL_METRICS_ACCESS_JSON }}
-          CRABBOX_OWNER_METRICS: ${{ vars.CRABBOX_OWNER_METRICS }}
+          CRABBOX_POOL_METRICS_ACCESS_JSON: ${{ secrets.CRABBOX_POOL_METRICS_ACCESS_JSON || 'disabled' }}
+          CRABBOX_OWNER_METRICS: ${{ vars.CRABBOX_OWNER_METRICS == 'true' && 'true' || 'false' }}
           CLEAR_DAYTONA_SNAPSHOT: ${{ inputs.clearDaytonaSnapshot }}
           DISABLE_SCOPED_RUNTIME_ADAPTER: ${{ inputs.disableScopedRuntimeAdapter }}
           # The helper reads replacement inputs from GITHUB_EVENT_PATH. Never

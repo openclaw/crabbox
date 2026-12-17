@@ -767,3 +767,8 @@ test("metrics can explicitly revoke persisted Worker bindings", (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.contents), flags);
 });
+
+test("missing metrics inputs explicitly disable both deployed routes", () => {
+  assert.ok(workflow.includes("CRABBOX_POOL_METRICS_ACCESS_JSON: ${{ secrets.CRABBOX_POOL_METRICS_ACCESS_JSON || 'disabled' }}"));
+  assert.ok(workflow.includes("CRABBOX_OWNER_METRICS: ${{ vars.CRABBOX_OWNER_METRICS == 'true' && 'true' || 'false' }}"));
+});

@@ -134,9 +134,9 @@ if (requesterInput) {
 }
 const metricsBinding = "CRABBOX_POOL_METRICS_ACCESS_JSON";
 const metricsGrant = process.env[metricsBinding];
-if (metricsGrant === "disabled") {
+if (metricsGrant === "disabled" || (metricsGrant && process.env.DISABLE_SCOPED_RUNTIME_ADAPTER === "true")) {
   secrets[metricsBinding] = "disabled";
-} else if (metricsGrant && process.env.DISABLE_SCOPED_RUNTIME_ADAPTER !== "true") {
+} else if (metricsGrant) {
   const invalid = "Pool metrics require a dedicated Access app and an exact scoped connector binding.";
   let grant;
   try {
