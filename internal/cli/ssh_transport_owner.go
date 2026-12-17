@@ -28,6 +28,9 @@ const (
 	sshTransportOwnerMessageLimit = 64 << 10
 )
 
+// A command waits this long for the owner before using its own connection.
+var sshTransportOwnerAnswerLimit = 30 * time.Second
+
 // sshTransportOwnerRequest only selects a route the owner resolves itself. The
 // owner derives credentials, trust, environment and any provider proxy command
 // from its own configuration and admission; ControlPath must equal that
@@ -49,9 +52,8 @@ type sshTransportOwnerRefusal struct {
 	expires time.Time
 }
 
-type sshTransportOwnerResponse struct {
-	Error string `json:"error,omitempty"`
-}
+// The owner answers once the master is available or the attempt has ended.
+type sshTransportOwnerResponse struct{}
 
 // sshControlPersistence returns the multiplexing mode for a lease-owned socket.
 // Under an external owner, clients only join existing masters; a missing master
@@ -111,6 +113,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		return unavailable(err)
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(sshTransportOwnerAnswerLimit))
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 	var response sshTransportOwnerResponse
@@ -194,7 +197,6 @@ type sshTransportOwner struct {
 	// refused briefly remembers requests that did not match a fresh resolution.
 	refused map[sshTransportOwnerRequest]sshTransportOwnerRefusal
 	paths   map[string]string
-	launch  chan struct{}
 }
 
 // newSSHTransportOwner parses the CLI's provider and target flags, given by the
@@ -226,7 +228,7 @@ func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshT
 		defer configMu.Unlock()
 		return loadPortsConfig(fs, *provider, providerFlags, targetFlags, id)
 	}
-	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, leases: map[string]SSHTarget{}, launch: make(chan struct{}, 8)}
+	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, leases: map[string]SSHTarget{}}
 	owner.resolve = func(ctx context.Context, id string) (SSHTarget, error) {
 		cfg, err := load(id)
 		if err != nil {
@@ -280,17 +282,13 @@ func (o *sshTransportOwner) serve(ctx context.Context, conn *net.UnixConn) {
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
-	var response sshTransportOwnerResponse
-	if err := o.ensure(ctx, request); err != nil {
-		response.Error = err.Error()
-		// Hosts the owner never admitted are expected; their commands keep their own connection.
-		if !errors.Is(err, errSSHTransportOwnerUnadmitted) {
-			o.mu.Lock()
-			fmt.Fprintf(o.stderr, "crabbox: SSH transport owner: %s\n", response.Error)
-			o.mu.Unlock()
-		}
+	// Hosts the owner never admitted are expected; their commands keep their own connection.
+	if err := o.ensure(ctx, request); err != nil && !errors.Is(err, errSSHTransportOwnerUnadmitted) {
+		o.mu.Lock()
+		fmt.Fprintf(o.stderr, "crabbox: SSH transport owner: %v\n", err)
+		o.mu.Unlock()
 	}
-	_ = json.NewEncoder(conn).Encode(response)
+	_ = json.NewEncoder(conn).Encode(sshTransportOwnerResponse{})
 }
 
 func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwnerRequest) error {
@@ -353,14 +351,6 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	}
 	// With ControlPersist, OpenSSH detaches the authenticated master and this
 	// foreground process exits; the master keeps no descriptor from this owner.
-	if o.launch != nil {
-		select {
-		case o.launch <- struct{}{}:
-			defer func() { <-o.launch }()
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		}
-	}
 	diagnostic := boundedSSHOutput{limit: 4096}
 	launch := command("-N", &diagnostic)
 	if err := launch.Start(); err != nil {

@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,13 +63,11 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = RemoveStoredTestboxConnectionArtifacts(sshTransportOwnerTestLease) })
 	// Both the guarded CLI and the owner resolve the lease through this broker.
-	var lookups atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/leases/"+sshTransportOwnerTestLease {
 			http.NotFound(w, r)
 			return
 		}
-		lookups.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"lease": CoordinatorLease{
 			ID: sshTransportOwnerTestLease, Provider: "aws", State: "active", TargetOS: targetLinux,
 			Host: "127.0.0.1", SSHPort: strconv.Itoa(server.port()), SSHUser: sshTransportOwnerTestUser, SSHHostKey: server.hostKey,
@@ -128,7 +125,6 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	}
 	invoke := func(owner, route string) {
 		t.Helper()
-		started := time.Now()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHTransportOwnerKeepsMastersOutsideGuardedTree$")
 		cmd.Env = append(os.Environ(), sshTransportOwnerTestRole+"=guard", sshTransportOwnerTestRoute+"="+route,
 			sshTransportOwnerTestArgs+"="+staticFlags, sshTransportOwnerEnv+"="+owner)
@@ -142,7 +138,6 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 		if err != nil || json.Unmarshal(output, &result) != nil || result.Error != "" {
 			t.Fatalf("guarded CLI failed: err=%v result=%q client=%s", err, output, stderr.String())
 		}
-		t.Logf("guarded %s CLI owner=%q adopted=%v took=%s", route, owner, result.Adopted, time.Since(started).Round(time.Millisecond))
 		if owner == "" && len(result.Adopted) == 0 {
 			t.Fatal("guard did not adopt CLI-created persistent masters; the fixture cannot detect late writers")
 		}
@@ -226,7 +221,6 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	if workload == 0 || control == 0 || workload == lostWorkload || control == lostControl || handshakes()-before != 4 {
 		t.Fatalf("owner did not replace lost masters: workload=%d control=%d handshakes=%d", workload, control, handshakes()-before)
 	}
-	t.Logf("broker lookups: %d for 4 guarded invocations, the test's own resolution, and the owner", lookups.Load())
 	stop()
 
 	// A flag-selected static host: the owner's environment does not name it.
@@ -323,7 +317,16 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	for _, endpoint := range []string{filepath.Join(t.TempDir(), "absent"), closing.Addr().String()} {
+	// A stopped owner still accepts through the listen backlog but never answers.
+	silent, err := net.Listen("unix", filepath.Join(socketDir, "silent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	limit := sshTransportOwnerAnswerLimit
+	sshTransportOwnerAnswerLimit = 200 * time.Millisecond
+	t.Cleanup(func() { sshTransportOwnerAnswerLimit = limit })
+	for _, endpoint := range []string{filepath.Join(t.TempDir(), "absent"), closing.Addr().String(), silent.Addr().String()} {
 		t.Setenv(sshTransportOwnerEnv, endpoint)
 		if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
 			t.Fatalf("owner without an answer failed the command: %v", err)
