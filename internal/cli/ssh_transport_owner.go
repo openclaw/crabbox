@@ -117,7 +117,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 	var response sshTransportOwnerResponse
-	if err := json.NewEncoder(conn).Encode(request); err == nil {
+	if err = json.NewEncoder(conn).Encode(request); err == nil {
 		err = json.NewDecoder(io.LimitReader(conn, sshTransportOwnerMessageLimit)).Decode(&response)
 	}
 	if err != nil {

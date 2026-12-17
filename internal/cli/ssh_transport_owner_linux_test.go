@@ -332,6 +332,12 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 			t.Fatalf("owner without an answer failed the command: %v", err)
 		}
 	}
+	// A command whose own context ends while waiting reports that, not a fallback.
+	ended, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := ensureOwnedSSHControlMaster(ended, route(func(*SSHTarget) {})); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("command deadline while waiting for the owner returned %v", err)
+	}
 	// A configured static host is admitted at owner startup, never by lease lookup.
 	static := SSHTarget{User: "crabbox", Host: "203.0.113.20", Port: "22", Key: filepath.Join(t.TempDir(), "id_ed25519")}
 	applyResolvedLeaseConfig(&Config{}, Server{Provider: staticProvider, Labels: map[string]string{"lease": "static_fixture"}}, &static)
