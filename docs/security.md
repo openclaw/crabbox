@@ -63,7 +63,10 @@ service identity. That credential cannot attach workspace terminals and is
 rejected from every other coordinator route. An optional, separate
 `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` grants only
 `POST /v1/adapters/{configured-id}/ticket`, with no query or upgrade, as that
-same explicitly configured non-admin service owner/org. Matching connector
+same explicitly configured non-admin service owner/org by default.
+Enabling the dedicated pool grant also permits a bounded
+`POST /v1/adapters/{configured-id}/snapshot` for the active connector generation.
+The connector cannot read the pool endpoint. Matching connector
 credentials are handled before the coordinator's public routes, ticket/agent
 shortcuts, and ordinary authentication on both Worker and Node runtimes.
 With that bearer, other routes that reach the coordinator return
@@ -563,7 +566,7 @@ repo:
 - `CRABBOX_ADMIN_TOKEN` — admin and image-lifecycle routes.
 - `CRABBOX_RUNTIME_ADAPTER_TOKEN` — route-scoped service access to workspace
   lifecycle and desktop-connection APIs only; it cannot attach terminals.
-- `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` — optional ticket-only connector
+- `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` — optional scoped connector
   credential for exactly one `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID`. Generate
   32 fresh random bytes, encoded as 64 lowercase hexadecimal characters.
   Keep it separate from the workspace, shared, admin, session, and proxy secrets.

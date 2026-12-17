@@ -733,3 +733,42 @@ test("invalid, mismatched or unscoped requester input stops before secrets or de
     assert.deepEqual(deployed.events, []);
   }
 });
+
+test("metrics require an exact connector and never echo a rejected grant", (t) => {
+  const binding = "CRABBOX_POOL_METRICS_ACCESS_JSON";
+  const grant = {
+    teamDomain: "demo.cloudflareaccess.com",
+    audience: "sample-app",
+    clientID: "synthetic-reader.access",
+    adapterID: lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID,
+    owner: lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_OWNER,
+    org: lifecycleConfig.CRABBOX_RUNTIME_ADAPTER_ORG,
+  };
+  const env = {
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(lifecycleConfig),
+    [binding]: JSON.stringify(grant),
+    CRABBOX_OWNER_METRICS: "true",
+  };
+  const result = runPrepare(t, env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.contents), {
+    ...lifecycleConfig, [binding]: JSON.stringify(grant), CRABBOX_OWNER_METRICS: "true",
+  });
+  for (const change of [{ owner: "other" }, { org: "other" }, { adapterID: "other" }, { extra: true }]) {
+    const rejected = runPrepare(t, { ...env, [binding]: JSON.stringify({ ...grant, ...change }) });
+    assert.equal(rejected.status, 1);
+    assert.doesNotMatch(rejected.stderr, /synthetic-reader/);
+  }
+});
+
+test("metrics can explicitly revoke persisted Worker bindings", (t) => {
+  const flags = { CRABBOX_POOL_METRICS_ACCESS_JSON: "disabled", CRABBOX_OWNER_METRICS: "false" };
+  const result = runPrepare(t, flags);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.contents), flags);
+});
+
+test("missing metrics inputs explicitly disable both deployed routes", () => {
+  assert.ok(workflow.includes("CRABBOX_POOL_METRICS_ACCESS_JSON: ${{ secrets.CRABBOX_POOL_METRICS_ACCESS_JSON || 'disabled' }}"));
+  assert.ok(workflow.includes("CRABBOX_OWNER_METRICS: ${{ vars.CRABBOX_OWNER_METRICS == 'true' && 'true' || 'false' }}"));
+});

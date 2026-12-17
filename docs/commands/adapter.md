@@ -161,8 +161,10 @@ For unattended connectors, the coordinator can instead enable a dedicated
 `CRABBOX_RUNTIME_ADAPTER_OWNER` / `CRABBOX_RUNTIME_ADAPTER_ORG` service identity.
 Generate a fresh random 32-byte token encoded as 64 lowercase hexadecimal
 characters; inject it as a coordinator secret and supply it to this connector
-through its own normal config or token command. It authorizes only the exact
-ticket POST for that ID, without query parameters, and never grants admin,
+through its own normal config or token command. It authorizes the exact ticket POST for that ID and, when
+[pool metrics](../features/telemetry.md#one-scoped-adapter-pool) are enabled,
+a separate snapshot POST for the active generation. Both forbid query
+parameters. The connector credential never grants admin,
 workspace, proxy, or direct WebSocket access. The returned one-use ticket still
 opens the agent WebSocket. Keep the connector's config separate from lifecycle
 CLI credentials and the local `--token-file`; none of these credentials are

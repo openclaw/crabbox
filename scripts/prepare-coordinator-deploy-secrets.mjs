@@ -132,6 +132,33 @@ if (requesterInput) {
     githubOrg: requester.githubOrg,
   });
 }
+const metricsBinding = "CRABBOX_POOL_METRICS_ACCESS_JSON";
+const metricsGrant = process.env[metricsBinding];
+if (metricsGrant === "disabled" || (metricsGrant && process.env.DISABLE_SCOPED_RUNTIME_ADAPTER === "true")) {
+  secrets[metricsBinding] = "disabled";
+} else if (metricsGrant) {
+  const invalid = "Pool metrics require a dedicated Access app and an exact scoped connector binding.";
+  let grant;
+  try {
+    grant = JSON.parse(metricsGrant);
+  } catch {
+    fail(invalid);
+  }
+  if (
+    !grant || typeof grant !== "object" || Array.isArray(grant) ||
+    Object.keys(grant).length !== 6 ||
+    typeof grant.teamDomain !== "string" || !/^[a-z0-9-]+[.]cloudflareaccess[.]com$/.test(grant.teamDomain) ||
+    ![grant.audience, grant.clientID].every((v) => typeof v === "string" && /^[a-zA-Z0-9._-]{1,256}$/.test(v)) ||
+    !adapterBundle ||
+    grant.adapterID !== secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+    grant.owner !== secrets.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+    grant.org !== secrets.CRABBOX_RUNTIME_ADAPTER_ORG
+  ) fail(invalid);
+  secrets[metricsBinding] = JSON.stringify(grant);
+}
+if (["true", "false"].includes(process.env.CRABBOX_OWNER_METRICS)) {
+  secrets.CRABBOX_OWNER_METRICS = process.env.CRABBOX_OWNER_METRICS;
+}
 if (snapshot) secrets.CRABBOX_DAYTONA_SNAPSHOT = snapshot;
 
 if (Object.keys(secrets).length > 0) {

@@ -1148,6 +1148,74 @@ describe("coordinator auth", () => {
     });
   });
 
+  it("limits signed service access to one configured metrics read", async () => {
+    const policy = {
+      teamDomain: "pool-test.cloudflareaccess.com",
+      audience: "metrics-app",
+      clientID: "reader.access",
+      adapterID: "test-pool",
+      owner: "test-owner",
+      org: "demo",
+    };
+    const env = {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: policy.adapterID,
+      CRABBOX_RUNTIME_ADAPTER_OWNER: policy.owner,
+      CRABBOX_RUNTIME_ADAPTER_ORG: policy.org,
+      CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify(policy),
+    } as Env;
+    const { jwt, publicJwk } = await accessJwt({
+      kid: "pool-key",
+      aud: policy.audience,
+      iss: "https://" + policy.teamDomain,
+      clientID: policy.clientID,
+    });
+    const mock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ keys: [publicJwk] }));
+    try {
+      const path = "/v1/metrics/pools";
+      const prepare = (target: string, config: Env, headers: Record<string, string> = {}) =>
+        prepareCoordinatorRequest(
+          new Request("https://example.test" + target, {
+            headers: { "cf-access-jwt-assertion": jwt, ...headers },
+          }),
+          config,
+        );
+      const result = await prepare(path, env);
+      if (!("request" in result)) throw new Error("expected authorized scrape");
+      expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
+      expect([...result.request.headers]).toEqual([]);
+      await Promise.all(
+        [
+          { audience: "other" },
+          { clientID: "other" },
+          { owner: "other" },
+          { org: "other" },
+          { adapterID: "other" },
+        ].map(async (change) => {
+          expect(
+            await prepare(path, {
+              ...env,
+              CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify({ ...policy, ...change }),
+            }),
+          ).toMatchObject({ response: { status: 403 } });
+        }),
+      );
+      expect(await prepare(path, env, { authorization: "Bearer synthetic" })).toMatchObject({
+        response: { status: 403 },
+      });
+      expect(await prepare(path, env, { "cf-access-jwt-assertion": "invalid" })).toMatchObject({
+        response: { status: 403 },
+      });
+      expect(await prepare("/v1/internal/pool-metrics", env)).toMatchObject({
+        response: { status: 404 },
+      });
+      expect(await prepare(path + "?all=true", env)).toMatchObject({ response: { status: 404 } });
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
   it("uses Cloudflare Access identity only after verifying the Access JWT", async () => {
     const { jwt, publicJwk } = await accessJwt({
       kid: "access-test-kid",
@@ -2493,7 +2561,8 @@ async function accessJwt(input: {
   kid: string;
   aud: string;
   iss: string;
-  email: string;
+  email?: string;
+  clientID?: string;
 }): Promise<{ jwt: string; publicJwk: JsonWebKey & { kid: string } }> {
   const keyPair = (await crypto.subtle.generateKey(
     {
@@ -2520,6 +2589,7 @@ async function accessJwt(input: {
       JSON.stringify({
         aud: input.aud,
         email: input.email,
+        common_name: input.clientID,
         exp: now + 300,
         iat: now,
         iss: input.iss,

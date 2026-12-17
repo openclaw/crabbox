@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -218,6 +219,15 @@ func connectAdapterRelay(
 		return errors.New("coordinator returned an empty adapter ticket")
 	}
 	headers := bridgeTicketHeaders(coord, ticket.Ticket)
+	metricsPath := os.Getenv("CRABBOX_ADAPTER_METRICS_FILE")
+	var generation string
+	if metricsPath != "" {
+		// This identifier correlates samples with this connection. The POST still requires connector authentication.
+		generation, _ = randomHex(16)
+		if generation != "" {
+			headers.Set("X-Crabbox-Pool-Generation", generation)
+		}
+	}
 	dialOptions := &websocket.DialOptions{
 		HTTPHeader: headers,
 	}
@@ -243,6 +253,11 @@ func connectAdapterRelay(
 	defer ws.Close(websocket.StatusNormalClosure, "adapter relay stopped")
 	if status != nil {
 		fmt.Fprintf(status, "adapter relay connected id=%s coordinator=%s local_socket=%s\n", adapterID, redactedConfigURL(coord.BaseURL), localSocket)
+	}
+	if generation != "" {
+		metricsCtx, stopMetrics := context.WithCancel(ctx)
+		defer stopMetrics()
+		go sendAdapterMetrics(metricsCtx, coord, adapterID, generation, metricsPath)
 	}
 	return relay.serve(ctx)
 }
@@ -550,4 +565,44 @@ func adapterRelayErrorResponse(id string, status int, code, message string) adap
 		Headers: map[string]string{"content-type": "application/json; charset=utf-8"},
 		Body:    string(body),
 	}
+}
+
+// A canceled WebSocket write closes the workspace connection. Use bounded
+// HTTP requests on a separate transport and never wait for them on release.
+func sendAdapterMetrics(ctx context.Context, coord *CoordinatorClient, adapterID, generation, path string) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for seq := uint64(1); ctx.Err() == nil; seq++ {
+		if raw, err := readPrivateAdapterFile(path, 16384, "adapter metrics"); err == nil {
+			if frame := adapterMetricsFrame(raw, seq, time.Now()); frame != nil {
+				postCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				_ = postAdapterMetrics(postCtx, coord, adapterID, generation, frame)
+				cancel()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func postAdapterMetrics(ctx context.Context, coord *CoordinatorClient, adapterID, generation string, frame []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, coord.BaseURL+"/v1/adapters/"+url.PathEscape(adapterID)+"/snapshot", bytes.NewReader(frame))
+	if err != nil {
+		return err
+	}
+	if err := coord.addRequestHeaders(ctx, req.Header); err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Crabbox-Pool-Generation", generation)
+	client := coord.secureHTTPClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }

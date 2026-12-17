@@ -156,6 +156,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
   )
     return "direct";
   if (path[0] === "v1" && (path[1] === "serve" || path[1] === "ssh-hosts")) return "direct";
+  if (method === "POST" && path.join("/") === "v1/internal/pool-metrics") return "direct";
   if (method === "POST" && path.join("/") === "v1/admin/tailscale-preflight") {
     return "direct";
   }
@@ -164,6 +165,8 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
     [
       "v1/whoami",
       "v1/capacity",
+      "v1/metrics",
+      "v1/internal/pool-metrics",
       "v1/capacity/run-logs",
       "v1/leases",
       "v1/admin/leases",
