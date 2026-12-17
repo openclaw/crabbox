@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { EC2SpotClient } from "../src/aws";
+import {
+  awsTransientAMIKey,
+  awsTransientAMIRetryMs,
+  type AWSTransientAMIRecord,
+} from "../src/aws-transient-ami";
 import {
   CheckpointError,
   abortCheckpointProvisioningForLease,
@@ -6343,6 +6349,33 @@ describe("coordinator-managed checkpoints", () => {
     ).toBe(200);
   });
 
+  it("blocks checkpoint deletion until transient AMI cleanup confirms the backing snapshot is free", async () => {
+    const { coordinator, storage, deleteImage } = await checkpointFixture();
+    const id = "chk_transient_ami";
+    expect((await createCheckpoint(coordinator, id)).status).toBe(201);
+    const checkpoint = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id)))!;
+    const accountID = checkpoint.scope.accountID!;
+    const registration = {
+      accountID,
+      region: checkpoint.scope.region,
+      snapshotID: checkpoint.image!.id,
+      nonce: "held-fork",
+    };
+    const key = awsTransientAMIKey(registration);
+    await storage.put(key, registration);
+    const deletion = await coordinator.fetch(checkpointRequest("DELETE", `/v1/checkpoints/${id}`));
+    expect(deletion.status).toBe(409);
+    await expect(deletion.json()).resolves.toMatchObject({ error: "checkpoint_in_use" });
+    expect(deleteImage).not.toHaveBeenCalled();
+    expect(await storage.get(checkpointKey(id))).toMatchObject({ state: "ready" });
+
+    await storage.delete(key);
+    expect(
+      (await coordinator.fetch(checkpointRequest("DELETE", `/v1/checkpoints/${id}`))).status,
+    ).toBe(200);
+    expect(deleteImage).toHaveBeenCalledOnce();
+  });
+
   it("retains sanitized retry state after provider failure and finalizes only after successful retry", async () => {
     const { coordinator, storage, deleteImage } = await checkpointFixture("gcp");
     await createCheckpoint(coordinator, "chk_retry");
@@ -6381,14 +6414,19 @@ describe("coordinator-managed checkpoints", () => {
   it("expires opted-in checkpoints through bounded indexed scheduler maintenance", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
-    const { coordinator, storage, runtime, deleteImage } = await checkpointFixture();
+    const { coordinator, storage, runtime, provider, env, deleteImage } = await checkpointFixture();
     await createCheckpoint(coordinator, "chk_scheduler_expiry", {
       mode: "expire-unused",
       unusedForSeconds: 60,
     });
     expect(runtime.alarmTime).toBe(Date.parse("2026-08-20T12:01:00.000Z"));
+    // Existing checkpoint rows have no AMI expiry retry field. Load one after restart.
+    expect(await storage.get(checkpointKey("chk_scheduler_expiry"))).not.toHaveProperty(
+      "unusedExpiryRetryAt",
+    );
+    const restarted = new FleetCoordinator(runtime, env, { aws: provider });
     vi.setSystemTime(new Date("2026-08-20T12:01:01.000Z"));
-    await coordinator.alarm();
+    await restarted.alarm();
     expect(deleteImage).toHaveBeenCalledTimes(1);
     expect(await storage.get(checkpointKey("chk_scheduler_expiry"))).toMatchObject({
       state: "deleted",
@@ -6401,6 +6439,60 @@ describe("coordinator-managed checkpoints", () => {
     expect(
       storage.lists.some((entry) => entry.prefix === "checkpoint-due:" && entry.limit === 32),
     ).toBe(true);
+  });
+
+  it("continues AMI recovery when an expired checkpoint still holds its backing snapshot", async () => {
+    vi.useFakeTimers();
+    const start = Date.parse("2026-08-20T12:00:00.000Z");
+    vi.setSystemTime(start);
+    const { coordinator, storage, runtime, deleteImage } = await checkpointFixture("aws", {
+      AWS_ACCESS_KEY_ID: "test",
+      AWS_SECRET_ACCESS_KEY: "secret",
+    });
+    const id = "chk_expiry_waits_for_ami";
+    await createCheckpoint(coordinator, id, { mode: "expire-unused", unusedForSeconds: 60 });
+    const checkpoint = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id)))!;
+    const registration: AWSTransientAMIRecord = {
+      accountID: checkpoint.scope.accountID!,
+      region: checkpoint.scope.region,
+      snapshotID: checkpoint.image!.id,
+      nonce: "held-expiry",
+      name: "crabbox-transient-expiry",
+      leaseID: "cbx_000000000099",
+      leaseCreatedAt: new Date(start - 3600_000).toISOString(),
+      dispatchStartedAt: new Date(start - 3600_000).toISOString(),
+      coordinatorGeneration: "before-restart",
+      firstAbsentAt: start + 60_000 - awsTransientAMIRetryMs,
+      retryAt: start + 60_000,
+    };
+    const key = awsTransientAMIKey(registration);
+    await storage.put(key, registration);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (
+        new URL(input instanceof Request ? input.url : input).hostname !==
+        `sts.${registration.region}.amazonaws.com`
+      ) {
+        throw new Error("unexpected provider request");
+      }
+      return new Response(
+        `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::${registration.accountID}:user/test</Arn><UserId>TEST</UserId><Account>${registration.accountID}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+      );
+    });
+    const find = vi.spyOn(EC2SpotClient.prototype, "findTransientAMI").mockResolvedValue(undefined);
+
+    vi.setSystemTime(start + 60_000);
+    await coordinator.alarm();
+    expect(find).toHaveBeenCalledOnce();
+    expect(await storage.get(key)).toBeUndefined();
+    expect(deleteImage).not.toHaveBeenCalled();
+    const deferred = await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id));
+    expect(deferred?.state).toBe("ready");
+    expect(runtime.alarmTime).toBe(start + 120_000);
+
+    vi.setSystemTime(start + 120_000);
+    await coordinator.alarm();
+    expect(deleteImage).toHaveBeenCalledOnce();
+    expect(await storage.get(checkpointKey(id))).toMatchObject({ state: "deleted" });
   });
 
   it("recovers ambiguous provider creation using only its exact durable ownership claim", async () => {

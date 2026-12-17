@@ -771,6 +771,18 @@ export type AWSIngressConfig = Pick<
   | "sshFallbackPorts"
 >;
 
+export interface AWSTransientAMIRegistration {
+  name: string;
+  snapshotID: string;
+  nonce: string;
+}
+
+export interface AWSTransientAMILifecycle {
+  reserve(registration: AWSTransientAMIRegistration): Promise<void>;
+  capture(registration: AWSTransientAMIRegistration, imageID: string): Promise<void>;
+  complete(registration: AWSTransientAMIRegistration, imageID: string): Promise<void>;
+}
+
 interface AWSIngressOptions {
   canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
   reserveCandidate?: ReserveCandidate;
@@ -778,6 +790,7 @@ interface AWSIngressOptions {
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
   onOwnedKeyCleanupRequired?: (existingKey: boolean) => Promise<void>;
+  transientAMIs?: AWSTransientAMILifecycle;
   withIngress?: (
     apply: (cidrs: string[]) => Promise<string>,
     observe: ProviderAccessTimingObserver,
@@ -840,7 +853,9 @@ export class EC2SpotClient {
     // AWS account IDs are decimal-looking identifiers. Undefined preserves their lexical form.
     tagValueProcessor: (_tagName, _value, jPath) =>
       jPath === "GetCallerIdentityResponse.GetCallerIdentityResult.Account" ||
-      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId"
+      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.imageOwnerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.ownerId"
         ? undefined
         : _value,
   });
@@ -1508,6 +1523,7 @@ export class EC2SpotClient {
     options = { ...options, diagnostics };
     let succeeded = false;
     let transientImageID = "";
+    let transientRegistration: AWSTransientAMIRegistration | undefined;
     try {
       // Hard minimums must be verified before creating keys, images or ingress.
       // Ordinary requests retain their advisory metadata and candidate behavior.
@@ -1546,7 +1562,18 @@ export class EC2SpotClient {
         diagnostics.measure("image", async () =>
           config.awsSnapshot
             ? await (async () => {
-                transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
+                const nonce = crypto.randomUUID();
+                const registration = {
+                  name: `crabbox-${leaseID.replaceAll("_", "-")}-${nonce}`,
+                  snapshotID: config.awsSnapshot,
+                  nonce,
+                };
+                const metadata = await this.snapshotBootMetadata(registration.snapshotID);
+                // A read failure leaves no AMI to reconcile or snapshot to hold.
+                await options.transientAMIs?.reserve(registration);
+                transientRegistration = registration;
+                transientImageID = await this.registerSnapshotImage(registration, metadata);
+                await options.transientAMIs?.capture(registration, transientImageID);
                 return this.waitForImageAvailable(transientImageID);
               })()
             : config.target === "macos" || capabilityImageRequired || automaticImageSelection
@@ -1871,11 +1898,14 @@ export class EC2SpotClient {
       }
       throw history.error();
     } finally {
-      if (transientImageID) {
+      if (transientRegistration && transientImageID) {
+        const registration = transientRegistration;
         await diagnostics
-          .measure("image_cleanup", () =>
-            this.ec2("DeregisterImage", { ImageId: transientImageID }),
-          )
+          .measure("image_cleanup", async () => {
+            await this.deregisterTransientAMI(transientImageID);
+            await options.transientAMIs?.complete(registration, transientImageID);
+          })
+          // The reservation remains recoverable if deregistration or readback fails.
           .catch(() => undefined);
       }
       diagnostics.finish(succeeded ? "success" : "failure");
@@ -3101,9 +3131,11 @@ export class EC2SpotClient {
     throw new Error(`aws root volume not found for instance ${instanceID}`);
   }
 
-  private async registerSnapshotImage(snapshotID: string, leaseID: string): Promise<string> {
-    const name = `crabbox-${leaseID.replaceAll("_", "-")}-${Date.now()}`;
-    const metadata = await this.snapshotBootMetadata(snapshotID);
+  private async registerSnapshotImage(
+    registration: AWSTransientAMIRegistration,
+    metadata: Awaited<ReturnType<EC2SpotClient["snapshotBootMetadata"]>>,
+  ): Promise<string> {
+    const { name, snapshotID, nonce } = registration;
     const root = await this.ec2("RegisterImage", {
       Name: name,
       Architecture: metadata.architecture,
@@ -3121,12 +3153,93 @@ export class EC2SpotClient {
       "TagSpecification.1.Tag.2.Value": "crabbox",
       "TagSpecification.1.Tag.3.Key": "transient_checkpoint_snapshot",
       "TagSpecification.1.Tag.3.Value": snapshotID,
+      "TagSpecification.1.Tag.4.Key": "crabbox_transient_ami_registration",
+      "TagSpecification.1.Tag.4.Value": nonce,
     });
     const imageID = asString(root["imageId"]);
     if (!imageID) {
       throw new Error("aws returned no transient image id");
     }
     return imageID;
+  }
+
+  async findTransientAMI(
+    registration: AWSTransientAMIRegistration,
+    accountID: string,
+    imageID?: string,
+  ): Promise<{ id: string; deregistered: boolean } | undefined> {
+    const root = await this.ec2(
+      "DescribeImages",
+      {
+        "Owner.1": "self",
+        IncludeDeprecated: "true",
+        IncludeDisabled: "true",
+        ...(imageID
+          ? { "ImageId.1": imageID }
+          : { "Filter.1.Name": "name", "Filter.1.Value.1": registration.name }),
+      },
+      { exactResponseEnvelope: true },
+    ).catch((error: unknown) => {
+      if (imageID && error instanceof AWSQueryError && error.code === "InvalidAMIID.NotFound") {
+        return undefined;
+      }
+      throw error;
+    });
+    if (!root) return undefined;
+    const imageSet = root["imagesSet"];
+    if (
+      !asString(root["requestId"]) ||
+      (imageSet !== "" && !Object.hasOwn(record(imageSet), "item")) ||
+      root["nextToken"]
+    ) {
+      throw new AWSLeaseObservationError("incomplete AWS transient AMI lookup");
+    }
+    const images = items(record(imageSet)["item"]).map(record);
+    if (images.length === 0) return undefined;
+    const [image] = images;
+    const id = asString(image?.["imageId"]);
+    if (
+      images.length !== 1 ||
+      !image ||
+      !id ||
+      (imageID && id !== imageID) ||
+      asString(image["imageOwnerId"] ?? image["ownerId"]) !== accountID ||
+      asString(image["name"]) !== registration.name ||
+      tagValue(image, "crabbox") !== "true" ||
+      tagValue(image, "created_by") !== "crabbox" ||
+      tagValue(image, "crabbox_transient_ami_registration") !== registration.nonce ||
+      tagValue(image, "transient_checkpoint_snapshot") !== registration.snapshotID ||
+      !asString(image["rootDeviceName"]) ||
+      !items(record(image["blockDeviceMapping"])["item"]).some((item) => {
+        const mapping = record(item);
+        return (
+          asString(mapping["deviceName"]) === asString(image["rootDeviceName"]) &&
+          asString(record(mapping["ebs"])["snapshotId"]) === registration.snapshotID
+        );
+      })
+    ) {
+      throw new AWSLeaseObservationError("AWS transient AMI registration identity does not match");
+    }
+    // An exact deregistered AMI can still appear briefly in DescribeImages.
+    return { id, deregistered: asString(image["imageState"]) === "deregistered" };
+  }
+
+  async deregisterTransientAMI(imageID: string): Promise<void> {
+    try {
+      // The snapshot is a checkpoint resource and has its own deletion lifecycle.
+      const result = await this.ec2(
+        "DeregisterImage",
+        { ImageId: imageID, DeleteAssociatedSnapshots: "false" },
+        { exactResponseEnvelope: true },
+      );
+      if (!asString(result["requestId"]) || asString(result["return"]) !== "true") {
+        throw new AWSLeaseObservationError("AWS did not confirm transient AMI deregistration");
+      }
+    } catch (error) {
+      if (!(error instanceof AWSQueryError) || error.code !== "InvalidAMIID.NotFound") {
+        throw error;
+      }
+    }
   }
 
   private async snapshotBootMetadata(snapshotID: string): Promise<{

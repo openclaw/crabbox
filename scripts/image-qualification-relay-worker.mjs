@@ -111,7 +111,27 @@ function routeFor(request, env) {
     pathname = pathname.slice(sharedPrefix.length);
   }
 
+  const mint = (env.QUALIFICATION_MODE ?? "mint") === "mint";
+  if (pathname === "/v1/leases/aws-image-refresh" && (!mint || request.method !== "POST")) {
+    return undefined;
+  }
   const rules = [
+    ...(mint
+      ? [
+          {
+            method: "POST",
+            pattern: /^\/v1\/leases\/aws-image-refresh$/,
+            maxBody: 32 * 1024,
+            preferAsync: true,
+            payload: "lease-create",
+          },
+          {
+            method: "GET",
+            pattern: /^\/v1\/admin\/leases\/cbx_[a-f0-9]{12}$/,
+            maxBody: 0,
+          },
+        ]
+      : []),
     {
       method: "POST",
       pattern: /^\/v1\/leases$/,
@@ -209,6 +229,13 @@ function validTargetPayload(value, route, env) {
       value?.browser === (env.QUALIFICATION_MODE === "retained") &&
       value?.tailscale === false &&
       value?.capacity?.market === "on-demand" &&
+      (route.pathname !== "/v1/leases/aws-image-refresh" ||
+        (!value.awsAMI &&
+          !value.awsSnapshot &&
+          !value.awsUseStockImage &&
+          !value.awsPrivate &&
+          value.awsPreservePromotedRoot === undefined &&
+          (value.awsRootGB === undefined || value.awsRootGB === 0))) &&
       (env.QUALIFICATION_MODE !== "retained" ||
         (value?.os === "ubuntu:24.04" &&
           value?.architecture === "x86_64" &&

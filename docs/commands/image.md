@@ -26,9 +26,8 @@ Every `image` subcommand except direct Hetzner and OVH snapshot deletion require
 configured coordinator (broker) and server-authorized admin access. An explicit
 `broker.adminToken` or `CRABBOX_COORDINATOR_ADMIN_TOKEN` takes precedence;
 otherwise the CLI uses its configured broker authentication. GitHub login works
-when the coordinator already grants that immutable owner admin access through
-`CRABBOX_GITHUB_ADMIN_OWNERS`. Shared tokens and GitHub users without that grant
-remain unauthorized. See [admin](admin.md#requirements).
+when the coordinator grants that immutable owner admin access. Shared tokens
+and GitHub users without a configured admin grant remain unauthorized. See [admin](admin.md#requirements).
 
 Image bytes live in the provider account, never in git or coordinator durable
 state. AWS images are AMIs backed by EBS snapshots; Azure promotion uses

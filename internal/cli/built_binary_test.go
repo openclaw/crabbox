@@ -19,10 +19,13 @@ var cliTestBuild struct {
 	err    error
 }
 
-// Own the immutable CLI across roots and -count iterations, without building
-// anything unless a binary contract requests it during m.Run.
+// Reuse the shard runner's CLI or lazily build one for standalone Go tests.
 func builtCLITestBinary() (string, error) {
 	cliTestBuild.once.Do(func() {
+		if binary := os.Getenv("CRABBOX_CI_PREBUILT_CLI"); binary != "" {
+			cliTestBuild.binary = binary
+			return
+		}
 		dir, err := os.MkdirTemp("", "crabbox-cli-test-build-")
 		if err != nil {
 			cliTestBuild.err = fmt.Errorf("create CLI test build directory: %w", err)

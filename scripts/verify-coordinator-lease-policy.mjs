@@ -6,6 +6,11 @@ import { isDeepStrictEqual } from "node:util";
 import { isLeasePolicyOverrides } from "../worker/src/lease-policy-overrides.mjs";
 
 export const bindingName = "CRABBOX_LEASE_POLICY_OVERRIDES";
+export const runtimeAdapterIDBinding = "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID";
+const runtimeAdapterCredentialBindings = [
+  "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN",
+  "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN",
+];
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function parseOverrides(text, label) {
@@ -64,8 +69,9 @@ function assertAuthority({ accountId, apiToken }) {
     throw new Error("Set the Cloudflare account and API token before verification.");
 }
 
-export async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, suffix) {
+async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fetch }, suffix) {
   assertAuthority({ accountId, apiToken });
+  const resource = suffix.startsWith("/versions/") ? "version" : suffix.slice(1);
   let response;
   try {
     response = await fetchImpl(
@@ -78,21 +84,21 @@ export async function readCoordinatorJSON({ accountId, apiToken, fetchImpl = fet
       },
     );
   } catch {
-    throw new Error("Cloudflare Worker settings request failed; deployment stopped.");
+    throw new Error(`Cloudflare Worker ${resource} request failed; deployment stopped.`);
   }
   if (!response.ok) {
-    throw new Error(`Cloudflare Worker settings request failed (HTTP ${response.status}).`);
+    throw new Error(
+      `Cloudflare Worker ${resource} request failed (HTTP ${response.status}). Check that the targeted resource exists and the configured token can read it.`,
+    );
   }
   let data;
   try {
     data = await response.json();
   } catch {
-    throw new Error("Cloudflare Worker settings returned invalid JSON; deployment stopped.");
+    throw new Error(`Cloudflare Worker ${resource} returned invalid JSON; deployment stopped.`);
   }
   if (data?.success !== true || !isRecord(data.result)) {
-    throw new Error(
-      "Cloudflare Worker settings did not confirm binding metadata; deployment stopped.",
-    );
+    throw new Error(`Cloudflare Worker ${resource} did not confirm API data; deployment stopped.`);
   }
   return data.result;
 }
@@ -146,18 +152,38 @@ export async function readCoordinatorDeployment(options) {
 }
 
 // Bind readable policy to a stable serving deployment, not a staged version.
-export async function readCoordinatorPolicySnapshot(options) {
+export async function readCoordinatorPolicySnapshot(options, absentBindings = []) {
   const deployment = await readCoordinatorDeployment(options);
   const settings = await readCoordinatorJSON(options, "/settings");
   const version = await readCoordinatorJSON(options, `/versions/${deployment.versionId}`);
   const policy = policyBinding(settings.bindings);
-  const serving = policyBinding(version.resources?.bindings);
+  const servingBindings = version.resources?.bindings;
+  const serving = policyBinding(servingBindings);
   const after = await readCoordinatorDeployment(options);
   if (!isDeepStrictEqual(deployment, after))
     throw new Error("Coordinator deployment changed during policy capture; deployment stopped.");
   if (!isDeepStrictEqual(normalizeOverrides(policy.document), normalizeOverrides(serving.document)))
     throw new Error("Settings and serving lease policy differ; deployment stopped.");
-  return { ...deployment, ...policy };
+  if (
+    absentBindings.length > 0 &&
+    [settings.bindings, servingBindings].some((bindings) =>
+      bindings.some((binding) => absentBindings.includes(binding?.name)),
+    )
+  ) {
+    throw new Error("An expected-absent binding remains on the coordinator.");
+  }
+  const retiredAdapterCredentials = runtimeAdapterCredentialBindings.filter((name) =>
+    [settings.bindings, servingBindings].some(
+      (bindings) =>
+        bindings.some((binding) => binding?.name === name) &&
+        !bindings.some((binding) => binding?.name === runtimeAdapterIDBinding),
+    ),
+  );
+  return {
+    ...deployment,
+    ...policy,
+    ...(retiredAdapterCredentials.length > 0 ? { retiredAdapterCredentials } : {}),
+  };
 }
 
 export function assertPolicySnapshotUnchanged(before, after) {
@@ -215,17 +241,21 @@ export async function verifyCoordinatorLeasePolicy({
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    if (args.length === 1 && args[0] === "--snapshot") {
+    if (args.length === 1 && ["--snapshot", "--require-valid-snapshot"].includes(args[0])) {
       const snapshot = await readCoordinatorPolicySnapshot({
         accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
         apiToken: process.env.CLOUDFLARE_API_TOKEN,
       });
+      const valid = isLeasePolicyOverrides(snapshot.document);
+      if (args[0] === "--require-valid-snapshot" && !valid) {
+        throw new Error("Live lease policy is invalid; credential revocation stopped.");
+      }
       console.log(
         JSON.stringify({
           deploymentId: snapshot.deploymentId,
           versionId: snapshot.versionId,
           policySHA256: policyDigest(snapshot.document),
-          valid: isLeasePolicyOverrides(snapshot.document),
+          valid,
         }),
       );
     } else {

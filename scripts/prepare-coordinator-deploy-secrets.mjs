@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { policyReplacementOptions } from "./deploy-coordinator.mjs";
 
 function fail(message) {
   console.error(`::error::${message}`);
@@ -37,6 +38,26 @@ if (bundle) {
 }
 
 const adapterBundle = process.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON;
+if (process.env.DISABLE_SCOPED_RUNTIME_ADAPTER === "true") {
+  if (adapterBundle) {
+    fail(
+      "Remove CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON from the coordinator GitHub environment before disabling the scoped adapter.",
+    );
+  }
+  try {
+    const replacement = policyReplacementOptions();
+    if (
+      replacement.acknowledgeReplacement ||
+      replacement.replacementOverrides ||
+      replacement.expectedLivePolicySHA256 ||
+      process.env.CLEAR_DAYTONA_SNAPSHOT === "true"
+    ) {
+      fail("Dispatch runtime adapter revocation separately from other production changes.");
+    }
+  } catch (error) {
+    fail(error.message);
+  }
+}
 if (adapterBundle) {
   const invalidAdapter =
     "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON requires the connector token, adapter ID, runtime owner and runtime organization, with only an optional distinct lifecycle token, in their supported formats.";
@@ -72,6 +93,44 @@ if (adapterBundle) {
     fail(invalidAdapter);
   }
   for (const key of Object.keys(adapter)) secrets[key] = adapter[key];
+}
+const requesterBinding = "CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON";
+const requesterInput = process.env[requesterBinding];
+if (requesterInput) {
+  const invalidRequester =
+    "CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON requires exactly adapterID, githubAccountID and githubOrg in their supported formats.";
+  let requester;
+  try {
+    requester = JSON.parse(requesterInput);
+  } catch {
+    fail(invalidRequester);
+  }
+  if (
+    !requester ||
+    typeof requester !== "object" ||
+    Array.isArray(requester) ||
+    Object.keys(requester).length !== 3 ||
+    typeof requester.adapterID !== "string" ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(requester.adapterID) ||
+    !Number.isSafeInteger(requester.githubAccountID) ||
+    requester.githubAccountID <= 0 ||
+    typeof requester.githubOrg !== "string" ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(requester.githubOrg)
+  ) {
+    fail(invalidRequester);
+  }
+  if (
+    adapterBundle &&
+    (requester.adapterID !== secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+      !Object.hasOwn(secrets, "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"))
+  ) {
+    fail("The requester adapter must match the scoped connector and have a scoped lifecycle credential.");
+  }
+  secrets[requesterBinding] = JSON.stringify({
+    adapterID: requester.adapterID,
+    githubAccountID: requester.githubAccountID,
+    githubOrg: requester.githubOrg,
+  });
 }
 if (snapshot) secrets.CRABBOX_DAYTONA_SNAPSHOT = snapshot;
 

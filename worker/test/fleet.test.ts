@@ -15,6 +15,11 @@ import {
 import { EC2SpotClient, AWSLeaseAuthorityError, awsLeaseImageIdentity } from "../src/aws";
 import { RefreshingAWSFetchClient } from "../src/aws-fetch-client";
 import {
+  awsTransientAMIKey,
+  awsTransientAMIRetryMs,
+  type AWSTransientAMIRecord,
+} from "../src/aws-transient-ami";
+import {
   AzureClient,
   AzureProvisioningRejectedError,
   azureOwnedDeleteClaimKey,
@@ -16939,6 +16944,155 @@ describe("fleet lease identity and idle", () => {
       );
     },
   );
+
+  it("keeps a new native cleanup wake when alarm planning scanned an older snapshot", async () => {
+    const storage = new MemoryStorage();
+    let initialized: Promise<unknown> | undefined;
+    const runtime = new CloudflareCoordinatorRuntime({
+      storage,
+      blockConcurrencyWhile<T>(callback: () => Promise<T>) {
+        initialized = callback();
+        return initialized;
+      },
+      waitUntil() {},
+    } as unknown as DurableObjectState);
+    const fleet = new FleetCoordinator(runtime, {} as Env);
+    await initialized;
+    const controller = fleet as unknown as {
+      scheduleAlarm(): Promise<void>;
+      commitProviderWake(
+        dueAt: number,
+        write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+      ): Promise<boolean>;
+    };
+    const afterScan = deferred<void>();
+    const resume = deferred<void>();
+    storage.afterGet = (key) => {
+      if (key !== "checkpoint-image-backfill:v1") return;
+      storage.afterGet = undefined;
+      afterScan.resolve(undefined);
+      return resume.promise;
+    };
+    // Some callers have a separate request lock, so the planner must own its fence.
+    const stalePlan = controller.scheduleAlarm();
+    await afterScan.promise;
+
+    const dueAt = Date.now() + 60_000;
+    const key = awsTransientAMIKey({
+      accountID: "123456789012",
+      region: "eu-west-1",
+      snapshotID: "snap-000000000001",
+      nonce: "fenced-reservation",
+    });
+    const reserve = controller.commitProviderWake(dueAt, async (transaction) => {
+      await transaction.put(key, { retryAt: dueAt });
+      return true;
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await storage.get(key)).toBeUndefined();
+    } finally {
+      resume.resolve(undefined);
+      await Promise.all([stalePlan, reserve]);
+    }
+    expect(await storage.get(key)).toEqual({ retryAt: dueAt });
+    expect(await storage.getAlarm()).toBe(dueAt);
+  });
+
+  it("recovers a lost AWS AMI identity and waits for repeated absence before clearing it", async () => {
+    const storage = new MemoryStorage();
+    const now = Date.now();
+    let currentTime = now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => currentTime);
+    onTestFinished(() => clock.mockRestore());
+    const fleet = testFleet(
+      storage,
+      {},
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" },
+    );
+    await fleet.ready();
+    const recover = fleet as unknown as { runAWSTransientAMICleanups(): Promise<void> };
+    const record: AWSTransientAMIRecord = {
+      name: "crabbox-transient",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+      accountID: "123456789012",
+      region: "eu-west-1",
+      leaseID: "cbx_000000000001",
+      leaseCreatedAt: new Date(now - 3600_000).toISOString(),
+      dispatchStartedAt: new Date(now - 3600_000).toISOString(),
+      coordinatorGeneration: "before-restart",
+      retryAt: now,
+    };
+    const key = awsTransientAMIKey(record);
+    storage.seed(key, record);
+    vi.stubGlobal("fetch", async () =>
+      ec2XMLResponse(
+        "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/test</Arn><UserId>TEST</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>",
+      ),
+    );
+    const imageID = "ami-000000000001";
+    const find = vi.spyOn(EC2SpotClient.prototype, "findTransientAMI");
+    const deregister = vi.spyOn(EC2SpotClient.prototype, "deregisterTransientAMI");
+    deregister.mockResolvedValue(undefined);
+
+    // A new owner observed during discovery takes precedence over the proposed deletion.
+    find.mockImplementationOnce(async () => {
+      storage.seed(
+        `lease:${record.leaseID}`,
+        testLease({
+          id: record.leaseID,
+          state: "released",
+          releaseDeletesServer: true,
+          createdAt: record.leaseCreatedAt,
+          provisioningRequestStartedAt: record.dispatchStartedAt,
+          provisioningCoordinatorVersion: record.coordinatorGeneration,
+        }),
+      );
+      return { id: imageID, deregistered: false };
+    });
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).not.toHaveBeenCalled();
+    expect(await storage.get(key)).toMatchObject({ retryAt: now + awsTransientAMIRetryMs });
+
+    // The original dispatch has settled, even while instance lookup backs off.
+    storage.seed(
+      `lease:${record.leaseID}`,
+      testLease({
+        id: record.leaseID,
+        provider: "aws",
+        cloudID: undefined,
+        state: "released",
+        releaseDeletesServer: true,
+        createdAt: record.leaseCreatedAt,
+        provisioningRequestStartedAt: record.dispatchStartedAt,
+        provisioningCoordinatorVersion: record.coordinatorGeneration,
+        provisioningRecoveryObservedAt: new Date(now).toISOString(),
+        cleanupRetryAt: new Date(now + 4 * awsTransientAMIRetryMs).toISOString(),
+      }),
+    );
+    currentTime += awsTransientAMIRetryMs;
+    find.mockResolvedValueOnce({ id: imageID, deregistered: false });
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).toHaveBeenCalledExactlyOnceWith(imageID);
+    expect(await storage.get(key)).toMatchObject({ imageID });
+
+    find.mockResolvedValue(undefined);
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toMatchObject({ firstAbsentAt: currentTime });
+
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+
+    // EC2 still returns an explicitly deregistered image for a short time.
+    storage.seed(key, { ...record, imageID, retryAt: currentTime });
+    find.mockResolvedValueOnce({ id: imageID, deregistered: true });
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+    expect(deregister).toHaveBeenCalledOnce();
+  });
 
   it("does not postpone the first AWS orphan sweep alarm on repeated scheduling", async () => {
     const storage = new MemoryStorage();

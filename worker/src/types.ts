@@ -132,6 +132,7 @@ export interface Env {
   CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN?: string;
   CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN?: string;
   CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID?: string;
+  CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON?: string;
   CRABBOX_SHARED_TOKEN?: string;
   CRABBOX_SHARED_OWNER?: string;
   CRABBOX_SERVE_ALLOWED_OWNERS?: string;
@@ -1096,6 +1097,7 @@ export interface CoordinatorCheckpointRecord {
   lastUsedAt: string;
   nextSweepAt?: string;
   imageRefreshAt?: string;
+  unusedExpiryRetryAt?: string;
   createClaim?: CoordinatorCheckpointCreateClaim;
   deleteClaim?: CoordinatorCheckpointDeleteClaim;
   deleteRequestedAt?: string;

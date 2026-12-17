@@ -554,7 +554,9 @@ function runtimeAdapterScopedAuth(
     auth: "bearer",
     owner,
     org,
-    ...(scope === "lifecycle" ? { runtimeAdapterLifecycleID: adapterID } : {}),
+    ...(scope === "lifecycle"
+      ? { runtimeAdapterLifecycleID: adapterID }
+      : { runtimeAdapterConnectorID: adapterID }),
   };
 }
 
