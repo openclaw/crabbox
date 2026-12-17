@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,7 +46,11 @@ type sshTransportOwnerRequest struct {
 	ControlPath  string `json:"controlPath"`
 }
 
-var sshTransportOwnerUnavailable sync.Once
+// After one unanswered request, later commands in this process stop asking.
+var (
+	sshTransportOwnerUnavailable sync.Once
+	sshTransportOwnerSkipped     atomic.Bool
+)
 
 type sshTransportOwnerRefusal struct {
 	err     error
@@ -91,7 +96,7 @@ func sshTransportOwnerRequestFor(target SSHTarget) (sshTransportOwnerRequest, bo
 
 func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 	endpoint := os.Getenv(sshTransportOwnerEnv)
-	if endpoint == "" {
+	if endpoint == "" || sshTransportOwnerSkipped.Load() {
 		return nil
 	}
 	request, ok := sshTransportOwnerRequestFor(target)
@@ -103,6 +108,7 @@ func ensureOwnedSSHControlMaster(ctx context.Context, target SSHTarget) error {
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
 		}
+		sshTransportOwnerSkipped.Store(true)
 		sshTransportOwnerUnavailable.Do(func() {
 			fmt.Fprintf(os.Stderr, "crabbox: SSH transport owner is unavailable; connections are not shared: %v\n", err)
 		})

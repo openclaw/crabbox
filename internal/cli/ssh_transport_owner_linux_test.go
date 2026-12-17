@@ -326,15 +326,22 @@ func TestSSHTransportOwnerAdmitsOnlyResolvedRoutes(t *testing.T) {
 	limit := sshTransportOwnerAnswerLimit
 	sshTransportOwnerAnswerLimit = 200 * time.Millisecond
 	t.Cleanup(func() { sshTransportOwnerAnswerLimit = limit })
+	t.Cleanup(func() { sshTransportOwnerSkipped.Store(false) })
 	for _, endpoint := range []string{filepath.Join(t.TempDir(), "absent"), closing.Addr().String(), silent.Addr().String()} {
+		sshTransportOwnerSkipped.Store(false)
 		t.Setenv(sshTransportOwnerEnv, endpoint)
 		if err := ensureOwnedSSHControlMaster(t.Context(), route(func(*SSHTarget) {})); err != nil {
 			t.Fatalf("owner without an answer failed the command: %v", err)
 		}
 	}
-	// A command whose own context ends while waiting reports that, not a fallback.
+	// Once the owner has not answered, later commands do not wait for it again.
 	ended, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
+	if err := ensureOwnedSSHControlMaster(ended, route(func(*SSHTarget) {})); err != nil {
+		t.Fatalf("command waited for an owner that had already not answered: %v", err)
+	}
+	// A command whose own context ends while waiting reports that, not a fallback.
+	sshTransportOwnerSkipped.Store(false)
 	if err := ensureOwnedSSHControlMaster(ended, route(func(*SSHTarget) {})); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("command deadline while waiting for the owner returned %v", err)
 	}
