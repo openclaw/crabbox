@@ -75,6 +75,7 @@ type SSHTarget struct {
 	NoControlMaster        bool
 	ownerControlPath       string // Control-only master, separate from workload channels.
 	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
+	leaseID                string // Resolved lease; lets an external transport owner resolve it too.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
 	SSHConfigProxy         bool
@@ -338,6 +339,9 @@ func prepareSSHConnection(ctx context.Context, target SSHTarget) error {
 		if err := target.PrepareConnection(ctx); err != nil {
 			return sshPreparationError{err}
 		}
+	}
+	if err := ensureOwnedSSHControlMaster(ctx, target); err != nil {
+		return sshPreparationError{err}
 	}
 	return nil
 }
@@ -1748,10 +1752,18 @@ func sshForwardingDenyArgs() []string {
 	}
 }
 
+// sharedSSHControl reports whether ordinary SSH arguments multiplex through
+// sshControlPath. Windows OpenSSH does not support Unix domain sockets for
+// connection multiplexing; ControlMaster causes "getsockname failed: Not a
+// socket" errors.
+func sharedSSHControl(target SSHTarget) bool {
+	return runtime.GOOS != "windows" && !target.AuthSecret && !target.NoControlMaster &&
+		!target.AuthoritativeKnownHosts && target.SSHConfigFile == ""
+}
+
 func reusableLeaseSSHControl(target SSHTarget) bool {
-	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
-		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
-		!target.SSHConfigProxy && target.SSHConfigFile == "" && target.SSHConfigData == nil && target.ProxyCommand == ""
+	return sharedSSHControl(target) && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
+		!target.SSHConfigProxy && target.SSHConfigData == nil && target.ProxyCommand == ""
 }
 
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
@@ -1773,28 +1785,20 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 	if target.ownerControlPath != "" {
 		master, persist := "no", "no"
 		if target.ownerControlPersist {
-			master, persist = "auto", "10m"
+			master, persist = sshControlPersistence()
 		}
 		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
-	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
-		args = append(args,
-			"-o", "ControlMaster=no",
-			"-o", "ControlPath=none",
-			"-o", "ControlPersist=no",
-		)
-	} else if runtime.GOOS == "windows" {
-		// Windows OpenSSH does not support Unix domain sockets for
-		// connection multiplexing; ControlMaster causes
-		// "getsockname failed: Not a socket" errors.
+	} else if !sharedSSHControl(target) {
 		args = append(args,
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ControlPersist=no",
 		)
 	} else {
+		master, persist := sshControlPersistence()
 		args = append(args,
-			"-o", "ControlMaster=auto",
-			"-o", "ControlPersist=10m",
+			"-o", "ControlMaster="+master,
+			"-o", "ControlPersist="+persist,
 			"-o", "ControlPath="+sshControlPath(target),
 		)
 	}

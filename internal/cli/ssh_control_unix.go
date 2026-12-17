@@ -135,24 +135,25 @@ func removeInactiveSSHControlSocket(ctx context.Context, path string) (bool, err
 	return true, os.Remove(path)
 }
 
-func closeSSHControlMaster(ctx context.Context, path string) error {
-	control := func(operation string) (string, error) {
-		// OpenSSH can fall through to ssh_connect after a failed mux handshake.
-		// A nonconnecting proxy and explicit identity exclusions keep cleanup local.
-		cmd := exec.CommandContext(ctx, directSSHExecutable(), "-F", os.DevNull,
-			"-o", "ProxyCommand=/usr/bin/false", "-o", "IdentityFile=none",
-			"-o", "CertificateFile=none", "-o", "IdentityAgent=none",
-			"-S", path, "-O", operation, "--", "localhost")
-		cmd.Env, cmd.WaitDelay = systemInspectionEnvironment(), sshCommandWaitDelay
-		out := boundedSSHOutput{limit: 1024}
-		cmd.Stdout, cmd.Stderr = &out, &out
-		err := cmd.Run()
-		if out.exceeded {
-			return "", ErrSSHOutputLimit
-		}
-		return strings.TrimSpace(out.String()), err
+func sshControlOperation(ctx context.Context, path, operation string) (string, error) {
+	// OpenSSH can fall through to ssh_connect after a failed mux handshake.
+	// A nonconnecting proxy and explicit identity exclusions keep this local.
+	cmd := exec.CommandContext(ctx, directSSHExecutable(), "-F", os.DevNull,
+		"-o", "ProxyCommand=/usr/bin/false", "-o", "IdentityFile=none",
+		"-o", "CertificateFile=none", "-o", "IdentityAgent=none",
+		"-S", path, "-O", operation, "--", "localhost")
+	cmd.Env, cmd.WaitDelay = systemInspectionEnvironment(), sshCommandWaitDelay
+	out := boundedSSHOutput{limit: 1024}
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	if out.exceeded {
+		return "", ErrSSHOutputLimit
 	}
-	output, err := control("check")
+	return strings.TrimSpace(out.String()), err
+}
+
+func closeSSHControlMaster(ctx context.Context, path string) error {
+	output, err := sshControlOperation(ctx, path, "check")
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -178,7 +179,7 @@ func closeSSHControlMaster(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("inspect SSH master start identity: %w", err)
 	}
-	_, exitErr := control("exit")
+	_, exitErr := sshControlOperation(ctx, path, "exit")
 	for {
 		current, err := inspectProcessSnapshot(pid)
 		// Orphaned masters can remain zombies under a non-reaping container PID 1.
