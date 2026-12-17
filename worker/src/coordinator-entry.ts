@@ -150,7 +150,7 @@ export async function prepareCoordinatorRequest(
         request: new Request("https://crabbox.internal/v1/internal/pool-metrics", {
           method: "POST",
           headers: { "x-crabbox-pool-generation": generation },
-          body,
+          ...(body === undefined ? {} : { body }),
         }),
         authenticated: true,
         bodyLimit: 16384,

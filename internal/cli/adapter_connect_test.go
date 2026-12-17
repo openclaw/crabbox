@@ -282,11 +282,21 @@ func TestConfiguredAdapterCoordinatorClientAcceptsTokenCommand(t *testing.T) {
 }
 
 func TestAdapterRelayServesDeleteWhileDesktopRequestIsInFlight(t *testing.T) {
-	file := t.TempDir() + "/metrics.json"
-	if err := os.WriteFile(file, []byte(`{"observedAt":`+strconv.FormatInt(time.Now().Unix(), 10)+`,"capacity":{"workers":8,"fresh":7,"paused":1,"slots":16,"assigned":3,"cores":256,"memoryBytes":1234}}`), 0600); err != nil {
-		t.Fatal(err)
+	t.Run("default", func(t *testing.T) { testRelayDuringDelete(t, false) })
+	if adapterConnectHostSupported() == nil {
+		t.Run("stalled-snapshot", func(t *testing.T) { testRelayDuringDelete(t, true) })
 	}
-	t.Setenv("CRABBOX_ADAPTER_METRICS_FILE", file)
+}
+
+func testRelayDuringDelete(t *testing.T, metrics bool) {
+	t.Setenv("CRABBOX_ADAPTER_METRICS_FILE", "")
+	if metrics {
+		file := t.TempDir() + "/metrics.json"
+		if err := os.WriteFile(file, []byte(`{"observedAt":`+strconv.FormatInt(time.Now().Unix(), 10)+`,"capacity":{"workers":8,"fresh":7,"paused":1,"slots":16,"assigned":3,"cores":256,"memoryBytes":1234}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CRABBOX_ADAPTER_METRICS_FILE", file)
+	}
 	posting := make(chan string, 1)
 	done := make(chan struct{})
 	defer close(done)
@@ -338,15 +348,17 @@ func TestAdapterRelayServesDeleteWhileDesktopRequestIsInFlight(t *testing.T) {
 				}
 			}
 			defer release()
-			select {
-			case generation := <-posting:
-				if len(generation) != 32 || generation != r.Header.Get("X-Crabbox-Pool-Generation") {
-					serverErr <- errors.New("snapshot generation mismatch")
+			if metrics {
+				select {
+				case generation := <-posting:
+					if len(generation) != 32 || generation != r.Header.Get("X-Crabbox-Pool-Generation") {
+						serverErr <- errors.New("snapshot generation mismatch")
+						return
+					}
+				case <-time.After(2 * time.Second):
+					serverErr <- errors.New("missing parallel snapshot")
 					return
 				}
-			case <-time.After(2 * time.Second):
-				serverErr <- errors.New("missing parallel snapshot")
-				return
 			}
 			requests := []string{
 				`{"type":"request","id":"desktop","method":"POST","path":"/v1/workspaces/fleet-a-is-101/connections/desktop","deadlineMs":4102444800000}`,

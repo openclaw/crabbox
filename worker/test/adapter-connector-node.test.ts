@@ -200,6 +200,40 @@ describe("Node adapter connector boundary", () => {
     expect(await forwarded.text()).toBe("{}");
   });
 
+  it("bounds the Node upload and strips credentials before dispatch", async () => {
+    const endpoint = origin + "/v1/adapters/example-adapter/snapshot";
+    const post = (body: string) =>
+      fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + fixture.token,
+          "x-crabbox-pool-generation": "a".repeat(32),
+        },
+        body,
+      });
+    fixture.fleetFetch.mockClear();
+    expect((await post("{}")).status).toBe(403);
+    fixture.env.CRABBOX_POOL_METRICS_ACCESS_JSON = JSON.stringify({
+      teamDomain: "demo.cloudflareaccess.com",
+      audience: "pool",
+      clientID: "reader.access",
+      adapterID: "example-adapter",
+      owner: "alice@example.com",
+      org: "example-org",
+    });
+    try {
+      expect((await post("x".repeat(16385))).status).toBe(413);
+      expect((await post("{}")).status).toBe(200);
+      expect(fixture.fleetFetch).toHaveBeenCalledOnce();
+      const forwarded = fixture.fleetFetch.mock.lastCall![0];
+      expect(forwarded.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
+      expect(forwarded.headers.has("authorization")).toBe(false);
+      expect(await forwarded.text()).toBe("{}");
+    } finally {
+      delete fixture.env.CRABBOX_POOL_METRICS_ACCESS_JSON;
+    }
+  });
+
   it("rejects the connector on the actual Node upgrade event", async () => {
     fixture.fleetFetch.mockClear();
     const result = await nodeResponse(origin + "/v1/adapters/example-adapter/agent", {
