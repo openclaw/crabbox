@@ -216,3 +216,12 @@ Related docs:
 - [History and logs](history-logs.md)
 - [Observability](../observability.md)
 - [Source map](../source-map.md)
+
+## Coordinator capacity
+
+Set `CRABBOX_OWNER_METRICS=true` to enable `GET /v1/metrics` for a signed
+GitHub requester. The response contains Prometheus gauges for that owner's
+active leases, effective lease limit, admission decision and observation time.
+The limit is a quota. Zero follows the capacity API's unlimited convention.
+Queries cannot select another owner or scope. A failed capacity read returns
+an error instead of a partial count. No provider calls run during a scrape.

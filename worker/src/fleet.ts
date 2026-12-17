@@ -200,6 +200,7 @@ import {
   codeProxyRequestBodyBytes,
   isIsolatedCodeRequest,
 } from "./code-origin";
+import { ownerMetrics } from "./compute-metrics";
 import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
@@ -1500,7 +1501,11 @@ export class FleetCoordinator {
 
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
     // Capacity reads must not trigger restoration or unrelated maintenance.
-    if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") return;
+    if (
+      request.method === "GET" &&
+      ["v1/capacity", "v1/metrics"].includes(pathParts(request).join("/"))
+    )
+      return;
     try {
       await this.initializeRuntimeAdapterRequesterBindings();
     } catch {
@@ -1542,6 +1547,14 @@ export class FleetCoordinator {
       }
       // The lifecycle request queue already holds the admission snapshot boundary.
       // This read must not trigger bridge reconciliation or other maintenance.
+      if (pathParts(request).join("/") === "v1/metrics") {
+        if (request.method !== "GET" || this.env.CRABBOX_OWNER_METRICS !== "true")
+          return notFound();
+        if (request.headers.get("x-crabbox-auth") !== "github") {
+          return json({ error: "metrics_forbidden" }, { status: 403 });
+        }
+        return await this.capacity(request, true);
+      }
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") {
         return await this.capacity(request);
       }
@@ -17767,7 +17780,7 @@ export class FleetCoordinator {
     });
   }
 
-  private async capacity(request: Request): Promise<Response> {
+  private async capacity(request: Request, metrics = false): Promise<Response> {
     if (new URL(request.url).searchParams.size > 0) {
       return json({ error: "capacity does not accept query parameters" }, { status: 400 });
     }
@@ -17808,7 +17821,7 @@ export class FleetCoordinator {
       admissible: blockedBy === null,
       blockedBy,
     };
-    return json(capacity);
+    return metrics ? ownerMetrics(capacity) : json(capacity);
   }
 
   private async capacityUsage(
