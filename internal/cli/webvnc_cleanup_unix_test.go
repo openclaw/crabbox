@@ -244,7 +244,15 @@ func startWebVNCCleanupFixture(t *testing.T, mode string) (string, string, *exec
 	defer gateReader.Close()
 	defer gateWriter.Close()
 	cmd.Stdin = gateReader
-	log, err := os.Create(filepath.Join(root, "daemon.log"))
+	// Use the launcher's owned log contract, inside the isolated user state.
+	logPath, pidPath, err := webVNCDaemonPaths("crabbox-cleanup-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log, err := openWebVNCDaemonLog(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +260,7 @@ func startWebVNCCleanupFixture(t *testing.T, mode string) (string, string, *exec
 	cmd.Stdout, cmd.Stderr = log, log
 	t.Cleanup(func() {
 		if t.Failed() {
-			data, _ := os.ReadFile(log.Name())
+			data, _ := os.ReadFile(logPath)
 			t.Logf("synthetic daemon log: %s", data)
 		}
 	})
@@ -271,13 +279,6 @@ func startWebVNCCleanupFixture(t *testing.T, mode string) (string, string, *exec
 		t.Fatal(err)
 	}
 	identity := webVNCDaemonIdentity{Version: webVNCDaemonIdentityVersion, WorkspaceID: "crabbox-cleanup-fixture", PID: cmd.Process.Pid, ProcessStarted: started, BootID: currentProcessBootIdentityForTest(t), Nonce: nonce, CleanupTracked: true}
-	_, pidPath, err := webVNCDaemonPaths(identity.WorkspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := writeWebVNCDaemonIdentity(pidPath, identity); err != nil {
 		t.Fatal(err)
 	}
@@ -462,8 +463,12 @@ func TestWebVNCDaemonCleanupDuringRestartBackoff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("restart-%d", record.Child)), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	logPath, _, err := webVNCDaemonPaths(identity.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	boundaryEventually(t, "supervisor restart backoff", func() bool {
-		data, err := os.ReadFile(filepath.Join(root, "daemon.log"))
+		data, err := os.ReadFile(logPath)
 		return err == nil && strings.Contains(string(data), "restarting in 1s")
 	})
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

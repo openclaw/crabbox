@@ -1302,7 +1302,7 @@ func (a App) startWebVNCDaemon(ctx context.Context, routing CommandRouting, leas
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return Exit(2, "create WebVNC daemon directory: %v", err)
 	}
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	logFile, err := openWebVNCDaemonLog(logPath)
 	if err != nil {
 		return Exit(2, "open WebVNC daemon log: %v", err)
 	}
@@ -1861,14 +1861,6 @@ func webVNCDaemonLogReady(path string, timeout time.Duration) bool {
 	}
 }
 
-func webVNCDaemonLogHasReady(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(string(data), "bridge: connected; keep this process running while using WebVNC")
-}
-
 func webVNCDaemonCredentialName(args []string) string {
 	credentialName := webVNCDaemonStringArg(args, "external-desktop-password-env")
 	if !ValidShellEnvName(credentialName) || normalizeTargetOS(webVNCDaemonStringArg(args, "target")) != targetMacOS {
@@ -1960,7 +1952,16 @@ func (a App) webVNCDaemonSupervisor(ctx context.Context, args []string) error {
 		return Exit(2, "resolve WebVNC daemon executable: %v", err)
 	}
 	return superviseWebVNCDaemonCleanup(ctx, args[0], args[1], func(ctx context.Context) error {
-		return runWebVNCDaemonSupervisor(ctx, exe, childArgs, credentialName, credential, a.Stdout, a.Stderr)
+		logPath, _, err := webVNCDaemonPaths(args[1])
+		if err != nil {
+			return err
+		}
+		log, err := newWebVNCDaemonLog(logPath, a.Stdout, a.Stderr)
+		if err != nil {
+			return err
+		}
+		defer log.reader.Close()
+		return runWebVNCDaemonSupervisor(ctx, exe, childArgs, credentialName, credential, log, log)
 	})
 }
 
@@ -1974,6 +1975,8 @@ func runWebVNCDaemonSupervisor(ctx context.Context, exe string, args []string, c
 		first = false
 		cmd := exec.CommandContext(ctx, exe, childArgs...)
 		configureWebVNCDaemonChildCancellation(cmd)
+		// Bound inherited output pipes even on hosts without Unix cancellation.
+		cmd.WaitDelay = 5 * time.Second
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 		cmd.Env = webVNCDaemonChildEnvironment(os.Environ(), args)
@@ -2567,7 +2570,7 @@ func recentWebVNCLogEvents(path string, limit int) []string {
 	if strings.TrimSpace(path) == "" || limit <= 0 {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readWebVNCDaemonLogTail(path)
 	if err != nil {
 		return nil
 	}
