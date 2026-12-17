@@ -120,6 +120,28 @@ func TestWebVNCDaemonLogRejectsUnownedOutputs(t *testing.T) {
 	}
 }
 
+func TestWebVNCDaemonLogTailStartsOnLineBoundary(t *testing.T) {
+	const event = "viewer: diagnostic at the cutoff"
+	tail := event + "\n" + strings.Repeat("x", webVNCDaemonLogTailBytes-len(event)-2) + "\n"
+	for _, tc := range []struct {
+		name, prefix, want string
+	}{
+		{"complete", "older\n", event},
+		{"partial", "older ", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "lease.log")
+			if err := os.WriteFile(path, []byte(tc.prefix+tail), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			events := recentWebVNCLogEvents(path, 1)
+			if got := strings.Join(events, "\n"); got != tc.want {
+				t.Errorf("recent event = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWebVNCDaemonLogReadsBoundedLegacyTail(t *testing.T) {
 	log, path := testWebVNCDaemonLog(t)
 	if _, err := io.WriteString(log.file, webVNCDaemonReadyMessage+"\n"); err != nil {
