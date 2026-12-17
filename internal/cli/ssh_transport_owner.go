@@ -187,15 +187,19 @@ func (a App) sshTransportOwner(ctx context.Context, args []string) error {
 }
 
 type sshTransportOwner struct {
-	mu      sync.Mutex
-	locks   map[string]*sync.Mutex
-	stderr  io.Writer
-	static  *SSHTarget
-	resolve func(context.Context, string) (SSHTarget, error)
-	leases  map[string]SSHTarget
+	mu       sync.Mutex
+	launches map[string]*sshTransportOwnerLaunch
+	stderr   io.Writer
+	static   *SSHTarget
+	resolve  func(context.Context, string) (SSHTarget, error)
+	leases   map[string]SSHTarget
 	// refused briefly remembers requests that did not match a fresh resolution.
 	refused map[sshTransportOwnerRequest]sshTransportOwnerRefusal
-	paths   map[string]string
+}
+
+type sshTransportOwnerLaunch struct {
+	sync.Mutex
+	path string
 }
 
 // newSSHTransportOwner parses the CLI's provider and target flags, given by the
@@ -227,7 +231,7 @@ func newSSHTransportOwner(a App, args []string, stdout, stderr io.Writer) (*sshT
 		defer configMu.Unlock()
 		return loadPortsConfig(fs, *provider, providerFlags, targetFlags, id)
 	}
-	owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: stderr, leases: map[string]SSHTarget{}}
+	owner := &sshTransportOwner{launches: map[string]*sshTransportOwnerLaunch{}, stderr: stderr, leases: map[string]SSHTarget{}}
 	owner.resolve = func(ctx context.Context, id string) (SSHTarget, error) {
 		cfg, err := load(id)
 		if err != nil {
@@ -312,14 +316,14 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 	args := append(sshBaseArgsWithOptions(target, "5", "1"), "--", target.User+"@"+target.Host)
 	key := strings.Join(args, "\x00")
 	o.mu.Lock()
-	lock := o.locks[key]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		o.locks[key] = lock
+	entry := o.launches[key]
+	if entry == nil {
+		entry = &sshTransportOwnerLaunch{}
+		o.launches[key] = entry
 	}
 	o.mu.Unlock()
-	lock.Lock()
-	defer lock.Unlock()
+	entry.Lock()
+	defer entry.Unlock()
 	command := func(prefix string, output *boundedSSHOutput) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, directSSHExecutable(), append([]string{prefix}, args...)...)
 		applyTargetChildEnvironment(cmd, target)
@@ -328,22 +332,16 @@ func (o *sshTransportOwner) ensure(ctx context.Context, request sshTransportOwne
 		return cmd
 	}
 	// Resolve %C with the installed client so clients and cleanup share the socket.
-	o.mu.Lock()
-	path, ok := o.paths[key]
-	o.mu.Unlock()
-	if !ok {
+	path := entry.path
+	if path == "" {
 		resolved := boundedSSHOutput{limit: 4096}
 		err = command("-G", &resolved).Run()
+		var ok bool
 		path, ok = parseSSHTransportControlPath(resolved.String())
 		if err != nil || !ok || !strings.HasPrefix(path, socket) {
 			return errors.Join(errors.New("SSH transport owner could not resolve the lease control socket"), err)
 		}
-		o.mu.Lock()
-		if o.paths == nil {
-			o.paths = map[string]string{}
-		}
-		o.paths[key] = path
-		o.mu.Unlock()
+		entry.path = path
 	}
 	if _, err := sshControlOperation(ctx, path, "check"); err == nil {
 		return nil

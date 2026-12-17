@@ -51,10 +51,9 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(sshTransportOwnerTestDirs, string(encoded))
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
 	server := newForwardSSHServer(t, sshTransportOwnerTestUser)
-	close(server.release)
 	server.enableReadinessSessions(t, t.TempDir(), true)
 	if _, _, err := EnsureTestboxKey(sshTransportOwnerTestLease); err != nil {
 		t.Fatal(err)
@@ -144,22 +143,58 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 		if err := owner.Start(); err != nil {
 			t.Fatal(err)
 		}
-		endpoint, err := bufio.NewReader(output).ReadString('\n')
-		endpoint = strings.TrimSpace(endpoint)
-		if err != nil {
-			t.Fatalf("owner readiness=%q err=%v stderr=%s", endpoint, err, stderr.String())
-		}
+		var endpoint string
+		var stopped sync.Once
 		stop := func() {
 			t.Helper()
-			_ = input.Close()
-			if err := owner.Wait(); err != nil {
-				t.Fatalf("owner exit: %v: %s", err, stderr.String())
-			}
-			if _, err := os.Stat(filepath.Dir(endpoint)); !os.IsNotExist(err) {
-				t.Fatalf("owner endpoint remained after exit: %v", err)
-			}
+			stopped.Do(func() {
+				_ = input.Close()
+				if err := owner.Wait(); err != nil {
+					t.Errorf("owner exit: %v: %s", err, stderr.String())
+				}
+				if endpoint != "" {
+					if _, err := os.Stat(filepath.Dir(endpoint)); !os.IsNotExist(err) {
+						t.Errorf("owner endpoint remained after exit: %v", err)
+					}
+				}
+			})
+		}
+		t.Cleanup(stop)
+		endpoint, err = bufio.NewReader(output).ReadString('\n')
+		endpoint = strings.TrimSpace(endpoint)
+		if err != nil {
+			stop()
+			t.Fatalf("owner readiness=%q err=%v stderr=%s", endpoint, err, stderr.String())
 		}
 		return endpoint, stop
+	}
+
+	// Hold authentication until both owners launch for the same missing socket.
+	request, _ := sshTransportOwnerRequestFor(lease)
+	raceCtx, cancelRace := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRace()
+	results := make(chan error, 2)
+	for range 2 {
+		owner := &sshTransportOwner{launches: map[string]*sshTransportOwnerLaunch{}, stderr: io.Discard, leases: map[string]SSHTarget{},
+			resolve: func(context.Context, string) (SSHTarget, error) { return lease, nil }}
+		go func() { results <- owner.ensure(raceCtx, request) }()
+	}
+	var raceErr error
+	for handshakes() < 2 && raceErr == nil {
+		raceErr = sleepContext(raceCtx, 10*time.Millisecond)
+	}
+	close(server.release)
+	for range 2 {
+		raceErr = errors.Join(raceErr, <-results)
+	}
+	if raceErr != nil {
+		t.Fatalf("competing owners did not both join the published master: %v", raceErr)
+	}
+	if master(workloadPath) == 0 {
+		t.Fatal("racing owners did not leave a reusable master")
+	}
+	if err := closeSSHControlMaster(ctx, workloadPath); err != nil {
+		t.Fatal(err)
 	}
 
 	// The established failure: OpenSSH daemonizes masters into the guarded tree.
@@ -201,28 +236,6 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	// The owner lives for one parent invocation; masters keep their usual lifetime.
 	if master(workloadPath) != workload || master(ownerPath) != control {
 		t.Fatal("masters did not outlive the owner process")
-	}
-	// Independent owners racing for the now-missing socket must both finish.
-	if err := closeSSHControlMaster(ctx, workloadPath); err != nil {
-		t.Fatal(err)
-	}
-	request, _ := sshTransportOwnerRequestFor(lease)
-	raceCtx, cancelRace := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelRace()
-	results := make(chan error, 2)
-	for range 2 {
-		owner := &sshTransportOwner{locks: map[string]*sync.Mutex{}, stderr: io.Discard, leases: map[string]SSHTarget{},
-			resolve: func(context.Context, string) (SSHTarget, error) { return lease, nil }}
-		go func() { results <- owner.ensure(raceCtx, request) }()
-	}
-	for range 2 {
-		if err := <-results; err != nil {
-			t.Fatalf("racing owner did not join the published master: %v", err)
-		}
-	}
-	workload = master(workloadPath)
-	if workload == 0 {
-		t.Fatal("racing owners did not leave a reusable master")
 	}
 	if err := RemoveStoredTestboxConnectionArtifacts(sshTransportOwnerTestLease); err != nil {
 		t.Fatal(err)
