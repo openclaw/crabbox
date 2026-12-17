@@ -225,3 +225,39 @@ active leases, effective lease limit, admission decision and observation time.
 The limit is a quota. Zero follows the capacity API's unlimited convention.
 Queries cannot select another owner or scope. A failed capacity read returns
 an error instead of a partial count. No provider calls run during a scrape.
+
+### One scoped adapter pool
+
+Use a dedicated Cloudflare Access application for exactly `GET /v1/metrics/pools`.
+Allow a single service identity. Keep its secret on the scraper. Configure the
+coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with six fields
+only, as in this synthetic example. The last three must match the scoped
+connector bundle. Use a separate audience from interactive sign-in.
+
+```json
+{"teamDomain":"demo.cloudflareaccess.com","audience":"example-app","clientID":"example.access","adapterID":"example","owner":"service","org":"example"}
+```
+
+Set `CRABBOX_ADAPTER_METRICS_FILE` on the connecting adapter only. Have a local
+observer atomically replace this regular file (0600 or 0400, at most 16 KiB)
+every 30 seconds after a complete observation. Use Unix seconds and integer counts.
+
+```json
+{"observedAt":1800000000,"capacity":{"workers":8,"fresh":7,"paused":1,"slots":16,"assigned":4,"cores":128,"memoryBytes":274877906944}}
+```
+
+The relay sends a version 1 `telemetry.snapshot` with a per-connection sequence
+on its existing outbound socket. It skips contended writes. A transport error
+can reconnect the relay. No RPC or historical backfill is required.
+
+Check `crabbox_adapter_connected` and `crabbox_pool_snapshot_fresh` before
+using capacity. Missing, disconnected or expired samples omit capacity gauges.
+The latest observation expires after 90 seconds. Reconnection or coordinator
+eviction requires a fresh report. Slots describe configuration. Assigned VMs
+do not establish scheduler availability.
+
+To revoke access, disable the Access grant, deploy with the pool secret set
+to the literal `disabled` and remove the adapter file setting on the next
+connector rollout. Set the independent owner metrics variable to `false`
+to revoke that route. Removing a deployment input alone can leave an existing
+Worker binding in place.

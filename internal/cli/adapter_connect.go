@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -276,6 +277,10 @@ func (r *adapterRelay) serve(ctx context.Context) error {
 	requests := make(chan struct{}, adapterRelayMaxConcurrentRequests)
 	deletes := make(chan struct{}, adapterRelayMaxConcurrentDeletes)
 	var workers sync.WaitGroup
+	if path := os.Getenv("CRABBOX_ADAPTER_METRICS_FILE"); path != "" {
+		workers.Add(1)
+		go func() { defer workers.Done(); r.sendMetrics(relayCtx, path) }()
+	}
 	defer func() {
 		cancel(context.Canceled)
 		workers.Wait()
@@ -549,5 +554,29 @@ func adapterRelayErrorResponse(id string, status int, code, message string) adap
 		Status:  status,
 		Headers: map[string]string{"content-type": "application/json; charset=utf-8"},
 		Body:    string(body),
+	}
+}
+
+// Skip contested writes and expired samples. Never queue telemetry behind a lease operation.
+func (r *adapterRelay) sendMetrics(ctx context.Context, path string) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for seq := uint64(1); ctx.Err() == nil; seq++ {
+		if raw, err := readPrivateAdapterFile(path, 16384, "adapter metrics"); err == nil {
+			if frame := adapterMetricsFrame(raw, seq, time.Now()); frame != nil && r.writeMu.TryLock() {
+				writeCtx, cancel := context.WithTimeout(ctx, time.Second)
+				err := r.ws.Write(writeCtx, websocket.MessageText, frame)
+				cancel()
+				r.writeMu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
