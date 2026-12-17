@@ -204,6 +204,12 @@ func TestSSHTransportOwnerKeepsMastersOutsideGuardedTree(t *testing.T) {
 	}
 
 	endpoint, stop := startOwner()
+	stop()
+	invoke(endpoint)
+	if master(workloadPath) != 0 || master(ownerPath) != 0 {
+		t.Fatal("unavailable owner left persistent fallback masters")
+	}
+	endpoint, stop = startOwner()
 	before := handshakes()
 	invoke(endpoint)
 	workload, control := master(workloadPath), master(ownerPath)
