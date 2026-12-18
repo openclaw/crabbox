@@ -61,12 +61,13 @@ type TimingReport struct {
 	LeaseRetainedReason string `json:"leaseRetainedReason,omitempty"`
 }
 
-// CreationRejection describes a requested fixed identity rejected before lease
-// admission. It is not an allocated lease or a cleanup confirmation.
+// CreationRejection describes a rejected fixed create request. Only Reason
+// classifies a pre-admission limit; the record does not authorize retry or cleanup.
 type CreationRejection struct {
 	Version          int    `json:"version"`
 	RequestedLeaseID string `json:"requestedLeaseId"`
 	Code             string `json:"code"`
+	Reason           string `json:"reason,omitempty"`
 }
 
 type TimingPhase struct {
