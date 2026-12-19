@@ -8,7 +8,9 @@ import {
 } from "../src/coordinator-runtime";
 import { ServeCoordinator } from "../src/serve";
 import {
+  CloudflareServeRelayBackend,
   LocalServeRelayBackend,
+  ServeRelayDurableObject,
   ServeRelaySession,
   serveRelaySendBufferBytes,
   upgradeServeRelay,
@@ -266,6 +268,38 @@ describe("isolated serve relay session", () => {
   });
 });
 describe("serve relay authorization", () => {
+  it("replaces an expired Cloudflare relay on an active lease", async () => {
+    vi.useFakeTimers();
+    const f = await controlFixture();
+    const objects = new Map<string, ServeRelayDurableObject>();
+    const namespace = {
+      idFromName: (id: string) => id,
+      get(id: string) {
+        let object = objects.get(id);
+        if (!object) {
+          object = new ServeRelayDurableObject({ storage: {} } as unknown as DurableObjectState);
+          objects.set(id, object);
+        }
+        return object;
+      },
+    } as unknown as DurableObjectNamespace;
+    const backend = new CloudflareServeRelayBackend(namespace);
+    f.env.serveRelayBackend = backend;
+    const path = "/v1/serve/leases/cbx_000000000001/relay";
+    const first = await (await f.route(path, {})).json<{ sessionID: string }>();
+    expect(await backend.alive(first.sessionID)).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(20_000);
+      expect((await f.route("/v1/serve/heartbeat", f.machine)).status).toBe(200);
+    }
+    expect(await backend.alive(first.sessionID)).toBe(false);
+    const replacement = await f.route(path, {});
+    expect(replacement.status).toBe(200);
+    const { sessionID } = await replacement.json<{ sessionID: string }>();
+    expect(await backend.alive(sessionID)).toBe(true);
+    const lease = await f.storage.get<LeaseRecord>("lease:cbx_000000000001");
+    expect(lease?.serveRelaySessions).toEqual([sessionID]);
+  });
   it("mints only for an enabled owner and active online lease, and stores only a token hash", async () => {
     vi.useFakeTimers();
     const f = await controlFixture();
