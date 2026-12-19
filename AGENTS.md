@@ -53,7 +53,7 @@ Use standard Go formatting and keep package names short and lowercase. Prefer ta
 
 Omit explanatory comments in first-party source by default. Use clear names, types, and control flow. Test important invariants. The [CLI JSON output tests](internal/cli/json_output_test.go) check that an empty local list prints `[]` followed by a newline.
 
-Keep copyright and license notices, shebangs, required compiler, build, type, lint, and coverage directives, and comments read by tools. Preserve documentation, runtime strings, fixtures, and generated or vendored code. Remove trailing whitespace and extra blank lines left by a deleted comment.
+Keep copyright and license notices, shebangs, required compiler, build, type, lint, and coverage directives, and comments read by tools. During source-comment cleanup, preserve documentation, runtime strings, fixtures, and generated or vendored code. Remove trailing whitespace and extra blank lines left by a deleted comment.
 
 ## Testing Guidelines
 
