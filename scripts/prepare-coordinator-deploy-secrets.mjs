@@ -144,17 +144,21 @@ if (metricsGrant === "disabled" || (metricsGrant && process.env.DISABLE_SCOPED_R
   } catch {
     fail(invalid);
   }
+  if (!grant || typeof grant !== "object" || Array.isArray(grant)) fail(invalid);
+  const { teamDomain, audience, clientID, adapterID } = grant;
+  const owner = secrets.CRABBOX_RUNTIME_ADAPTER_OWNER;
+  const org = secrets.CRABBOX_RUNTIME_ADAPTER_ORG;
+  const managed = grant.bindToConnector === true;
   if (
-    !grant || typeof grant !== "object" || Array.isArray(grant) ||
-    Object.keys(grant).length !== 6 ||
-    typeof grant.teamDomain !== "string" || !/^[a-z0-9-]+[.]cloudflareaccess[.]com$/.test(grant.teamDomain) ||
-    ![grant.audience, grant.clientID].every((v) => typeof v === "string" && /^[a-zA-Z0-9._-]{1,256}$/.test(v)) ||
+    Object.keys(grant).length !== (managed ? 5 : 6) ||
+    typeof teamDomain !== "string" || !/^[a-z0-9-]+[.]cloudflareaccess[.]com$/.test(teamDomain) ||
+    ![audience, clientID].every((v) => typeof v === "string" && /^[a-zA-Z0-9._-]{1,256}$/.test(v)) ||
     !adapterBundle ||
-    grant.adapterID !== secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
-    grant.owner !== secrets.CRABBOX_RUNTIME_ADAPTER_OWNER ||
-    grant.org !== secrets.CRABBOX_RUNTIME_ADAPTER_ORG
+    adapterID !== secrets.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+    (!managed && (grant.owner !== owner || grant.org !== org))
   ) fail(invalid);
-  secrets[metricsBinding] = JSON.stringify(grant);
+  // The Worker always verifies a complete identity, including for managed grants.
+  secrets[metricsBinding] = JSON.stringify({ teamDomain, audience, clientID, adapterID, owner, org });
 }
 if (["true", "false"].includes(process.env.CRABBOX_OWNER_METRICS)) {
   secrets.CRABBOX_OWNER_METRICS = process.env.CRABBOX_OWNER_METRICS;
