@@ -173,4 +173,4 @@ the verified `app-id`/`compose-hash`/`rtmr3` are recorded in the lease labels
 Verification is pure Go; the DCAP step reaches Intel PCS at runtime, so outbound
 network to Intel's provisioning service is a host dependency.
 
-See the [Phala Cloud CLI reference](https://docs.phala.com/phala-cloud/references/phala-cli).
+See the [Phala Cloud CLI reference](https://docs.phala.com/phala-cloud/phala-cloud-cli/overview).
