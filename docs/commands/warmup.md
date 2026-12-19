@@ -110,9 +110,23 @@ coordinator. It does not change successful output or commands without
 
 Version 1 qualifies only the original typed HTTP 429 `cost_limit_exceeded`
 response for that exact create request. Cancellation, deadlines, an earlier
-uncertain response followed by replay, errors after acceptance, other error
+uncertain response followed by replay, errors after observed acceptance, other error
 codes, direct-provider creation, and checkpoint forks do not produce this
 result. A nonzero exit alone never proves rejection or completed cleanup.
+
+For a confirmed pre-admission refusal, newer coordinators may send one
+`Crabbox-Creation-Rejection-Reason` response header. The CLI copies a recognized
+value into the optional `creationRejected.reason` field without changing the
+version, HTTP error body, or stderr diagnostic:
+
+- `active_lease_limit`: the candidate would exceed a fleet, owner, or org active-lease limit.
+- `monthly_budget`: the candidate would exceed a monthly spending limit.
+- `price_unverifiable`: the coordinator cannot verify a price needed to enforce a monthly budget.
+
+A missing, unknown, or malformed header leaves the original v1 object unchanged.
+Older coordinators and budget failures during provisioning fallback can both
+return the same 429 without this header. Do not infer a reason from the error
+text. Neither the bare rejection nor a reason authorizes a retry or deletion.
 
 Consumers must require one complete newline-terminated stdout result, the
 supported version and code, the matching requested provider and ID, no lease

@@ -34659,10 +34659,111 @@ describe("fleet lease identity and idle", () => {
       }),
     );
 
+    expect(create.headers.has("Crabbox-Creation-Rejection-Reason")).toBe(false);
     expect(create.status).toBe(429);
     await expect(create.json()).resolves.toMatchObject({
       error: "cost_limit_exceeded",
     });
+  });
+
+  it.each([
+    {
+      reason: "active_lease_limit",
+      limits: { CRABBOX_MAX_ACTIVE_LEASES: "1" },
+      message: "fleet active lease limit exceeded",
+    },
+    {
+      reason: "monthly_budget",
+      limits: { CRABBOX_MAX_MONTHLY_USD: "0.01" },
+      message: "monthly budget exceeded",
+    },
+    {
+      reason: "price_unverifiable",
+      limits: { CRABBOX_MAX_MONTHLY_USD: "100" },
+      message: "monthly budget cannot be verified",
+    },
+  ])("classifies a fixed admission refusal: $reason", async ({ reason, limits, message }) => {
+    const storage = new MemoryStorage();
+    const leaseID = "cbx_0123456789ab";
+    const creates = vi.fn<() => void>();
+    const provider = fakeProvider(creates, { provider: "aws" });
+    provider.hourlyPriceUSD = async () => {
+      if (reason === "price_unverifiable") throw new Error("fixture price unavailable");
+      return 1;
+    };
+    if (reason === "active_lease_limit") {
+      const id = "cbx_0123456789ac";
+      storage.seed(
+        `lease:${id}`,
+        testLease({
+          id,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      );
+    }
+    const fleet = testFleet(storage, { aws: provider }, limits);
+    const response = await fleet.fetch(
+      request("PUT", `/v1/leases/${leaseID}`, {
+        headers: {
+          "x-crabbox-owner": "owner@example.test",
+          "x-crabbox-org": "example-org",
+          "cf-connecting-ip": "192.0.2.1",
+        },
+        body: { provider: "aws", sshPublicKey: "ssh-ed25519 fixture", ttlSeconds: 3600 },
+      }),
+    );
+    expect(response.headers.get("Crabbox-Creation-Rejection-Reason")).toBe(reason);
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: "cost_limit_exceeded",
+      message: expect.stringContaining(message),
+    });
+    expect(creates).not.toHaveBeenCalled();
+    expect(storage.value(`lease:${leaseID}`)).toBeUndefined();
+  });
+
+  it("does not classify a post-admission budget fallback or its fixed replay", async () => {
+    const storage = new MemoryStorage();
+    const id = "cbx_0123456789ab";
+    const message = "alternative exceeds remaining budget";
+    const fallback = vi.fn<() => void>(() => {
+      expect(storage.value<LeaseRecord>(`lease:${id}`)?.state).toBe("provisioning");
+      throw new ProvisioningAttemptsError(message, [
+        { region: "europe-west2-a", serverType: "c4-standard-4", category: "budget", message },
+      ]);
+    });
+    const fleet = testFleet(storage, {
+      gcp: fakeProvider(undefined, {
+        provider: "gcp",
+        onCreateProvisioning: fallback,
+      }),
+    });
+    const create = () =>
+      fleet.fetch(
+        request("PUT", `/v1/leases/${id}`, {
+          body: {
+            provider: "gcp",
+            gcpProject: "example-project",
+            gcpZone: "europe-west2-a",
+            serverType: "c4-standard-4",
+            sshPublicKey: "ssh-ed25519 fixture",
+          },
+        }),
+      );
+    const response = await create();
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({ error: "cost_limit_exceeded", message });
+    expect(response.headers.has("Crabbox-Creation-Rejection-Reason")).toBe(false);
+    expect(storage.value<LeaseRecord>(`lease:${id}`)).toMatchObject({
+      state: "failed",
+      provisioningResourceMayExist: false,
+    });
+    const replay = await create();
+    expect(replay.status).toBe(422);
+    await expect(replay.json()).resolves.toMatchObject({ error: "provisioning_failed" });
+    expect(replay.headers.has("Crabbox-Creation-Rejection-Reason")).toBe(false);
+    expect(fallback).toHaveBeenCalledOnce();
   });
 
   it("cancels a quota-rejected fixed admission without reserving usage and fences replay after restart", async () => {
@@ -34732,6 +34833,7 @@ describe("fleet lease identity and idle", () => {
           request("PUT", `/v1/leases/${leaseID}`, { headers, body }),
         );
         expect(replay.status).toBe(409);
+        expect(replay.headers.has("Crabbox-Creation-Rejection-Reason")).toBe(false);
         const repeatedRelease = await coordinator.fetch(
           request("POST", `/v1/leases/${leaseID}/release`, { headers, body: { delete: true } }),
         );

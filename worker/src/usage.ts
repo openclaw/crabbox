@@ -346,22 +346,44 @@ export function activeLeaseLimitBlocker(
   return null;
 }
 
+export interface CostLimitRejection {
+  reason: "active_lease_limit" | "monthly_budget" | "price_unverifiable";
+  message: string;
+}
+
 export function enforceCostLimitUsage(
   usage: CostLimitUsage,
   candidate: LeaseRecord,
   limits: CostLimits,
 ): string {
+  return costLimitRejection(usage, candidate, limits)?.message ?? "";
+}
+
+export function costLimitRejection(
+  usage: CostLimitUsage,
+  candidate: LeaseRecord,
+  limits: CostLimits,
+): CostLimitRejection | undefined {
   const activeLimits = activeLeaseLimitsForOwner(limits, candidate.owner);
   switch (activeLeaseLimitBlocker(usage, activeLimits)) {
     case "fleet":
-      return `fleet active lease limit exceeded: ${usage.activeLeases + 1}/${activeLimits.fleet}`;
+      return {
+        reason: "active_lease_limit",
+        message: `fleet active lease limit exceeded: ${usage.activeLeases + 1}/${activeLimits.fleet}`,
+      };
     case "owner":
-      return `active lease limit for owner exceeded: ${usage.ownerActiveLeases + 1}/${activeLimits.owner}`;
+      return {
+        reason: "active_lease_limit",
+        message: `active lease limit for owner exceeded: ${usage.ownerActiveLeases + 1}/${activeLimits.owner}`,
+      };
     case "org":
-      return `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`;
+      return {
+        reason: "active_lease_limit",
+        message: `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`,
+      };
   }
 
-  return enforceBudgetLimitUsage(usage, candidate, limits);
+  return budgetLimitRejection(usage, candidate, limits);
 }
 
 export function enforceBudgetLimitUsage(
@@ -370,6 +392,15 @@ export function enforceBudgetLimitUsage(
   limits: CostLimits,
   existingReservationUSD?: number,
 ): string {
+  return budgetLimitRejection(usage, candidate, limits, existingReservationUSD)?.message ?? "";
+}
+
+function budgetLimitRejection(
+  usage: CostLimitUsage,
+  candidate: Pick<LeaseRecord, "maxEstimatedUSD" | "pricingFallback">,
+  limits: CostLimits,
+  existingReservationUSD?: number,
+): CostLimitRejection | undefined {
   const unbounded = fallbackLimit(candidate.pricingFallback)
     ? undefined
     : candidate.pricingFallback;
@@ -379,7 +410,10 @@ export function enforceBudgetLimitUsage(
     (limits.maxMonthlyUSDPerOrg > 0 && (unbounded || usage.pricingFallbacks?.org))
   ) {
     if (unbounded) {
-      return `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
+      return {
+        reason: "price_unverifiable",
+        message: `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`,
+      };
     }
     const scope =
       limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
@@ -392,7 +426,10 @@ export function enforceBudgetLimitUsage(
     const commands = ids
       .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
       .join("; ");
-    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
+    return {
+      reason: "price_unverifiable",
+      message: `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`,
+    };
   }
   const headroom = (used: number, limit: number): string =>
     existingReservationUSD === undefined
@@ -400,17 +437,26 @@ export function enforceBudgetLimitUsage(
       : `; remaining headroom ${formatUSD(Math.max(0, limit - used - existingReservationUSD))}`;
 
   if (overBudget(usage.committedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
-    return `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`,
+    };
   }
   if (
     overBudget(usage.ownerCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
   ) {
-    return `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`,
+    };
   }
   if (overBudget(usage.orgCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
-    return `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`,
+    };
   }
-  return "";
+  return undefined;
 }
 
 export function usageSummary(
