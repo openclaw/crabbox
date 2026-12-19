@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -71,6 +72,29 @@ exit "$CRABBOX_UPLOAD_TEST_SECOND"
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkUploadRunScript(b *testing.B) {
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		b.Fatal(err)
+	}
+	dir := b.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nexec \"$CRABBOX_UPLOAD_CAT\" >/dev/null\n"), 0o755); err != nil {
+		b.Fatal(err)
+	}
+	b.Setenv("CRABBOX_UPLOAD_CAT", cat)
+	b.Setenv("PATH", dir)
+	target := SSHTarget{User: "fixture", Host: "fixture.invalid", Port: "22", SSHConfigProxy: true}
+	spec := &RunScriptSpec{RemotePath: ".crabbox/scripts/fixture.sh", Data: bytes.Repeat([]byte("echo ok\n"), 1<<17)}
+
+	b.SetBytes(int64(len(spec.Data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := uploadRunScript(b.Context(), target, dir, spec); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
