@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -200,33 +201,22 @@ func (a App) attach(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	nextAfter := *after
-	if wsAfter, done, used, err := followRunControlWebSocket(ctx, coord, *runID, nextAfter, *poll, a.Stdout, a.Stderr); err != nil {
+	replay := attachReplay{after: *after, stdout: a.Stdout, stderr: a.Stderr}
+	if err := replay.followRunControlWebSocket(ctx, coord, *runID, *poll); err != nil {
 		return err
-	} else if done {
-		return nil
-	} else if used {
-		nextAfter = wsAfter
 	}
 	for {
-		events, err := coord.RunEvents(ctx, *runID, nextAfter, 100)
+		// Sample the run before reading events. The coordinator commits the
+		// terminal state and its final event together.
+		run, err := coord.Run(ctx, *runID)
 		if err != nil {
 			return err
 		}
-		for _, event := range events {
-			if event.Seq > nextAfter {
-				nextAfter = event.Seq
-			}
-			printAttachEvent(a.Stdout, a.Stderr, event)
+		if err := replay.drain(ctx, coord, *runID, run.EventCount); err != nil {
+			return err
 		}
-		if len(events) == 0 {
-			run, err := coord.Run(ctx, *runID)
-			if err != nil {
-				return err
-			}
-			if run.State != "running" {
-				return nil
-			}
+		if run.State != "running" {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -236,24 +226,74 @@ func (a App) attach(ctx context.Context, args []string) error {
 	}
 }
 
-func printAttachEvent(stdout, stderr io.Writer, event CoordinatorRunEvent) {
+type attachReplay struct {
+	after          int
+	stdout, stderr io.Writer
+}
+
+func (r *attachReplay) drain(ctx context.Context, coord *CoordinatorClient, runID string, eventCount int) error {
+	// Older coordinators can omit the count. Read through the first short page.
+	for eventCount == 0 || r.after < eventCount {
+		events, err := coord.RunEvents(ctx, runID, r.after, coordinatorControlRunEventLimit)
+		if err != nil {
+			return err
+		}
+		before := r.after
+		if err := r.writeEvents(events); err != nil {
+			return err
+		}
+		if eventCount == 0 && len(events) < coordinatorControlRunEventLimit {
+			return nil
+		}
+		if r.after == before {
+			return fmt.Errorf("attach: replay stalled after event %d", before)
+		}
+	}
+	return nil
+}
+
+var errAttachGap = errors.New("attach: missing run event")
+
+func (r *attachReplay) writeEvents(events []CoordinatorRunEvent) error {
+	for _, event := range events {
+		if event.Seq <= r.after {
+			continue
+		}
+		if event.Seq != r.after+1 {
+			return fmt.Errorf("%w: expected %d, got %d", errAttachGap, r.after+1, event.Seq)
+		}
+		if err := printAttachEvent(r.stdout, r.stderr, event); err != nil {
+			return err
+		}
+		r.after = event.Seq
+	}
+	return nil
+}
+
+func printAttachEvent(stdout, stderr io.Writer, event CoordinatorRunEvent) error {
 	stream := event.Stream
 	if stream == "" && (event.Type == "stdout" || event.Type == "stderr") {
 		stream = event.Type
 	}
+	out := stderr
+	text := outputEventText(event)
 	switch stream {
 	case "stdout":
-		fmt.Fprint(stdout, outputEventText(event))
+		out = stdout
 	case "stderr":
-		fmt.Fprint(stderr, outputEventText(event))
 	default:
-		text := event.Message
+		text = event.Message
 		if text == "" {
 			text = strings.TrimSpace(event.Data)
 		}
-		fmt.Fprintf(stderr, "%04d %-18s phase=%s at=%s %s\n",
+		text = fmt.Sprintf("%04d %-18s phase=%s at=%s %s\n",
 			event.Seq, event.Type, blank(event.Phase, "-"), event.CreatedAt, text)
 	}
+	n, err := io.WriteString(out, text)
+	if err == nil && n != len(text) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func outputEventText(event CoordinatorRunEvent) string {

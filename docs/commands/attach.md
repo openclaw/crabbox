@@ -16,9 +16,9 @@ equivalent. Run ids look like `run_<hex>`.
 
 `attach` first tries the authenticated coordinator control WebSocket, which
 streams run events live. If the socket cannot be dialed, fails to subscribe, or
-errors mid-stream before the run finishes, `attach` falls back to the HTTPS
-events API and keeps reading from the last sequence number it printed. Either
-way it advances a running cursor so no event is shown twice.
+skips a sequence number, `attach` resumes over HTTPS from the last event it
+printed. It does the same when the socket closes. It ignores duplicate events
+and stops on an output error.
 
 Events are routed by stream:
 
@@ -28,11 +28,9 @@ Events are routed by stream:
   release, and similar lifecycle events) are printed to stderr as a single line
   carrying the sequence number, event type, phase, timestamp, and message.
 
-When the WebSocket falls behind the run's current sequence, `attach` drains the
-backlog in bounded pages, re-subscribing after each full page, before waiting on
-live pushes. When the run is already finished, `attach` prints any remaining
-events and exits. When the run is still active, it waits for streamed events or
-polls until it observes the run leave the `running` state.
+Both transports read the backlog in pages without waiting between them. The
+`--poll` interval controls idle checks. Once the run finishes, `attach` prints
+any remaining events before it exits.
 
 `attach` is a viewer, not detached execution. It follows the events the original
 CLI emitted while running the command; it does not own or control that command.
