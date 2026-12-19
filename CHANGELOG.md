@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- Coordinator: accept pool metrics requests when Access mirrors the signed assertion in its sole authorization cookie.
+- Coordinator: accept pool metrics requests when Access mirrors the signed assertion in its sole authorization cookie. [PR 3422](https://github.com/openclaw/crabbox/pull/3422)
 
 - Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
 
