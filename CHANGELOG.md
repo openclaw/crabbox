@@ -33,6 +33,8 @@
 
 - Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
 
+- Coordinator: accept pool metrics requests when Access mirrors the signed assertion in its sole authorization cookie. [PR 3422](https://github.com/openclaw/crabbox/pull/3422)
+
 - Run logs: keep the latest 8 MiB without copying the entire log on every write after it fills. [PR 3417](https://github.com/openclaw/crabbox/pull/3417).
 
 - Providers: reduce copying when long Blacksmith proof streams and Kubernetes diagnostics arrive in small chunks. Keep the same output tails and truncation markers. [PR 3413](https://github.com/openclaw/crabbox/pull/3413).

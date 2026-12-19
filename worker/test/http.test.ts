@@ -1181,10 +1181,27 @@ describe("coordinator auth", () => {
           }),
           config,
         );
-      const result = await prepare(path, env);
-      if (!("request" in result)) throw new Error("expected authorized scrape");
-      expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
-      expect([...result.request.headers]).toEqual([]);
+      const mirror = `CF_Authorization=${jwt}`;
+      const accepted = await Promise.all([
+        prepare(path, env),
+        prepare(path, env, { cookie: mirror }),
+      ]);
+      for (const result of accepted) {
+        if (!("request" in result)) throw new Error("expected authorized scrape");
+        expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
+        expect([...result.request.headers]).toEqual([]);
+      }
+      const denied: Record<string, string>[] = [
+        { cookie: "" },
+        { cookie: "CF_Authorization=other" },
+        { cookie: `session=${jwt}` },
+        { cookie: `${mirror}; session=other` },
+        { cookie: `${mirror}; ${mirror}` },
+        { cookie: mirror, "cf-access-jwt-assertion": "" },
+        { cookie: "CF_Authorization=invalid", "cf-access-jwt-assertion": "invalid" },
+      ];
+      const rejected = await Promise.all(denied.map((headers) => prepare(path, env, headers)));
+      for (const result of rejected) expect(result).toMatchObject({ response: { status: 403 } });
       await Promise.all(
         [
           { audience: "other" },
