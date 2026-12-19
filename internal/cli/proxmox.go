@@ -1199,14 +1199,24 @@ func (c *ProxmoxClient) CreateServerWithVMID(ctx context.Context, cfg Config, pu
 	return server, nil
 }
 
+var (
+	proxmoxGuestIPTimeout      = 10 * time.Minute
+	proxmoxGuestIPPollInterval = 5 * time.Second
+)
+
 func (c *ProxmoxClient) waitServerIP(ctx context.Context, vmid int) (Server, error) {
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.Now().Add(proxmoxGuestIPTimeout)
 	for {
 		server, err := c.GetServer(ctx, strconv.Itoa(vmid))
 		if err == nil && server.PublicNet.IPv4.IP != "" {
 			return server, nil
 		}
 		if time.Now().After(deadline) {
+			if err == nil {
+				// GetServer drops the guest-agent error, so a denied agent read
+				// would otherwise time out the same way as a silent agent.
+				_, err = c.guestIPv4(ctx, vmid)
+			}
 			if err != nil {
 				return Server{}, fmt.Errorf("timeout waiting for proxmox guest ip: %w", err)
 			}
@@ -1215,7 +1225,7 @@ func (c *ProxmoxClient) waitServerIP(ctx context.Context, vmid int) (Server, err
 		select {
 		case <-ctx.Done():
 			return Server{}, ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(proxmoxGuestIPPollInterval):
 		}
 	}
 }
