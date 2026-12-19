@@ -220,6 +220,8 @@ func TestAWSResourceRequirementsLaunchOnlyQualifiedCandidate(t *testing.T) {
 			writeEC2XML(w, "<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>sg-test</groupId></item></securityGroupInfo></DescribeSecurityGroupsResponse>")
 		case "AuthorizeSecurityGroupIngress":
 			writeEC2XML(w, "<AuthorizeSecurityGroupIngressResponse/>")
+		case "DescribeImages":
+			writeAWSRootImageFixture(w)
 		case "RunInstances":
 			if r.Form.Get("InstanceType") != want {
 				t.Errorf("launched=%s want=%s", r.Form.Get("InstanceType"), want)

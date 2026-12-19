@@ -1149,6 +1149,7 @@ export class EC2SpotClient {
     const vpcID = await this.assertPrivateWorkspaceSubnet(policy.subnetID);
     await this.assertPrivateWorkspaceSecurityGroups(policy, vpcID);
     const imageID = await this.resolveAMI(config);
+    const { rootDevice } = await this.amiRootDisk(imageID);
     const labels = leaseProviderLabels(
       config,
       "cbx_000000000000",
@@ -1166,6 +1167,7 @@ export class EC2SpotClient {
         imageID,
         securityGroupID: policy.securityGroupID,
         rootGB: policy.rootGB,
+        rootDevice,
         instanceProfile: policy.instanceProfile,
         subnetID: policy.subnetID,
         labels: {
@@ -3410,6 +3412,50 @@ export class EC2SpotClient {
     await this.ec2("ImportKeyPair", params);
   }
 
+  private async amiRootDisk(imageID: string): Promise<{ rootDevice: string; minimum: number }> {
+    const imageHint = "select an accessible EBS-backed AMI; no instance was launched";
+    let root: Record<string, unknown>;
+    try {
+      root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
+    } catch (error) {
+      const code = error instanceof AWSQueryError ? error.code : undefined;
+      let hint = "no instance was launched";
+      if (code === "InvalidAMIID.NotFound") hint = imageHint;
+      if (code === "UnauthorizedOperation") {
+        hint = `ask your AWS operator to verify or grant ec2:DescribeImages; ${hint}`;
+      }
+      // Preserve typed AWS errors used by image fallback and retry decisions.
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = `resolve AWS root disk for AMI ${imageID}: ${detail}; ${hint}`;
+      if (error instanceof AWSQueryError) {
+        error.message = message;
+        throw error;
+      }
+      throw new Error(message, { cause: error });
+    }
+    const images = items(record(root["imagesSet"])["item"]).map(record);
+    if (images.length === 0 && Object.hasOwn(root, "imagesSet")) {
+      throw new AWSImageNotFoundError(
+        `resolve AWS root disk: AMI ${imageID} not found in ${this.region}; ${imageHint}`,
+      );
+    }
+    if (images.length !== 1) {
+      throw new Error(`resolve AWS root disk: expected one AMI ${imageID}; ${imageHint}`);
+    }
+    const image = images[0]!;
+    const rootDevice = asString(image["rootDeviceName"]);
+    const mapping = items(record(image["blockDeviceMapping"])["item"])
+      .map(record)
+      .find((item) => asString(item["deviceName"]) === rootDevice);
+    const minimum = Number(asString(record(mapping?.["ebs"])["volumeSize"]));
+    if (!rootDevice || !Number.isSafeInteger(minimum) || minimum <= 0) {
+      throw new Error(
+        `resolve AWS root disk: AMI ${imageID} has no root EBS volume size; ${imageHint}`,
+      );
+    }
+    return { rootDevice, minimum };
+  }
+
   private async createServer(
     config: LeaseConfig,
     leaseID: string,
@@ -3433,32 +3479,11 @@ export class EC2SpotClient {
     const labels = leaseProviderLabels(launchConfig, leaseID, slug, owner, "aws", now, {
       market: config.capacityMarket,
     });
-    let rootGB = config.awsRootGB || positiveInt(this.env.CRABBOX_AWS_ROOT_GB);
-    let rootDevice = "/dev/sda1";
-    if (!rootGB) {
-      const root = await this.ec2("DescribeImages", { "ImageId.1": imageID });
-      const images = items(record(root["imagesSet"])["item"]).map(record);
-      if (images.length === 0 && Object.hasOwn(root, "imagesSet")) {
-        throw new AWSImageNotFoundError(
-          `resolve AWS root disk minimum: AMI ${imageID} not found in ${this.region}`,
-        );
-      }
-      if (images.length !== 1) {
-        throw new Error(`resolve AWS root disk minimum: expected one AMI ${imageID}`);
-      }
-      const image = images[0]!;
-      rootDevice = asString(image["rootDeviceName"]);
-      const mapping = items(record(image["blockDeviceMapping"])["item"])
-        .map(record)
-        .find((item) => asString(item["deviceName"]) === rootDevice);
-      const minimum = positiveInt(asString(record(mapping?.["ebs"])["volumeSize"]));
-      if (!rootDevice || !minimum) {
-        throw new Error(
-          `resolve AWS root disk minimum: AMI ${imageID} has no root EBS volume size`,
-        );
-      }
-      rootGB = Math.max(defaultRootGB(config.class), minimum);
-    }
+    const { rootDevice, minimum } = await this.amiRootDisk(imageID);
+    const rootGB =
+      config.awsRootGB ||
+      positiveInt(this.env.CRABBOX_AWS_ROOT_GB) ||
+      Math.max(defaultRootGB(config.class), minimum);
     const instanceProfile = config.awsProfile || this.env.CRABBOX_AWS_INSTANCE_PROFILE || "";
     const subnetID = config.awsSubnetID || this.env.CRABBOX_AWS_SUBNET_ID || "";
     const configuredMacHostID =
@@ -3480,6 +3505,7 @@ export class EC2SpotClient {
           imageID,
           securityGroupID,
           rootGB,
+          rootDevice,
           instanceProfile,
           subnetID,
           labels: {
@@ -3490,7 +3516,6 @@ export class EC2SpotClient {
         }),
       );
       applyAWSRunInstanceTargetOptions(params, config);
-      params["BlockDeviceMapping.1.DeviceName"] = rootDevice;
       if (config.target === "macos") {
         const hostID =
           macHostID ||
@@ -4634,6 +4659,7 @@ export async function awsRunInstancesParams(input: {
   imageID: string;
   securityGroupID: string;
   rootGB: number;
+  rootDevice: string;
   instanceProfile: string;
   subnetID: string;
   labels: Record<string, string>;
@@ -4646,7 +4672,7 @@ export async function awsRunInstancesParams(input: {
     MaxCount: "1",
     MinCount: "1",
     UserData: await awsRunInstancesUserData(config),
-    "BlockDeviceMapping.1.DeviceName": "/dev/sda1",
+    "BlockDeviceMapping.1.DeviceName": input.rootDevice,
     "BlockDeviceMapping.1.Ebs.DeleteOnTermination": "true",
     "BlockDeviceMapping.1.Ebs.Encrypted": "true",
     "BlockDeviceMapping.1.Ebs.VolumeSize": String(Math.max(1, input.rootGB)),
