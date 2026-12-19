@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"nhooyr.io/websocket"
 )
@@ -74,22 +79,15 @@ func TestAttachCommandReplaysOutputAndStopsWhenRunFinished(t *testing.T) {
 			http.NotFound(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123/events":
 			eventCalls++
-			if eventCalls == 1 {
-				if got := r.URL.Query().Get("after"); got != "" {
-					t.Fatalf("first after=%q", got)
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{
-					{"runID": "run_123", "seq": 1, "type": "stdout", "stream": "stdout", "data": "hello\n", "createdAt": "2026-05-02T00:00:00Z"},
-					{"runID": "run_123", "seq": 2, "type": "stderr", "stream": "stderr", "data": "warn\n", "createdAt": "2026-05-02T00:00:01Z"},
-				}})
-				return
+			if got := r.URL.Query().Get("after"); got != "" {
+				t.Errorf("first after=%q", got)
 			}
-			if got := r.URL.Query().Get("after"); got != "2" {
-				t.Fatalf("next after=%q", got)
-			}
-			_, _ = w.Write([]byte(`{"events":[]}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{
+				{"runID": "run_123", "seq": 1, "type": "stdout", "stream": "stdout", "data": "hello\n", "createdAt": "2026-05-02T00:00:00Z"},
+				{"runID": "run_123", "seq": 2, "type": "stderr", "stream": "stderr", "data": "warn\n", "createdAt": "2026-05-02T00:00:01Z"},
+			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123":
-			_, _ = w.Write([]byte(`{"run":{"id":"run_123","leaseID":"cbx_123","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["true"],"state":"succeeded","phase":"finished","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`))
+			_, _ = io.WriteString(w, `{"run":{"id":"run_123","state":"succeeded","eventCount":2}}`)
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.String())
 		}
@@ -109,8 +107,8 @@ func TestAttachCommandReplaysOutputAndStopsWhenRunFinished(t *testing.T) {
 	if stderr.String() != "warn\n" {
 		t.Fatalf("stderr=%q", stderr.String())
 	}
-	if eventCalls != 2 {
-		t.Fatalf("eventCalls=%d, want 2", eventCalls)
+	if eventCalls != 1 {
+		t.Fatalf("eventCalls=%d, want 1", eventCalls)
 	}
 }
 
@@ -145,7 +143,7 @@ func TestAttachCommandStreamsOverControlWebSocket(t *testing.T) {
 				}
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123":
-			_, _ = w.Write([]byte(`{"run":{"id":"run_123","leaseID":"cbx_123","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["true"],"state":"succeeded","phase":"finished","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`))
+			_, _ = io.WriteString(w, `{"run":{"id":"run_123","state":"succeeded","eventCount":1}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123/events":
 			eventCalls++
 			_, _ = w.Write([]byte(`{"events":[]}`))
@@ -226,7 +224,7 @@ func TestAttachCommandDrainsControlWebSocketBacklogPages(t *testing.T) {
 				}
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123":
-			_, _ = w.Write([]byte(`{"run":{"id":"run_123","leaseID":"cbx_123","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["true"],"state":"succeeded","phase":"finished","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`))
+			_, _ = io.WriteString(w, `{"run":{"id":"run_123","state":"succeeded","eventCount":101}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run_123/events":
 			eventCalls++
 			_, _ = w.Write([]byte(`{"events":[]}`))
@@ -261,6 +259,140 @@ func mustJSON(t *testing.T, value any) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestAttachCommandDrainsHTTPBacklogWithoutIdleWait(t *testing.T) {
+	const last = coordinatorControlRunEventLimit + 1
+	var want strings.Builder
+	for seq := 1; seq <= last; seq++ {
+		fmt.Fprintln(&want, seq)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/control":
+			http.NotFound(w, r)
+		case "/v1/runs/run_123":
+			fmt.Fprintf(w, `{"run":{"state":"succeeded","eventCount":%d}}`, last)
+		case "/v1/runs/run_123/events":
+			after := 0
+			if value := r.URL.Query().Get("after"); value != "" {
+				after, _ = strconv.Atoi(value)
+			}
+			if after != 0 && after != coordinatorControlRunEventLimit {
+				t.Errorf("unexpected cursor %d", after)
+				http.Error(w, "bad cursor", http.StatusBadRequest)
+				return
+			}
+			var events []CoordinatorRunEvent
+			for seq := after + 1; seq <= min(after+coordinatorControlRunEventLimit, last); seq++ {
+				events = append(events, CoordinatorRunEvent{Seq: seq, Type: "stdout", Data: fmt.Sprintln(seq)})
+			}
+			_ = json.NewEncoder(w).Encode(CoordinatorRunEventsResponse{Events: events})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("CRABBOX_COORDINATOR", server.URL)
+	t.Setenv("CRABBOX_COORDINATOR_TOKEN", "")
+	var stdout bytes.Buffer
+	app := App{Stdout: &stdout, Stderr: io.Discard}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := app.attach(ctx, []string{"run_123", "--poll", "1h"}); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.String() != want.String() {
+		t.Fatalf("replayed %q", stdout.String())
+	}
+}
+
+func TestAttachCommandRecoversMissingControlEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pushAhead bool
+		count     int
+	}{
+		{"disconnect", false, 13},
+		{"live push ahead of replay", true, 13},
+		{"coordinator without count", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/control":
+					conn, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.CloseNow()
+					if _, _, err := conn.Read(r.Context()); err != nil {
+						t.Error(err)
+						return
+					}
+					if err := conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"run_events","runID":"run_123","events":[{"seq":11,"type":"stdout","data":"a"}]}`)); err != nil {
+						t.Error(err)
+						return
+					}
+					_, data, err := conn.Read(r.Context())
+					var ack struct {
+						Type string
+						Seq  int
+					}
+					if err != nil || json.Unmarshal(data, &ack) != nil || ack.Type != "ack" || ack.Seq != 11 {
+						t.Errorf("ack=%q, err=%v", data, err)
+						return
+					}
+					if tc.pushAhead {
+						if err := conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"run_events","runID":"run_123","events":[{"seq":13,"type":"stdout","data":"c"}]}`)); err != nil {
+							t.Error(err)
+						}
+					}
+				case "/v1/runs/run_123":
+					_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{State: "succeeded", EventCount: tc.count}})
+				case "/v1/runs/run_123/events":
+					if after := r.URL.Query().Get("after"); after != "11" {
+						t.Errorf("resume after=%q, want 11", after)
+					}
+					_, _ = io.WriteString(w, `{"events":[{"seq":11,"type":"stdout","data":"a"},{"seq":12,"type":"stdout","data":"b"},{"seq":13,"type":"stdout","data":"c"}]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("CRABBOX_COORDINATOR", server.URL)
+			t.Setenv("CRABBOX_COORDINATOR_TOKEN", "")
+			var stdout bytes.Buffer
+			app := App{Stdout: &stdout, Stderr: io.Discard}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := app.attach(ctx, []string{"run_123", "--after", "10", "--poll", "1h"}); err != nil {
+				t.Fatal(err)
+			}
+			if stdout.String() != "abc" {
+				t.Fatalf("stdout=%q, want abc", stdout.String())
+			}
+		})
+	}
+}
+
+type shortAttachWriter struct{}
+
+func (shortAttachWriter) Write(p []byte) (int, error) {
+	return len(p) / 2, nil
+}
+
+func TestAttachReplayCommitsOnlyWrittenEvents(t *testing.T) {
+	for _, stream := range []string{"stdout", "stderr", "command.finished"} {
+		t.Run(stream, func(t *testing.T) {
+			replay := attachReplay{after: 7, stdout: shortAttachWriter{}, stderr: shortAttachWriter{}}
+			err := replay.writeEvents([]CoordinatorRunEvent{{Seq: 8, Type: stream, Data: "partial"}})
+			if !errors.Is(err, io.ErrShortWrite) || replay.after != 7 {
+				t.Fatalf("after=%d err=%v", replay.after, err)
+			}
+		})
+	}
 }
 
 func TestEventsCommandPrintsCoordinatorSteps(t *testing.T) {
