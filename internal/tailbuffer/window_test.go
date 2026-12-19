@@ -42,6 +42,17 @@ func TestTailAcrossWrapsAndReads(t *testing.T) {
 	}
 }
 
+func TestWrappedStringSurvivesOverwrite(t *testing.T) {
+	b := NewLimited(6)
+	_, _ = b.Write([]byte("abcdef"))
+	_, _ = b.Write([]byte("gh"))
+	snapshot := b.String()
+	_, _ = b.Write([]byte("ijklmn"))
+	if snapshot != "cdefgh" || b.String() != "ijklmn" {
+		t.Fatalf("snapshot=%q current=%q", snapshot, b.String())
+	}
+}
+
 func BenchmarkTailWindow(b *testing.B) {
 	for _, tc := range []struct {
 		name                 string

@@ -2,6 +2,8 @@
 // presentation or synchronization policy.
 package tailbuffer
 
+import "strings"
+
 // Buffer acknowledges all input while retaining the last limited bytes. Its
 // zero value discards all input. Do not copy it after use or use it concurrently.
 // Limits bound retained bytes, not allocation capacity or process memory.
@@ -60,7 +62,14 @@ func (b *Buffer) Bytes() []byte {
 
 // String returns the raw retained bytes without text normalization or a marker.
 func (b *Buffer) String() string {
-	return string(b.data[b.start:]) + string(b.data[:b.start])
+	if b.start == 0 {
+		return string(b.data)
+	}
+	var tail strings.Builder
+	tail.Grow(len(b.data))
+	tail.Write(b.data[b.start:])
+	tail.Write(b.data[:b.start])
+	return tail.String()
 }
 
 // Exceeded reports whether any input bytes have been discarded, including bytes

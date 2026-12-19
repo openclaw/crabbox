@@ -27,6 +27,8 @@
 
 ### Fixed
 
+- Run logs: keep the latest 8 MiB without copying the entire log on every write after it fills.
+
 - Providers: reduce copying when long Blacksmith proof streams and Kubernetes diagnostics arrive in small chunks. Keep the same output tails and truncation markers. [PR 3413](https://github.com/openclaw/crabbox/pull/3413).
 
 - WebVNC: bound each newly started local daemon log to 8 MiB, retaining recent diagnostics and readiness while discarding older output. Status keeps complete events at the start of its bounded tail, including for older oversized logs. [PR 3410](https://github.com/openclaw/crabbox/pull/3410), [PR 3412](https://github.com/openclaw/crabbox/pull/3412).
