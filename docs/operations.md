@@ -1443,8 +1443,13 @@ Then advance sequentially under that authorization as each technical gate passes
    (including outstanding failures). Verify release notes match the finalized
    release section in the changelog. Keep later user-visible work under
    `Unreleased` on `main`, without rewriting the frozen tagged source or
-   published notes for downstream retries. Finish authorized release commits
-   and leave the intended checkout clean and synchronized.
+   published notes for downstream retries. After publishing a new CLI version,
+   update the bundled Crabbox provider plugin in `openclaw/openclaw`
+   (`extensions/crabbox/src/crabbox-managed-binary.ts` `CRABBOX_MIN_VERSION`,
+   plus `extensions/crabbox/src/console/catalog.ts` and
+   `extensions/crabbox/src/console/commands.ts` whenever CLI commands or flags
+   change). Finish authorized release commits and leave the intended checkout
+   clean and synchronized.
 
 On cancellation, stop this operator’s release and tap writes. Cancellation
 cannot stop independent reconciliation of an already-public release. Before
