@@ -761,6 +761,44 @@ test("metrics require an exact connector and never echo a rejected grant", (t) =
   }
 });
 
+test("managed metrics pin the adapter and emit only the Worker grant", (t) => {
+  const binding = "CRABBOX_POOL_METRICS_ACCESS_JSON";
+  const reader = {
+    teamDomain: "demo.cloudflareaccess.com",
+    audience: "sample-app",
+    clientID: "synthetic-reader.access",
+    adapterID: connectorConfig.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID,
+  };
+  const managed = { ...reader, bindToConnector: true };
+  const env = {
+    CRABBOX_RUNTIME_ADAPTER_CONNECTOR_JSON: JSON.stringify(connectorConfig),
+    [binding]: JSON.stringify(managed),
+  };
+  const result = runPrepare(t, env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(JSON.parse(result.contents)[binding]), {
+    ...reader,
+    owner: connectorConfig.CRABBOX_RUNTIME_ADAPTER_OWNER,
+    org: connectorConfig.CRABBOX_RUNTIME_ADAPTER_ORG,
+  });
+
+  for (const change of [
+    { adapterID: "other" }, { adapterID: undefined }, { owner: "other" }, { org: "other" },
+    { extra: true }, { bindToConnector: false }, { bindToConnector: "true" },
+    { bindToConnector: null }, { bindToConnector: undefined }, { clientID: "" },
+  ]) {
+    const rejected = runPrepare(t, { ...env, [binding]: JSON.stringify({ ...managed, ...change }) });
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.contents, "");
+  }
+  const missing = runPrepare(t, { [binding]: env[binding] });
+  assert.equal(missing.status, 1);
+  assert.equal(missing.contents, "");
+  const revoked = runPrepare(t, { [binding]: env[binding], DISABLE_SCOPED_RUNTIME_ADAPTER: "true" });
+  assert.equal(revoked.status, 0, revoked.stderr);
+  assert.equal(JSON.parse(revoked.contents)[binding], "disabled");
+});
+
 test("metrics can explicitly revoke persisted Worker bindings", (t) => {
   const flags = { CRABBOX_POOL_METRICS_ACCESS_JSON: "disabled", CRABBOX_OWNER_METRICS: "false" };
   const result = runPrepare(t, flags);

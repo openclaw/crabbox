@@ -4,6 +4,8 @@
 
 ### Added
 
+- Coordinator: let pool metrics readers follow the registered owner and organization of a fixed adapter during managed deployments. [PR 3418](https://github.com/openclaw/crabbox/pull/3418)
+
 - Coordinator: add opt-in Prometheus metrics for signed owner capacity and one Access-authorized adapter pool. [PR 3411](https://github.com/openclaw/crabbox/pull/3411)
 
 - Coordinator: restrict an individual runtime adapter and its registered leases to one signed GitHub requester. Add explicit CLI workspace create, status, and generation-fenced release. [PR 3408](https://github.com/openclaw/crabbox/pull/3408)

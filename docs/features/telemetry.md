@@ -230,13 +230,27 @@ an error instead of a partial count. No provider calls run during a scrape.
 
 Use a dedicated Cloudflare Access application for exactly `GET /v1/metrics/pools`.
 Allow a single service identity. Keep its secret on the scraper. Configure the
-coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with six fields
-only, as in this synthetic example. The last three must match the scoped
-connector bundle. Use a separate audience from interactive sign-in.
+coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with a separate
+audience from interactive sign-in. To pin the full identity, supply all six
+fields below. Deployment checks the adapter ID, owner and organization
+against the registered connector.
 
 ```json
 {"teamDomain":"demo.cloudflareaccess.com","audience":"example-app","clientID":"example.access","adapterID":"example","owner":"service","org":"example"}
 ```
+
+To follow the registered owner and organization for a fixed adapter ID,
+use this form in the managed deployment workflow.
+
+```json
+{"teamDomain":"demo.cloudflareaccess.com","audience":"example-app","clientID":"example.access","adapterID":"example","bindToConnector":true}
+```
+
+The workflow requires the same adapter ID on every deployment. A missing
+connector or a different ID stops deployment. If the connector changes
+owner or organization under the same ID, the next deployment grants the
+reader access to that new identity. Use the six-field form to prevent this.
+For direct Worker configuration, always provide the six-field form.
 
 Set `CRABBOX_ADAPTER_METRICS_FILE` on the connecting adapter only. Have a local
 observer atomically replace this regular file (0600 or 0400, at most 16 KiB)
