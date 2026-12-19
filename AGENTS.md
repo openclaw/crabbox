@@ -51,6 +51,10 @@ Run from the repository root. Use the Go toolchain declared in `go.mod` and the 
 
 Use standard Go formatting and keep package names short and lowercase. Prefer table-driven Go tests where behavior has multiple cases, and keep command behavior close to the matching file in `internal/cli` (for example, cache behavior in `cache.go`). Worker code is TypeScript ESM; use existing module boundaries in `worker/src` and rely on `oxfmt`, `oxlint`, and `tsc`.
 
+Omit explanatory comments in first-party source by default. Use clear names, types, and control flow. Test important invariants. The [CLI JSON output tests](internal/cli/json_output_test.go) check that an empty local list prints `[]` followed by a newline.
+
+Keep copyright and license notices, shebangs, required compiler, build, type, lint, and coverage directives, and comments read by tools. During source-comment cleanup, preserve documentation, runtime strings, fixtures, and generated or vendored code. Remove trailing whitespace and extra blank lines left by a deleted comment.
+
 ## Testing Guidelines
 
 Name Go tests `*_test.go` beside the code they cover. Name Worker tests `*.test.ts` under `worker/test`. Add regression tests for bug fixes when practical. Before handoff, run the relevant subset; before release or broad changes, run the full CI-equivalent gate from the README.
