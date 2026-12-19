@@ -1181,10 +1181,29 @@ describe("coordinator auth", () => {
           }),
           config,
         );
-      const result = await prepare(path, env);
-      if (!("request" in result)) throw new Error("expected authorized scrape");
-      expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
-      expect([...result.request.headers]).toEqual([]);
+      const mirror = `CF_Authorization=${jwt}`;
+      for (const cookie of [undefined, mirror]) {
+        const result = await prepare(path, env, cookie ? { cookie } : {});
+        if (!("request" in result)) throw new Error("expected authorized scrape");
+        expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
+        expect([...result.request.headers]).toEqual([]);
+      }
+      for (const cookie of [
+        "",
+        "CF_Authorization=other",
+        `session=${jwt}`,
+        `${mirror}; session=other`,
+        `${mirror}; ${mirror}`,
+      ]) {
+        expect(await prepare(path, env, { cookie })).toMatchObject({ response: { status: 403 } });
+      }
+      for (const assertion of ["", "invalid"]) {
+        const headers = {
+          "cf-access-jwt-assertion": assertion,
+          cookie: assertion ? `CF_Authorization=${assertion}` : mirror,
+        };
+        expect(await prepare(path, env, headers)).toMatchObject({ response: { status: 403 } });
+      }
       await Promise.all(
         [
           { audience: "other" },

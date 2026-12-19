@@ -229,8 +229,12 @@ an error instead of a partial count. No provider calls run during a scrape.
 ### One scoped adapter pool
 
 Use a dedicated Cloudflare Access application for exactly `GET /v1/metrics/pools`.
-Allow a single service identity. Keep its secret on the scraper. Configure the
-coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with a separate
+Allow a single service identity. Keep its secret on the scraper. Send the
+service token headers without browser cookies. The coordinator verifies
+the signed Access assertion and accepts a single `CF_Authorization` cookie
+only when it exactly matches that header.
+
+Configure the coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with a separate
 audience from interactive sign-in. To pin the full identity, supply all six
 fields below. Deployment checks the adapter ID, owner and organization
 against the registered connector.

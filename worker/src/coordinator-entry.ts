@@ -109,9 +109,13 @@ export async function prepareCoordinatorRequest(
     ) {
       return { response: json({ error: "not_found" }, { status: 404 }), authenticated: false };
     }
+    // Access may mirror its assertion in a cookie. Accept only that exact copy.
+    // The signed header remains mandatory and neither value reaches the fleet.
+    const cookie = request.headers.get("cookie");
+    const jwt = request.headers.get("cf-access-jwt-assertion");
     if (
       request.headers.has("authorization") ||
-      request.headers.has("cookie") ||
+      (cookie !== null && (!jwt || !timingSafeEqual(cookie, `CF_Authorization=${jwt}`))) ||
       request.headers.has("upgrade") ||
       !(await poolMetricsAuthorized(request, env))
     ) {
