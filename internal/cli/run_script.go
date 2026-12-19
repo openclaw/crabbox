@@ -50,7 +50,7 @@ func loadRunScript(path string, stdin bool, input io.Reader) (*RunScriptSpec, er
 		Source:     source,
 		Data:       data,
 		RemotePath: ".crabbox/scripts/" + name,
-		Shebang:    strings.HasPrefix(string(data), "#!"),
+		Shebang:    bytes.HasPrefix(data, []byte("#!")),
 	}, nil
 }
 
@@ -110,7 +110,7 @@ func uploadRunScriptAfter(ctx context.Context, target SSHTarget, workdir string,
 	for attempt := 0; attempt < 2; attempt++ {
 		stdout.Reset()
 		stderr.Reset()
-		err = runSSHInput(ctx, target, remote, bytes.NewReader(spec.Data), &stdout, &stderr)
+		err = runSSHInputStream(ctx, target, remote, bytes.NewReader(spec.Data), &stdout, &stderr)
 		if err == nil || !shouldRetrySSHPort(err) || attempt == 1 {
 			break
 		}
