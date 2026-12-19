@@ -81,12 +81,26 @@ crabbox doctor --provider agent-sandbox
 crabbox warmup --provider agent-sandbox --slug linux-pool-smoke
 crabbox run --provider agent-sandbox -- go test ./...
 crabbox run --provider agent-sandbox --id linux-pool-smoke --no-sync -- echo reused
+crabbox run --provider agent-sandbox --script ./check.sh -- 'two words'
+printf '%s\n' 'echo ready' | crabbox run --provider agent-sandbox --id linux-pool-smoke --no-sync --script-stdin
 crabbox run --provider agent-sandbox --id linux-pool-smoke --sync-only
 crabbox status --provider agent-sandbox --id linux-pool-smoke --wait
 crabbox list --provider agent-sandbox --json
 crabbox stop --provider agent-sandbox linux-pool-smoke
 crabbox cleanup --provider agent-sandbox --dry-run
 ```
+
+## Scripts
+
+Use `--script <file>` or `--script-stdin` to run a script in the configured
+workdir, including on a retained lease with `--no-sync`. Arguments after `--`
+are passed literally. Crabbox streams the script and forwarded environment
+over pod exec stdin, not in the `kubectl` command line.
+
+The sandbox needs `mktemp`, `chmod`, and `rm`. A private temporary script in
+the workdir runs with its shebang interpreter, or Bash if there is no
+shebang. Shebang scripts require an executable mount. The wrapper removes
+the file on exit, including when the script returns a nonzero status.
 
 ## Live Smoke
 

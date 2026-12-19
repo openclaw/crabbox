@@ -25,7 +25,7 @@ func (Provider) Spec() core.ProviderSpec {
 		Family:                     "agent-sandbox",
 		Kind:                       core.ProviderKindDelegatedRun,
 		Targets:                    []core.TargetSpec{{OS: core.TargetLinux}},
-		Features:                   core.FeatureSet{core.FeatureArchiveSync, core.FeatureCleanup, core.FeatureRunSession, core.FeatureFixedCurrentRepoStop},
+		Features:                   core.FeatureSet{core.FeatureArchiveSync, core.FeatureCleanup, core.FeatureRunSession, core.FeatureFixedCurrentRepoStop, core.FeatureShellScriptRun},
 		Coordinator:                core.CoordinatorNever,
 		ClassDisposition:           core.ProviderClassDispositionUnmapped,
 	}

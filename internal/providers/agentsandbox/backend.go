@@ -1,6 +1,7 @@
 package agentsandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -111,6 +112,9 @@ const (
 )
 
 func (b *backend) Run(ctx context.Context, req core.RunRequest) (result core.RunResult, retErr error) {
+	if req.Script != nil && bytes.IndexByte(req.Script.Data, 0) >= 0 {
+		return core.RunResult{}, core.Exit(2, "agent-sandbox scripts cannot contain NUL bytes")
+	}
 	if req.Options.Tailscale.Enabled {
 		return core.RunResult{}, core.Exit(2, "provider=%s is delegated-run only and does not support Tailscale options", providerName)
 	}
