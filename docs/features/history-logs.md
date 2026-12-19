@@ -152,7 +152,7 @@ When the command exits, the CLI finishes the run with:
 - the retained command log (capped — see below);
 - a parsed test-result summary when JUnit results are available;
 - a failure classification (`blockedStage`, `retryLikely`) on non-zero exits;
-- optional Linux telemetry: a start sample, bounded mid-run samples (every 15s,
+- optional Linux or macOS telemetry: a start sample, bounded mid-run samples (every 15s,
   up to 60 retained), and an end sample covering load, memory, disk, and uptime.
 - a signed schema v2 terminal receipt from current clients, atomically committed
   with the terminal run record. Current clients verify the exact stored receipt

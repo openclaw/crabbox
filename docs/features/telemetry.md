@@ -10,13 +10,14 @@ Read when:
 Crabbox captures lightweight runner telemetry so a lease detail page or run
 record can answer "is this box healthy right now?" and "did this command spike
 memory?" without standing up Prometheus or shipping a logging agent. Telemetry
-is best-effort, capped, and only collected for Linux leases.
+is best-effort and capped. It covers Linux and macOS SSH leases, including
+direct SSH hosts registered with a coordinator.
 
 ## What gets captured
 
-For a Linux lease, the CLI runs a small read-only script over the lease's SSH
-connection whenever it already has a reason to talk to the box during a run (a
-run heartbeat or a mid-run sample). The script reads:
+The CLI runs a small read-only script over SSH during a run. It measures the
+whole host, including other workloads on a shared machine. Load averages are
+not CPU percentages. On Linux (`ssh-linux`), the script reads:
 
 - `cpuCount` from the number of online logical processors;
 - `load1`, `load5`, `load15` from `/proc/loadavg`;
@@ -24,6 +25,22 @@ run heartbeat or a mid-run sample). The script reads:
   `MemTotal` and `MemAvailable` in `/proc/meminfo`;
 - `diskTotalBytes`, `diskUsedBytes`, `diskPercent` from `df -PB1 /`;
 - `uptimeSeconds` from `/proc/uptime`.
+
+On macOS (`ssh-macos`), the same fields come from built-in tools:
+
+- `sysctl` reports logical CPU count, load averages, physical memory and boot
+  time. Uptime uses the Mac's own clock.
+- Available memory is estimated from free, inactive and speculative pages
+  in `vm_stat`, using its reported page size. Used memory is physical memory
+  minus this estimate. Incomplete page statistics omit the memory reading.
+- `df -kP` checks `/System/Volumes/Data`, falling back to `/`. Used space is
+  capacity minus available space, including space taken by other volumes
+  sharing the APFS container.
+
+For static SSH hosts, use [registered mode](coordinator.md) with
+`--provider ssh --target macos` to send samples with lease heartbeats.
+Registration alone does not poll idle hosts. The [serve provider](../providers/serve.md)
+separately measures host availability for Linux container placement.
 
 Each sample is parsed into a `LeaseTelemetry` record:
 
@@ -45,9 +62,8 @@ Each sample is parsed into a `LeaseTelemetry` record:
 }
 ```
 
-The collector returns nothing for non-Linux targets and for hosts with no
-SSH address, so managed Windows, EC2 Mac, and static SSH macOS/Windows leases
-produce no telemetry. Delegated-run providers (sandbox/proof runners with no
+The collector skips Windows targets and hosts with no SSH address.
+Delegated-run providers (sandbox/proof runners with no
 SSH lease) also produce none. Their lease records have no `telemetry` field,
 and parsing is strict: a sample with no usable numeric metric is dropped
 rather than stored as an empty record.

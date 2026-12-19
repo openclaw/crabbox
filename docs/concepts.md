@@ -295,7 +295,7 @@ repo. Default `/work/crabbox` on Linux; provider- and target-specific on Windows
 `crabbox results <run-id>` (suites, tests, failures, errors, skipped). See
 [Test results](features/test-results.md).
 
-**Telemetry** - lightweight Linux host-health samples (load, memory, disk,
+**Telemetry** - lightweight Linux and macOS host-health samples (load, memory, disk,
 uptime) captured around a run. Per-run resource snapshots, not product analytics.
 See [Telemetry](features/telemetry.md).
 
