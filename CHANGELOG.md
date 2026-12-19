@@ -29,6 +29,8 @@
 
 ### Fixed
 
+- Run: reduce peak memory when uploading large scripts and retrying an upload by reusing the script bytes already loaded.
+
 - Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
 
 - Run logs: keep the latest 8 MiB without copying the entire log on every write after it fills. [PR 3417](https://github.com/openclaw/crabbox/pull/3417).
