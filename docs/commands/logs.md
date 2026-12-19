@@ -33,8 +33,9 @@ CLI, portal, and API, with `run.logEvicted: "storage_pressure"` in JSON.
 Age-expired logs return `log expired under retention policy` and
 `run.logEvicted: "retention"`.
 
-Output beyond the cap is dropped and the run is flagged as truncated, so a
-consumer can tell the tail is missing.
+When output exceeds the cap, Crabbox keeps the most recent 8 MiB, starting
+at a whole UTF-8 character, and marks the run as truncated. The oldest
+output drops out first.
 
 Runs started with `run --capture-stdout <path>` intentionally omit stdout from
 the retained log and from output events; stderr is still streamed and retained.
