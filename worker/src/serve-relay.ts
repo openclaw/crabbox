@@ -193,7 +193,7 @@ export class CloudflareServeRelayBackend implements ServeRelayBackend {
   }
   async close(id: string): Promise<void> {
     const response = await this.call(id, "close", { method: "POST" });
-    if (!response.ok) throw new Error("serve_relay_close_failed");
+    if (!response.ok && response.status !== 410) throw new Error("serve_relay_close_failed");
   }
   async attach(id: string, role: "client" | "agent", _request: Request): Promise<Response> {
     return this.call(id, role, { headers: { upgrade: "websocket" } });
