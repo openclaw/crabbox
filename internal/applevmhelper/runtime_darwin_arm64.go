@@ -104,10 +104,6 @@ func prepareInstanceAssets(ctx context.Context, cfg startConfig) (Instance, erro
 	return inst, nil
 }
 
-func resolveSourceImage(ctx context.Context, stateRoot, image, expectedSHA256 string) (string, error) {
-	return resolveSourceImageWithLimit(ctx, stateRoot, image, expectedSHA256, math.MaxInt64)
-}
-
 func resolveSourceImageWithLimit(ctx context.Context, stateRoot, image, expectedSHA256 string, maxDiskBytes int64) (string, error) {
 	image = strings.TrimSpace(image)
 	if image == "" {
@@ -1226,11 +1222,7 @@ runcmd:
   - [chown, %s, %s]
   - [systemctl, daemon-reload]
   - [systemctl, enable, --now, crabbox-vsock-ssh-proxy.service]
-`, indentBlock(core.LinuxAptQuiesce()), yamlString(user), yamlString(publicKey), indentBlock(vsockProxyPython), indentBlock(vsockProxyService), indentBlock(readyScript(workRoot)), yamlString(workRoot), yamlString(user+":"+user), yamlString(workRoot))) + "\n"
-}
-
-func yamlString(value string) string {
-	return strconv.Quote(value)
+`, indentBlock(core.LinuxAptQuiesce()), strconv.Quote(user), strconv.Quote(publicKey), indentBlock(vsockProxyPython), indentBlock(vsockProxyService), indentBlock(readyScript(workRoot)), strconv.Quote(workRoot), strconv.Quote(user+":"+user), strconv.Quote(workRoot))) + "\n"
 }
 
 func posixShellQuote(value string) string {

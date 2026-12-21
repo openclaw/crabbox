@@ -54,10 +54,6 @@ func (e *ambiguousLinodeCreateError) Unwrap() error {
 	return e.err
 }
 
-func NewLinodeLeaseBackend(spec core.ProviderSpec, cfg core.Config, rt core.Runtime) core.Backend {
-	return newLinodeLeaseBackend(spec, cfg, rt)
-}
-
 func newLinodeLeaseBackend(spec core.ProviderSpec, cfg core.Config, rt core.Runtime) *linodeLeaseBackend {
 	cfg.Provider = providerName
 	acquireConfigErr := validateFoundationConfig(cfg)

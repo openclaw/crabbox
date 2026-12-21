@@ -7,6 +7,7 @@ import (
 	"time"
 
 	nomadapi "github.com/hashicorp/nomad/api"
+	core "github.com/openclaw/crabbox/internal/cli"
 	"github.com/openclaw/crabbox/internal/providers/shared"
 )
 
@@ -107,7 +108,7 @@ func authorizeClaimScope(cfg Config, claim LeaseClaim) error {
 }
 
 func listNomadLeaseClaims() ([]LeaseClaim, error) {
-	return listLeaseClaimsWithPrefix(leasePrefix)
+	return core.ListLeaseClaimsWithPrefix(leasePrefix)
 }
 
 func validateRemoteOwnership(cfg Config, claim LeaseClaim, job *nomadapi.Job) error {

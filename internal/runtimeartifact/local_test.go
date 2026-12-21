@@ -115,6 +115,18 @@ func manifestBytes(t *testing.T, m manifest) []byte {
 	return data
 }
 
+// OpenLocal selects and verifies one companion through a fresh LocalSet. Use
+// OpenLocalSet once when an operation needs multiple target opens. No network,
+// compilation, provider access, or executable invocation occurs here. The caller
+// owns target CPU compatibility with the producer's Go feature-level flags.
+func OpenLocal(ctx context.Context, manifestPath, controllerPath string, target Target, expectedProtocol string) (*Artifact, error) {
+	set, err := OpenLocalSet(ctx, manifestPath, controllerPath, expectedProtocol)
+	if err != nil {
+		return nil, err
+	}
+	return set.Open(ctx, target)
+}
+
 func TestOpenLocal(t *testing.T) {
 	amd64 := buildFixture(t, "amd64", "cmd/crabbox-runtime")
 	arm64 := buildFixture(t, "arm64", "cmd/crabbox-runtime")
@@ -419,7 +431,7 @@ func TestBuildInfoPolicy(t *testing.T) {
 	valid := func() *debug.BuildInfo {
 		return &debug.BuildInfo{Path: runtimePackage, Main: debug.Module{Version: "(devel)"}, Settings: []debug.BuildSetting{{Key: "GOOS", Value: "linux"}, {Key: "GOARCH", Value: "amd64"}, {Key: "CGO_ENABLED", Value: "0"}, {Key: "vcs.modified", Value: "true"}}}
 	}
-	if err := validateBuildInfo(valid(), Target{"linux", "amd64"}); err != nil {
+	if err := validatePackageBuildInfo(valid(), Target{"linux", "amd64"}, runtimePackage); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -437,7 +449,7 @@ func TestBuildInfoPolicy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b := valid()
 			tt.change(b)
-			if err := validateBuildInfo(b, Target{"linux", "amd64"}); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err := validatePackageBuildInfo(b, Target{"linux", "amd64"}, runtimePackage); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want %q", err, tt.want)
 			}
 		})

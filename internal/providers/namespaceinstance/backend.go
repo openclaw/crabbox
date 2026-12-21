@@ -546,7 +546,7 @@ func (b *backend) create(ctx context.Context, cfg core.Config, publicKeyPath str
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		args = append(args, "--label", namespaceLabelKey(key)+"="+labels[key])
+		args = append(args, "--label", strings.ReplaceAll(key, "_", "-")+"="+labels[key])
 	}
 	for _, volume := range cfg.NamespaceInstance.Volumes {
 		if volume = strings.TrimSpace(volume); volume != "" {
@@ -817,10 +817,6 @@ func owned(item instance, cfg core.Config) bool {
 		item.Labels["lease"] != "" &&
 		item.Labels["namespace_tenant"] != "" &&
 		item.Labels["namespace_tenant"] == cfg.NamespaceInstance.TenantID
-}
-
-func namespaceLabelKey(key string) string {
-	return strings.ReplaceAll(key, "_", "-")
 }
 
 func decodeNamespaceLabels(labels map[string]string) map[string]string {

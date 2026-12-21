@@ -26,6 +26,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func resolveSourceImage(ctx context.Context, stateRoot, image, expectedSHA256 string) (string, error) {
+	return resolveSourceImageWithLimit(ctx, stateRoot, image, expectedSHA256, math.MaxInt64)
+}
+
 func TestResolveSourceImageRequiresChecksumForRemoteImages(t *testing.T) {
 	_, err := resolveSourceImage(context.Background(), t.TempDir(), "https://example.test/image.img", "")
 	if err == nil {

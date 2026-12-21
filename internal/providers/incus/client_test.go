@@ -341,7 +341,7 @@ func TestConnectInstanceServerRejectsLocalUnixRemoteOnNonLinux(t *testing.T) {
 	cfg.Incus.Remote = "local"
 	cfg.Incus.Project = ""
 
-	if _, err := connectInstanceServer(cfg); err == nil || !strings.Contains(err.Error(), "not configured for a reachable Linux Incus daemon") {
+	if _, err := connectInstanceConnection(cfg); err == nil || !strings.Contains(err.Error(), "not configured for a reachable Linux Incus daemon") {
 		t.Fatalf("connectInstanceServer err=%v", err)
 	}
 }
@@ -384,7 +384,7 @@ func TestConnectInstanceServerRejectsMalformedConfigWithExitCodeTwo(t *testing.T
 	cfg := core.BaseConfig()
 	cfg.Provider = providerName
 
-	_, err := connectInstanceServer(cfg)
+	_, err := connectInstanceConnection(cfg)
 	exitErr := requireExitCode(t, err, 2)
 	if !strings.Contains(exitErr.Message, "load incus client config") {
 		t.Fatalf("unexpected error: %v", exitErr)

@@ -11,11 +11,9 @@ import (
 const (
 	providerName      = "lambda"
 	defaultAPIBaseURL = "https://cloud.lambda.ai/api/v1"
-	// The class mapping remains independent of configured defaults.
-	defaultType = "gpu_1x_a10"
-	defaultUser = "ubuntu"
-	defaultPort = "22"
-	tokenEnv    = "LAMBDA_API_KEY"
+	defaultUser       = "ubuntu"
+	defaultPort       = "22"
+	tokenEnv          = "LAMBDA_API_KEY"
 )
 
 func tokenFromEnv() string {
@@ -50,15 +48,6 @@ func imageFamilyForConfig(cfg core.Config) string {
 
 func imageForConfig(cfg core.Config) string {
 	return strings.TrimSpace(cfg.Lambda.Image)
-}
-
-func serverTypeForClass(class string) string {
-	switch strings.ToLower(strings.TrimSpace(class)) {
-	case "tiny", "small", "standard", "fast", "large", "beast":
-		return defaultType
-	default:
-		return defaultType
-	}
 }
 
 func validateConfig(cfg core.Config) error {

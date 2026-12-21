@@ -89,7 +89,7 @@ func (Provider) ServerTypeOverrideForConfig(cfg core.Config) (string, bool) {
 }
 
 func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, error) {
-	return NewLinodeLeaseBackend(p.Spec(), cfg, rt), nil
+	return newLinodeLeaseBackend(p.Spec(), cfg, rt), nil
 }
 
 func (Provider) ApplyConfigDefaults(cfg *core.Config) error {
