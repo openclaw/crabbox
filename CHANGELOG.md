@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable.
+- AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 
