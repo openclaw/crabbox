@@ -154,6 +154,7 @@ const defaultHourlyUSD: Record<string, number> = {
   "hetzner:ccx43": 0.54,
   "hetzner:ccx53": 0.72,
   "hetzner:ccx63": 1.08,
+  "aws:c7a.2xlarge": 0.9,
   "aws:c7a.4xlarge": 0.75,
   "aws:c7a.8xlarge": 1.5,
   "aws:c7a.12xlarge": 2.25,
