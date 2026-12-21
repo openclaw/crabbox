@@ -12,6 +12,7 @@ import {
   validateOutcome,
   validatePromotionReceipt,
 } from "./devtools-image-proof.mjs";
+import { sharedMeasuredQualification } from "./shared-image-qualification.mjs";
 
 const fingerprint = (value) =>
   `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
@@ -499,4 +500,44 @@ test("source settings are allowlisted in policy and public proof", () => {
     assert.throws(() => measurementPolicy({ ...policy, source: invalid }));
     assert.throws(() => validateOutcome({ ...projectOutcome(stockPolicy), source: invalid }));
   }
+});
+
+test("shared admission replays the complete trusted measured bake against its private receipt", () => {
+  const id = "ami-00000001";
+  const cohorts = [cohort(0), cohort(3), cohort(6)];
+  for (const c of cohorts.slice(1)) for (const sample of c.selections) sample.image.id = id;
+  const baseline = cohorts[0].selections[0].image;
+  const receipt = {
+    image: {
+      id,
+      revision: "rev-one",
+      provider: "aws",
+      kind: "aws-ami",
+      target: "linux",
+      os: "ubuntu:26.04",
+      resourceID: id,
+      snapshots: ["snap-01020304"],
+      accountId: "123456789012",
+      architecture: "x86_64",
+      region: policy.region,
+      promotedAt: "2026-09-02T00:00:00Z",
+    },
+    previous: {
+      state: "present",
+      imageId: baseline.id,
+      aliases: [{ state: "present", image: baseline }],
+    },
+  };
+  const summaries = ["baseline", "candidate", "promoted"].map((phase, index) =>
+    validateCohort(policy, phase, cohorts[index], cohorts.slice(0, index), id),
+  );
+  const manifest = projectManifest(policy, summaries, receipt);
+  const admit = () => sharedMeasuredQualification(policy, cohorts, manifest, receipt);
+  assert.equal(admit().sourceSha, policy.sourceRevision);
+  assert.equal(admit().immutableID, id);
+  const changed = structuredClone(receipt);
+  changed.image.revision = "other";
+  assert.throws(() => sharedMeasuredQualification(policy, cohorts, manifest, changed));
+  cohorts[1].handles[0].reused = true;
+  assert.throws(admit, /reused/);
 });

@@ -42,6 +42,7 @@ export interface Env {
     timestamp: string;
   };
   HETZNER_TOKEN: string;
+  CRABBOX_SHARED_IMAGE_QUALIFICATIONS?: string;
   CRABBOX_AWS_QUALIFICATION_TRANSPORT?: AWSQualificationTransportBinding;
   awsCredentialProvider?: AWSCredentialProvider;
   AWS_ACCESS_KEY_ID?: string;
@@ -1189,6 +1190,8 @@ export interface ProviderFastSnapshotRestore {
 }
 
 export interface PromotedImageRecord extends ProviderImage {
+  qualificationDigest?: string;
+  rollbackDigest?: string;
   promotedAt: string;
   revision?: string;
   catalogOnly?: boolean;

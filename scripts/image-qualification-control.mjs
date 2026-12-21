@@ -893,7 +893,7 @@ class Cloudflare {
   }
 }
 
-function qualificationConfig() {
+export function qualificationConfig() {
   const retainedImage = retainedImageFromEnv();
   const rootGB = retainedImage
     ? 400

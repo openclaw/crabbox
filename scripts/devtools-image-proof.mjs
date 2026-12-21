@@ -751,7 +751,7 @@ const recordsFrom = async (path) =>
     .split("\n")
     .filter(Boolean)
     .map((line) => parseStrictJSON(line, "measurement record"));
-async function loadCohort(directory, phase) {
+export async function loadCohort(directory, phase) {
   const records = await recordsFrom(resolve(directory, `${phase}.jsonl`));
   const cleanupIds = (await readFile(resolve(directory, `${phase}-cleanup.ids`), "utf8"))
     .trim()

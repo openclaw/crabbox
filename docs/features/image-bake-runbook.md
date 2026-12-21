@@ -37,6 +37,66 @@ Two ways to point a lease at a specific image during testing:
 The lifecycle below moves stable setup *into* the image and keeps per-lease
 bootstrap small, which is what produces fast boots.
 
+## Qualify an image for shared promotion
+
+Capture and test candidates privately. Use a clean source lease dedicated to the bake
+and run the full smoke on a fresh lease booted from the immutable candidate. A checkpoint
+of a working project can still be forked privately. An available image, a checkpoint pin,
+and a successful command on the source machine do not establish shared qualification.
+
+The coordinator deployment owner sets `CRABBOX_SHARED_IMAGE_QUALIFICATIONS` to a JSON
+array produced from trusted bake evidence. Keep this setting under deployment-owner
+control. Promotion requests cannot supply or amend it. Import only original artifacts
+from the approved bake or successful protected qualification run. Verify the repository,
+workflow revision, run/attempt and immutable artifact digests against the trusted producer
+before importing. The offline importer validates the evidence contents. It does not
+authenticate the origin of local files.
+
+Two existing AWS evidence formats can be imported offline:
+
+```sh
+node scripts/shared-image-qualification.mjs measured \
+  "$measurement_dir" "$passed_manifest" "$private_promotion_receipt"
+
+node scripts/shared-image-qualification.mjs retained \
+  "$deploy_dir/deployment.json" "$final_dir/finalization.json" "$execution_dir"
+```
+
+Measured mode replays all three fresh-lease cohorts and checks the successful manifest
+against the exact image and publication revision. Retained mode uses the successful
+**protected finalizer** and deployment and executor artifacts from the same run. Set
+`QUALIFICATION_MODE=retained` and restore the run's original
+`QUALIFICATION_AWS_REGION`, `QUALIFICATION_SUBNET_ID`, `QUALIFICATION_SECURITY_GROUP_ID`,
+`QUALIFICATION_BASE_AMI_ID`, and four `QUALIFICATION_RETAINED_*` inputs. Supply the
+authority's `QUALIFICATION_AWS_ACCOUNT_ID` and original 8–20 GiB `QUALIFICATION_ROOT_GB`
+policy value. The importer checks the protected configuration and authority policy digests.
+The qualification Worker's isolated per-run catalog can exercise promotion before its
+protected finalizer completes. Only the resulting evidence is eligible for shared admission.
+
+The record binds provider, region, resource and immutable IDs, target, OS, architecture,
+source commit, recipe or capsule SHA-256, evidence SHA-256, fresh lease and instance
+digests, and qualification time. AWS
+also requires the owner account and complete backing snapshot set. Each entry contains the record and its SHA-256 over canonical JSON with sorted keys.
+Pin that digest from the trusted producer together with the record. The coordinator
+recomputes it before admission. Keep exactly one entry per resource and region. Replace it with fresh evidence when the accepted source changes
+or 30 days elapse. Restart or redeploy using your normal configuration procedure. The CLI
+then uses the usual `image promote` commands. Admission applies to new catalog writes.
+
+AWS supports default, transactional and catalog-only promotion. Azure supports snapshot
+defaults. Other providers have no shared coordinator image promotion route.
+
+The bundled evidence importers cover AWS Linux x86-64. For another image class, a trusted
+bake producer must independently verify clean source, a successful full smoke on a fresh
+candidate lease, and the same immutable identity before issuing a record. For Azure this
+requires the full snapshot ARM resource ID and the snapshot's provider-issued unique ID.
+A reusable snapshot name or ARM path alone cannot identify the tested bytes. Without
+such a producer, use an explicit private image or checkpoint fork.
+
+For rollback, keep the original capture receipt and the prior images' qualifications.
+Use the exact receipt or CAS-promote a qualified previous image. When no previous image
+qualifies, CAS-clear the failed default to stock. Catalog retirement remains available
+for removing an obsolete shared role.
+
 ## What to bake (and what not to)
 
 Bake **machine capabilities** that are stable across runs:

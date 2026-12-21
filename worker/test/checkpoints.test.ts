@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import { EC2SpotClient } from "../src/aws";
 import {
@@ -47,6 +47,7 @@ import type {
 import { sha256Hex } from "../src/encoding";
 import { AWSProvider, AzureProvider, FleetCoordinator, GCPProvider } from "../src/fleet";
 import { orgKeyForLabel } from "../src/org-identity";
+import * as sharedImages from "../src/shared-image-qualification";
 import { storageRecordScanBatchSize } from "../src/storage-scan";
 import type {
   CoordinatorCheckpointProvider,
@@ -64,6 +65,13 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+function mockQualifiedCheckpointImage(): void {
+  const admission = vi
+    .spyOn(sharedImages, "sharedImageQualification")
+    .mockResolvedValue("c".repeat(64));
+  onTestFinished(() => admission.mockRestore());
+}
 
 class CheckpointMemoryStorage implements CoordinatorStorage {
   private values = new Map<string, unknown>();
@@ -2563,7 +2571,33 @@ describe("coordinator-managed checkpoints", () => {
     expect(await storage.list({ prefix: "checkpoint-due:" })).toHaveLength(1);
   });
 
+  it("keeps an unqualified image usable as a private checkpoint after shared promotion is refused", async () => {
+    const { coordinator, provider, storage } = await checkpointFixture();
+    const id = "chk_private_bake";
+    expect((await createCheckpoint(coordinator, id, { mode: "manual" }, "image")).status).toBe(201);
+    const record = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(id)))!;
+    vi.spyOn(provider, "getImage").mockResolvedValue(
+      (await provider.storedImageMetadata(record.image!.id))!,
+    );
+    const denied = await coordinator.fetch(
+      checkpointRequest(
+        "POST",
+        `/v1/images/${record.image!.id}/promote?provider=aws&region=eu-west-1`,
+        { target: "linux" },
+        { admin: true },
+      ),
+    );
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({ error: "image_qualification_required" });
+    expect(await storage.list({ prefix: `checkpoint-pin:${id}:` })).toHaveLength(0);
+    const use = await coordinator.fetch(
+      checkpointRequest("POST", `/v1/checkpoints/${id}/use`, { action: "begin" }),
+    );
+    expect(await use.json()).toMatchObject({ claim: expect.any(String) });
+  });
+
   it("pins every AWS default and catalog entry published through the image promotion route", async () => {
+    mockQualifiedCheckpointImage();
     const { coordinator, provider, storage } = await checkpointFixture();
     await createCheckpoint(coordinator, "chk_promoted_route", { mode: "manual" }, "image");
     const record = (await storage.get<CoordinatorCheckpointRecord>(
@@ -2633,6 +2667,7 @@ describe("coordinator-managed checkpoints", () => {
   )(
     "refuses $providerName promotion when checkpoint ownership changes $phase",
     async ({ providerName, phase }) => {
+      mockQualifiedCheckpointImage();
       const storage = new CheckpointMemoryStorage();
       const runtime = new CheckpointRuntime(storage);
       const env = {
@@ -2778,6 +2813,7 @@ describe("coordinator-managed checkpoints", () => {
   });
 
   it("pins Azure promoted snapshots and blocks checkpoint deletion without removing promotion metadata", async () => {
+    mockQualifiedCheckpointImage();
     const storage = new CheckpointMemoryStorage();
     const runtime = new CheckpointRuntime(storage);
     const env = {
@@ -2807,6 +2843,9 @@ describe("coordinator-managed checkpoints", () => {
     const record = (await storage.get<CoordinatorCheckpointRecord>(
       checkpointKey("chk_azure_promoted"),
     ))!;
+    vi.spyOn(provider, "getImage").mockResolvedValue(
+      (await provider.storedImageMetadata(record.image!.id))!,
+    );
     const promoted = await coordinator.fetch(
       checkpointRequest(
         "POST",
@@ -6527,6 +6566,7 @@ describe("coordinator-managed checkpoints", () => {
   });
 
   it("restores both exact Azure aliases on recovery before allowing promotion", async () => {
+    mockQualifiedCheckpointImage();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-20T12:00:00.000Z"));
     const storage = new CheckpointMemoryStorage();
@@ -6564,6 +6604,9 @@ describe("coordinator-managed checkpoints", () => {
     await coordinator.alarm();
     const recovered = (await storage.get<CoordinatorCheckpointRecord>(checkpointKey(pending.id)))!;
     expect(await storage.list({ prefix: "image:azure:created:" })).toHaveLength(2);
+    vi.spyOn(provider, "getImage").mockResolvedValue(
+      (await provider.storedImageMetadata(recovered.image!.id))!,
+    );
     const promoted = await coordinator.fetch(
       checkpointRequest(
         "POST",
