@@ -400,10 +400,6 @@ foreach ($rel in (& git -c core.quotePath=false ls-files)) {
 `)
 }
 
-func windowsRemoteCommandWithEnvFile(workdir string, env map[string]string, envFile string, command []string) string {
-	return windowsRemoteCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), command)
-}
-
 func windowsRemoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string, startup ...sshCommandStartup) string {
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
@@ -447,10 +443,6 @@ if ($__crabboxCommand.CommandType -eq 'Application' -and [IO.Path]::GetExtension
 		b.WriteString(psQuote(arg))
 	}
 	b.WriteString("\nexit $LASTEXITCODE\n")
-}
-
-func windowsRemoteShellCommandWithEnvFile(workdir string, env map[string]string, envFile, script string) string {
-	return windowsRemoteShellCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), script)
 }
 
 func windowsRemoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string, startup ...sshCommandStartup) string {

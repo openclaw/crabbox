@@ -883,10 +883,6 @@ func proxyJumpHopArgs(hop string) []string {
 	return append(args, user+host)
 }
 
-func renderSSHTransportConfig(target SSHTarget, localForward bool) (string, error) {
-	return renderSSHTransportConfigWithRoute(target, localForward, sshTransportConfigRoute{})
-}
-
 func renderSSHTransportConfigWithRoute(target SSHTarget, localForward bool, route sshTransportConfigRoute) (string, error) {
 	if err := validateBoundSSHKEXPolicy(target); err != nil {
 		return "", err

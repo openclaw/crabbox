@@ -594,6 +594,10 @@ func TestSSHTransportRouteRejectsUnsafeAliasBeforeMatchExec(t *testing.T) {
 	}
 }
 
+func renderSSHTransportConfig(target SSHTarget, localForward bool) (string, error) {
+	return renderSSHTransportConfigWithRoute(target, localForward, sshTransportConfigRoute{})
+}
+
 func TestSSHTransportConfigRejectsEnvironmentExpansionInLiteral(t *testing.T) {
 	_, err := renderSSHTransportConfig(SSHTarget{User: "token-${ID}", Host: "example.test", Port: "22"}, false)
 	if err == nil || !strings.Contains(err.Error(), "environment expansion") {

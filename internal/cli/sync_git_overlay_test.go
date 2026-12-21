@@ -2229,6 +2229,11 @@ func TestRemotePrepareGitOverlayRejectsHiddenIndexBeforeMutation(t *testing.T) {
 	}
 }
 
+func gitOverlayFallbackResult(output string, err error) (string, bool) {
+	reason, fallback, _ := gitOverlayFallbackOutcome(output, err)
+	return reason, fallback
+}
+
 func TestRemotePrepareGitOverlayRejectsSymlinkedParent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink integration")

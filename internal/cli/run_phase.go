@@ -77,12 +77,8 @@ type commandPhaseTracker struct {
 
 type CommandPhaseTracker = commandPhaseTracker
 
-func newCommandPhaseTracker(start time.Time) *commandPhaseTracker {
-	return &commandPhaseTracker{current: "user-command", currentStart: start}
-}
-
 func NewCommandPhaseTracker(start time.Time) *CommandPhaseTracker {
-	return newCommandPhaseTracker(start)
+	return &commandPhaseTracker{current: "user-command", currentStart: start}
 }
 
 func FinishCommandPhaseTracker(tracker *CommandPhaseTracker, at time.Time) []TimingPhase {

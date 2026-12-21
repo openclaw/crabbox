@@ -577,6 +577,21 @@ func TestSSHWaitNextActionMentionsFullResyncBeforeSync(t *testing.T) {
 	}
 }
 
+func singleEnvFile(envFile string) []string {
+	if strings.TrimSpace(envFile) == "" {
+		return nil
+	}
+	return []string{envFile}
+}
+
+func windowsRemoteCommandWithEnvFile(workdir string, env map[string]string, envFile string, command []string) string {
+	return windowsRemoteCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), command)
+}
+
+func windowsRemoteShellCommandWithEnvFile(workdir string, env map[string]string, envFile, script string) string {
+	return windowsRemoteShellCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), script)
+}
+
 func TestWindowsNativeRemoteCommandUsesPowerShell(t *testing.T) {
 	got := windowsRemoteCommandWithEnvFile(`C:\crabbox\cbx\repo`, map[string]string{"CI": "1"}, "", []string{"pwsh", "-NoProfile", "-Command", "echo ok"})
 	if !strings.HasPrefix(got, powerShellEncodedCommandPrefix) {
@@ -1361,6 +1376,10 @@ func TestSSHArgsUseStableHostKeyAlias(t *testing.T) {
 	if strings.Contains(got, "StrictHostKeyChecking=accept-new") {
 		t.Fatalf("ssh args=%q", got)
 	}
+}
+
+func sshArgsNoInput(target SSHTarget, remote string) []string {
+	return sshArgsNoInputWithOptions(target, remote, "10", "3")
 }
 
 func TestSSHArgsNoInputAddsNativeStdinRedirect(t *testing.T) {
@@ -3233,7 +3252,7 @@ func TestRemotePrunePreservesStatusWithoutLogout(t *testing.T) {
 	}
 	// The same cleanup trap must preserve failure too, without invoking logout.
 	script := "set -e\nmeta_dir=" + shellQuote(meta) + "\n" + remoteSyncPruneFiles(token) + "/bin/sh -c 'exit 23'\n"
-	if out, err := runGitControlWithShellHook(t, "logout", remotePortableShellInvocation(script, nil)); exitCode(err) != 23 {
+	if out, err := runGitControlWithShellHook(t, "logout", remotePortableShellInvocation(script)); exitCode(err) != 23 {
 		t.Fatalf("failed prune status changed: %v %s", err, out)
 	}
 	files, err := filepath.Glob(filepath.Join(meta, "sync-prune.*"))

@@ -89,17 +89,13 @@ func runScriptForTarget(spec *RunScriptSpec, target SSHTarget) *RunScriptSpec {
 	return &updated
 }
 
-func uploadRunScript(ctx context.Context, target SSHTarget, workdir string, spec *RunScriptSpec) error {
-	return uploadRunScriptAfter(ctx, target, workdir, spec, "")
-}
-
 func uploadRunScriptAfter(ctx context.Context, target SSHTarget, workdir string, spec *RunScriptSpec, prepare string) error {
 	if spec == nil {
 		return nil
 	}
 	remote := remoteUploadRunScriptCommand(workdir, spec.RemotePath)
 	if isWindowsNativeTarget(target) {
-		remote = windowsRemoteUploadRunScriptCommand(workdir, spec.RemotePath)
+		remote = windowsRemoteUploadUTF8BOMFileCommand(workdir, spec.RemotePath)
 	}
 	if prepare != "" {
 		// Preparation previously had no stdin; login hooks must not consume script bytes.
@@ -139,10 +135,6 @@ func remoteUploadRunScriptCommand(workdir, remotePath string) string {
 	return remotePOSIXControlCommand(script)
 }
 
-func windowsRemoteUploadRunScriptCommand(workdir, remotePath string) string {
-	return windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath)
-}
-
 func windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath string) string {
 	script := `$ErrorActionPreference = "Stop"
 Set-Location -LiteralPath ` + psQuote(workdir) + `
@@ -180,7 +172,7 @@ func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, e
 	}
 	// Uploaded scripts retain their login startup directory semantics.
 	if script.Shebang {
-		b.WriteString(remotePortableShellInvocation(body, nil))
+		b.WriteString(remotePortableShellInvocation(body))
 	} else {
 		b.WriteString("bash -lc ")
 		b.WriteString(shellQuote(body))

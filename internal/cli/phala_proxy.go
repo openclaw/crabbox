@@ -122,9 +122,11 @@ func resolvePhalaProxyHost(ctx context.Context, phala, cvmID string, stderr io.W
 	if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
 		return "", Exit(5, "parse phala cvms get output: %v", err)
 	}
-	cvm := parsed.phalaCVM
-	appID := firstNonBlank(cvm.appID(), cvmGetAppID(parsed.CVM))
-	domain := firstNonBlank(cvm.gatewayDomain(), cvmGetGatewayDomain(parsed.CVM))
+	appID, domain := parsed.appID(), parsed.gatewayDomain()
+	if nested := parsed.CVM; nested != nil {
+		appID = firstNonBlank(appID, nested.appID())
+		domain = firstNonBlank(domain, nested.gatewayDomain())
+	}
 	if appID == "" {
 		return "", Exit(5, "phala cvms get output omitted the CVM app id")
 	}
@@ -132,20 +134,6 @@ func resolvePhalaProxyHost(ctx context.Context, phala, cvmID string, stderr io.W
 		return "", Exit(5, "phala cvms get output omitted the gateway domain")
 	}
 	return appID + "-22." + domain, nil
-}
-
-func cvmGetAppID(cvm *phalaCVM) string {
-	if cvm == nil {
-		return ""
-	}
-	return cvm.appID()
-}
-
-func cvmGetGatewayDomain(cvm *phalaCVM) string {
-	if cvm == nil {
-		return ""
-	}
-	return cvm.gatewayDomain()
 }
 
 type phalaTLSDialFunc func(context.Context, string, string) (net.Conn, error)

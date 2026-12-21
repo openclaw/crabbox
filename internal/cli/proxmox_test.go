@@ -1296,6 +1296,10 @@ func installProxmoxBootstrapChild(t *testing.T, output string, code int) (Config
 	return cfg, inputPath
 }
 
+func proxmoxBootstrapScript(cfg Config) string {
+	return proxmoxBootstrapScriptWithChecks(cfg, "", "")
+}
+
 func TestProxmoxBootstrapNativeDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		name, output string

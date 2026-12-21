@@ -29,16 +29,6 @@ func loadEnvProfiles(paths []string) (map[string]string, error) {
 	return out, nil
 }
 
-func allowedEnvFromProfiles(allow []string, profileEnv map[string]string) map[string]string {
-	out := allowedEnv(allow)
-	for key, value := range profileEnv {
-		if ValidShellEnvName(key) && envAllowed(key, allow) {
-			out[key] = value
-		}
-	}
-	return out
-}
-
 func allowedProfileEnv(allow []string, profileEnv map[string]string) map[string]string {
 	out := map[string]string{}
 	for key, value := range profileEnv {
@@ -266,7 +256,7 @@ func uploadRunEnvProfile(ctx context.Context, target SSHTarget, workdir, remoteP
 	remote := remoteUploadRunEnvProfileCommand(workdir, remotePath)
 	input := formatShellEnvFile(env)
 	if isWindowsNativeTarget(target) {
-		remote = windowsRemoteUploadRunEnvProfileCommand(workdir, remotePath)
+		remote = windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath)
 		input = formatPlainEnvFile(env)
 	}
 	var stdout, stderr bytes.Buffer
@@ -463,10 +453,6 @@ func formatPlainEnvFile(env map[string]string) string {
 		fmt.Fprintf(&b, "%s=%s\n", key, strings.NewReplacer("\r", "", "\n", "").Replace(env[key]))
 	}
 	return b.String()
-}
-
-func windowsRemoteUploadRunEnvProfileCommand(workdir, remotePath string) string {
-	return windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath)
 }
 
 func windowsRemoteRemoveRunEnvProfileCommand(workdir, remotePath string) string {

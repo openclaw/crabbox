@@ -882,7 +882,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 				return Exit(2, "lease output and emit proof paths must be different")
 			}
 		}
-		if err := preflightProofOutputPath(strings.TrimSpace(*emitProof), *captureStdout, *captureStderr, allDownloads); err != nil {
+		if err := preflightRunOutputCollisions("emit proof", strings.TrimSpace(*emitProof), *captureStdout, *captureStderr, allDownloads); err != nil {
 			return err
 		}
 		if strings.TrimSpace(*proofTemplate) != "" {
@@ -3385,7 +3385,7 @@ afterSync:
 	if script != nil {
 		script = runScriptForTarget(script, target)
 		if !scriptUploaded {
-			if err := uploadRunScript(ctx, target, workdir, script); err != nil {
+			if err := uploadRunScriptAfter(ctx, target, workdir, script, ""); err != nil {
 				return recordFailure(err)
 			}
 		}
@@ -3450,7 +3450,7 @@ afterSync:
 		return recordFailure(err)
 	}
 	defer streamCaptures.cleanup()
-	phaseTracker := newCommandPhaseTracker(commandStart)
+	phaseTracker := NewCommandPhaseTracker(commandStart)
 	stdoutPhaseWriter := &phaseMarkerWriter{tracker: phaseTracker}
 	stderrPhaseWriter := &phaseMarkerWriter{tracker: phaseTracker}
 	stdout := io.MultiWriter(a.Stdout, &logBuffer, stdoutEvents, stdoutTail, stdoutPhaseWriter)
@@ -4809,7 +4809,7 @@ func shouldUseShellWithLiteralArgs(command []string, literalArgs map[int]bool) b
 		}
 		return strings.ContainsAny(command[0], " \t\r\n&|;<>*$`()")
 	}
-	if !literalArgs[0] && leadingEnvAssignment(command) {
+	if !literalArgs[0] && len(command) > 1 && IsShellEnvAssignment(command[0]) {
 		return true
 	}
 	for idx, word := range command {
@@ -4821,10 +4821,6 @@ func shouldUseShellWithLiteralArgs(command []string, literalArgs map[int]bool) b
 		}
 	}
 	return false
-}
-
-func leadingEnvAssignment(command []string) bool {
-	return len(command) > 1 && IsShellEnvAssignment(command[0])
 }
 
 func shellScriptFromArgvWithLiteralArgs(command []string, literalArgs map[int]bool) string {

@@ -284,7 +284,7 @@ func (c *ProxmoxClient) proxmoxStorageCheck(ctx context.Context, cfg Config) Pro
 	if cfg.Proxmox.Storage == "" {
 		usable := 0
 		for _, storage := range storages {
-			if storage.Enabled != 0 && storage.Active != 0 && proxmoxStorageSupportsImages(storage.Content) {
+			if storage.Enabled != 0 && storage.Active != 0 && proxmoxStorageSupportsContent(storage.Content, "images") {
 				usable++
 			}
 		}
@@ -392,10 +392,6 @@ func proxmoxNamedStorageReadiness(name, requiredContent string, storages []proxm
 		Message: fmt.Sprintf("storage=%s class=missing_resource hint=grant_or_configure_proxmox_storage", name),
 		Details: map[string]string{"storage": name, "class": "missing_resource", "hint": "grant_or_configure_proxmox_storage", "endpoint": endpoint},
 	}
-}
-
-func proxmoxStorageSupportsImages(content string) bool {
-	return proxmoxStorageSupportsContent(content, "images")
 }
 
 func proxmoxStorageSupportsContent(content, required string) bool {
@@ -1642,10 +1638,6 @@ func sortedLabelKeys(labels map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func proxmoxBootstrapScript(cfg Config) string {
-	return proxmoxBootstrapScriptWithChecks(cfg, "", "")
 }
 
 func proxmoxBootstrapScriptWithChecks(cfg Config, setup, checks string) string {
