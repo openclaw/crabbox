@@ -39,9 +39,10 @@ type RunObservation struct {
 	warnings  io.Writer
 	warned    bool
 	secrets   []string
+	streams   []*runEvidenceWriter
 }
 
-func beginRunObservation(cfg Config, id string, command []string, warnings io.Writer) (*RunObservation, error) {
+func beginRunObservation(cfg Config, id string, command []string, warnings io.Writer, extraSecrets ...string) (*RunObservation, error) {
 	if !cfg.RecordLocal {
 		return nil, nil
 	}
@@ -50,7 +51,7 @@ func beginRunObservation(cfg Config, id string, command []string, warnings io.Wr
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	record := localHistoryRecord{Version: 1, ID: id, RecordingState: "active", Source: "local", CoordinatorState: "none", Provider: cfg.Provider, Target: cfg.TargetOS, CommandDisplay: strings.Join(command, " "), Phase: "admitted", StartedAt: now, UpdatedAt: now, CaptureScope: "unavailable", Stdout: localHistoryStream{Availability: "unavailable"}, Stderr: localHistoryStream{Availability: "unavailable"}, ResultsState: "no-results"}
-	secrets := configuredDiagnosticSecrets(cfg)
+	secrets := append(configuredDiagnosticSecrets(cfg), extraSecrets...)
 	record.CommandDisplay = RedactDiagnosticSecrets(record.CommandDisplay, secrets...)
 	writer, err := beginLocalHistory(record)
 	if err != nil {
@@ -109,7 +110,9 @@ func (o *RunObservation) CommandWriters(stdout, stderr io.Writer, scope RunOutpu
 			return w
 		}
 		stream.Availability = "retained"
-		return io.MultiWriter(w, &o.log)
+		safe := newRunEvidenceWriter(&o.log, o.secrets)
+		o.streams = append(o.streams, safe)
+		return io.MultiWriter(w, safe)
 	}
 	return wrap(stdout, &o.record.Stdout), wrap(stderr, &o.record.Stderr)
 }
@@ -200,6 +203,9 @@ func (o *RunObservation) finish(report timingReport, hasReport bool, err error, 
 		if recorder.runID != "" && recorder.terminalConfirmed && reference != "" {
 			o.record.Source, o.record.CoordinatorState = "both", "recorded"
 		}
+	}
+	for _, stream := range o.streams {
+		o.warn(stream.flush())
 	}
 	log := o.log.Snapshot()
 	if o.directLog != nil {

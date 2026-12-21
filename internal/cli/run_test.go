@@ -3971,8 +3971,10 @@ exit 0
 }
 
 func TestRunCommandWritesTerminalReceiptOnSuccess(t *testing.T) {
-	for _, tc := range []struct{ name, raw, capture string }{
+	for _, tc := range []struct{ name, raw, capture, scrubbed string }{
 		{name: "unicode", raw: "café € 😀\n"},
+		{name: "redacted", raw: "Cookie: sid=synthetic-value\nsafe output\n", scrubbed: "Cookie: [redacted]\nsafe output\n"},
+		{name: "captured private stdout", raw: "Cookie: sid=synthetic-value\n", capture: "stdout"},
 		{name: "malformed", raw: "raw\xff\xfe\n"},
 		{name: "captured stdout", raw: "raw\xff\xfe\n", capture: "stdout"},
 		{name: "captured stderr", raw: "raw\xff\xfe\n", capture: "stderr"},
@@ -4073,6 +4075,12 @@ func TestRunCommandWritesTerminalReceiptOnSuccess(t *testing.T) {
 				t.Fatal("receipt lost raw stream digest")
 			}
 			retained, lossy := retainedRunLogText(tc.raw, maxRunLogBytes)
+			if tc.scrubbed != "" {
+				retained, lossy = tc.scrubbed, true
+				if stdout.String() != tc.raw {
+					t.Fatal("scrubbing changed interactive stdout")
+				}
+			}
 			if tc.capture != "" {
 				captured, err := os.ReadFile(capturePath)
 				if err != nil || string(captured) != tc.raw {

@@ -19,16 +19,29 @@ const (
 )
 
 type runLogBuffer struct {
-	mu      sync.Mutex
-	tail    tailbuffer.Buffer
-	digest  hash.Hash
-	omitted bool
+	mu       sync.Mutex
+	tail     tailbuffer.Buffer
+	digest   hash.Hash
+	original hash.Hash
+	omitted  bool
 }
 
 type runLogSnapshot struct {
 	Log        string
 	Truncated  bool
 	FullSHA256 string
+}
+
+type originalRunLogWriter struct{ buffer *runLogBuffer }
+
+func (w originalRunLogWriter) Write(p []byte) (int, error) {
+	b := w.buffer
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.original == nil {
+		b.original = sha256.New()
+	}
+	return b.original.Write(p)
 }
 
 func (b *runLogBuffer) Write(p []byte) (int, error) {
@@ -73,6 +86,11 @@ func (b *runLogBuffer) Snapshot() runLogSnapshot {
 	fullDigest := sha256Digest(nil)
 	if b.digest != nil {
 		fullDigest = "sha256:" + hex.EncodeToString(b.digest.Sum(nil))
+	}
+	if b.original != nil {
+		originalDigest := "sha256:" + hex.EncodeToString(b.original.Sum(nil))
+		changed = changed || fullDigest != originalDigest
+		fullDigest = originalDigest
 	}
 	return runLogSnapshot{Log: log, Truncated: truncated || changed, FullSHA256: fullDigest}
 }

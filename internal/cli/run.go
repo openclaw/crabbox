@@ -1137,7 +1137,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		// The borrowed pool owns its proven endpoint, including before Resolve.
 		cfg.explicitSSHPort = ""
 	}
-	observation, err = beginRunObservation(cfg, executionRunID, runScriptRecordCommand(script, command), a.Stderr)
+	observation, err = beginRunObservation(cfg, executionRunID, runScriptRecordCommand(script, command), a.Stderr, runEnvironmentSecrets(envSelection.Effective)...)
 	if err != nil {
 		return err
 	}
@@ -3402,6 +3402,7 @@ afterSync:
 	} else {
 		maybePrintEnvForwardingSummary(a.Stderr, cfg.Provider, "forwarded", cfg.EnvAllow, envSelection.Effective)
 	}
+	recorder.diagnosticSecrets = append(recorder.diagnosticSecrets, runEnvironmentSecrets(envSelection.Effective, capabilityEnv)...)
 	runEnv := mergeEnv(envSelection.Inline, capabilityEnv)
 	removeEnvironmentKeys(runEnv, reservedRunEnvNames...)
 	commandEnv, err := stageSSHCommandEnv(ctx, target, workdir, runEnv, a.Stderr)
@@ -3453,23 +3454,32 @@ afterSync:
 	phaseTracker := NewCommandPhaseTracker(commandStart)
 	stdoutPhaseWriter := &phaseMarkerWriter{tracker: phaseTracker}
 	stderrPhaseWriter := &phaseMarkerWriter{tracker: phaseTracker}
-	stdout := io.MultiWriter(a.Stdout, &logBuffer, stdoutEvents, stdoutTail, stdoutPhaseWriter)
-	stderr := io.MultiWriter(a.Stderr, &logBuffer, stderrEvents, stderrTail, stderrPhaseWriter)
-	stdout, stdoutCaptured, err := streamCaptures.stdout.writer(stdout, stdoutPhaseWriter, a.Stderr)
+	prepareStream := func(capture *failureStreamCapture, terminal, events, tail io.Writer, phase *phaseMarkerWriter) (io.Writer, *runEvidenceWriter, bool, error) {
+		retained, captured, err := capture.writer(io.MultiWriter(&logBuffer, events, tail), phase, a.Stderr)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		original := originalRunLogWriter{&logBuffer}
+		if captured {
+			// Explicit local captures keep exact bytes and bypass all retained output.
+			return io.MultiWriter(original, capturedRunLogWriter{&logBuffer}, retained), nil, true, nil
+		}
+		safe := newRunEvidenceWriter(retained, recorder.diagnosticSecrets)
+		return io.MultiWriter(original, terminal, phase, safe), safe, false, nil
+	}
+	stdout, stdoutEvidence, stdoutCaptured, err := prepareStream(streamCaptures.stdout, a.Stdout, stdoutEvents, stdoutTail, stdoutPhaseWriter)
 	if err != nil {
 		return recordFailure(err)
 	}
 	if stdoutCaptured {
 		stdoutEvents = nil
-		stdout = io.MultiWriter(stdout, capturedRunLogWriter{&logBuffer})
 	}
-	stderr, stderrCaptured, err := streamCaptures.stderr.writer(stderr, stderrPhaseWriter, a.Stderr)
+	stderr, stderrEvidence, stderrCaptured, err := prepareStream(streamCaptures.stderr, a.Stderr, stderrEvents, stderrTail, stderrPhaseWriter)
 	if err != nil {
 		return recordFailure(err)
 	}
 	if stderrCaptured {
 		stderrEvents = nil
-		stderr = io.MultiWriter(stderr, capturedRunLogWriter{&logBuffer})
 	}
 	observation.adoptDirectLog(&logBuffer, stdoutCaptured, stderrCaptured)
 	resultsMarker := ""
@@ -3569,6 +3579,9 @@ afterSync:
 		announceStarted()
 	}
 	code, streamErr := runSSHStreamResult(commandCtx, commandTarget, remote, stdout, stderr, beforeDispatch)
+	if flushErr := errors.Join(stdoutEvidence.flush(), stderrEvidence.flush()); flushErr != nil {
+		streamErr = errors.Join(streamErr, flushErr)
+	}
 	stdoutEvents.Flush()
 	stderrEvents.Flush()
 	if managedLease {
@@ -3778,6 +3791,7 @@ afterSync:
 	}
 	if cfg.Results.Auto || len(cfg.Results.JUnit) > 0 {
 		results, err = collectRemoteJUnitResults(ctx, target, workdir, cfg.Results, resultsMarker)
+		scrubRunResults(results, recorder.diagnosticSecrets)
 		if results != nil {
 			observation.Results(results, "collected")
 		} else if err != nil {
