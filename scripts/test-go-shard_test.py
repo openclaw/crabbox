@@ -120,8 +120,6 @@ class ShardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("go"), "Go is not installed")
     def test_native_normal_partition_matches_all_modules(self):
-        # Standard-library-only source exercises real Go discovery and -run,
-        # including subtests, fuzz seeds, examples and a nested CLI package.
         with tempfile.TemporaryDirectory(prefix="crabbox-normal-partition-") as temporary:
             base = pathlib.Path(temporary)
             root = base / "repo with spaces"

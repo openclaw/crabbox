@@ -97,7 +97,6 @@ def go_test(command, *, env=None):
 def select_tests(listing, shard, count):
     if count < 1 or not 0 <= shard < count:
         raise ValueError("shard must be in [0, count)")
-    # Include fuzz seed corpora and examples, just as an ordinary go test does.
     names = sorted(set(re.findall(r"^(?:Test|Example|Fuzz)\w*$", listing, re.M)))
     if len(names) < count:
         raise ValueError("test discovery returned fewer tests than shards")
