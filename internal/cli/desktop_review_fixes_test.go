@@ -307,7 +307,7 @@ func TestManagedWindowsDesktopBootstrapStoresAutoLogonPasswordInLSABeforeFirstRe
 func TestSharedWindowsDesktopRecipeKeepsRegistryAutoLogonWithoutTheHook(t *testing.T) {
 	// AWS and Azure run the shared recipe without Set-CrabboxAutoLogonPassword.
 	script := `param([string]$userPassword)
-` + windowsBootstrapUtilitiesPowerShell() + `
+` + sharedWindowsUtilities() + `
 $user = "crabbox"
 $base = "C:\ProgramData\crabbox"
 $setupCompletePath = Join-Path $base "desktop-setup-complete"

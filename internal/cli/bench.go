@@ -171,10 +171,6 @@ func (w *capturedTimingReportWriter) WriteTimingReport(report TimingReport) erro
 	return nil
 }
 
-func (a App) benchRun(ctx context.Context, args []string) error {
-	return a.benchRunWithExecutor(ctx, args, a.runCommandWithBenchmarkRecord)
-}
-
 func (a App) benchRunWithExecutor(ctx context.Context, args []string, execute benchmarkRunExecutor) error {
 	fs := newFlagSet("bench run", a.Stderr)
 	store := fs.String("store", "default", "benchmark JSONL store: default or path")
@@ -727,7 +723,7 @@ func buildBenchmarkReport(records []BenchmarkTimingRecord, opts benchmarkReportO
 		builder := groups[key]
 		if builder == nil {
 			group := benchmarkReportGroup{
-				Source:             benchmarkRecordSource(record.Source),
+				Source:             firstNonBlank(record.Source, "unknown"),
 				Provider:           record.Timing.Provider,
 				ProviderFamily:     record.Benchmark.ProviderFamily,
 				ProviderKind:       record.Benchmark.ProviderKind,
@@ -764,12 +760,7 @@ func buildBenchmarkReport(records []BenchmarkTimingRecord, opts benchmarkReportO
 	if !opts.Since.IsZero() {
 		out.Filters.SinceTime = opts.Since.UTC().Format(time.RFC3339)
 	}
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range sortedKeys(groups) {
 		group := groups[key].finish(opts.MinSamples)
 		if group.InsufficientEvidence {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("insufficient evidence for provider=%s command=%s n=%d", group.Provider, blank(group.CommandFingerprint, "-"), group.N))
@@ -940,13 +931,8 @@ func finishBenchmarkRunnerPhases(phases map[benchmarkRunnerPhaseKey][]int64) []b
 }
 
 func finishBenchmarkSyncPhases(phases map[string]*benchmarkSyncPhaseBuilder) []benchmarkSyncPhaseSummary {
-	names := make([]string, 0, len(phases))
-	for name := range phases {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	out := make([]benchmarkSyncPhaseSummary, 0, len(names))
-	for _, name := range names {
+	out := make([]benchmarkSyncPhaseSummary, 0, len(phases))
+	for _, name := range sortedKeys(phases) {
 		phase := phases[name]
 		summary := benchmarkSyncPhaseSummary{
 			Name:         name,
@@ -969,10 +955,7 @@ func benchmarkRecordMatches(record BenchmarkTimingRecord, opts benchmarkReportOp
 	if opts.CommandFingerprint != "" && record.Benchmark.CommandFingerprint != opts.CommandFingerprint {
 		return false
 	}
-	if len(opts.ProviderSet) > 0 && !opts.ProviderSet[normalizeProviderName(record.Timing.Provider)] {
-		return false
-	}
-	return true
+	return len(opts.ProviderSet) == 0 || opts.ProviderSet[normalizeProviderName(record.Timing.Provider)]
 }
 
 func benchmarkGroupKeyForRecord(record BenchmarkTimingRecord) string {
@@ -981,7 +964,7 @@ func benchmarkGroupKeyForRecord(record BenchmarkTimingRecord) string {
 		cold = strconv.FormatBool(*record.Benchmark.ColdRun)
 	}
 	parts := []string{
-		benchmarkRecordSource(record.Source),
+		firstNonBlank(record.Source, "unknown"),
 		normalizeProviderName(record.Timing.Provider),
 		record.Benchmark.ProviderFamily,
 		record.Benchmark.ProviderCategory,
@@ -991,10 +974,6 @@ func benchmarkGroupKeyForRecord(record BenchmarkTimingRecord) string {
 		cold,
 	}
 	return strings.Join(parts, "\x00")
-}
-
-func benchmarkRecordSource(source string) string {
-	return firstNonBlank(strings.TrimSpace(source), "unknown")
 }
 
 func printBenchmarkReport(w io.Writer, report benchmarkReport) {

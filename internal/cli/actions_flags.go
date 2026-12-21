@@ -35,9 +35,6 @@ func registerActionsDispatchWorkflowFlags(fs *flag.FlagSet) actionsWorkflowFlagV
 		Ref:      registerActionsRefFlag(fs),
 	}
 }
-func registerActionsRepositoryFlags(fs *flag.FlagSet) actionsWorkflowFlagValues {
-	return actionsWorkflowFlagValues{Repo: registerActionsRepoFlag(fs)}
-}
 
 func (values actionsWorkflowFlagValues) Apply(cfg *Config) {
 	if values.Repo != nil && *values.Repo != "" {

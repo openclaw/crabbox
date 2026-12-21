@@ -162,7 +162,7 @@ func (s Server) DisplayID() string {
 	return fmt.Sprint(s.ID)
 }
 
-func newHetznerClient() (*HetznerClient, error) {
+func NewHetznerClient() (*HetznerClient, error) {
 	token := os.Getenv("HCLOUD_TOKEN")
 	if token == "" {
 		token = os.Getenv("HETZNER_TOKEN")
@@ -171,10 +171,6 @@ func newHetznerClient() (*HetznerClient, error) {
 		return nil, Exit(3, "HCLOUD_TOKEN or HETZNER_TOKEN is required")
 	}
 	return &HetznerClient{Token: token, Client: &http.Client{Timeout: 60 * time.Second}, BaseURL: "https://api.hetzner.cloud/v1"}, nil
-}
-
-func NewHetznerClient() (*HetznerClient, error) {
-	return newHetznerClient()
 }
 
 func (c *HetznerClient) do(ctx context.Context, method, path string, body any, out any) error {

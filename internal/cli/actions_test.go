@@ -2927,7 +2927,13 @@ func TestActionsWorkflowHelperSelectors(t *testing.T) {
 		name     string
 		register func(*flag.FlagSet) actionsWorkflowFlagValues
 		names    []string
-	}{{"hydrate", registerActionsHydrateWorkflowFlags, []string{"repo", "workflow", "job", "ref"}}, {"dispatch", registerActionsDispatchWorkflowFlags, []string{"repo", "workflow", "ref"}}, {"register", registerActionsRepositoryFlags, []string{"repo"}}} {
+	}{
+		{"hydrate", registerActionsHydrateWorkflowFlags, []string{"repo", "workflow", "job", "ref"}},
+		{"dispatch", registerActionsDispatchWorkflowFlags, []string{"repo", "workflow", "ref"}},
+		{"register", func(fs *flag.FlagSet) actionsWorkflowFlagValues {
+			return actionsWorkflowFlagValues{Repo: registerActionsRepoFlag(fs)}
+		}, []string{"repo"}},
+	} {
 		for _, raw := range []*string{nil, new(""), new("prior"), new(" raw ")} {
 			for _, synthesized := range []bool{false, true} {
 				cfg := baseConfig()

@@ -730,7 +730,7 @@ func (c *runKongCmd) Run(ctx context.Context, app App) error {
 func (c *watchKongCmd) Run(ctx context.Context, app App) error { return app.watch(ctx, c.Args) }
 func (c *shardKongCmd) Run(ctx context.Context, app App) error { return app.shard(ctx, c.Args) }
 func (c *benchRunKongCmd) Run(ctx context.Context, app App) error {
-	return app.benchRun(ctx, c.Args)
+	return app.benchRunWithExecutor(ctx, c.Args, app.runCommandWithBenchmarkRecord)
 }
 func (c *benchRecordKongCmd) Run(ctx context.Context, app App) error {
 	return app.benchRecord(ctx, c.Args)
