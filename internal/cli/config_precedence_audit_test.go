@@ -58,7 +58,9 @@ func TestCommandSelectorPrecedence(t *testing.T) {
 		{"vnc", App.vnc, []string{"--id", "cbx_0123456789ab"}},
 		{"webvnc", App.webvnc, []string{"--id", "cbx_0123456789ab"}},
 		{"code", App.webCode, []string{"--id", "cbx_0123456789ab"}},
-		{"desktop", App.desktopLaunch, []string{"--id", "cbx_0123456789ab"}},
+		{"desktop", func(app App, ctx context.Context, args []string) error {
+			return app.desktopLaunchWithCommand(ctx, args, nil)
+		}, []string{"--id", "cbx_0123456789ab"}},
 		{"screenshot", App.screenshot, []string{"--id", "cbx_0123456789ab"}},
 		{"checkpoint create", App.checkpointCreate, []string{"--id", "cbx_0123456789ab", "--name", "audit"}},
 		{"checkpoint fork", App.checkpointFork, []string{"chk_audit"}},

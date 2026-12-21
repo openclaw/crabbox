@@ -84,7 +84,7 @@ func (a App) desktopPaste(ctx context.Context, args []string) error {
 	if !desktopTextSupportsTarget(target) {
 		return Exit(2, "desktop paste supports target=linux or target=macos")
 	}
-	text, err := desktopTextArgOrStdin(a.Stderr, args, "desktop paste")
+	text, err := desktopTextArgOrStdin(args, "desktop paste")
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (a App) desktopType(ctx context.Context, args []string) error {
 	if !desktopTextSupportsTarget(target) {
 		return Exit(2, "desktop type supports target=linux or target=macos")
 	}
-	text, err := desktopTextArgOrStdin(a.Stderr, args, "desktop type")
+	text, err := desktopTextArgOrStdin(args, "desktop type")
 	if err != nil {
 		return err
 	}
@@ -284,8 +284,7 @@ func desktopKeySequenceArg(args []string) (string, error) {
 	return remaining[0], nil
 }
 
-func desktopTextArgOrStdin(stderr io.Writer, args []string, name string) (string, error) {
-	_ = stderr
+func desktopTextArgOrStdin(args []string, name string) (string, error) {
 	if text, ok := stringFlagValue(args, "text"); ok {
 		return text, nil
 	}
@@ -402,16 +401,7 @@ func durationFlagValue(args []string, name string, fallback time.Duration) time.
 }
 
 func desktopShouldPasteForType(text string) bool {
-	if text == "" {
-		return false
-	}
-	if strings.ContainsAny(text, "\n\r\t @+:/\\'\"`$&|;<>[]{}()!*?=") {
-		return true
-	}
-	if len(text) > 64 {
-		return true
-	}
-	return false
+	return strings.ContainsAny(text, "\n\r\t @+:/\\'\"`$&|;<>[]{}()!*?=") || len(text) > 64
 }
 
 func desktopClickRemoteCommand(target SSHTarget, x, y int) string {

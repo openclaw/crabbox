@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -215,9 +216,7 @@ func ExtendedLeaseLabels(labels map[string]string, cfg Config, req LeaseExtendRe
 		return nil, Exit(4, "lease idle timeout is unknown; refusing extension")
 	}
 	next := make(map[string]string, len(labels)+1)
-	for key, value := range labels {
-		next[key] = value
-	}
+	maps.Copy(next, labels)
 	next["ttl_secs"] = durationSecondsLabel(toTTL)
 	next["max_ttl_secs"] = durationSecondsLabel(EffectiveMaxTTL(cfg))
 	next["expires_at"] = LeaseLabelTime(directLeaseExpiresAtFrom(created, touched, toTTL, min(idle, toTTL)))

@@ -2345,7 +2345,7 @@ func deleteCheckpointResource(ctx context.Context, store checkpointStore, record
 		return NewParallelsClient(cfg, nil).DeleteSnapshot(ctx, record.Native.Resource, providerID, false)
 	}
 	if cfg, ok := directAWSCheckpointConfig(record); ok {
-		client, err := newAWSClient(ctx, cfg)
+		client, err := NewAWSClient(ctx, cfg)
 		if err != nil {
 			return err
 		}

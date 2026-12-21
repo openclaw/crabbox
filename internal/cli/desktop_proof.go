@@ -128,7 +128,7 @@ func writeContactSheetForVideo(ctx context.Context, videoPath string, flags cont
 	if output == "" {
 		output = contactSheetPathForVideo(videoPath)
 	}
-	_, err := createMediaContactSheet(ctx, mediaContactSheetOptions{
+	err := createMediaContactSheet(ctx, mediaContactSheetOptions{
 		Input:            videoPath,
 		Output:           output,
 		ChildEnvDenylist: childEnvDenylist,
@@ -143,9 +143,6 @@ func writeContactSheetForVideo(ctx context.Context, videoPath string, flags cont
 }
 
 func printContactSheetWarning(out io.Writer, err error) {
-	if err == nil {
-		return
-	}
 	fmt.Fprintf(out, "warning: contact-sheet skipped: %v\n", err)
 }
 

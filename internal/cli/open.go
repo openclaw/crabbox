@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 )
 
@@ -78,12 +77,7 @@ func (a App) open(ctx context.Context, args []string) error {
 }
 
 func editorHandoffNames() []string {
-	names := make([]string, 0, len(editorHandoffSpecs))
-	for name := range editorHandoffSpecs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return sortedKeys(editorHandoffSpecs)
 }
 
 func (a App) runEditorHandoff(ctx context.Context, editorName string, editor editorHandoffSpec, resolved resolvedSSHCommandTarget, jsonOut bool) error {

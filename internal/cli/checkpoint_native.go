@@ -32,7 +32,7 @@ func (directAWSAMICheckpointDriver) Create(ctx context.Context, req NativeCheckp
 	if name == "" {
 		name = defaultNativeImageName(req.LeaseID, req.RepoName)
 	}
-	client, err := newAWSClient(ctx, req.Config)
+	client, err := NewAWSClient(ctx, req.Config)
 	if err != nil {
 		return CoordinatorImage{}, err
 	}
@@ -862,7 +862,7 @@ func verifyDirectAzureCheckpoint(ctx context.Context, audit checkpointAudit, cfg
 	return audit
 }
 func verifyDirectAWSCheckpoint(ctx context.Context, audit checkpointAudit, cfg Config, providerID, expectedAccountID string) checkpointAudit {
-	client, clientErr := newAWSClient(ctx, cfg)
+	client, clientErr := NewAWSClient(ctx, cfg)
 	if clientErr != nil {
 		audit.ProviderState = "unknown"
 		audit.NextAction = "check_auth_or_provider"

@@ -355,7 +355,7 @@ func (c *GCPClient) EnsureFirewall(ctx context.Context) error {
 		}
 		return waitGCPOperation(ctx, op)
 	}
-	if !isGCPNotFound(err) {
+	if !IsGCPNotFound(err) {
 		return fmt.Errorf("get gcp firewall: %w", err)
 	}
 	op, err := c.firewalls.Insert(ctx, &computepb.InsertFirewallRequest{
@@ -400,7 +400,7 @@ func (c *GCPClient) listCrabboxServers(ctx context.Context, returnPartialSuccess
 		if err == iterator.Done {
 			break
 		}
-		if isGCPNotFound(err) {
+		if IsGCPNotFound(err) {
 			return nil, nil
 		}
 		if err != nil {
@@ -454,7 +454,7 @@ func (c *GCPClient) DeleteServer(ctx context.Context, name string) error {
 		Zone:     c.Zone,
 		Instance: name,
 	})
-	if isGCPNotFound(err) {
+	if IsGCPNotFound(err) {
 		return nil
 	}
 	if err != nil {
@@ -679,13 +679,9 @@ func gcpLabelValue(value string) string {
 	return out
 }
 
-func isGCPNotFound(err error) bool {
+func IsGCPNotFound(err error) bool {
 	var apiErr *googleapi.Error
 	return errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound
-}
-
-func IsGCPNotFound(err error) bool {
-	return isGCPNotFound(err)
 }
 
 func isGCPFallbackProvisioningError(err error) bool {
