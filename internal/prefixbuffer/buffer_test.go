@@ -39,7 +39,6 @@ func TestBufferRetention(t *testing.T) {
 
 func TestBufferCopyAndMethodSurface(t *testing.T) {
 	b := NewLimited(4)
-	// Hide WriterTo so io.Copy uses the destination's ordinary writer contract.
 	if n, err := io.Copy(&b, struct{ io.Reader }{strings.NewReader("abcde")}); err != nil || n != 5 {
 		t.Fatalf("copy=%d/%v", n, err)
 	}
@@ -48,6 +47,10 @@ func TestBufferCopyAndMethodSurface(t *testing.T) {
 	}
 	if b.String() != "abcd" || !b.Exceeded() {
 		t.Fatalf("retained=%q exceeded=%v", b.String(), b.Exceeded())
+	}
+	view, storage := b.Bytes(), b.buffer.Bytes()
+	if len(view) != 4 || len(storage) != 4 || &view[0] != &storage[0] {
+		t.Fatal("Bytes did not borrow the retained prefix")
 	}
 	var methods []string
 	bufferType := reflect.TypeOf(&b)

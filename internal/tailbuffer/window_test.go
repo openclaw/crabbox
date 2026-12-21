@@ -89,13 +89,21 @@ func TestTailDelayedSnapshot(t *testing.T) {
 		chunk := bytes.Repeat([]byte{byte(i)}, n)
 		input = append(input, chunk...)
 		_, _ = b.Write(chunk)
+		start := b.start
 		if b.String() != string(input[max(0, len(input)-limit):]) {
 			t.Fatalf("string after chunk %d", i)
 		}
+		if b.start != start {
+			t.Fatalf("String moved the start of the tail after chunk %d", i)
+		}
 	}
 	want := input[len(input)-limit:]
-	if got := b.Bytes(); !bytes.Equal(got, want) {
+	view := b.Bytes()
+	if !bytes.Equal(view, want) {
 		t.Fatal("wrapped snapshot changed the order of bytes")
+	}
+	if len(b.data) != len(view) || &view[0] != &b.data[0] {
+		t.Fatal("Bytes did not borrow the retained tail")
 	}
 	_, _ = b.Write([]byte("next"))
 	if got := b.Bytes(); !bytes.Equal(got, append(want[4:], "next"...)) {

@@ -1,12 +1,7 @@
-// Package tailbuffer retains raw output tails without imposing caller error,
-// presentation or synchronization policy.
 package tailbuffer
 
 import "strings"
 
-// Buffer acknowledges all input while retaining the last limited bytes. Its
-// zero value discards all input. Do not copy it after use or use it concurrently.
-// Limits bound retained bytes, not allocation capacity or process memory.
 type Buffer struct {
 	data     []byte
 	limit    int
@@ -14,12 +9,10 @@ type Buffer struct {
 	exceeded bool
 }
 
-// NewLimited retains at most maxBytes; nonpositive limits discard all input.
 func NewLimited(maxBytes int) Buffer {
 	return Buffer{limit: max(0, maxBytes)}
 }
 
-// Write returns the full input length and nil, including when bytes are evicted.
 func (b *Buffer) Write(p []byte) (int, error) {
 	n := len(p)
 	if b.limit == 0 {
@@ -46,11 +39,8 @@ func (b *Buffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// Bytes returns a borrowed view of the retained raw tail. Treat it as read-only;
-// it is valid only until the next Write.
 func (b *Buffer) Bytes() []byte {
 	if b.start != 0 {
-		// Linearize only when a caller needs a contiguous borrowed view.
 		var scratch [4096]byte
 		tail := append(scratch[:0], b.data[:b.start]...)
 		copy(b.data, b.data[b.start:])
@@ -60,7 +50,6 @@ func (b *Buffer) Bytes() []byte {
 	return b.data
 }
 
-// String returns the raw retained bytes without text normalization or a marker.
 func (b *Buffer) String() string {
 	if b.start == 0 {
 		return string(b.data)
@@ -72,6 +61,4 @@ func (b *Buffer) String() string {
 	return tail.String()
 }
 
-// Exceeded reports whether any input bytes have been discarded, including bytes
-// evicted by a later Write. Exact fill alone does not exceed the limit.
 func (b *Buffer) Exceeded() bool { return b.exceeded }
