@@ -292,14 +292,14 @@ func (c *morphClient) DeleteInstance(ctx context.Context, instanceID string) err
 func (c *morphClient) doRaw(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {
 	endpoint, err := url.Parse(c.apiURL + path)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("morph", err)
 	}
 	if len(query) > 0 {
 		endpoint.RawQuery = query.Encode()
 	}
 	req, err := shared.NewCompactJSONRequest(ctx, method, endpoint.String(), body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("morph", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if body != nil {
@@ -307,12 +307,7 @@ func (c *morphClient) doRaw(ctx context.Context, method, path string, query url.
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		// net/http wraps CheckRedirect failures with the untrusted Location URL.
-		var redirectErr *morphRedirectError
-		if errors.As(err, &redirectErr) {
-			return nil, redirectErr
-		}
-		return nil, err
+		return nil, core.HTTPRequestError("morph", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type runRecorder struct {
 	coord              *CoordinatorClient
 	command            []string
 	label              string
+	source             CoordinatorRunSource
 	runID              string
 	runOwner           string
 	runOrg             string
@@ -68,13 +70,14 @@ type runRecorder struct {
 	pendingFinishCleanupErr error
 }
 
-func newRunRecorder(ctx context.Context, coord *CoordinatorClient, cfg Config, command []string, label string, stderr io.Writer, createAfterLease bool, requestedRunID string) *runRecorder {
+func newRunRecorder(ctx context.Context, coord *CoordinatorClient, cfg Config, command []string, label string, stderr io.Writer, createAfterLease bool, requestedRunID string, source CoordinatorRunSource) *runRecorder {
 	rec := &runRecorder{
 		coord:             coord,
 		command:           append([]string(nil), command...),
 		requestedRunID:    requestedRunID,
 		createPending:     true,
 		label:             strings.TrimSpace(label),
+		source:            source,
 		stderr:            stderr,
 		diagnosticConfig:  cfg,
 		diagnosticSecrets: configuredDiagnosticSecrets(cfg),
@@ -86,6 +89,30 @@ func newRunRecorder(ctx context.Context, coord *CoordinatorClient, cfg Config, c
 	}
 
 	return rec
+}
+
+var runSourceRepoPattern = regexp.MustCompile("^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+
+func coordinatorRunSource(repo Repo, freshPR FreshPRSpec, noSync bool) CoordinatorRunSource {
+	if noSync {
+		return CoordinatorRunSource{}
+	}
+	var source CoordinatorRunSource
+	if !freshPR.Empty() {
+		source.Repository = freshPR.Owner + "/" + freshPR.Repo
+	} else {
+		owner, name := githubOwnerRepoFromRemote(repo.RemoteURL)
+		source.Repository = owner + "/" + name
+		if isGitCommitSHA(repo.Head) {
+			source.Head = strings.ToLower(repo.Head)
+		}
+	}
+	if runSourceRepoPattern.MatchString(source.Repository) {
+		source.Repository = strings.ToLower(source.Repository)
+	} else {
+		source.Repository = ""
+	}
+	return source
 }
 
 func (r *runRecorder) UseCoordinator(coord *CoordinatorClient) error {
@@ -117,7 +144,7 @@ func (r *runRecorder) createRun(ctx context.Context, leaseID string, cfg Config)
 		r.createBaseURL = strings.TrimRight(r.coord.BaseURL, "/")
 		fmt.Fprintf(r.stderr, "run admission attempt %s\n", r.requestedRunID)
 	}
-	run, err := r.createCoordinator.CreateRun(ctx, r.requestedRunID, r.createLeaseID, *r.createConfig, r.command, r.label)
+	run, err := r.createCoordinator.CreateRun(ctx, r.requestedRunID, r.createLeaseID, *r.createConfig, r.command, r.label, r.source)
 	if binding := r.createCoordinator.admissionAuth; binding != nil {
 		r.diagnosticSecrets = append(r.diagnosticSecrets, strings.TrimPrefix(binding.headers.Get("Authorization"), "Bearer "), binding.headers.Get("CF-Access-Client-Secret"), binding.headers.Get("cf-access-token"))
 	}
@@ -532,7 +559,7 @@ func (r *runRecorder) failUnacknowledgedAdmission(primary error) {
 	code := ExitCodeForError(primary, 7)
 	var lastErr error
 	for attempt := 1; attempt <= runRecorderFinishAttempts && ctx.Err() == nil; attempt++ {
-		_, lastErr = r.createCoordinator.FailRunAdmission(ctx, r.requestedRunID, r.createLeaseID, *r.createConfig, r.command, r.label, code, message)
+		_, lastErr = r.createCoordinator.FailRunAdmission(ctx, r.requestedRunID, r.createLeaseID, *r.createConfig, r.command, r.label, r.source, code, message)
 		if lastErr == nil {
 			r.runID = r.requestedRunID
 			r.finished, r.terminalConfirmed = true, true

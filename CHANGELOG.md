@@ -4,6 +4,8 @@
 
 ### Added
 
+- Run history: record the GitHub repository and local checkout commit when available for coordinator-backed source sync. [PR 3445](https://github.com/openclaw/crabbox/pull/3445)
+
 - Coordinator: let pool metrics readers follow the registered owner and organization of a fixed adapter during managed deployments. [PR 3418](https://github.com/openclaw/crabbox/pull/3418)
 
 - Coordinator: add opt-in Prometheus metrics for signed owner capacity and one Access-authorized adapter pool. [PR 3411](https://github.com/openclaw/crabbox/pull/3411)
@@ -29,15 +31,19 @@
 
 ### Fixed
 
-- Coordinator: support staged admission of dedicated builder images before AWS and Azure shared promotion, including AWS rollback.
+- Run logs: scrub selected environment values and recognizable credentials from retained output, streamed events and JUnit results while preserving live output and explicit local captures. [PR 3452](https://github.com/openclaw/crabbox/pull/3452)
+
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
+
+- Provider and coordinator clients now report HTTP transport failures without printing request URLs or private redirect details.
 
 - Run: reduce peak memory when uploading large scripts and retrying an upload by reusing the script bytes already loaded. [PR 3421](https://github.com/openclaw/crabbox/pull/3421).
 
 - Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
 
+- Coordinator: group Cloudflare and Node exception logs by operation and failure kind while keeping request paths and exception text out of those events. [PR 3446](https://github.com/openclaw/crabbox/pull/3446).
 - Coordinator: accept pool metrics requests when Access mirrors the signed assertion in its sole authorization cookie. [PR 3422](https://github.com/openclaw/crabbox/pull/3422)
 
 - Run logs: keep the latest 8 MiB without copying the entire log on every write after it fills. [PR 3417](https://github.com/openclaw/crabbox/pull/3417).
@@ -56,6 +62,7 @@
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
 - Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
 - Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).
+- Coordinator: support staged admission of dedicated builder images before AWS and Azure shared promotion, including AWS rollback. [PR 3450](https://github.com/openclaw/crabbox/pull/3450)
 - Coordinator: reject AWS Linux and Windows releases that would leave compute running without an enforced lifetime and verified stop readiness. Preserve retries of retained releases. [PR 3367](https://github.com/openclaw/crabbox/pull/3367).
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
 - Coordinator: avoid duplicate pricing during lease admission and skip unnecessary history reads for filtered run listings. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).

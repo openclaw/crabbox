@@ -1,6 +1,7 @@
+import { coordinatorFailureMetadata, type CoordinatorFailureKind } from "./coordinator-failure";
 import { json } from "./http";
 
-type DurableObjectFailureKind = "overloaded" | "unavailable" | "internal_error";
+const requestMethods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 
 const storageFailures = new WeakSet<object>();
 
@@ -12,64 +13,25 @@ export function isDurableObjectStorageFailure(error: unknown): boolean {
   return error !== null && typeof error === "object" && storageFailures.has(error);
 }
 
-type ErrorDetails = {
-  name?: unknown;
-  message?: unknown;
-  overloaded?: unknown;
-  retryable?: unknown;
-  remote?: unknown;
-};
-
-function errorDetails(error: unknown): ErrorDetails {
-  return error !== null && typeof error === "object" ? (error as ErrorDetails) : {};
-}
-
-function errorMessage(error: unknown): string {
-  const message = errorDetails(error).message;
-  return typeof message === "string" ? message : typeof error === "string" ? error : "";
-}
-
-export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind {
-  const details = errorDetails(error);
-  const message = errorMessage(error);
-  if (details.overloaded === true || /Durable Object is overloaded/i.test(message)) {
-    return "overloaded";
-  }
-  if (
-    details.retryable === true ||
-    /Durable Object.*\b(reset|exceeded)\b/i.test(message) ||
-    /Internal error in Durable Object storage/i.test(message) ||
-    /Network connection lost/i.test(message) ||
-    /Durable Object storage operation exceeded timeout/i.test(message)
-  ) {
-    return "unavailable";
-  }
-  return "internal_error";
-}
-
 export function logDurableObjectFailure(
   error: unknown,
-  request: Request,
-): DurableObjectFailureKind {
-  const kind = classifyDurableObjectFailure(error);
-  const details = errorDetails(error);
+  context: "dispatch" | "scheduled" | "storage" | "run_event_buffer",
+  method: string,
+): CoordinatorFailureKind {
+  const metadata = coordinatorFailureMetadata(error);
+  if (context === "storage" && metadata.kind === "internal_error") return metadata.kind;
   console.error(
     JSON.stringify({
       event: "coordinator.durable_object_failure",
-      kind,
-      method: request.method,
-      path: new URL(request.url).pathname,
-      retryable: details.retryable === true,
-      overloaded: details.overloaded === true,
-      remote: details.remote === true,
-      name: typeof details.name === "string" ? details.name : "",
-      message: errorMessage(error).slice(0, 200),
+      context,
+      method: requestMethods.has(method) ? method : "OTHER",
+      ...metadata,
     }),
   );
-  return kind;
+  return metadata.kind;
 }
 
-export function durableObjectFailureResponse(kind: DurableObjectFailureKind): Response {
+export function durableObjectFailureResponse(kind: CoordinatorFailureKind): Response {
   const headers = new Headers({ "cache-control": "no-store" });
   if (kind === "internal_error") {
     return json({ error: "coordinator_internal_error" }, { status: 500, headers });

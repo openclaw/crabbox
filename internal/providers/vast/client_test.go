@@ -23,7 +23,7 @@ func TestClientSendsBearerAuthAndRefusesCrossOriginRedirect(t *testing.T) {
 	defer redirectTarget.Close()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, redirectTarget.URL+"/capture", http.StatusFound)
+		http.Redirect(w, r, redirectTarget.URL+"/private-path?private-key=value#private-fragment", http.StatusFound)
 	}))
 	defer server.Close()
 
@@ -32,7 +32,7 @@ func TestClientSendsBearerAuthAndRefusesCrossOriginRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = client.CheckAuth(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "refused cross-origin redirect") {
+	if err == nil || strings.Contains(err.Error(), "private-") || !strings.Contains(err.Error(), "refused cross-origin redirect") {
 		t.Fatalf("err=%v want cross-origin redirect refusal", err)
 	}
 }
@@ -121,7 +121,7 @@ func TestTransportErrorPreservesCauseWithoutDisplayingSecrets(t *testing.T) {
 	if !errors.Is(err, cause) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err=%v, want original transport cause", err)
 	}
-	if strings.Contains(err.Error(), "vast-secret") || !strings.Contains(err.Error(), "<redacted>") {
+	if strings.Contains(err.Error(), "vast-secret") || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("transport diagnostic not redacted: %v", err)
 	}
 }
@@ -424,6 +424,7 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 }
 
 func TestCompactJSONRequestEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "ctx")
 	const base = "https://api.example.test/base"
@@ -454,11 +455,11 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 			httpClient := &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, endpoint, tc.want, headers)
-				return nil, errors.New("synthetic-transport-stop")
+				return nil, transportErr
 			})}
 			c := &vastClient{apiURL: base, apiKey: "synthetic-token", httpClient: httpClient}
 			err := c.do(ctx, http.MethodPost, path, tc.body, nil)
-			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+			if !errors.Is(err, transportErr) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
 		})

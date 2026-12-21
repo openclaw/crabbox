@@ -22,7 +22,7 @@ export default {
           env,
         );
       } catch (error) {
-        const kind = logDurableObjectFailure(error, fleetRequest);
+        const kind = logDurableObjectFailure(error, "dispatch", fleetRequest.method);
         const failure = runEventAppendFailureResponse(fleetRequest);
         if (failure) return failure;
         return durableObjectFailureResponse(kind);
@@ -46,7 +46,7 @@ export default {
           return env.FLEET.get(id).fetch(authorizedRequest);
         })
         .catch((error: unknown) => {
-          logDurableObjectFailure(error, request);
+          logDurableObjectFailure(error, "scheduled", request.method);
         }),
     );
   },

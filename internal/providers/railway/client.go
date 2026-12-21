@@ -3,7 +3,6 @@ package railway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -210,19 +209,14 @@ type graphqlResponse struct {
 func (c *railwayClient) do(ctx context.Context, query string, vars map[string]any, out any) error {
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, c.apiURL, graphqlRequest{Query: query, Variables: vars})
 	if err != nil {
-		return err
+		return core.HTTPRequestError("railway", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		// net/http wraps CheckRedirect failures with the untrusted Location URL.
-		var redirectErr *railwayRedirectError
-		if errors.As(err, &redirectErr) {
-			return redirectErr
-		}
-		return err
+		return core.HTTPRequestError("railway", err)
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, railwayMaxGraphQLResponseBytes+1))

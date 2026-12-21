@@ -119,18 +119,19 @@ func (c *freestyleHTTPClient) doData(ctx context.Context, method, urlPath string
 func (c *freestyleHTTPClient) doWithClient(ctx context.Context, httpClient *http.Client, method, urlPath string, body io.Reader) (*http.Response, error) {
 	u, err := url.Parse(c.apiURL + urlPath)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("freestyle", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("freestyle", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return httpClient.Do(req)
+	resp, err := httpClient.Do(req)
+	return resp, core.HTTPRequestError("freestyle", err)
 }
 
 func (c *freestyleHTTPClient) CreateVM(ctx context.Context, req freestyleCreateVMRequest) (freestyleVM, error) {

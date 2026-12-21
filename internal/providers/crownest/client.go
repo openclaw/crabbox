@@ -193,7 +193,7 @@ func (c *httpClient) UploadArchive(ctx context.Context, transfer archiveTransfer
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return fmt.Errorf("crownest archive upload request: %w", err)
+		return core.HTTPRequestError("crownest", err)
 	}
 	req.ContentLength = size
 	for name, value := range transfer.Headers {
@@ -204,7 +204,7 @@ func (c *httpClient) UploadArchive(ctx context.Context, transfer archiveTransfer
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("crownest archive upload transport failed: %s", sanitizeUploadTransportError(err, req.URL))
+		return core.HTTPRequestError("crownest archive upload", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -212,32 +212,6 @@ func (c *httpClient) UploadArchive(ctx context.Context, transfer archiveTransfer
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
-}
-
-func sanitizeUploadTransportError(err error, target *url.URL) string {
-	if err == nil {
-		return "unknown error"
-	}
-	message := err.Error()
-	if target == nil {
-		return message
-	}
-	rawURL := target.String()
-	safe := *target
-	safe.User = nil
-	safe.RawQuery = ""
-	safe.Fragment = ""
-	safeURL := safe.String()
-	if safeURL == "" {
-		safeURL = "[redacted-url]"
-	}
-	if rawURL != "" && rawURL != safeURL {
-		message = strings.ReplaceAll(message, rawURL, safeURL+"?[redacted]")
-	}
-	if target.RawQuery != "" {
-		message = strings.ReplaceAll(message, target.RawQuery, "[redacted]")
-	}
-	return message
 }
 
 func (c *httpClient) sameOrigin(target *url.URL) bool {
@@ -342,7 +316,7 @@ func (c *httpClient) request(ctx context.Context, method, apiPath string, body a
 	req, err := http.NewRequestWithContext(requestCtx, method, c.baseURL+apiPath, reader)
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("crownest request %s: %w", apiPath, err)
+		return nil, nil, core.HTTPRequestError("crownest", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if body != nil {
@@ -354,7 +328,7 @@ func (c *httpClient) request(ctx context.Context, method, apiPath string, body a
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("crownest %s %s: %w", method, apiPath, err)
+		return nil, nil, core.HTTPRequestError("crownest", err)
 	}
 	return resp, cancel, nil
 }

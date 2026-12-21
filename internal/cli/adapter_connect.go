@@ -240,7 +240,7 @@ func connectAdapterRelay(
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
 			_ = response.Body.Close()
 		}
-		return fmt.Errorf("connect adapter relay: %w", err)
+		return fmt.Errorf("connect adapter relay: %w", HTTPRequestError("coordinator", err))
 	}
 	ws.SetReadLimit(adapterRelayMaxMessageBytes)
 	relay := &adapterRelay{
@@ -591,7 +591,7 @@ func sendAdapterMetrics(ctx context.Context, coord *CoordinatorClient, adapterID
 func postAdapterMetrics(ctx context.Context, coord *CoordinatorClient, adapterID, generation string, frame []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, coord.BaseURL+"/v1/adapters/"+url.PathEscape(adapterID)+"/snapshot", bytes.NewReader(frame))
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator metrics", err)
 	}
 	if err := coord.addRequestHeaders(ctx, req.Header); err != nil {
 		return err
@@ -602,7 +602,7 @@ func postAdapterMetrics(ctx context.Context, coord *CoordinatorClient, adapterID
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator metrics", err)
 	}
 	return resp.Body.Close()
 }

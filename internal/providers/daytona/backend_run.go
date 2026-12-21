@@ -52,7 +52,8 @@ func (r *daytonaCommandRunner) ExecuteCommand(ctx context.Context, command strin
 		}
 	}
 	opts = append(opts, sdkoptions.WithExecuteTimeout(timeout))
-	return r.process.ExecuteCommand(ctx, command, opts...)
+	result, err := r.process.ExecuteCommand(ctx, command, opts...)
+	return result, core.HTTPRequestError("daytona exec", err)
 }
 
 func daytonaCleanupContext() (context.Context, context.CancelFunc) {
@@ -516,10 +517,10 @@ func (b *daytonaLeaseBackend) syncDaytonaToolbox(ctx context.Context, sandbox *s
 		return nil, core.Exit(responseExitCode(response), "daytona prepare sync failed: %s", response.Result)
 	}
 	if err := sandbox.FileSystem.UploadFileStream(ctx, bytes.NewReader(manifest.NUL()), manifestPath); err != nil {
-		return nil, fmt.Errorf("daytona upload pending manifest: %w", err)
+		return nil, fmt.Errorf("daytona upload pending manifest: %w", core.HTTPRequestError("daytona toolbox", err))
 	}
 	if err := sandbox.FileSystem.UploadFileStream(ctx, bytes.NewReader(manifest.DeletedNUL()), deletedPath); err != nil {
-		return nil, fmt.Errorf("daytona upload deleted manifest: %w", err)
+		return nil, fmt.Errorf("daytona upload deleted manifest: %w", core.HTTPRequestError("daytona toolbox", err))
 	}
 	prune := ""
 	if b.cfg.Sync.Delete {

@@ -1168,6 +1168,7 @@ func TestRailwayFlagsRejectUnsupportedSizingForAliases(t *testing.T) {
 }
 
 func TestCompactJSONGraphQLEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -1186,10 +1187,10 @@ func TestCompactJSONGraphQLEnvelope(t *testing.T) {
 			c := &railwayClient{apiURL: "https://api.example.test/graphql", apiToken: "synthetic-token", httpClient: &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, "https://api.example.test/graphql", tc.want, headers)
-				return nil, errors.New("synthetic-transport-stop")
+				return nil, transportErr
 			})}}
 			err := c.do(ctx, "<&>", tc.vars, nil)
-			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+			if !errors.Is(err, transportErr) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
 		})

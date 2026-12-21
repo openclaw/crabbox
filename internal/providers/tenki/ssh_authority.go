@@ -246,7 +246,7 @@ func tenkiAuthorityRequestError(ctx context.Context, operation string, err error
 	}
 	// Remote error messages may echo credentials; retain the actionable status
 	// without rendering arbitrary server-provided details.
-	return core.Exit(5, "Tenki SSH %s request failed (%s)", operation, connect.CodeOf(err))
+	return shared.ExitErrorWithCause(5, fmt.Sprintf("Tenki SSH %s request failed (%s)", operation, connect.CodeOf(err)), err)
 }
 
 func writeTenkiSSHAuthority(output tenkiSSHCommandOutput, identities []string, ca ssh.PublicKey) (string, error) {

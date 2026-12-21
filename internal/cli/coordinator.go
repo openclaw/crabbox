@@ -710,6 +710,11 @@ type CoordinatorRunLeaseOwner struct {
 	Org   string `json:"org"`
 }
 
+type CoordinatorRunSource struct {
+	Repository string `json:"repository,omitempty"`
+	Head       string `json:"head,omitempty"`
+}
+
 type CoordinatorRun struct {
 	LeaseBinding              bool                       `json:"leaseBinding,omitempty"`
 	EventAppendIdempotent     bool                       `json:"eventAppendIdempotent,omitempty"`
@@ -728,6 +733,7 @@ type CoordinatorRun struct {
 	ServerType                string                     `json:"serverType"`
 	Command                   []string                   `json:"command"`
 	Label                     string                     `json:"label,omitempty"`
+	Source                    *CoordinatorRunSource      `json:"source,omitempty"`
 	State                     string                     `json:"state"`
 	Phase                     string                     `json:"phase,omitempty"`
 	ExitCode                  *int                       `json:"exitCode,omitempty"`
@@ -2493,7 +2499,7 @@ func imagePath(imageID, action string, refs ...CoordinatorImageRef) string {
 	return path
 }
 
-func runAdmissionBody(leaseID string, cfg Config, command []string, label string) map[string]any {
+func runAdmissionBody(leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource) map[string]any {
 	body := map[string]any{
 		"leaseBinding": true,
 		"leaseID":      leaseID,
@@ -2507,11 +2513,14 @@ func runAdmissionBody(leaseID string, cfg Config, command []string, label string
 	if strings.TrimSpace(label) != "" {
 		body["label"] = strings.TrimSpace(label)
 	}
+	if source != (CoordinatorRunSource{}) {
+		body["source"] = source
+	}
 	return body
 }
 
-func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string) (CoordinatorRun, error) {
-	body := runAdmissionBody(leaseID, cfg, command, label)
+func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource) (CoordinatorRun, error) {
+	body := runAdmissionBody(leaseID, cfg, command, label, source)
 	// Only identity-bound admission is replayed, within the caller's deadline.
 	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
 	defer cancel()
@@ -2584,8 +2593,8 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 }
 
 // FailRunAdmission finalizes only the authenticated original admission, never a workload.
-func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, code int, message string) (CoordinatorRun, error) {
-	body := map[string]any{"admission": runAdmissionBody(leaseID, cfg, command, label), "exitCode": code, "message": message}
+func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource, code int, message string) (CoordinatorRun, error) {
+	body := map[string]any{"admission": runAdmissionBody(leaseID, cfg, command, label, source), "exitCode": code, "message": message}
 	var res CoordinatorRunResponse
 	if err := c.do(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/admission-failure", body, &res); err != nil {
 		return CoordinatorRun{}, err
@@ -2853,7 +2862,7 @@ func (c *CoordinatorClient) doHTTP(ctx context.Context, method, path string, dat
 func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path string, data []byte, hasBody bool, out any, headers http.Header) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
@@ -2873,7 +2882,7 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	defer resp.Body.Close()
 	err = decodeCoordinatorResponse(method, path, resp.StatusCode, resp.Body, out)
@@ -2888,11 +2897,8 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 
 func (c *CoordinatorClient) secureHTTPClient() *http.Client {
 	trusted, _ := url.Parse(c.BaseURL)
-	return redirectCheckedHTTPClient(c.Client, func(req *http.Request) error {
-		if !SameHTTPOrigin(trusted, req.URL) {
-			return fmt.Errorf("coordinator refused cross-origin redirect to %s", req.URL.Redacted())
-		}
-		return nil
+	return OriginCheckedHTTPClient(c.Client, trusted, func(*url.URL) error {
+		return errors.New("coordinator refused cross-origin redirect")
 	})
 }
 

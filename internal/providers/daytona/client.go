@@ -522,7 +522,7 @@ func (c *daytonaSDKClient) redactError(err error) error {
 			body:    []byte(redactDaytonaSecrets(string(apiErr.Body()), c.token)),
 		}
 	}
-	return err
+	return core.HTTPRequestError("daytona", err)
 }
 
 type redactedDaytonaAPIError struct {
