@@ -111,6 +111,8 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	// Use the repository config a later run will see, before the workflow's CLI overrides.
+	adoptionConfig := cfg
 	workflowFlags.Apply(&cfg)
 	if cfg.Actions.Workflow == "" {
 		return Exit(2, "actions hydrate requires --workflow or actions.workflow")
@@ -198,31 +200,34 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	fields := actionsHydrateFields(leaseID, label, cfg.Actions.Job, *keepAliveMinutes, extraFields)
 	if !*githubRunner {
 		localFields := actionsHydrateFields(leaseID, label, cfg.Actions.Job, 0, extraFields)
-		if state, err := a.hydrateActionsLocally(ctx, cfg, repo, target, leaseID, cfg.Actions.Job, localFields, *waitTimeout, true, true, owner); err == nil {
-			if cause := actionsOperationCause(ctx); cause != nil {
-				return cause
-			}
-			fmt.Fprintf(a.Stdout, "actions hydrated local id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
-			fmt.Fprintf(a.Stdout, "actions hydrate complete total=%s\n", time.Since(started).Round(time.Millisecond))
-			if *timingJSON {
-				total := time.Since(started)
-				if err := writeTimingJSON(a.Stderr, timingReport{
-					Provider: cfg.Provider,
-					LeaseID:  leaseID,
-					Slug:     slug,
-					TotalMs:  total.Milliseconds(),
-					ExitCode: 0,
-				}); err != nil {
-					return err
-				}
-			}
-			return nil
-		} else {
-			if cause := actionsOperationCause(ctx); cause != nil {
-				return cause
-			}
-			return Exit(ExitCodeForError(err, 7), "local Actions hydration failed for %s: %v; rerun with --github-runner when the workflow needs full GitHub Actions semantics", leaseID, err)
+		state, hydrateErr := a.hydrateActionsLocally(ctx, cfg, repo, target, leaseID, cfg.Actions.Job, localFields, *waitTimeout, true, true, owner)
+		if hydrateErr == nil {
+			hydrateErr = verifyRetainedActionsWorkspace(ctx, target, leaseID, adoptionConfig, repo, state)
 		}
+		if hydrateErr == nil {
+			hydrateErr = ensureLocalActionsRunEnv(ctx, target, leaseID, state)
+		}
+		if cause := actionsOperationCause(ctx); cause != nil {
+			return cause
+		}
+		if hydrateErr != nil {
+			return Exit(ExitCodeForError(hydrateErr, 7), "local Actions hydration failed for %s: %v; rerun with --github-runner when the workflow needs full GitHub Actions semantics", leaseID, hydrateErr)
+		}
+		fmt.Fprintf(a.Stdout, "actions hydrated local id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
+		fmt.Fprintf(a.Stdout, "actions hydrate complete total=%s\n", time.Since(started).Round(time.Millisecond))
+		if *timingJSON {
+			total := time.Since(started)
+			if err := writeTimingJSON(a.Stderr, timingReport{
+				Provider: cfg.Provider,
+				LeaseID:  leaseID,
+				Slug:     slug,
+				TotalMs:  total.Milliseconds(),
+				ExitCode: 0,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	ghRepo, err := resolveGitHubRepo(repo, cfg.Actions.Repo)
 	if err != nil {
@@ -593,18 +598,10 @@ func (a App) hydrateActionsLocally(ctx context.Context, cfg Config, repo Repo, t
 		return actionsHydrationState{}, err
 	}
 	plainManifest := classifyGitOrigin(repo.RemoteURL) != gitOriginRemoteAttemptSafe
-	state, err := a.executeLocalActionsHydration(ctx, cfg, repo, target, plan, waitTimeout, streamOutput, syncBefore, plainManifest, owner)
-	if err != nil {
-		return actionsHydrationState{}, err
-	}
-	if err := ensureLocalActionsRunEnv(ctx, targetWithConfigDefaults(target, cfg), leaseID, state); err != nil {
-		return actionsHydrationState{}, err
-	}
-	return state, nil
+	return a.executeLocalActionsHydration(ctx, cfg, repo, target, plan, waitTimeout, streamOutput, syncBefore, plainManifest, owner)
 }
 
-// Return state without sourcing its environment. The run consumer must verify
-// repository identity first; explicit hydration owns its environment handoff.
+// Callers verify the returned workspace's repository identity before sourcing its environment.
 func (a App) executeLocalActionsHydration(ctx context.Context, cfg Config, repo Repo, target SSHTarget, plan localActionsHydrationPlan, waitTimeout time.Duration, streamOutput bool, syncBefore bool, plainManifest bool, owner *workspaceOwner) (actionsHydrationState, error) {
 	target = targetWithConfigDefaults(target, cfg)
 	if _, _, err := prepareActionsWorkspaceClaim(ctx, plan.leaseID, repo); err != nil {
