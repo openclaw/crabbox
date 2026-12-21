@@ -4,17 +4,18 @@ const (
 	hetznerInstanceIDPath    = "/sys/class/dmi/id/product_serial"
 	hetznerTailscaleInstance = "/etc/crabbox/hetzner-tailscale-instance"
 	hetznerTailscaleGuard    = "/usr/bin/grep -Fqx -f " + hetznerTailscaleInstance + " " + hetznerInstanceIDPath
+	hetznerTailscaleForkEnv  = "/etc/crabbox/hetzner-tailscale-fork.env"
 )
 
 func hetznerCloudInit(cfg Config, publicKey string) string {
 	if !cfg.Tailscale.Enabled && cfg.HetznerCheckpointSourceID == "" {
 		return cloudInit(cfg, publicKey)
 	}
-	reset := ""
-	forkServiceConfig := ""
+	forkEnv, forkServiceConfig, reset := "", "", ""
 	if cfg.HetznerCheckpointSourceID != "" {
-		// The packaged unit appends FLAGS after its default --state argument.
-		forkServiceConfig = "UnsetEnvironment=FLAGS\n"
+		// A later environment file clears FLAGS before systemd expands ExecStart.
+		forkEnv = "printf '%s\\n' 'FLAGS=' > " + hetznerTailscaleForkEnv + "\n"
+		forkServiceConfig = "EnvironmentFile=" + hetznerTailscaleForkEnv + "\n"
 		reset = `rm -rf -- /var/lib/tailscale
 rm -f -- /var/lib/crabbox/tailscale-*
 sync
@@ -42,7 +43,7 @@ if [ -e "$instance_file" ]; then
 fi
 dropin=/etc/systemd/system/tailscaled.service.d/10-crabbox-hetzner-instance.conf
 install -d -m 0755 /etc/crabbox "${dropin%/*}"
-cat > "$dropin.tmp" <<'UNIT'
+` + forkEnv + `cat > "$dropin.tmp" <<'UNIT'
 [Unit]
 After=cloud-init.service cloud-init-network.service
 

@@ -91,9 +91,10 @@ func TestHetznerCheckpointTailscaleUserData(t *testing.T) {
 			if hasGuard != (tc.tailscale || tc.fork) {
 				t.Errorf("boot installs the ordered instance guard = %t, want %t", hasGuard, tc.tailscale || tc.fork)
 			}
-			ignoreFlags := strings.Index(early, "UnsetEnvironment=FLAGS")
-			if got := ignoreFlags >= 0; got != tc.fork {
-				t.Errorf("boot discards the inherited packaged daemon flags = %t, want %t", got, tc.fork)
+			writeForkEnv := strings.Index(early, `printf '%s\n' 'FLAGS=' > /etc/crabbox/hetzner-tailscale-fork.env`)
+			loadForkEnv := strings.Index(early, "EnvironmentFile=/etc/crabbox/hetzner-tailscale-fork.env")
+			if (writeForkEnv >= 0 || loadForkEnv >= 0) != tc.fork {
+				t.Errorf("boot overrides the inherited packaged daemon flags = %t, want %t", writeForkEnv >= 0 || loadForkEnv >= 0, tc.fork)
 			}
 			checkSource := strings.Index(early, `[ -z "$source_id" ] || [ "$bound_id" != "$source_id" ]`)
 			saveInstance := strings.Index(early, `mv -f -- "$instance_file.tmp" "$instance_file"`)
@@ -107,8 +108,8 @@ func TestHetznerCheckpointTailscaleUserData(t *testing.T) {
 				if !strings.Contains(early, "source_id='42'") || sameInstance < 0 || resetState <= checkSource || saveInstance <= resetState {
 					t.Error("bootcmd must skip a reset on the same instance and publish the new instance ID only after clearing the copied state")
 				}
-				if ignoreFlags < 0 || reload <= ignoreFlags || saveInstance <= reload {
-					t.Error("bootcmd must load the drop-in that ignores state overrides before publishing the new instance ID")
+				if writeForkEnv < 0 || loadForkEnv <= writeForkEnv || reload <= loadForkEnv || saveInstance <= reload {
+					t.Error("bootcmd must install and load an empty FLAGS override before publishing the new instance ID")
 				}
 				var bootstrap string
 				for _, file := range config.WriteFiles {
