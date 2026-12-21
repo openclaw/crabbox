@@ -1052,6 +1052,7 @@ func TestRunRecorderRequiresCoordinatorHandleBeforeExecution(t *testing.T) {
 }
 
 func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
+	const transportDetail = "synthetic-private-transport-detail"
 	receipt := runRecorderTestReceipt(t)
 	t.Setenv("CRABBOX_OWNER", "alice@example.com")
 	for _, test := range []struct {
@@ -1071,12 +1072,12 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 		{
 			name: "finish deadline", stallPhase: "finish", wantFinish: 1,
 			wantElapsed:     runRecorderFinishTimeout,
-			wantDiagnostics: []string{"submit terminal result", "finish stalled", "context deadline exceeded"},
+			wantDiagnostics: []string{"submit terminal result", "coordinator POST: context deadline exceeded"},
 		},
 		{
 			name: "receipt deadline after rejected finish", finishStatus: 503, stallPhase: "receipt",
 			wantFinish: 1, wantReceipt: 1, wantElapsed: runRecorderFinishTimeout,
-			wantDiagnostics: []string{"submit terminal result", "finish unavailable", "verify persisted terminal receipt", "receipt stalled", "context deadline exceeded"},
+			wantDiagnostics: []string{"submit terminal result", "finish unavailable", "verify persisted terminal receipt", "coordinator GET: context deadline exceeded"},
 		},
 		{
 			name: "deadline during retry wait", finishStatus: 503, receiptStatus: 503,
@@ -1102,7 +1103,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 		{
 			name: "transport failure and missing receipt", finishError: true, receiptStatus: 404,
 			wantFinish: 3, wantReceipt: 3, wantElapsed: 2 * runRecorderFinishRetry,
-			wantDiagnostics: []string{"finish connection lost", "receipt unavailable"},
+			wantDiagnostics: []string{"submit terminal result", "coordinator POST: HTTP request failed", "receipt unavailable"},
 		},
 		{
 			name: "permanent finish and retryable receipt", finishStatus: 400, receiptStatus: 503,
@@ -1126,7 +1127,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 						case req.Method == http.MethodPost && req.URL.Path == "/v1/runs/run_123/finish":
 							finishRequests++
 							if test.finishError {
-								return nil, errors.New("finish connection lost")
+								return nil, errors.New(transportDetail)
 							}
 						case req.Method == http.MethodGet && req.URL.Path == "/v1/runs/run_123/receipt":
 							receiptRequests++
@@ -1137,7 +1138,7 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 						}
 						if phase == test.stallPhase {
 							<-req.Context().Done()
-							return nil, fmt.Errorf("%s stalled: %w", phase, req.Context().Err())
+							return nil, fmt.Errorf("%s: %w", transportDetail, req.Context().Err())
 						}
 						return &http.Response{
 							StatusCode: code, Body: io.NopCloser(strings.NewReader(phase + " unavailable")),
@@ -1150,6 +1151,9 @@ func TestRunRecorderFinishFailureDiagnostics(t *testing.T) {
 				var exitErr ExitError
 				if !AsExitError(err, &exitErr) || exitErr.Code != 7 || rec.finished {
 					t.Fatalf("Finish error=%v recorded=%v, want unrecorded exit 7", err, rec.finished)
+				}
+				if strings.Contains(exitErr.Message, transportDetail) {
+					t.Error("terminal failure diagnostics included private transport details")
 				}
 				if finishRequests != test.wantFinish || receiptRequests != test.wantReceipt || time.Since(start) != test.wantElapsed {
 					t.Fatalf("finish=%d receipt=%d elapsed=%s", finishRequests, receiptRequests, time.Since(start))
