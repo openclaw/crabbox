@@ -249,20 +249,6 @@ func walkLeaseClaimsReadOnly(ctx context.Context, after string, read leaseClaimS
 	return cursor, claimScanErr(ctx)
 }
 
-func claimLeaseForRepo(leaseID, slug, repoRoot string, idleTimeout time.Duration, reclaim bool) error {
-	return ClaimLeaseForRepoProvider(leaseID, slug, "", repoRoot, idleTimeout, reclaim)
-}
-
-func claimLeaseForRepoConfig(leaseID, slug string, cfg Config, repoRoot string, idleTimeout time.Duration, reclaim bool) error {
-	provider, staticDetails := claimProviderDetailsForConfig(cfg)
-	return claimLeaseForRepoProviderScopePondDetailsMetadata(leaseID, slug, provider, providerClaimScope(provider, cfg), cfg.Pond, staticDetails, repoRoot, idleTimeout, reclaim, claimMetadata{
-		legacyRepoRoot:  cfg.claimLegacyRoot,
-		idlePolicy:      claimIdlePolicyForConfig(cfg),
-		setCacheVolumes: true,
-		cacheVolumes:    CacheVolumeStickyDiskSpecs(cfg.Cache.Volumes),
-	})
-}
-
 func ClaimLeaseTargetForRepoConfig(leaseID, slug string, cfg Config, server Server, target SSHTarget, repoRoot string, idleTimeout time.Duration, reclaim bool) error {
 	provider, staticDetails := claimProviderDetailsForConfig(cfg)
 	return claimLeaseForRepoProviderScopePondDetailsMetadata(leaseID, slug, provider, providerClaimScope(provider, cfg), cfg.Pond, staticDetails, repoRoot, idleTimeout, reclaim, claimMetadata{
@@ -1193,37 +1179,12 @@ func clearLeaseClaimTailscaleFields(claim *leaseClaim) {
 	}
 }
 
-func UpdateLeaseClaimCacheVolumes(leaseID string, specs []string) error {
-	if leaseID == "" {
-		return nil
-	}
-	return mutateLeaseClaim(leaseID, func(claim *leaseClaim) error {
-		if claim.LeaseID == "" {
-			return nil
-		}
-		claim.CacheVolumes = append([]string(nil), specs...)
-		return nil
-	})
-}
-
 func mutateLeaseClaim(leaseID string, mutate func(*leaseClaim) error) error {
 	return mutateLeaseClaimGuarded(leaseID, nil, mutate)
 }
 
 func mutateLeaseClaimGuarded(leaseID string, guard func(leaseClaim, bool) error, mutate func(*leaseClaim) error) error {
 	return mutateLeaseClaimGuardedWithWrite(leaseID, guard, mutate, writeLeaseClaimAtomic)
-}
-
-func mutateLeaseClaimGuardedDurableWithSync(leaseID string, guard func(leaseClaim, bool) error, mutate func(*leaseClaim) error, syncDirectory func(string) error) error {
-	_, err := transactLeaseClaim(leaseID, leaseClaimTransaction{
-		guard:         guard,
-		mutate:        mutate,
-		revision:      claimRevisionBeforeAction,
-		publication:   claimSkipEmpty,
-		directory:     claimDirectoryDurableNamespace,
-		syncDirectory: syncDirectory,
-	})
-	return err
 }
 
 func mutateLeaseClaimGuardedWithWrite(leaseID string, guard func(leaseClaim, bool) error, mutate func(*leaseClaim) error, write func(string, leaseClaim) error) error {
@@ -1773,7 +1734,7 @@ func VerifyLeaseClaimUnchanged(leaseID string, expected leaseClaim) error {
 // RemoveLeaseClaimIfUnchangedAfter holds the claim lock across action and
 // removes the claim only when it still matches expected.
 func RemoveLeaseClaimIfUnchangedAfter(leaseID string, expected leaseClaim, action func() error) error {
-	return removeLeaseClaimIfUnchangedAfterWithSync(leaseID, expected, action, syncControllerDirectory)
+	return cleanupLeaseClaimIfUnchangedAfterWithSync(leaseID, expected, true, action, syncControllerDirectory)
 }
 
 func ResolveLeaseClaimAfterActionIfUnchanged(
@@ -1835,10 +1796,6 @@ func ResolveLeaseClaimAfterActionIfUnchanged(
 		return errors.Join(actionErr, publicationErr)
 	})
 	return updated, removed, actionSucceeded, err
-}
-
-func removeLeaseClaimIfUnchangedAfterWithSync(leaseID string, expected leaseClaim, action func() error, syncDirectory func(string) error) error {
-	return cleanupLeaseClaimIfUnchangedAfterWithSync(leaseID, expected, true, action, syncDirectory)
 }
 
 // CleanupLeaseClaimIfUnchangedAfter holds the claim lock across action and
