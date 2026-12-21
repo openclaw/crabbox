@@ -108,6 +108,9 @@ func TestHetznerCheckpointTailscaleUserData(t *testing.T) {
 				if !strings.Contains(early, "source_id='42'") || sameInstance < 0 || resetState <= checkSource || saveInstance <= resetState {
 					t.Error("bootcmd must skip a reset on the same instance and publish the new instance ID only after clearing the copied state")
 				}
+				if stopDaemon := strings.Index(early, "systemctl stop tailscaled.service"); stopDaemon <= reload || resetState <= stopDaemon {
+					t.Error("bootcmd must stop an inherited tailscaled before removing its copied state")
+				}
 				if writeForkEnv < 0 || loadForkEnv <= writeForkEnv || reload <= loadForkEnv || saveInstance <= reload {
 					t.Error("bootcmd must install and load an empty FLAGS override before publishing the new instance ID")
 				}

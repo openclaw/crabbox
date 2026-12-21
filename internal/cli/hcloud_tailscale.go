@@ -22,7 +22,10 @@ func hetznerCloudInit(cfg Config, publicKey string) string {
 		// A later environment file clears FLAGS before systemd expands ExecStart.
 		forkEnv = "printf '%s\\n' 'FLAGS=' > " + hetznerTailscaleForkEnv + "\n"
 		forkServiceConfig = "EnvironmentFile=" + hetznerTailscaleForkEnv + "\n"
-		reset = `rm -rf -- /var/lib/tailscale
+		// Older snapshots lack the guard: stop an inherited daemon so it cannot
+		// rewrite the source's keys after the state directory is removed.
+		reset = `systemctl stop tailscaled.service 2>/dev/null || true
+rm -rf -- /var/lib/tailscale
 rm -f -- /var/lib/crabbox/tailscale-*
 sync
 `
