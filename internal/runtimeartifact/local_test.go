@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -457,6 +458,33 @@ func TestMetadataReadLimit(t *testing.T) {
 	r := &metadataReader{context.Background(), bytes.NewReader([]byte("fixture")), 3}
 	if _, err := r.ReadAt(make([]byte, 4), 0); err == nil {
 		t.Fatal("expected read limit error")
+	}
+}
+
+func TestELFSharedLibraryPolicy(t *testing.T) {
+	const nameTable = "\x00libfixture.so\x00"
+	const headerSize, sectionSize, entrySize = 64, 64, 16
+	const dynamicOffset = headerSize + 3*sectionSize
+	header := elf.Header64{
+		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+		Type:  uint16(elf.ET_DYN), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+		Ehsize: headerSize, Shoff: headerSize, Shentsize: sectionSize, Shnum: 3,
+	}
+	sections := [3]elf.Section64{
+		{},
+		{Type: uint32(elf.SHT_DYNAMIC), Off: dynamicOffset, Size: 2 * entrySize, Link: 2, Addralign: 8, Entsize: entrySize},
+		{Type: uint32(elf.SHT_STRTAB), Off: dynamicOffset + 2*entrySize, Size: uint64(len(nameTable)), Addralign: 1},
+	}
+	entries := [2]elf.Dyn64{{Tag: int64(elf.DT_NEEDED), Val: 1}, {Tag: int64(elf.DT_NULL)}}
+	var image bytes.Buffer
+	for _, part := range []any{header, sections, entries} {
+		if err := binary.Write(&image, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image.WriteString(nameTable)
+	if err := inspectFormat(bytes.NewReader(image.Bytes()), Target{"linux", "amd64"}); err == nil || !strings.Contains(err.Error(), "ELF requires shared libraries") {
+		t.Fatalf("shared library dependency: %v", err)
 	}
 }
 
