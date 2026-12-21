@@ -1,7 +1,3 @@
-// Package runtimeartifact validates operator-provided local runtime artifact sets.
-// A set binds exact controller and runtime bytes; its trusted producer, not this
-// manifest, is responsible for building both from the same frozen inputs. Keep
-// the local files unchanged while a returned artifact is in use.
 package runtimeartifact
 
 import (
@@ -25,28 +21,20 @@ const (
 	runtimePackage  = "github.com/openclaw/crabbox/cmd/crabbox-runtime"
 )
 
-// Target identifies a supported runtime platform.
 type Target struct {
 	OS   string `json:"os"`
 	Arch string `json:"arch"`
 }
 
-// Identity describes the validated bytes. ProtocolVersion is the producer's
-// claim; the caller must also verify the installed runtime's protocol handshake.
 type Identity struct {
 	Target          Target
 	ProtocolVersion string
 	Size            int64
 	SHA256          string
 	Capability      Capability
-	// BuildID is an expected filesystem handshake value, not static proof that
-	// the executable implements it or shares the controller's complete source.
-	BuildID string
+	BuildID         string
 }
 
-// Artifact is the already-open validated executable, initially positioned at
-// byte zero. Upload from this stream instead of reopening its manifest path.
-// The caller must Close it. Metadata is inspected without executing the file.
 type Artifact struct {
 	stream   io.ReadSeekCloser
 	identity Identity

@@ -8,9 +8,6 @@ import (
 	"fmt"
 )
 
-// Capability names the operation family an artifact source was selected for.
-// Installation must still verify that family's runtime handshake; neither the
-// operating system nor executable metadata establishes runnable capabilities.
 type Capability string
 
 const (
@@ -21,10 +18,6 @@ const (
 
 const EgressProtocol = "CBX-EGRESS-1"
 
-// Source opens independently positioned, validated artifact streams. Selection
-// policy belongs to the caller: an invalid or incomplete official installation
-// must not silently fall back to development compilation. In particular, merely
-// lacking a pack does not establish that a controller is a development build.
 type Source interface {
 	Open(context.Context, Target) (*Artifact, error)
 }
