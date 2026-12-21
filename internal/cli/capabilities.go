@@ -172,7 +172,7 @@ func requestedCapabilityEnv(ctx context.Context, cfg Config, target SSHTarget) (
 	if cfg.Desktop {
 		desktopEnv, _ := probeDesktopEnv(ctx, target)
 		if isStaticProvider(cfg.Provider) {
-			if err := ensureStaticDesktop(ctx, cfg, target); err != nil {
+			if err := probeStaticDesktop(ctx, cfg, target); err != nil {
 				return nil, err
 			}
 		}
@@ -209,10 +209,6 @@ func mergeEnv(base map[string]string, extra map[string]string) map[string]string
 		out[key] = value
 	}
 	return out
-}
-
-func ensureStaticDesktop(ctx context.Context, cfg Config, target SSHTarget) error {
-	return probeStaticDesktop(ctx, cfg, target)
 }
 
 func probeStaticDesktop(ctx context.Context, cfg Config, target SSHTarget) error {
@@ -276,7 +272,7 @@ done`
 func probeBrowserEnv(ctx context.Context, cfg Config, target SSHTarget) (map[string]string, error) {
 	var script string
 	if isWindowsNativeTarget(target) {
-		script = windowsBrowserProbeScript()
+		script = WindowsBrowserProbePowerShell()
 	} else if cfg.TargetOS == targetMacOS || target.TargetOS == targetMacOS {
 		script = `path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; test -x "$path" || exit 1; printf 'BROWSER=%s\nCHROME_BIN=%s\n' "$path" "$path"`
 	} else {
@@ -304,7 +300,7 @@ printf 'BROWSER=%s\nCHROME_BIN=%s\n' "$path" "$path"`
 	return env, nil
 }
 
-func windowsBrowserProbeScript() string {
+func WindowsBrowserProbePowerShell() string {
 	return `$ErrorActionPreference = "SilentlyContinue"
 $paths = @()
 $cmd = Get-Command chrome.exe -ErrorAction SilentlyContinue
@@ -321,10 +317,6 @@ $path = $paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-O
 if (-not $path) { exit 1 }
 Write-Output ("BROWSER=" + $path)
 Write-Output ("CHROME_BIN=" + $path)`
-}
-
-func WindowsBrowserProbePowerShell() string {
-	return windowsBrowserProbeScript()
 }
 
 func parseEnvLines(input string) map[string]string {

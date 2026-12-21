@@ -939,11 +939,11 @@ func (c *capsuleFromActionsKongCmd) Run(ctx context.Context, app App) error {
 func (c *capsuleReplayKongCmd) Run(ctx context.Context, app App) error {
 	return app.capsuleReplay(ctx, stripKongCommandPath(c.Args, "capsule", "replay"))
 }
-func (c *capsuleInspectKongCmd) Run(ctx context.Context, app App) error {
-	return app.capsuleInspect(ctx, stripKongCommandPath(c.Args, "capsule", "inspect"))
+func (c *capsuleInspectKongCmd) Run(_ context.Context, app App) error {
+	return app.capsuleInspect(stripKongCommandPath(c.Args, "capsule", "inspect"))
 }
-func (c *capsulePromoteKongCmd) Run(ctx context.Context, app App) error {
-	return app.capsulePromote(ctx, stripKongCommandPath(c.Args, "capsule", "promote"))
+func (c *capsulePromoteKongCmd) Run(_ context.Context, app App) error {
+	return app.capsulePromote(stripKongCommandPath(c.Args, "capsule", "promote"))
 }
 
 func (c *checkpointCreateKongCmd) Run(ctx context.Context, app App) error {

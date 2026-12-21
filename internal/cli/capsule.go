@@ -380,7 +380,7 @@ func (a App) capsuleReplay(ctx context.Context, args []string) error {
 	return err
 }
 
-func (a App) capsuleInspect(ctx context.Context, args []string) error {
+func (a App) capsuleInspect(args []string) error {
 	args = moveKnownFlagsBeforePositionals(args, nil, []string{"json"})
 	args, jsonAnywhere := extractBoolFlag(args, "json")
 	fs := newFlagSet("capsule inspect", a.Stderr)
@@ -415,7 +415,7 @@ func (a App) capsuleInspect(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a App) capsulePromote(ctx context.Context, args []string) error {
+func (a App) capsulePromote(args []string) error {
 	args = moveKnownFlagsBeforePositionals(args, []string{"note"}, []string{"regression"})
 	fs := newFlagSet("capsule promote", a.Stderr)
 	regression := fs.Bool("regression", false, "promote this capsule as a regression replay")

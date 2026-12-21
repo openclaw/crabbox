@@ -60,12 +60,6 @@ func initialAzureConfig(image string) AzureConfig {
 	}
 }
 
-func (cfg *AzureConfig) applyOSImageDefault(image, baseImage string, force, wasOSDefault bool) {
-	if force || cfg.Image == "" || (!cfg.imageExplicit && (cfg.Image == baseImage || wasOSDefault)) {
-		cfg.Image = image
-	}
-}
-
 func addCoordinatorAzureFields(req map[string]any, cfg Config) {
 	// These two legacy wire fields are present even when another provider is selected.
 	req["azureLocation"] = cfg.Azure.Location

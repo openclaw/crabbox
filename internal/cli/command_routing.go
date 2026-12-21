@@ -9,7 +9,10 @@ import (
 var routingURLSchemePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // ClaimScopeURL preserves historical URL normalization used by stored claim keys.
-func ClaimScopeURL(value string) string { return routingSafeURL(value) }
+func ClaimScopeURL(value string) string {
+	// Keep this historical scheme test for stored claim identity compatibility.
+	return routingURLWithoutUserinfo(value, !strings.Contains(value, "://"))
+}
 
 // RoutingSafeURL excludes credentials while retaining non-secret endpoint routing.
 func RoutingSafeURL(value string) string { return publicRoutingURL(value) }
@@ -87,11 +90,6 @@ func publicRoutingURL(value string) string {
 		return base + "?" + query
 	}
 	return base
-}
-
-func routingSafeURL(value string) string {
-	// Keep this historical scheme test for stored claim identity compatibility.
-	return routingURLWithoutUserinfo(value, !strings.Contains(value, "://"))
 }
 
 func routingURLWithoutUserinfo(value string, addedScheme bool) string {
