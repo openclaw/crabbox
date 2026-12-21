@@ -77,6 +77,7 @@ func TestDecodeCoordinatorResponseCanReadTextBody(t *testing.T) {
 func TestCoordinatorRunEvents(t *testing.T) {
 	var createBody map[string]any
 	var eventBody map[string]any
+	source := CoordinatorRunSource{Repository: "example/project", Head: strings.Repeat("a", 40)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+admissionTestRunID:
@@ -107,7 +108,7 @@ func TestCoordinatorRunEvents(t *testing.T) {
 		Provider:   "aws",
 		Class:      "standard",
 		ServerType: "t3.small",
-	}, []string{"pnpm", "test"}, "smoke")
+	}, []string{"pnpm", "test"}, "smoke", source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +120,9 @@ func TestCoordinatorRunEvents(t *testing.T) {
 	}
 	if got, ok := createBody["label"].(string); !ok || got != "smoke" {
 		t.Fatalf("label body=%#v", createBody["label"])
+	}
+	if got, ok := createBody["source"].(map[string]any); !ok || got["repository"] != source.Repository || got["head"] != source.Head {
+		t.Fatalf("source body=%#v", createBody["source"])
 	}
 	event, err := client.AppendRunEvent(context.Background(), run.ID, CoordinatorRunEventInput{Type: "sync.started", Phase: "sync"})
 	if err != nil {

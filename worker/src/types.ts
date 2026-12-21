@@ -1195,6 +1195,11 @@ export interface PromotedImageRecord extends ProviderImage {
   variantSelectors?: ImageVariantSelectors;
 }
 
+export interface RunSource {
+  repository?: string;
+  head?: string;
+}
+
 export interface RunRecord {
   leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
@@ -1212,6 +1217,7 @@ export interface RunRecord {
   serverType: string;
   command: string[];
   label?: string;
+  source?: RunSource;
   state: "running" | "succeeded" | "failed";
   phase?: string;
   exitCode?: number;
@@ -1272,6 +1278,7 @@ export interface RunCreateRequest {
   serverType?: string;
   command?: string[];
   label?: string;
+  source?: RunSource;
 }
 
 export interface RunAdmissionFailureRequest {

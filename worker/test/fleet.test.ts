@@ -53133,9 +53133,18 @@ describe("fleet run history", () => {
     const { run } = (await first.json()) as { run: RunRecord };
     expect(run.id).toBe(body.runID);
     expect(run).not.toHaveProperty("createRequestSHA256");
+    expect(run).not.toHaveProperty("source");
     const replay = await create();
     expect(replay.status).toBe(200);
     expect(await replay.json()).toEqual({ run });
+    const replayWithSource = await fleet.fetch(
+      request("PUT", `/v1/runs/${run.id}`, {
+        headers,
+        body: { ...body, source: { repository: "example/project" } },
+      }),
+    );
+    expect(replayWithSource.status).toBe(200);
+    expect(await replayWithSource.json()).toEqual({ run });
     const finish = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/finish`, {
         headers,
@@ -53150,6 +53159,33 @@ describe("fleet run history", () => {
     expect(
       ((await events.json()) as { events: RunEventRecord[] }).events.map((event) => event.type),
     ).toEqual(["run.started", "command.finished"]);
+  });
+
+  it("keeps the original normalized workload source across admission replays", async () => {
+    const fleet = testFleet(new MemoryStorage());
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const path = `/v1/runs/run_${"b".repeat(32)}`;
+    const head = "a".repeat(40);
+    const source = { repository: "Example/Project", head: head.toUpperCase() };
+    const create = (body: { source: unknown }) =>
+      fleet.fetch(request("PUT", path, { headers, body }));
+    expect((await create({ source })).status).toBe(201);
+    expect((await create({ source: { repository: "example/project", head } })).status).toBe(200);
+    expect((await create({ source: { repository: "example/other", head } })).status).toBe(200);
+    const read = await fleet.fetch(request("GET", path, { headers }));
+    expect(await read.json()).toMatchObject({
+      run: { source: { repository: "example/project", head } },
+    });
+
+    const invalid = await fleet.fetch(
+      request("PUT", `/v1/runs/run_${"c".repeat(32)}`, {
+        headers,
+        body: { source: { repository: "https://example.org/private", head: "main" } },
+      }),
+    );
+    expect(invalid.status).toBe(201);
+    const { run } = (await invalid.json()) as { run: RunRecord };
+    expect(run).not.toHaveProperty("source");
   });
 
   it.each([false, true])(
