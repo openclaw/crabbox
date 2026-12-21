@@ -9,9 +9,6 @@ import (
 	"os"
 )
 
-// CompressedPayload owns a temporary gzip stream for an optional upload. Size is
-// the transport length; Identity describes the original executable bytes. The
-// caller must Close the payload to remove its temporary file.
 type CompressedPayload struct {
 	file     *os.File
 	identity Identity
@@ -28,10 +25,6 @@ func (p *CompressedPayload) Seek(offset int64, whence int) (int64, error) {
 func (p *CompressedPayload) Identity() Identity { return p.identity }
 func (p *CompressedPayload) Size() int64        { return p.size }
 
-// Close closes the stream and removes only the file this payload created.
-// Repeated calls retry failed removal without closing the stream twice. An
-// already-absent temporary file is successful cleanup. The original Artifact
-// remains caller-owned.
 func (p *CompressedPayload) Close() error {
 	if !p.closed {
 		p.closeErr = p.file.Close()
@@ -48,14 +41,6 @@ func (p *CompressedPayload) Close() error {
 	return errors.Join(p.closeErr, removeErr)
 }
 
-// CompressGzip reads an already-verified artifact into a private temporary gzip
-// file and returns it positioned at zero. It does not reopen the artifact path.
-// Once preparation begins, the original stream is rewound for raw fallback,
-// including after cancellation. An already-canceled context leaves it untouched.
-// Callers must not concurrently read, seek, or close that Artifact.
-//
-// This is only a transport representation. The caller must first establish target
-// gzip support and retain the original identity for installation verification.
 func CompressGzip(ctx context.Context, artifact *Artifact) (result *CompressedPayload, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

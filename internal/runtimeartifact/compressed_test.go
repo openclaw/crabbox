@@ -94,13 +94,18 @@ func TestCompressGzipCancellationAndCleanup(t *testing.T) {
 	t.Setenv("TEMP", dir)
 	marker := filepath.Join(dir, "unrelated-owned-fixture")
 	writeFile(t, marker, []byte("keep"))
+	const offset int64 = 17
+	if _, err := artifact.Seek(offset, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if payload, err := CompressGzip(ctx, artifact); payload != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled compression: payload=%v error=%v", payload, err)
 	}
-	// A deterministic context cancels when streaming starts, after a temporary
-	// file has been created. It uses no timing assumptions or background work.
+	if got, err := artifact.Seek(0, io.SeekCurrent); err != nil || got != offset {
+		t.Fatalf("original position after pre-canceled compression: got %d, want %d, error %v", got, offset, err)
+	}
 	streamContext, streamCancel := context.WithCancel(t.Context())
 	defer streamCancel()
 	ctx = &compressionCancelContext{Context: streamContext, cancel: streamCancel}
@@ -152,5 +157,45 @@ func TestCompressGzipCloseAfterRemoval(t *testing.T) {
 	}
 	if _, err := artifact.Seek(0, io.SeekStart); err != nil {
 		t.Fatalf("original artifact was closed: %v", err)
+	}
+}
+
+func TestCompressedPayloadRetriesFailedRemoval(t *testing.T) {
+	dir := t.TempDir()
+	file, err := os.CreateTemp(dir, "payload-*.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := &CompressedPayload{file: file}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Error(err)
+		}
+		if err := payload.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	probe := filepath.Join(dir, "unlink-probe")
+	writeFile(t, probe, nil)
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(probe); err == nil {
+		t.Skip("filesystem permits removal from a read-only directory")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if err := payload.Close(); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("removal from a read-only directory: %v", err)
+	}
+
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := payload.Close(); err != nil {
+		t.Fatalf("retry after restoring directory permissions: %v", err)
+	}
+	if _, err := os.Stat(file.Name()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary file after retry: %v", err)
 	}
 }
