@@ -241,7 +241,7 @@ func TestContactSheetPathForVideo(t *testing.T) {
 func TestMediaContactSheetStripsTargetDeniedEnvironment(t *testing.T) {
 	input, logPath := installFakeMediaTools(t)
 	output := filepath.Join(t.TempDir(), "contact.png")
-	if _, err := createMediaContactSheet(context.Background(), mediaContactSheetOptions{
+	if err := createMediaContactSheet(context.Background(), mediaContactSheetOptions{
 		Input:            input,
 		Output:           output,
 		ChildEnvDenylist: []string{"TEST_MEDIA_DESKTOP_SECRET"},
@@ -291,7 +291,7 @@ func TestStandaloneMediaGIFCommandsStripConfiguredExternalDesktopSecret(t *testi
 		{
 			name: "artifacts-gif",
 			run: func(app App, ctx context.Context, args []string) error {
-				return app.artifactsGif(ctx, args)
+				return app.Run(ctx, append([]string{"artifacts", "gif"}, args...))
 			},
 		},
 	} {

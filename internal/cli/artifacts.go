@@ -296,7 +296,7 @@ func (a App) artifactsCollect(ctx context.Context, args []string) error {
 		addFile("video", path)
 		if *contactSheet {
 			contactPath := filepath.Join(dir, "screen.contact.png")
-			if _, err := createMediaContactSheet(ctx, mediaContactSheetOptions{
+			if err := createMediaContactSheet(ctx, mediaContactSheetOptions{
 				Input:            path,
 				Output:           contactPath,
 				ChildEnvDenylist: target.ChildEnvDenylist,
@@ -425,7 +425,7 @@ func (a App) artifactsVideo(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.Stdout, "video: %s\n", output)
 	if contactEnabled {
-		if _, err := createMediaContactSheet(ctx, mediaContactSheetOptions{
+		if err := createMediaContactSheet(ctx, mediaContactSheetOptions{
 			Input:            output,
 			Output:           contactPath,
 			ChildEnvDenylist: target.ChildEnvDenylist,
@@ -441,12 +441,7 @@ func (a App) artifactsVideo(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a App) artifactsGif(ctx context.Context, args []string) error {
-	return a.mediaPreview(ctx, args)
-}
-
-func (a App) artifactsTemplate(ctx context.Context, args []string) error {
-	_ = ctx
+func (a App) artifactsTemplate(args []string) error {
 	initialKind := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		initialKind = args[0]
@@ -762,14 +757,14 @@ func (a App) writeArtifactWebVNCStatus(ctx context.Context, cfg Config, target S
 	if err != nil {
 		payload["error"] = err.Error()
 		rescueCtx := rescueContext{Cfg: cfg, Target: target, LeaseID: leaseID}
-		appendArtifactWarning(warnings, rescueVNCBridgeDisconnected, err.Error(), "", webVNCStatusRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
+		appendArtifactWarning(warnings, rescueVNCBridgeDisconnected, err.Error(), webVNCStatusRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
 	} else {
 		payload["status"] = status
 		rescueCtx := rescueContext{Cfg: cfg, Target: target, LeaseID: leaseID}
 		if !status.BridgeConnected {
-			appendArtifactWarning(warnings, rescueVNCBridgeNotRunning, "portal has no active WebVNC bridge for this lease", "", webVNCDaemonStartRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
+			appendArtifactWarning(warnings, rescueVNCBridgeNotRunning, "portal has no active WebVNC bridge for this lease", webVNCDaemonStartRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
 		} else if webVNCObserverSlotsExhausted(status) {
-			appendArtifactWarning(warnings, rescueVNCObserverSlotsFull, "all WebVNC observer slots are in use or stale", "", webVNCDaemonStartRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
+			appendArtifactWarning(warnings, rescueVNCObserverSlotsFull, "all WebVNC observer slots are in use or stale", webVNCDaemonStartRescueCommand(rescueCtx), webVNCResetRescueCommand(rescueCtx))
 		}
 	}
 	if err := writeJSONFile(path, payload); err != nil {
@@ -778,21 +773,18 @@ func (a App) writeArtifactWebVNCStatus(ctx context.Context, cfg Config, target S
 	return path, true, nil
 }
 
-func appendArtifactWarning(warnings *[]artifactWarning, problem, detail, fallback string, rescue ...string) {
+func appendArtifactWarning(warnings *[]artifactWarning, problem, detail string, rescue ...string) {
 	if warnings == nil {
 		return
 	}
-	clean := normalizeArtifactWarning(artifactWarning{Problem: problem, Detail: detail, Fallback: fallback, Rescue: rescue})
+	clean := normalizeArtifactWarning(artifactWarning{Problem: problem, Detail: detail, Rescue: rescue})
 	if clean.Problem != "" {
 		*warnings = append(*warnings, clean)
 	}
 }
 
 func appendContactSheetWarning(warnings *[]artifactWarning, err error) {
-	if err == nil {
-		return
-	}
-	appendArtifactWarning(warnings, rescueArtifactCaptureFailed, "contact-sheet skipped: "+err.Error(), "")
+	appendArtifactWarning(warnings, rescueArtifactCaptureFailed, "contact-sheet skipped: "+err.Error())
 }
 
 func normalizeArtifactWarning(warning artifactWarning) artifactWarning {

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"sort"
 	"strconv"
@@ -81,14 +82,14 @@ type AWSFixedCreateControl struct {
 	DefiniteFailure   func(AWSLaunchAttempt) error
 }
 
-func newAWSClient(ctx context.Context, cfg Config) (*AWSClient, error) {
+func NewAWSClient(ctx context.Context, cfg Config) (*AWSClient, error) {
 	if cfg.AWSRegion == "" {
 		return nil, Exit(3, "CRABBOX_AWS_REGION or AWS_REGION is required")
 	}
-	return newAWSClientForRegion(ctx, cfg, cfg.AWSRegion)
+	return newAWSClientForRegion(ctx, cfg.AWSRegion)
 }
 
-func newAWSClientForRegion(ctx context.Context, cfg Config, region string) (*AWSClient, error) {
+func newAWSClientForRegion(ctx context.Context, region string) (*AWSClient, error) {
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
 	if err != nil {
 		return nil, err
@@ -100,10 +101,6 @@ func newAWSClientForRegion(ctx context.Context, cfg Config, region string) (*AWS
 		sts:           sts.NewFromConfig(awsCfg),
 		region:        region,
 	}, nil
-}
-
-func NewAWSClient(ctx context.Context, cfg Config) (*AWSClient, error) {
-	return newAWSClient(ctx, cfg)
 }
 
 func (c *AWSClient) CapacityDoctorChecks(ctx context.Context, cfg Config) []DoctorCheck {
@@ -516,7 +513,7 @@ func (c *AWSClient) CreateServerWithFallbackControl(ctx context.Context, cfg Con
 			client := c
 			if region != c.region {
 				var err error
-				client, err = newAWSClientForRegion(ctx, next, region)
+				client, err = newAWSClientForRegion(ctx, region)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", region, err))
 					continue
@@ -1542,9 +1539,7 @@ func awsTags(labels map[string]string) []types.Tag {
 
 func awsTagsWithName(labels map[string]string, name string) []types.Tag {
 	next := make(map[string]string, len(labels)+1)
-	for key, value := range labels {
-		next[key] = value
-	}
+	maps.Copy(next, labels)
 	next["Name"] = name
 	return awsTags(next)
 }

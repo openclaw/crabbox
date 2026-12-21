@@ -806,13 +806,13 @@ func (c *pondReleaseKongCmd) Run(ctx context.Context, app App) error {
 }
 
 func (c *desktopLaunchKongCmd) Run(ctx context.Context, app App) error {
-	return app.desktopLaunch(ctx, c.Args)
+	return app.desktopLaunchWithCommand(ctx, c.Args, nil)
 }
 func (c *desktopTerminalKongCmd) Run(ctx context.Context, app App) error {
 	return app.desktopTerminal(ctx, c.Args)
 }
 func (c *desktopRecordKongCmd) Run(ctx context.Context, app App) error {
-	return app.desktopRecord(ctx, c.Args)
+	return app.artifactsVideo(ctx, c.Args)
 }
 func (c *desktopProofKongCmd) Run(ctx context.Context, app App) error {
 	return app.desktopProof(ctx, c.Args)
@@ -844,10 +844,10 @@ func (c *artifactsVideoKongCmd) Run(ctx context.Context, app App) error {
 	return app.artifactsVideo(ctx, stripKongCommandPath(c.Args, "artifacts", "video"))
 }
 func (c *artifactsGifKongCmd) Run(ctx context.Context, app App) error {
-	return app.artifactsGif(ctx, stripKongCommandPath(c.Args, "artifacts", "gif"))
+	return app.mediaPreview(ctx, stripKongCommandPath(c.Args, "artifacts", "gif"))
 }
-func (c *artifactsTemplateKongCmd) Run(ctx context.Context, app App) error {
-	return app.artifactsTemplate(ctx, stripKongCommandPath(c.Args, "artifacts", "template"))
+func (c *artifactsTemplateKongCmd) Run(_ context.Context, app App) error {
+	return app.artifactsTemplate(stripKongCommandPath(c.Args, "artifacts", "template"))
 }
 func (c *artifactsPublishKongCmd) Run(ctx context.Context, app App) error {
 	return app.artifactsPublish(ctx, stripKongCommandPath(c.Args, "artifacts", "publish"))
@@ -905,7 +905,7 @@ func (c *adminHostsKongCmd) Run(ctx context.Context, app App) error {
 	return app.adminHosts(ctx, c.Args)
 }
 func (c *adminAWSIdentityKongCmd) Run(ctx context.Context, app App) error {
-	return app.adminAWSIdentity(ctx, c.Args)
+	return app.adminProviderIdentity(ctx, "admin aws-identity", "aws", c.Args)
 }
 func (c *adminAWSPolicyKongCmd) Run(_ context.Context, app App) error {
 	return app.adminAWSPolicy(c.Args)

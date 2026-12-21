@@ -2,7 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"sort"
+	"maps"
 	"strings"
 )
 
@@ -54,9 +54,7 @@ func parseImageVersions(values []string, flagName string) (map[string]string, er
 
 func mergeImageVersions(base, additions map[string]string, baseFlag, additionsFlag string) (map[string]string, error) {
 	merged := make(map[string]string, len(base)+len(additions))
-	for name, version := range base {
-		merged[name] = version
-	}
+	maps.Copy(merged, base)
 	for name, version := range additions {
 		if existing, ok := merged[name]; ok && existing != version {
 			return nil, Exit(2, "--%s and --%s declare conflicting versions for %s", baseFlag, additionsFlag, name)
@@ -141,12 +139,7 @@ func validateReadyPoolImageRequirements(value imageRequirements, pool string) er
 }
 
 func addSortedImageVersions(add func(string), values map[string]string) {
-	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range sortedKeys(values) {
 		add(fmt.Sprintf("%s=%s", name, values[name]))
 	}
 }

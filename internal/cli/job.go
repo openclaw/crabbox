@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -33,12 +32,7 @@ func (a App) jobList(_ context.Context, args []string) error {
 }
 
 func configuredJobNames(cfg Config) []string {
-	names := make([]string, 0, len(cfg.Jobs))
-	for name := range cfg.Jobs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return sortedKeys(cfg.Jobs)
 }
 
 func (a App) jobRun(ctx context.Context, args []string) (err error) {

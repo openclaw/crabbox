@@ -34,11 +34,6 @@ func (a App) waitForSSHReady(ctx context.Context, target *SSHTarget, phase strin
 	return waitForSSHReady(ctx, target, a.Stderr, phase, timeout)
 }
 
-func Run(ctx context.Context, args []string) error {
-	app := App{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}
-	return app.Run(ctx, args)
-}
-
 func (a App) input() io.Reader {
 	if a.Stdin != nil {
 		return a.Stdin

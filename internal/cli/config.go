@@ -1604,7 +1604,7 @@ func baseConfig() Config {
 	class := "beast"
 	provider := "hetzner"
 	osImage := defaultOSImage
-	hetznerImage, azureImage, gcpImage, linodeImage, isloImage, containerImage, _ := osImageDefaultProviderImages(osImage)
+	hetznerImage, azureImage, gcpImage, linodeImage, isloImage, containerImage, _ := osImageDefaultProviderImagesForArchitecture(osImage, ArchitectureAMD64)
 	multipassImage, _ := osImageDefaultMultipassImage(osImage)
 	return Config{
 		Profile:                 "default",

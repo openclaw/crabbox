@@ -44,6 +44,11 @@ func builtCLITestBinary() (string, error) {
 	return cliTestBuild.binary, cliTestBuild.err
 }
 
+func Run(ctx context.Context, args []string) error {
+	app := App{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}
+	return app.Run(ctx, args)
+}
+
 func runCLITests(m *testing.M) (code int) {
 	if os.Getenv("CRABBOX_TEST_SERVE_RELAY_PROXY") == "1" && len(os.Args) > 1 && os.Args[1] == "__serve-relay-proxy" {
 		if err := Run(context.Background(), os.Args[1:]); err != nil {

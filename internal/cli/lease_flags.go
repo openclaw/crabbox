@@ -605,7 +605,7 @@ func requireLeaseID(id, usage string, cfg Config) error {
 }
 
 func (a App) resolveNetworkLeaseTarget(ctx context.Context, cfg Config, id string, printFallback bool) (Server, SSHTarget, string, error) {
-	return a.resolveNetworkLeaseTargetWithConfig(ctx, &cfg, id, printFallback)
+	return a.resolveNetworkLeaseTargetWithRepoConfig(ctx, &cfg, id, printFallback, Repo{}, false)
 }
 
 func (a App) resolveNetworkLeaseTargetReadOnly(ctx context.Context, cfg Config, id string, expected ProviderIdentityExpectation) (Server, SSHTarget, string, error) {
@@ -627,10 +627,6 @@ func (a App) resolveNetworkLeaseTargetReadOnly(ctx context.Context, cfg Config, 
 		_ = probeSSHTransport(ctx, &target, 4*time.Second)
 	}
 	return server, target, leaseID, nil
-}
-
-func (a App) resolveNetworkLeaseTargetWithConfig(ctx context.Context, cfg *Config, id string, printFallback bool) (Server, SSHTarget, string, error) {
-	return a.resolveNetworkLeaseTargetWithRepoConfig(ctx, cfg, id, printFallback, Repo{}, false)
 }
 
 func (a App) resolveNetworkLeaseTargetForRepo(ctx context.Context, cfg Config, id string, printFallback, reclaim bool) (Server, SSHTarget, string, error) {
@@ -696,27 +692,15 @@ func (a App) resolveNetworkLeaseTargetForRepoWithConfig(ctx context.Context, cfg
 }
 
 func (a App) resolveNetworkLeaseTargetWithRepoConfig(ctx context.Context, cfg *Config, id string, printFallback bool, repo Repo, reclaim bool) (Server, SSHTarget, string, error) {
-	return a.resolveNetworkSSHTargetWithRepoConfig(ctx, cfg, id, printFallback, repo, reclaim, false)
-}
-
-func (a App) resolveNetworkSSHTargetWithRepoConfig(ctx context.Context, cfg *Config, id string, printFallback bool, repo Repo, reclaim, allowLoginOnly bool) (Server, SSHTarget, string, error) {
 	if cfg == nil {
 		return Server{}, SSHTarget{}, "", Exit(2, "lease target config is required")
 	}
 	req := ResolveRequest{Repo: repo, ID: id, Reclaim: reclaim}
-	var server Server
-	var target SSHTarget
-	var leaseID string
-	var err error
-	if allowLoginOnly {
-		server, target, leaseID, err = a.resolveLoginTargetWithRequestConfig(ctx, cfg, req)
-	} else {
-		server, target, leaseID, err = a.resolveLeaseTargetWithRequestConfig(ctx, cfg, req)
-	}
+	server, target, leaseID, err := a.resolveLeaseTargetWithRequestConfig(ctx, cfg, req)
 	if err != nil {
 		return Server{}, SSHTarget{}, "", err
 	}
-	resolved, err := resolveSSHTargetNetwork(ctx, *cfg, server, target, allowLoginOnly)
+	resolved, err := resolveSSHTargetNetwork(ctx, *cfg, server, target, false)
 	if err != nil {
 		return Server{}, SSHTarget{}, "", err
 	}

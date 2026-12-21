@@ -139,10 +139,6 @@ func leaseAuditCleanupSummary(audit CoordinatorLeaseCloudAudit) string {
 	return fmt.Sprintf("attempts=%d error=%s", audit.CleanupAttempts, audit.CleanupError)
 }
 
-func (a App) adminAWSIdentity(ctx context.Context, args []string) error {
-	return a.adminProviderIdentity(ctx, "admin aws-identity", "aws", args)
-}
-
 func (a App) adminProviders(ctx context.Context, args []string) error {
 	args = stripKongCommandPath(args, "admin", "providers")
 	if len(args) == 0 || isHelpArg(args[0]) {
