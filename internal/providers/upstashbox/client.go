@@ -226,13 +226,13 @@ func (c *client) ExecStream(ctx context.Context, boxID, command, folder string, 
 	}
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, c.base+"/v2/box/"+url.PathEscape(boxID)+"/exec-stream", body)
 	if err != nil {
-		return 0, err
+		return 0, core.HTTPRequestError("upstash-box", err)
 	}
 	c.addHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, core.HTTPRequestError("upstash-box", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -283,13 +283,13 @@ func (c *client) UploadFile(ctx context.Context, boxID, localPath, remotePath st
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v2/box/"+url.PathEscape(boxID)+"/files/upload", reader)
 	if err != nil {
-		return finishProducer(err)
+		return finishProducer(core.HTTPRequestError("upstash-box upload", err))
 	}
 	c.addHeaders(req)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return finishProducer(err)
+		return finishProducer(core.HTTPRequestError("upstash-box", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -301,7 +301,7 @@ func (c *client) UploadFile(ctx context.Context, boxID, localPath, remotePath st
 func (c *client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	req, err := shared.NewCompactJSONRequest(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("upstash-box", err)
 	}
 	c.addHeaders(req)
 	if body != nil {
@@ -309,7 +309,7 @@ func (c *client) doJSON(ctx context.Context, method, path string, body any, out 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("upstash-box", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

@@ -426,7 +426,7 @@ func (c *client) putFile(ctx context.Context, machineID, guestPath string, data 
 	u := c.base + "/v1/machines/" + url.PathEscape(machineID) + "/files" + (&url.URL{Path: guestPath}).EscapedPath()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, data)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("smolvm", err)
 	}
 	req.ContentLength = size
 	c.addHeaders(req)
@@ -437,7 +437,7 @@ func (c *client) putFile(ctx context.Context, machineID, guestPath string, data 
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("smolvm", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -465,7 +465,7 @@ func (c *client) doJSONWithClient(ctx context.Context, httpClient *http.Client, 
 	}
 	req, err := shared.NewCompactJSONRequest(ctx, method, u, body)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("smolvm", err)
 	}
 	c.addHeaders(req)
 	if body != nil {
@@ -473,7 +473,7 @@ func (c *client) doJSONWithClient(ctx context.Context, httpClient *http.Client, 
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("smolvm", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

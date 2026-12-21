@@ -3,10 +3,11 @@ package crownest
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -165,28 +166,19 @@ func TestClientRedactsSecretsFromErrors(t *testing.T) {
 }
 
 func TestUploadArchiveRedactsPresignedURLFromTransportError(t *testing.T) {
-	const signedQuery = "X-Amz-Credential=secret-credential&X-Amz-Signature=secret-signature"
-	client := &httpClient{
-		baseURL: "https://api.crownest.dev",
-		apiKey:  "cn_test_key",
-		http: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("dial %s: connection refused", req.URL.String())
-		})},
-	}
-
-	err := client.UploadArchive(context.Background(), archiveTransfer{
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/private-redirect/%zz?signature=private-signature")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+	client := &httpClient{baseURL: server.URL, http: server.Client()}
+	err := client.UploadArchive(t.Context(), archiveTransfer{
 		Method:    http.MethodPut,
-		UploadURL: "https://upload.example.test/archive.tgz?" + signedQuery,
+		UploadURL: server.URL + "/private-object?credential=private-credential",
 	}, strings.NewReader("archive"), 7)
-	if err == nil {
-		t.Fatal("expected upload error")
-	}
-	message := err.Error()
-	if strings.Contains(message, "secret-credential") || strings.Contains(message, "secret-signature") || strings.Contains(message, signedQuery) {
-		t.Fatalf("upload error leaked signed query: %v", err)
-	}
-	if !strings.Contains(message, "https://upload.example.test/archive.tgz?[redacted]") {
-		t.Fatalf("upload error omitted redacted URL marker: %v", err)
+	var failure *url.Error
+	if !errors.As(err, &failure) || err.Error() != "crownest archive upload PUT: invalid redirect Location" {
+		t.Fatalf("unexpected upload error: %v", err)
 	}
 }
 

@@ -200,13 +200,13 @@ func (t *remoteTransport) request(ctx context.Context, path string, body map[str
 	defer cancel()
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, t.baseURL+path, body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	t.authorize(req)
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
@@ -275,12 +275,12 @@ func (t *remoteTransport) Health(ctx context.Context) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.baseURL+"/v1/health", nil)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	t.authorize(req)
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("cloud-run-sandbox gateway unreachable: %w", err)
+		return core.HTTPRequestError("cloud-run-sandbox gateway unreachable", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -365,14 +365,14 @@ func (t *remoteTransport) Exec(ctx context.Context, sandboxID, command string, o
 	defer cancel()
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, t.baseURL+"/v1/sandbox/exec", body)
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	t.authorize(req)
 	req.Header.Set("Accept", "application/x-ndjson")
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {

@@ -60,7 +60,7 @@ func dialCoordinatorControl(ctx context.Context, coord *CoordinatorClient) (*coo
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		return nil, err
+		return nil, HTTPRequestError("coordinator control", err)
 	}
 	return &coordinatorControlConn{conn: conn}, nil
 }
@@ -68,7 +68,7 @@ func dialCoordinatorControl(ctx context.Context, coord *CoordinatorClient) (*coo
 func coordinatorControlURL(baseURL string) (string, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil {
-		return "", err
+		return "", HTTPRequestError("coordinator control", err)
 	}
 	switch base.Scheme {
 	case "http":

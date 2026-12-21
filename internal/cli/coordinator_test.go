@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -274,6 +275,64 @@ func TestCoordinatorRunReceiptRejectsMalformedAndOversizedEvidence(t *testing.T)
 	}
 }
 
+func TestCoordinatorTransportDiagnostics(t *testing.T) {
+	policy := Exit(7, "private-redirect-reason")
+	for _, tc := range []struct{ name, location, want string }{
+		{"malformed", "/%zz/private-location?private-query", "invalid redirect Location"},
+		{"caller policy", "/private-location?private-query#private-fragment", "redirect refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			}))
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return policy }
+			coord := CoordinatorClient{BaseURL: server.URL, Client: client, Token: "synthetic-token"}
+			err := coord.doHTTP(t.Context(), http.MethodGet, "/private-request?private-input", nil, false, nil)
+			var u *url.Error
+			if !errors.As(err, &u) || (tc.name == "caller policy" && !errors.Is(err, policy)) {
+				t.Fatalf("lost transport classification: %v", err)
+			}
+			var exit ExitError
+			if tc.name == "caller policy" && (!errors.As(err, &exit) || exit.Code != 7 || exit.Message != err.Error()) {
+				t.Fatalf("unsafe exit diagnostic: %v", exit)
+			}
+			if strings.Contains(err.Error(), "private-") || !strings.Contains(err.Error(), "coordinator") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("unexpected diagnostic: %v", err)
+			}
+		})
+	}
+}
+
+func TestCoordinatorMalformedRequestURLDiagnostic(t *testing.T) {
+	client := CoordinatorClient{BaseURL: "http://127.0.0.1"}
+	err := client.doHTTP(t.Context(), http.MethodGet, "/private-path/%zz?private-query", nil, false, nil)
+	var escape url.EscapeError
+	if !errors.As(err, &escape) || err.Error() != "coordinator: invalid request URL" {
+		t.Fatalf("unexpected request URL error: %v", err)
+	}
+}
+
+func TestCoordinatorDroppedConnectionDiagnostic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+	coord := CoordinatorClient{BaseURL: server.URL, Client: server.Client(), Token: "synthetic-token"}
+	err := coord.doHTTP(t.Context(), http.MethodPost, "/private-request?private-input", nil, false, nil)
+	if !errors.Is(err, io.EOF) || !isCoordinatorTransportError(err) || coordinatorReadRetryReason(err) != "connection_reset" ||
+		err.Error() != "coordinator POST: connection closed" {
+		t.Fatalf("unexpected diagnostic or retry classification: %v", err)
+	}
+}
+
 func TestCoordinatorRejectsCrossOriginRedirect(t *testing.T) {
 	var redirected atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -288,7 +347,7 @@ func TestCoordinatorRejectsCrossOriginRedirect(t *testing.T) {
 		if got := r.Header.Get("CF-Access-Client-Secret"); got != "access-secret" {
 			t.Errorf("CF-Access-Client-Secret=%q", got)
 		}
-		http.Redirect(w, r, target.URL, http.StatusFound)
+		http.Redirect(w, r, target.URL+"/private-path?private-query#private-fragment", http.StatusFound)
 	}))
 	defer source.Close()
 
@@ -303,14 +362,14 @@ func TestCoordinatorRejectsCrossOriginRedirect(t *testing.T) {
 		Client: source.Client(),
 	}
 	err := client.doHTTP(context.Background(), http.MethodGet, "/v1/health", nil, false, nil)
-	if err == nil || !strings.Contains(err.Error(), "refused cross-origin redirect") {
+	if err == nil || strings.Contains(err.Error(), "private-") || !strings.Contains(err.Error(), "refused cross-origin redirect") {
 		t.Fatalf("error=%v, want cross-origin redirect rejection", err)
 	}
 	if got := redirected.Load(); got != 0 {
 		t.Fatalf("redirect target received %d requests", got)
 	}
 	_, err = dialCoordinatorControl(t.Context(), &client)
-	if err == nil || !strings.Contains(err.Error(), "refused cross-origin redirect") {
+	if err == nil || strings.Contains(err.Error(), "private-") || !strings.Contains(err.Error(), "refused cross-origin redirect") {
 		t.Fatalf("control error=%v, want cross-origin redirect rejection", err)
 	}
 	if got := redirected.Load(); got != 0 {

@@ -125,7 +125,7 @@ func runpodRedirectError(destination *url.URL) error {
 func (c *runpodClient) do(ctx context.Context, method, path string, body any, out any) error {
 	req, err := shared.NewCompactJSONRequest(ctx, method, c.apiURL+path, body)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("runpod", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "application/json")
@@ -134,7 +134,7 @@ func (c *runpodClient) do(ctx context.Context, method, path string, body any, ou
 	}
 	resp, err := shared.SecureHTTPClient(c.httpClient, req.URL, runpodRedirectError).Do(req)
 	if err != nil {
-		return shared.ErrorWithMessage(shared.RedactErrorSecrets(err.Error(), c.apiKey, url.QueryEscape(c.apiKey)), err)
+		return core.HTTPRequestError("runpod", err)
 	}
 	return shared.DecodeBoundedJSONResponse(resp, runpodMaxResponseBytes, out, providerName, func(code int, status, body string) error {
 		apiErr := &runpodAPIError{StatusCode: code, Status: status, Body: shared.RedactErrorSecrets(body, c.apiKey)}
