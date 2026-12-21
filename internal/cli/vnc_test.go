@@ -720,7 +720,7 @@ func TestVNCPasswordSSHBoundsWSLStageContext(t *testing.T) {
 }
 
 func TestWindowsBrowserProbeScriptIsRawPowerShell(t *testing.T) {
-	got := windowsBrowserProbeScript()
+	got := WindowsBrowserProbePowerShell()
 	for _, want := range []string{
 		"Get-Command msedge.exe",
 		`${Env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe`,

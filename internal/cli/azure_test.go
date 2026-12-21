@@ -346,7 +346,7 @@ func TestAzureImageForConfig(t *testing.T) {
 	windows = baseConfig()
 	windows.TargetOS = targetWindows
 	windows.OSImage = "ubuntu:24.04"
-	applyOSImageProviderDefaults(&windows, false)
+	applyOSImageProviderDefaults(&windows)
 	if got := azureImageForConfig(windows); got != defaultAzureWindowsImage {
 		t.Fatalf("windows image after portable os=%q want %q", got, defaultAzureWindowsImage)
 	}

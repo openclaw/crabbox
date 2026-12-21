@@ -43,12 +43,6 @@ func initialGCPConfig(image string) GCPConfig {
 	return GCPConfig{Zone: "europe-west2-a", Image: image, Network: "default", Tags: []string{"crabbox-ssh"}}
 }
 
-func (cfg *GCPConfig) applyOSImageDefault(image, baseImage string, force, wasOSDefault bool) {
-	if force || cfg.Image == "" || (!cfg.imageExplicit && (cfg.Image == baseImage || wasOSDefault)) {
-		cfg.Image = image
-	}
-}
-
 func (cfg *Config) applyGCPFileConfig(file *fileGCPConfig, inputSource configInputSource) {
 	if file != nil {
 		if file.Project != "" {

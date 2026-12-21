@@ -13320,6 +13320,13 @@ func TestLookupEnvIntegerAcceptance(t *testing.T) {
 	}
 }
 
+func getenvFloat(name string, fallback float64) float64 {
+	if value, ok := lookupEnvFloat(name); ok {
+		return value
+	}
+	return fallback
+}
+
 func TestEnvHelperBranches(t *testing.T) {
 	t.Setenv("CRABBOX_INT", "42")
 	t.Setenv("CRABBOX_BAD_INT", "oops")

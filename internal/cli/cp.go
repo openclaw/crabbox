@@ -436,13 +436,13 @@ func resolvedSSHCopyArgs(session *sshTransportSession, target SSHTarget, src, ds
 		if secludedArgs {
 			remoteSource = rsyncSecludedRemoteSourcePath(srcPath)
 		}
-		args = append(args, session.host()+":"+remoteSource, rsyncCopyLocalPath(dstPath))
+		args = append(args, session.host()+":"+remoteSource, rsyncCopyLocalPathForGOOS(runtime.GOOS, dstPath))
 	} else {
 		remoteDestination := rsyncRemoteCopyPath(dstPath)
 		if secludedArgs {
 			remoteDestination = rsyncSecludedRemoteDestinationPath(dstPath)
 		}
-		args = append(args, rsyncCopyLocalPath(srcPath), session.host()+":"+remoteDestination)
+		args = append(args, rsyncCopyLocalPathForGOOS(runtime.GOOS, srcPath), session.host()+":"+remoteDestination)
 	}
 	return args, nil
 }
@@ -496,10 +496,6 @@ func rsyncRemoteCopyPathTriggersSafeArgBug(path string) bool {
 		}
 	}
 	return false
-}
-
-func rsyncCopyLocalPath(path string) string {
-	return rsyncCopyLocalPathForGOOS(runtime.GOOS, path)
 }
 
 func rsyncCopyLocalPathForGOOS(goos, path string) string {

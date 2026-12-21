@@ -274,7 +274,7 @@ func applyLeaseCreateFlagsForTarget(cfg *Config, fs *flag.FlagSet, values leaseC
 		cfg.OSImage = osImage
 		cfg.osImageExplicit = true
 		recordConfigInput(cfg, configInputGeneric, configInputFlag, true)
-		applyOSImageProviderDefaults(cfg, false)
+		applyOSImageProviderDefaults(cfg)
 	}
 	if err := applyNetworkFlagOverrides(cfg, fs, values.Network); err != nil {
 		return err
@@ -284,7 +284,7 @@ func applyLeaseCreateFlagsForTarget(cfg *Config, fs *flag.FlagSet, values leaseC
 	}
 	prepareProviderDefaults(cfg)
 	applySingleProviderTargetDefault(cfg)
-	applyOSImageProviderDefaults(cfg, false)
+	applyOSImageProviderDefaults(cfg)
 	if target.Reuse && cfg.Provider == "aws" && cfg.TargetOS == targetMacOS && !flagWasSet(fs, "market") {
 		cfg.Capacity.Market = "on-demand"
 	}
@@ -309,7 +309,7 @@ func applyLeaseCreateFlagsForTarget(cfg *Config, fs *flag.FlagSet, values leaseC
 	}
 	prepareProviderDefaults(cfg)
 	applySingleProviderTargetDefault(cfg)
-	applyOSImageProviderDefaults(cfg, false)
+	applyOSImageProviderDefaults(cfg)
 	applyServerTypeFlagOverrides(cfg, fs, *values.ServerType)
 	if flagWasSet(fs, "cache-volume") {
 		volumes, err := ParseCacheVolumeSpecs(*values.CacheVolumes)
