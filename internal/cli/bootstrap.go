@@ -77,8 +77,8 @@ func cloudInitWithExtras(cfg Config, publicKey string, extras cloudInitExtras) s
 	if extras.bootcmd != "" {
 		bootcmd += "\n" + extras.bootcmd
 	}
-	yamlSSHUser := yamlInlineString(cfg.SSHUser)
-	yamlPublicKey := yamlInlineString(publicKey)
+	yamlSSHUser := strconv.Quote(cfg.SSHUser)
+	yamlPublicKey := strconv.Quote(publicKey)
 	shellSSHUser := shellQuote(cfg.SSHUser)
 	shellWorkRoot := shellQuote(cfg.WorkRoot)
 	// Optional services retain cloud-final ordering; the minimal path finishes early.
@@ -184,10 +184,6 @@ func LinuxAptQuiesce() string {
 // Call after bootcmd, where waiting on systemd boot ordering is safe.
 func LinuxAptWait() string {
 	return sharedLinuxAptWait()
-}
-
-func yamlInlineString(value string) string {
-	return strconv.Quote(value)
 }
 
 func windowsUserData(cfg Config, publicKey string) string {
@@ -1119,7 +1115,7 @@ func GnomeDesktopThemeScript() string {
 
 func managedWindowsDesktopBootstrapPowerShell(user string) string {
 	return `param([string]$userPassword)
-` + windowsBootstrapUtilitiesPowerShell() + tightVNCReconcilePowerShell() + managedWindowsDesktopAutoLogonSecretPowerShell() + `
+` + sharedWindowsUtilities() + tightVNCReconcilePowerShell() + managedWindowsDesktopAutoLogonSecretPowerShell() + `
 $user = ` + psQuote(user) + `
 $base = "C:\ProgramData\crabbox"
 $setupCompletePath = Join-Path $base "desktop-setup-complete"
@@ -1325,9 +1321,5 @@ func WindowsNodeBaselinePowerShell() string {
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-` + windowsBootstrapUtilitiesPowerShell() + sharedWindowsNodeInstall()
-}
-
-func windowsBootstrapUtilitiesPowerShell() string {
-	return sharedWindowsUtilities()
+` + sharedWindowsUtilities() + sharedWindowsNodeInstall()
 }
