@@ -243,6 +243,40 @@ func TestOpenLocal(t *testing.T) {
 		}
 		a.Close()
 	})
+	t.Run("independent_streams", func(t *testing.T) {
+		dir, m := makePack(t)
+		path := filepath.Join(dir, "runtime.json")
+		writeFile(t, path, manifestBytes(t, m))
+		set, err := OpenLocalSet(t.Context(), path, filepath.Join(dir, "controller"), "CBX-REMOTE-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := Target{"linux", "amd64"}
+		first, err := set.Open(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := set.Open(t.Context(), target)
+		if err != nil {
+			first.Close()
+			t.Fatal(err)
+		}
+		defer second.Close()
+		var prefix [1]byte
+		_, readErr := io.ReadFull(first, prefix[:])
+		position, seekErr := second.Seek(0, io.SeekCurrent)
+		closeErr := first.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("first stream: read %v, close %v", readErr, closeErr)
+		}
+		if seekErr != nil || position != 0 {
+			t.Errorf("second stream offset after first read: got %d, want 0, err %v", position, seekErr)
+		}
+		got, err := io.ReadAll(second)
+		if err != nil || !bytes.Equal(got, amd64) {
+			t.Fatalf("second stream after closing first: got %d bytes, want %d, err %v", len(got), len(amd64), err)
+		}
+	})
 	t.Run("snapshot_both_targets", func(t *testing.T) {
 		dir, m := makePack(t)
 		t.Chdir(dir)
