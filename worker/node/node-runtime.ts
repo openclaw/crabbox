@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import { PgBoss } from "pg-boss";
 import { WebSocket as NodeWebSocket, WebSocketServer, type RawData } from "ws";
 
+import { coordinatorFailureMetadata } from "../src/coordinator-failure";
 import {
   earliestProvisioningWake,
   legacyAlarmKey,
@@ -34,6 +35,26 @@ const bridgeDataAttachmentKinds = new Set([
   "workspace-terminal",
   "runtime-adapter-agent",
 ]);
+
+export function logNodeCoordinatorFailure(
+  context:
+    | "job_queue"
+    | "websocket_message"
+    | "websocket_close_handler"
+    | "websocket_error_handler"
+    | "websocket_close"
+    | "request_handler"
+    | "shutdown",
+  error: unknown,
+): void {
+  console.error(
+    JSON.stringify({
+      event: "coordinator.node_failure",
+      context,
+      ...coordinatorFailureMetadata(error),
+    }),
+  );
+}
 
 export interface NodeUpgradeContext {
   request: IncomingMessage;
@@ -75,7 +96,7 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
       application_name: "crabbox-coordinator-jobs",
     });
     this.boss.on("error", (error) => {
-      console.error("coordinator job queue error", error);
+      logNodeCoordinatorFailure("job_queue", error);
     });
     this.pingInterval = setInterval(() => this.pingSockets(), 30_000);
     this.pingInterval.unref();
@@ -222,7 +243,7 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
       const message = webSocketData(data, isBinary);
       void this.runSocketOperation(nodeSocket, attachment, () => handlers.message(message)).catch(
         (error) => {
-          this.failSocket(nodeSocket, "message", error);
+          this.failSocket(nodeSocket, error);
         },
       );
     });
@@ -231,14 +252,14 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
       void this.runSocketOperation(nodeSocket, attachment, async () => {
         handlers.close(code, reason.toString());
       }).catch((error) => {
-        console.error("coordinator websocket close handler failed", error);
+        logNodeCoordinatorFailure("websocket_close_handler", error);
       });
     });
     nodeSocket.on("error", (socketError) => {
       void this.runSocketOperation(nodeSocket, attachment, async () => {
         handlers.error(socketError);
       }).catch((error) => {
-        console.error("coordinator websocket error handler failed", error);
+        logNodeCoordinatorFailure("websocket_error_handler", error);
       });
     });
   }
@@ -370,12 +391,12 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     }
   }
 
-  private failSocket(socket: NodeWebSocket, phase: string, error: unknown): void {
-    console.error(`coordinator websocket ${phase} handler failed`, error);
+  private failSocket(socket: NodeWebSocket, error: unknown): void {
+    logNodeCoordinatorFailure("websocket_message", error);
     try {
       socket.close(1011, "coordinator handler failed");
     } catch (closeError) {
-      console.error("coordinator websocket close failed", closeError);
+      logNodeCoordinatorFailure("websocket_close", closeError);
       try {
         socket.terminate();
       } catch {
