@@ -930,7 +930,7 @@ if ($LASTEXITCODE -ne 0) { throw "npm readiness failed" }
 if (-not (Test-Path -LiteralPath ` + psQuote(targetWindowsReadyRoot(target)) + `)) { throw "work root missing" }`)
 	}
 	if target.TargetOS == targetMacOS {
-		return sshReadyCommand(SSHTarget{}) + " && " + remotePortableShellInvocation("node --version >/dev/null && npm --version >/dev/null", nil)
+		return sshReadyCommand(SSHTarget{}) + " && " + remotePortableShellInvocation("node --version >/dev/null && npm --version >/dev/null")
 	}
 	return "test -x /usr/local/bin/crabbox-ready && /usr/local/bin/crabbox-ready >/tmp/crabbox-ready.log 2>&1"
 }
@@ -1710,10 +1710,6 @@ func isSSHCommandExitError(err error) bool {
 
 func sshArgs(target SSHTarget, remote string) []string {
 	return sshArgsWithOptions(target, remote, "10", "3")
-}
-
-func sshArgsNoInput(target SSHTarget, remote string) []string {
-	return sshArgsNoInputWithOptions(target, remote, "10", "3")
 }
 
 func shouldRetrySSHPort(err error) bool {
@@ -2521,7 +2517,7 @@ func remotePortableWorkloadCommand(workdir string, env map[string]string, envFil
 	}
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
-	b.WriteString(remotePortableShellInvocation(remoteBashLoginScript(body), nil))
+	b.WriteString(remotePortableShellInvocation(remoteBashLoginScript(body)))
 	b.WriteString(` "$1"`)
 	for _, argument := range arguments {
 		b.WriteByte(' ')
@@ -2530,7 +2526,7 @@ func remotePortableWorkloadCommand(workdir string, env map[string]string, envFil
 	return b.String() + ")"
 }
 
-func remotePortableShellInvocation(body string, arguments []string) string {
+func remotePortableShellInvocation(body string) string {
 	var b strings.Builder
 	// Resolve Bash after applying the command environment. Never retry a user
 	// workload based on its exit code: 127 can be the workload's own result.
@@ -2538,10 +2534,6 @@ func remotePortableShellInvocation(body string, arguments []string) string {
 	b.WriteString("/bin/sh -c ")
 	b.WriteString(shellQuote(script))
 	b.WriteString(" sh")
-	for _, word := range arguments {
-		b.WriteByte(' ')
-		b.WriteString(shellQuote(word))
-	}
 	return b.String()
 }
 
@@ -2621,13 +2613,6 @@ func writeRemoteCommandPrefix(b *strings.Builder, workdir string, env map[string
 	}
 }
 
-func singleEnvFile(envFile string) []string {
-	if strings.TrimSpace(envFile) == "" {
-		return nil
-	}
-	return []string{envFile}
-}
-
 func shellWords(words []string) []string {
 	out := make([]string, 0, len(words))
 	for _, w := range words {
@@ -2648,7 +2633,7 @@ func remoteMkdir(workdir string) string {
 func remoteResetWorkdir(workdir string) string {
 	parent := filepath.ToSlash(filepath.Dir(workdir))
 	script := "set -eu\n" + remoteMkdir(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\n" + remoteMkdir(workdir)
-	return remotePortableShellInvocation(script, nil)
+	return remotePortableShellInvocation(script)
 }
 
 func remoteExactGitRootFunction() string {
@@ -2877,7 +2862,7 @@ func remoteInvalidateSyncFingerprintForTarget(target SSHTarget, workdir string, 
 		return PowershellCommand("exit 0")
 	}
 	metadataScript := remoteSyncMetaDirScript()
-	shellCommand := func(script string) string { return remotePortableShellInvocation(script, nil) }
+	shellCommand := func(script string) string { return remotePortableShellInvocation(script) }
 	if plainManifest {
 		metadataScript = remotePlainManifestGitFunction() + remotePlainManifestSyncMetaDirScript()
 		shellCommand = remoteHermeticPOSIXControlCommand
@@ -3092,7 +3077,7 @@ fi
 	if hermetic {
 		return remoteHermeticPOSIXControlCommand(script)
 	}
-	return remotePortableShellInvocation(script, nil)
+	return remotePortableShellInvocation(script)
 }
 
 func syncManifestInputForTarget(target SSHTarget, manifestData, deletedData []byte) string {
@@ -3165,7 +3150,7 @@ with open(sys.argv[2], "wb") as handle:
 `
 	mkdir, pythonCommand := "mkdir -p ", "python3 -c "
 	metadataScript, cleanup := remoteSyncMetaDirScript(), remoteSyncAbandonedMetadataCleanup()
-	shellCommand := func(script string) string { return remotePortableShellInvocation(script, nil) }
+	shellCommand := func(script string) string { return remotePortableShellInvocation(script) }
 	if plainManifest {
 		mkdir, pythonCommand = "/bin/mkdir -p -- ", "/usr/bin/python3 -c "
 		metadataScript = remotePlainManifestGitFunction() + remotePlainManifestSyncMetaDirScript()

@@ -7203,7 +7203,7 @@ func TestPhaseMarkerParsingAndTimingJSON(t *testing.T) {
 }
 
 func TestPhaseMarkerWritersKeepStreamBuffersSeparate(t *testing.T) {
-	tracker := newCommandPhaseTracker(time.Now())
+	tracker := NewCommandPhaseTracker(time.Now())
 	stdoutWriter := &phaseMarkerWriter{tracker: tracker}
 	stderrWriter := &phaseMarkerWriter{tracker: tracker}
 
@@ -7228,7 +7228,7 @@ func TestPhaseMarkerWritersKeepStreamBuffersSeparate(t *testing.T) {
 }
 
 func TestPhaseMarkerWriterParsesCompleteLinesBeforePendingTruncation(t *testing.T) {
-	tracker := newCommandPhaseTracker(time.Now())
+	tracker := NewCommandPhaseTracker(time.Now())
 	writer := &phaseMarkerWriter{tracker: tracker}
 
 	if _, err := writer.Write([]byte("CRABBOX_PHASE:build\n" + strings.Repeat("x", phaseMarkerPendingBytes*2))); err != nil {

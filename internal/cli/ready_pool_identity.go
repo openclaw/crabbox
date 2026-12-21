@@ -130,12 +130,8 @@ func validateReadyPoolSeedIdentity(identity CoordinatorReadyPoolIdentityV1, inpu
 	return nil
 }
 
-func readyPoolIdentitiesEqual(left, right CoordinatorReadyPoolIdentityV1) bool {
-	return left == right
-}
-
 func validateTypedReadyPoolResponseIdentity(response CoordinatorReadyPoolResponse, expected CoordinatorReadyPoolIdentityV1) error {
-	if response.Entry.Identity == nil || !readyPoolIdentitiesEqual(*response.Entry.Identity, expected) {
+	if response.Entry.Identity == nil || *response.Entry.Identity != expected {
 		return Exit(7, "coordinator returned a mismatched typed ready-pool identity")
 	}
 	return nil

@@ -323,7 +323,7 @@ func remoteMissingToolsCommand(tools []string) string {
   fi
 done
 `)
-	return remotePortableShellInvocation(b.String(), nil)
+	return remotePortableShellInvocation(b.String())
 }
 
 func runWSL2RemoteCapabilityPreflight(ctx context.Context, target SSHTarget, workdir string, env map[string]string, envFiles []string, tools []string) (string, error) {
@@ -1331,7 +1331,7 @@ func remoteFailureCaptureCommand(workdir, remotePath, scriptPath string) string 
 }
 
 func remoteFailureCaptureCommandWithLimits(workdir, remotePath, scriptPath string, limits runDownloadLimits) string {
-	return remotePortableShellInvocation(remoteFailureCaptureScript(workdir, remotePath, scriptPath, limits), nil)
+	return remotePortableShellInvocation(remoteFailureCaptureScript(workdir, remotePath, scriptPath, limits))
 }
 
 func remoteFailureCaptureScript(workdir, remotePath, scriptPath string, limits runDownloadLimits) string {
@@ -1500,7 +1500,7 @@ printf '%s\n' "$out"
 
 func remoteRemoveFailureCaptureCommand(workdir, remotePath string) string {
 	script := "set -eu\ncd " + shellPathQuote(workdir) + "\nrm -f -- " + shellQuote(remotePath)
-	return remotePortableShellInvocation(script, nil)
+	return remotePortableShellInvocation(script)
 }
 
 const (

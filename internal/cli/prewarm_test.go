@@ -539,7 +539,7 @@ func TestReadyPoolRunBorrowCommitOmitsBranchRef(t *testing.T) {
 	if got := readyPoolRunBorrowCommit(cfg, repo); got != repo.Head {
 		t.Fatalf("empty actions ref should borrow exact local head: %q", got)
 	}
-	if !readyPoolRunAllowsMissingCommit(cfg, repo) {
+	if !readyPoolRunAllowsMissingCommit(cfg) {
 		t.Fatalf("empty actions ref should allow ref-only hydrated entries")
 	}
 
@@ -552,7 +552,7 @@ func TestReadyPoolRunBorrowCommitOmitsBranchRef(t *testing.T) {
 	if got := readyPoolRunBorrowCommit(cfg, repo); got != repo.Head {
 		t.Fatalf("sha actions ref should keep local commit filter: %q", got)
 	}
-	if readyPoolRunAllowsMissingCommit(cfg, repo) {
+	if readyPoolRunAllowsMissingCommit(cfg) {
 		t.Fatalf("sha actions ref should require exact commit")
 	}
 
@@ -570,7 +570,7 @@ func TestReadyPoolRunBorrowCommitOmitsBranchRef(t *testing.T) {
 	if got := readyPoolRunBorrowCommit(cfg, Repo{Root: dir, Head: head}); got != head {
 		t.Fatalf("checked-out actions branch should borrow exact head: %q", got)
 	}
-	if !readyPoolRunAllowsMissingCommit(cfg, Repo{Root: dir, Head: head}) {
+	if !readyPoolRunAllowsMissingCommit(cfg) {
 		t.Fatalf("checked-out actions branch should allow GitHub-runner ref-only entries")
 	}
 }

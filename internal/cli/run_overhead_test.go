@@ -92,7 +92,7 @@ func BenchmarkUploadRunScript(b *testing.B) {
 	b.SetBytes(int64(len(spec.Data)))
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := uploadRunScript(b.Context(), target, dir, spec); err != nil {
+		if err := uploadRunScriptAfter(b.Context(), target, dir, spec, ""); err != nil {
 			b.Fatal(err)
 		}
 	}

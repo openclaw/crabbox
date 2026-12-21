@@ -271,11 +271,6 @@ func formatExpandedPresetCommand(name string, command []string, shell bool, env 
 	return "expanded preset " + name + ": " + strings.Join(parts, " ")
 }
 
-func splitShellWords(value string) ([]string, error) {
-	words, _, err := splitShellWordsWithLiterals(value)
-	return words, err
-}
-
 func splitShellWordsWithLiterals(value string) ([]string, map[int]bool, error) {
 	words := []string{}
 	literals := map[int]bool{}

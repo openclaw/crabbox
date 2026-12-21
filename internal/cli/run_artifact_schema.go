@@ -1542,7 +1542,7 @@ func boundedSchemaViolations(validationErr *jsonschema.ValidationError) []schema
 			}
 			continue
 		}
-		path := boundedJSONPointer(current.InstanceLocation)
+		path := boundedSchemaLocation("", current.InstanceLocation)
 		keyword := boundedSchemaKeywordLocation(current)
 		key := path + "\x00" + keyword
 		if seen[key] {
@@ -1561,10 +1561,6 @@ func boundedSchemaViolations(validationErr *jsonschema.ValidationError) []schema
 		violations = append(violations, schemaViolation{Message: "artifact did not satisfy its JSON Schema"})
 	}
 	return violations
-}
-
-func boundedJSONPointer(tokens []string) string {
-	return boundedSchemaLocation("", tokens)
 }
 
 func boundedSchemaKeywordLocation(validationErr *jsonschema.ValidationError) string {

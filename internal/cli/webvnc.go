@@ -1241,7 +1241,7 @@ func webVNCResetDaemonLaunch(cfg Config, target SSHTarget, leaseID string, openP
 
 func (a App) startWebVNCDaemon(ctx context.Context, routing CommandRouting, leaseID string, controllerOwned bool, controllerOwnerID string, credentialInput *string, childEnvDenylist ...string) error {
 	args := prepareWebVNCDaemonArgs(routing.Args, controllerOwned)
-	localPort := webVNCDaemonLocalPortArg(args)
+	localPort := webVNCDaemonStringArg(args, "local-port")
 	if localPort != "" && !validWebVNCDaemonPort(localPort) {
 		return Exit(2, "invalid local WebVNC port %q", localPort)
 	}
@@ -1442,10 +1442,6 @@ func prepareWebVNCDaemonArgs(args []string, controllerOwned bool) []string {
 		prefix = append(prefix, "--no-provider-side-effects=true")
 	}
 	return append(prefix, out...)
-}
-
-func webVNCDaemonLocalPortArg(args []string) string {
-	return webVNCDaemonStringArg(args, "local-port")
 }
 
 func webVNCDaemonStringArg(args []string, name string) string {
@@ -2118,7 +2114,7 @@ func localWebVNCDaemonStatusLocked(leaseID string) (localWebVNCDaemon, error) {
 		return status, nil
 	}
 	if status.LocalPort == "" {
-		status.LocalPort = webVNCDaemonLocalPortArg(strings.Fields(status.Command))
+		status.LocalPort = webVNCDaemonStringArg(strings.Fields(status.Command), "local-port")
 	}
 	if status.LocalPort != "" && !validWebVNCDaemonPort(status.LocalPort) {
 		status.Stale = true

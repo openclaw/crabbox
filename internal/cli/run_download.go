@@ -121,10 +121,6 @@ func rejectCaptureDownloadCollision(label, capturePath string, download runDownl
 	return nil
 }
 
-func preflightProofOutputPath(proofPath, captureStdout, captureStderr string, downloads []string) error {
-	return preflightRunOutputCollisions("emit proof", proofPath, captureStdout, captureStderr, downloads)
-}
-
 func preflightRunOutputCollisions(label, path, captureStdout, captureStderr string, downloads []string) error {
 	if path == "" {
 		return nil

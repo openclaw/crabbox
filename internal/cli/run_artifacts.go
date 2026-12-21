@@ -36,7 +36,7 @@ func requireRunArtifactGlobs(ctx context.Context, target SSHTarget, workdir stri
 	if err := validateRequiredRunArtifactGlobTarget(target, globs); err != nil {
 		return "", err
 	}
-	remote := remoteRequireArtifactGlobsCommand(target, workdir, globs)
+	remote := remoteRunArtifactShellCommand(target, runArtifactRequireScript(workdir, globs))
 	out, err := runSSHCombinedOutput(ctx, target, remote)
 	if err != nil {
 		return strings.TrimSpace(out), Exit(7, "require artifacts: %v: %s", err, strings.TrimSpace(out))
@@ -146,14 +146,6 @@ func safeArtifactGlob(glob string) bool {
 		}
 	}
 	return regexp.MustCompile(`^[A-Za-z0-9_./*?@+=:,-]+$`).MatchString(glob)
-}
-
-func remoteCollectArtifactGlobsCommand(target SSHTarget, workdir, remotePath string, globs []string) string {
-	return remoteRunArtifactShellCommand(target, runArtifactCollectScript(workdir, remotePath, globs))
-}
-
-func remoteRequireArtifactGlobsCommand(target SSHTarget, workdir string, globs []string) string {
-	return remoteRunArtifactShellCommand(target, runArtifactRequireScript(workdir, globs))
 }
 
 func remoteRemoveRunArtifactCommand(target SSHTarget, workdir, remotePath string) string {
