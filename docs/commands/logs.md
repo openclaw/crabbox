@@ -21,17 +21,15 @@ from the `run.started` event in [`events`](events.md).
 ## What gets stored
 
 When `crabbox run` executes against a coordinator, it streams the remote
-process stdout and stderr to your terminal *and* records a bounded copy on the
-coordinator. The retained log is the combined command output, capped at 8 MiB
+process stdout and stderr to your terminal. It scrubs the retained stream
+before writing a bounded copy to the coordinator. The retained log is the combined command output, capped at 8 MiB
 per run; the coordinator stores it in 64 KiB chunks so a noisy parallel run
 stays within per-value storage limits. Aggregate storage is separately bounded
-by `CRABBOX_RUN_LOG_BUDGET_BYTES` (512 MiB by default). The configured
-`CRABBOX_RUN_RETENTION_DAYS` (30 by default) is a maximum: older terminal logs
-can be evicted sooner under storage pressure. Running logs and run records are
-preserved. Evicted reads return `log evicted under storage pressure` in the
-CLI, portal, and API, with `run.logEvicted: "storage_pressure"` in JSON.
-Age-expired logs return `log expired under retention policy` and
-`run.logEvicted: "retention"`.
+by `CRABBOX_RUN_LOG_BUDGET_BYTES` (512 MiB by default). The run owner and explicitly granted readers can retrieve workload logs
+for up to 30 days. Operators can shorten that period with
+`CRABBOX_RUN_RETENTION_DAYS`. Capacity pressure can evict the payload sooner.
+Expired workload endpoints deny access. The operational summary and current
+signed receipt can remain available for up to 12 calendar months.
 
 When output exceeds the cap, Crabbox keeps the most recent 8 MiB, starting
 at a whole UTF-8 character, and marks the run as truncated. The oldest

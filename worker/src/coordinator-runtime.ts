@@ -100,13 +100,24 @@ export async function earliestProvisioningWake(
   return typeof at === "number" && Number.isFinite(at) ? at : Date.now();
 }
 
+export const evidenceDuePrefix = "run-evidence-due:";
+export const evidenceWakeKey = "maintenance:run-evidence-wake";
+
+export async function earliestEvidenceWake(
+  storage: CoordinatorStorageView,
+): Promise<number | undefined> {
+  const at = await storage.get<number>(evidenceWakeKey);
+  return typeof at === "number" && Number.isFinite(at) ? at : undefined;
+}
+
 export async function mergedCoordinatorWake(
   storage: CoordinatorStorageView,
 ): Promise<number | undefined> {
   const legacy = await storage.get<number | null>(legacyAlarmKey);
   const provisioning = await earliestProvisioningWake(storage);
-  if (legacy == null) return provisioning;
-  return provisioning === undefined ? legacy : Math.min(legacy, provisioning);
+  const evidence = await earliestEvidenceWake(storage);
+  const time = Math.min(legacy ?? Infinity, provisioning ?? Infinity, evidence ?? Infinity);
+  return Number.isFinite(time) ? time : undefined;
 }
 
 export async function setLegacyWake(storage: CoordinatorStorageView, time?: number): Promise<void> {
@@ -305,6 +316,7 @@ export function coordinatorRequestQueue(request: Request): CoordinatorRequestQue
       path[2] === "mac-hosts" ||
       path[2] === "aws-orphan-sweep" ||
       path[2] === "azure-orphan-sweep" ||
+      path[2] === "legacy-evidence" ||
       (path[2] === "leases" && method === "POST"))
   ) {
     return "direct";

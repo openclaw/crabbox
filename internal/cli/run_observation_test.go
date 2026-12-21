@@ -49,7 +49,7 @@ func TestRunObservationDelegatedAppRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.RecordingState != "terminal" || record.LeaseID != "mod_test" || record.Slug != "module-runtime-test" || record.ExitCode == nil || *record.ExitCode != 0 || record.CaptureScope != "provider-run" {
+	if record.RecordingState != "terminal" || record.LeaseID != "" || record.Slug != "" || record.CommandDisplay != "script" || record.ExitCode == nil || *record.ExitCode != 0 || record.CaptureScope != "provider-run" {
 		t.Fatalf("record=%+v", record)
 	}
 	if log != "fixture command stdout\nfixture command stderr\n" || !strings.Contains(stderr.String(), "fixture provider planning") {
@@ -71,7 +71,7 @@ func TestRunObservationDirectAppWithoutTimingOutput(t *testing.T) {
 		t.Fatalf("records=%+v err=%v", records, err)
 	}
 	record := records[0]
-	if record.LeaseID != localContainerRunSessionTestLeaseID || record.Slug != "session-slug" || record.RecordingState != "terminal" || record.ExitCode == nil || *record.ExitCode != 0 || record.TotalMs <= 0 || record.CaptureScope != "provider-run" {
+	if record.LeaseID != localContainerRunSessionTestLeaseID || record.Slug != "" || record.RecordingState != "terminal" || record.ExitCode == nil || *record.ExitCode != 0 || record.TotalMs <= 0 || record.CaptureScope != "provider-run" {
 		t.Fatalf("record=%+v", record)
 	}
 	if !strings.Contains(stderr.String(), "run="+record.ID) || strings.Contains(stderr.String(), `"commandMs"`) {
@@ -116,7 +116,7 @@ func TestRunObservationCapturesOnlyCommandWriters(t *testing.T) {
 	if !strings.Contains(terminalErr.String(), "unrelated provider hint") || terminalOut.String() != "stdout marker\n" {
 		t.Fatal("terminal behavior changed")
 	}
-	if record.LeaseID != "lease-fixture" || record.CaptureScope != "workload" || record.RecordingState != "terminal" || record.Source != "local" {
+	if record.LeaseID != "" || record.CaptureScope != "workload" || record.RecordingState != "terminal" || record.Source != "local" {
 		t.Fatalf("record=%+v", record)
 	}
 }

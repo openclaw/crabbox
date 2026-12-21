@@ -642,7 +642,7 @@ CRABBOX_DAYTONA_*                 optional Daytona API, snapshot, target, user, 
 OVH_APPLICATION_KEY               required for coordinator-provisioned OVHcloud leases, with OVH_APPLICATION_SECRET and OVH_CONSUMER_KEY
 CRABBOX_OVH_PROJECT_ID            required OVHcloud project for coordinator-provisioned leases
 CRABBOX_OVH_REGION                required default OVHcloud region
-CRABBOX_RUN_RETENTION_DAYS        maximum terminal log retention; default 30 days, minimum 1
+CRABBOX_RUN_RETENTION_DAYS        workload retention in days, default and maximum 30, minimum 1
 CRABBOX_RUN_LOG_BUDGET_BYTES      aggregate stored log budget; default 536870912 (512 MiB), positive integer bytes
 CRABBOX_GITHUB_CLIENT_ID          required for browser login
 CRABBOX_GITHUB_CLIENT_SECRET      required for browser login

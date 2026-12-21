@@ -18,7 +18,7 @@ import (
 const admissionTestRunID = "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func admissionTestResponse(w http.ResponseWriter, req *http.Request, state, phase string) {
-	json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: state, Phase: phase, Command: []string{"true"}, LeaseID: "cbx_test"}})
+	json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: state, Phase: phase, Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"}), LeaseID: "cbx_test"}})
 }
 
 func TestRunAdmissionUsesReplaySafeRoute(t *testing.T) {
@@ -103,7 +103,7 @@ func TestRunAdmissionRecoversCommittedResponseWithoutChangingBinding(t *testing.
 			conn.Close()
 			return
 		}
-		json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"true"}}})
+		json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"})}})
 	}))
 	defer server.Close()
 	original := []string{"true"}
@@ -160,7 +160,7 @@ func TestRunAdmissionRejectsMismatchedRepliesWithoutRetry(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				calls++
-				run := CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"true"}}
+				run := CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"})}
 				if mismatch == "identity" {
 					run.ID = "run_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 				} else {
@@ -183,7 +183,7 @@ func TestRunAdmissionRejectsResponseAfterCancellation(t *testing.T) {
 	defer cancel()
 	client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		cancel()
-		body, _ := json.Marshal(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"true"}}})
+		body, _ := json.Marshal(CoordinatorRunResponse{Run: CoordinatorRun{ID: admissionTestRunID, State: "running", Phase: "starting", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"})}})
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
 	rec := newRunRecorder(ctx, client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
@@ -218,7 +218,7 @@ func TestRunAdmissionCannotReuseFieldsFromFailedDecode(t *testing.T) {
 		calls++
 		body := `{"run":{"id":"` + admissionTestRunID + `","state":"running","phase":"starting"}}`
 		if calls == 1 {
-			body = `{"run":{"id":"` + admissionTestRunID + `","state":"running","phase":"starting","command":["true"],"eventCount":"malformed"}}`
+			body = `{"run":{"id":"` + admissionTestRunID + `","state":"running","phase":"starting","command":["command"],"commandSHA256":"` + commandSHA256([]string{"true"}) + `","eventCount":"malformed"}}`
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
@@ -257,7 +257,7 @@ func TestRunAdmissionFailureFinalizesOriginalRequestAfterTimeout(t *testing.T) {
 			if !ok || !deadline.Equal(started.Add(runAdmissionBudget+runRecorderFinishTimeout)) {
 				t.Fatalf("terminal deadline=%v", deadline)
 			}
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"run":{"id":"` + admissionTestRunID + `","state":"failed","phase":"failed","exitCode":7,"command":["true"],"admissionFailedBeforeWork":true,"endedAt":"2026-09-13T00:00:00Z"}}`))}, nil
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"run":{"id":"` + admissionTestRunID + `","state":"failed","phase":"failed","exitCode":7,"command":["command"],"commandSHA256":"` + commandSHA256([]string{"true"}) + `","admissionFailedBeforeWork":true,"endedAt":"2026-09-13T00:00:00Z"}}`))}, nil
 		})}}
 		var log bytes.Buffer
 		source := CoordinatorRunSource{Repository: "example/project", Head: strings.Repeat("a", 40)}
@@ -344,7 +344,7 @@ func TestRunAdmissionFailureRequiresCompleteTerminalAcknowledgment(t *testing.T)
 		{"different command", func(r map[string]any) { r["command"] = []string{"different"} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			run := map[string]any{"id": admissionTestRunID, "state": "failed", "phase": "failed", "exitCode": 7, "commandMs": 0, "command": []string{"true"}, "admissionFailedBeforeWork": true, "endedAt": "2026-09-13T00:00:00Z"}
+			run := map[string]any{"id": admissionTestRunID, "state": "failed", "phase": "failed", "exitCode": 7, "commandMs": 0, "command": []string{"command"}, "commandSHA256": commandSHA256([]string{"true"}), "admissionFailedBeforeWork": true, "endedAt": "2026-09-13T00:00:00Z"}
 			test.change(run)
 			body, err := json.Marshal(map[string]any{"run": run})
 			if err != nil {

@@ -1201,6 +1201,16 @@ export interface RunSource {
 }
 
 export interface RunRecord {
+  evidenceVersion?: 1;
+  evidenceAttributionIncomplete?: boolean;
+  evidenceDueAt?: number;
+  legacySummaryOnly?: boolean;
+  retainedLogSHA256?: string;
+  readers?: string[];
+  sealedStreams?: Partial<Record<"stdout" | "stderr", boolean>>;
+  estimatedHourlyUSD?: number;
+  commandSHA256?: string;
+  workloadEvidenceVersion?: 1;
   leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;
@@ -1239,6 +1249,10 @@ export interface RunRecord {
   eventCount?: number;
   endedAt?: string;
   terminalReceipt?: TerminalRunReceipt;
+  legacyReceiptSignatureSHA256?: string;
+  legacySlugSHA256?: string;
+  legacyClient?: boolean;
+  legacyAdmissionPrincipal?: string;
   terminalFinishSHA256?: string;
   terminalLogPrefix?: string;
   createRequestSHA256?: string;
@@ -1246,7 +1260,7 @@ export interface RunRecord {
 }
 
 export interface TerminalRunReceipt {
-  schema_version: 2;
+  schema_version: 2 | 3;
   receipt_type: "terminal";
   started_at: string;
   ended_at: string;
@@ -1269,6 +1283,7 @@ export interface TerminalRunReceipt {
 }
 
 export interface RunCreateRequest {
+  commandSHA256?: string;
   leaseBinding?: boolean;
   leaseID?: string;
   provider?: string;
@@ -1356,6 +1371,7 @@ export interface ExternalRunnerRecord {
 }
 
 export interface RunEventRecord {
+  evidenceVersion?: 1;
   runID: string;
   seq: number;
   type: string;

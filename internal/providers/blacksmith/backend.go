@@ -182,12 +182,16 @@ func (b *blacksmithBackend) Run(ctx context.Context, req core.RunRequest) (runRe
 		}
 	}()
 	fmt.Fprintf(b.rt.Stderr, "provider=blacksmith-testbox id=%s sync=delegated auth=blacksmith\n", leaseID)
-	stdoutCapture, stdoutCapturePath, stdoutCleanup, err := b.openFailureStreamCapture("stdout")
+	historySource := ""
+	if req.Observation != nil {
+		historySource = "local"
+	}
+	stdoutCapture, stdoutCapturePath, stdoutCleanup, err := b.openFailureStreamCapture("stdout", historySource != "")
 	if err != nil {
 		return core.RunResult{}, err
 	}
 	defer stdoutCleanup()
-	stderrCapture, stderrCapturePath, stderrCleanup, err := b.openFailureStreamCapture("stderr")
+	stderrCapture, stderrCapturePath, stderrCleanup, err := b.openFailureStreamCapture("stderr", historySource != "")
 	if err != nil {
 		return core.RunResult{}, err
 	}
@@ -369,7 +373,7 @@ func (b *blacksmithBackend) Run(ctx context.Context, req core.RunRequest) (runRe
 	if req.TimingJSON {
 		appendFailure("timing report", core.WriteTimingJSON(b.rt.Stderr, currentReport()), 1)
 	}
-	if strings.TrimSpace(req.EmitProof) != "" {
+	if req.Observation == nil && strings.TrimSpace(req.EmitProof) != "" {
 		artifacts, proofErr := persistBlacksmithRunArtifacts(req.Repo.Root, leaseID, result.ExitCode, commandDuration, total, currentReport(), stdoutData, stderrData, result)
 		appendFailure("proof", proofErr, core.ExitCodeForError(proofErr, 1))
 		if proofErr == nil {
@@ -378,6 +382,7 @@ func (b *blacksmithBackend) Run(ctx context.Context, req core.RunRequest) (runRe
 	}
 	if result.ExitCode != 0 {
 		local, bytes, bundleErr := core.CaptureLocalFailureBundle(leaseID, core.FailureCaptureMetadata{
+			HistorySource: historySource, RunID: req.RunID,
 			Provider:   blacksmithTestboxProvider,
 			LeaseID:    leaseID,
 			Slug:       slug,
@@ -845,7 +850,10 @@ func (b *blacksmithBackend) warmupLease(ctx context.Context, repo core.Repo, rec
 	return published, nil
 }
 
-func (b *blacksmithBackend) openFailureStreamCapture(label string) (io.WriteCloser, string, func(), error) {
+func (b *blacksmithBackend) openFailureStreamCapture(label string, recorded bool) (io.WriteCloser, string, func(), error) {
+	if recorded {
+		return core.NewCappedFailureBundleStream(nil), "", func() {}, nil
+	}
 	file, err := os.CreateTemp("", "crabbox-blacksmith-failure-*."+label+".log")
 	if err != nil {
 		return nil, "", func() {}, core.Exit(2, "blacksmith failure bundle %s temp: %v", label, err)

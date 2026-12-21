@@ -883,7 +883,9 @@ name=value` for other placeholders. Profile doctor checks run before the remote
 command when the selected profile enables them, so missing Node, pnpm, Docker,
 Compose, or disk prerequisites fail before the expensive lane starts.
 
-Use `--emit-proof <path>` to render a Markdown `## Real behavior proof` block
+For runs recorded in local or coordinator history, `--emit-proof <path>`
+writes a private Markdown reference. Readers use their own current access to
+retrieve the workload. For runs without history, use `--emit-proof <path>` to render a Markdown `## Real behavior proof` block
 after a successful run, derived from run metadata, the expanded command,
 selected live console output, collected artifact paths, and the
 `--proof-template` or preset template. Keep proof templates in repo config so
@@ -892,7 +894,7 @@ context-neutral; put patch- or fix-specific claims in repository-owned template
 fields only when the run actually proves them.
 
 Use `--attest <path>` to write a signed receipt after a command completes,
-including non-zero exits. SSH terminal receipts use schema v2 and bind the final
+including non-zero exits. SSH terminal receipts use schema v3 and bind the final
 run outcome, raw command digest, timing, retained-log digest, and full observed
 stream digest. Delegated providers retain schema v1 when they report a
 definitive command exit. Check local receipts with [`crabbox verify`](verify.md).
@@ -900,7 +902,7 @@ Secondary cleanup errors do not suppress a receipt for an already-observed
 delegated command exit; provider/transport failures without a definitive exit
 do not produce that receipt.
 
-Brokered runs submit a schema v2 terminal receipt with the finish request even
+Brokered runs submit a schema v3 terminal receipt with the finish request even
 when `--attest` is omitted. The CLI verifies that the coordinator returns the
 exact persisted receipt before treating the finish as recorded, so a
 coordinator that predates receipt storage fails closed instead of silently
@@ -1036,14 +1038,14 @@ Use `--capture-stdout <path>` when stdout is binary or terminal-hostile. Crabbox
 writes the remote stdout bytes directly to the local file, leaves stderr on the
 terminal, and skips stdout run-log/event capture. `--capture-stderr <path>`
 works the same way for stderr. Both are SSH-run-only; delegated providers reject
-them. When `--emit-proof` is also set, the proof includes the safely escaped
+them. For runs without history, `--emit-proof` includes the safely escaped
 local capture path and final byte count for each redirected stream, but never
 reads or embeds the captured bytes. Any other live console output remains in
 the proof's redacted tail excerpt.
 
 When the remote command exits non-zero, Crabbox writes a local-only
-`.crabbox/captures/*.tar.gz` failure bundle by default. POSIX SSH-backed bundles
-include the current run's uploaded script file (when available), redacted
+`.crabbox/captures/*.tar.gz` failure bundle by default. For a recorded run the bundle contains a private history reference.
+For runs without history, POSIX SSH-backed bundles include the current run's uploaded script file (when available), redacted
 env/config summaries, timing JSON, command stdout/stderr, common debug paths such as `test-results`,
 `playwright-report`, `coverage`, JUnit XML files, nearby `*.log` files, and a
 gateway log tail when a known gateway log path exists. The exact `.crabbox/scripts`
@@ -1055,8 +1057,8 @@ entries are capped to keep bundles bounded; explicit `--capture-stdout` /
 `--capture-stderr` files are included as caller-created local files.
 Remote archive entries are confined to the bundle subtree; unsafe links and
 special files are omitted.
-`--capture-on-fail` remains accepted as a compatibility alias. Crabbox does not
-redact captured files; the caller owns redaction before sharing them.
+`--capture-on-fail` remains accepted as a compatibility alias. Downloaded files and media can contain private content. The recipient controls
+any further copies.
 
 When the project capture destination is unwritable, automatic bundles fall
 back to the Crabbox user state directory's `captures/` subdirectory. The

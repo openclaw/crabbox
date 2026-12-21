@@ -64,8 +64,19 @@ import {
   retainedReconcileDue,
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
+import {
+  evidenceDeadline,
+  workloadRetentionDays,
+  sanitizeRunSource,
+  runEventSummary,
+  validCommandDigest,
+  workloadCategory,
+  workloadCategories,
+  sanitizeRunClassification,
+} from "./run-evidence";
 import { runCandidatePages, type RunHint } from "./run-history";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
+import { commandSHA256 } from "./run-receipt";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
@@ -218,6 +229,7 @@ import {
   validCIDRs,
   validatedCIDRs,
   workspaceProviderKeyPrefix,
+  isCanonicalProviderClass,
   type LeaseConfig,
   type LeaseConfigDefaults,
 } from "./config";
@@ -233,6 +245,7 @@ import {
   coordinatorRequestQueue,
   coordinatorRequestPublishesRunEvents,
   legacyAlarmKey,
+  earliestEvidenceWake,
   setLegacyWake,
   type CoordinatorRuntime,
   type CoordinatorStorage,
@@ -587,12 +600,10 @@ import type {
   RunEventRequest,
   RunFinishRequest,
   RunRecord,
-  RunSource,
   RunTelemetryRequest,
   RunTelemetrySummary,
   TargetOS,
   TerminalRunReceipt,
-  TestFailure,
   TestResultSummary,
   TailscaleMetadata,
   WindowsMode,
@@ -661,9 +672,7 @@ const defaultAWSOrphanSweepIntervalSeconds = 60 * 60;
 const defaultAWSOrphanSweepGraceSeconds = 15 * 60;
 const defaultAzureOrphanSweepIntervalSeconds = 60 * 60;
 const defaultAzureOrphanSweepGraceSeconds = 15 * 60;
-const terminalRunPruneBatchSize = 128;
 const runtimeAdapterDeleteBatchSize = 16;
-const defaultTerminalRunRetentionDays = 30;
 const runPruneCursorKey = "maintenance:run-prune-cursor";
 const externalRunnerListLimit = 200;
 export const EXTERNAL_RUNNER_FRESHNESS = 2 * 60 * 60_000;
@@ -1331,6 +1340,8 @@ export class FleetCoordinator {
       this.state.storage,
       runLogBudget(this.env.CRABBOX_RUN_LOG_BUDGET_BYTES),
       (id) => this.activeRunLogReaders.has(id),
+      workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+      (write) => this.commitRunEvidence(write),
     ));
   }
   private readonly poolAccess: ReadyPoolAccess;
@@ -1510,9 +1521,12 @@ export class FleetCoordinator {
     // Capacity reads must not trigger restoration or unrelated maintenance.
     if (
       request.method === "GET" &&
-      ["v1/capacity", "v1/metrics", "v1/internal/pool-metrics"].includes(
-        pathParts(request).join("/"),
-      )
+      [
+        "v1/capacity",
+        "v1/metrics",
+        "v1/internal/pool-metrics",
+        "v1/admin/legacy-evidence",
+      ].includes(pathParts(request).join("/"))
     )
       return;
     try {
@@ -1607,6 +1621,30 @@ export class FleetCoordinator {
       }
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity/run-logs") {
         return json(await this.runLogStorage().capacity());
+      }
+      if (pathParts(request).join("/") === "v1/admin/legacy-evidence") {
+        if (request.headers.get("x-crabbox-auth") !== "bearer" || !isAdminRequest(request))
+          return notFound();
+        const headers = { "cache-control": "private, no-store" };
+        if (request.method === "GET") {
+          const after = new URL(request.url).searchParams.get("after");
+          if (after && !/^run_[a-zA-Z0-9_-]{1,128}$/.test(after))
+            return json({ error: "invalid_cursor" }, { status: 400 });
+          return json(await this.runLogStorage().inventoryLegacy(after, Date.now()), { headers });
+        }
+        if (request.method !== "POST") return notFound();
+        const { id, review } = await readJson<{ id?: unknown; review?: unknown }>(request);
+        if (
+          typeof id !== "string" ||
+          !/^run_(?:[a-f0-9]{12}|[a-f0-9]{32})$/.test(id) ||
+          typeof review !== "string" ||
+          !/^[a-f0-9]{64}$/.test(review)
+        )
+          return json({ error: "invalid_review" }, { status: 400 });
+        const complete = await this.runLogStorage().expireEvidence(id, Date.now(), review);
+        return complete === undefined
+          ? json({ error: "review_changed_or_busy" }, { status: 409 })
+          : json({ id, complete }, { headers });
       }
       const bridgeFailure = await this.prepareBridgeRequest(request);
       if (bridgeFailure) return bridgeFailure;
@@ -1769,7 +1807,7 @@ export class FleetCoordinator {
         return await this.adminLeaseRoute(request, parts[3], parts[4]);
       }
       if (method === "GET" && parts.join("/") === "v1/runs") {
-        return await this.listRuns(request);
+        return privateRunResponse(await this.listRuns(request));
       }
       if (method === "GET" && parts.join("/") === "v1/runners") {
         return await this.listExternalRunners(request);
@@ -1778,13 +1816,13 @@ export class FleetCoordinator {
         return await this.syncExternalRunners(request);
       }
       if (method === "POST" && parts.join("/") === "v1/runs") {
-        return await this.createRun(request);
+        return privateRunResponse(await this.createRun(request));
       }
       if (method === "POST" && parts.join("/") === "v1/artifacts/uploads") {
         return await this.createArtifactUploads(request);
       }
       if (parts[0] === "v1" && parts[1] === "runs" && parts[2]) {
-        return await this.runRoute(request, parts[2], parts[3]);
+        return privateRunResponse(await this.runRoute(request, parts[2], parts[3]));
       }
       if (parts[0] === "v1" && parts[1] === "checkpoints") {
         return await this.checkpointRoute(request, parts);
@@ -3238,11 +3276,10 @@ export class FleetCoordinator {
     const limit = Math.min(finiteControlNumber(input.limit) ?? 100, 500);
     const events = await this.state.runExclusive(async () => {
       const run = runID ? await this.getRun(runID) : undefined;
-      const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
       if (
         !run ||
         (await this.runRequesterIsRestricted(run)) ||
-        !this.runReadableToControl(run, attachment, lease)
+        !this.runReadableToControl(run, attachment)
       ) {
         return undefined;
       }
@@ -3254,6 +3291,13 @@ export class FleetCoordinator {
     }
     if (!(await this.activeBridgeGrantIsCurrent(socket, attachment))) return;
     if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
+      return;
+    const current = await this.getRun(runID);
+    if (
+      !current ||
+      !this.runReadableToControl(current, attachment) ||
+      (await this.runRequesterIsRestricted(current))
+    )
       return;
     const nextSeq = events.at(-1)?.seq ?? after;
     attachment.subscriptions = { ...attachment.subscriptions, [runID]: nextSeq };
@@ -10203,7 +10247,7 @@ export class FleetCoordinator {
       return portalAdmin(await this.portalAdminView(request), request, tab);
     }
     if (method === "GET" && parts[1] === "runs" && parts[2]) {
-      return await this.portalRunRoute(request, parts[2], parts[3]);
+      return privateRunResponse(await this.portalRunRoute(request, parts[2], parts[3]));
     }
     if (
       method === "GET" &&
@@ -10754,14 +10798,12 @@ export class FleetCoordinator {
           return false;
         }
         await this.ensureRunLeaseAttribution(run);
-        return (
-          this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request, lease)
-        );
+        return this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request);
       },
     );
     return portalLeaseDetail(
       this.publicLeaseRecord(lease),
-      visibleRuns.map(publicRunRecord),
+      visibleRuns.map((run) => this.runSummary(run, request)),
       this.leaseBridgeStatus(lease),
       {
         canManage: this.leaseManageableByRequest(lease, request, isAdminRequest(request)),
@@ -11373,28 +11415,38 @@ export class FleetCoordinator {
     action?: string,
   ): Promise<Response> {
     const run = await this.getRun(runID);
-    const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-    if (!run || !(await this.runReadableToRequest(run, request, lease))) {
+    if (!run || !(await this.runReadableToRequest(run, request))) {
       return notFound();
     }
     if (request.method.toUpperCase() !== "GET") {
       return json({ error: "not_found" }, { status: 404 });
     }
-    if (action === "logs") {
-      return this.runLogResponse(runID);
-    }
+    const workload = this.workloadReader(run, requestOwner(request), requestOrg(request, this.env));
+    if (action === "logs")
+      return workload && run.workloadEvidenceVersion === 1
+        ? this.runLogResponse(runID, request)
+        : notFound();
     if (action === "events") {
+      if (!workload) return notFound();
       const url = new URL(request.url);
-      const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
-      const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      return json({
+        events: await this.runEvents(
+          runID,
+          finiteQueryNumber(url.searchParams.get("after")) ?? 0,
+          clampLimit(url.searchParams.get("limit"), 500),
+        ),
+      });
     }
-    if (action === undefined) {
-      const [events, log] = await Promise.all([
-        this.runEvents(runID, 0, 100),
-        this.readRunLogTail(runID, 12 * 1024),
-      ]);
-      return portalRunDetail(publicRunRecord(run), events, log);
+    if (!action) {
+      const projected = this.runSummary(run, request);
+      if (workload && run.workloadEvidenceVersion === 1 && run.results)
+        projected.results = boundedTestResults(run.results, this.env);
+      const events = workload ? await this.runEvents(runID, 0, 100) : [];
+      const log =
+        workload && run.workloadEvidenceVersion === 1
+          ? await this.readRunLogTail(runID, 12 * 1024)
+          : "";
+      return portalRunDetail(projected, events, log);
     }
     return json({ error: "not_found" }, { status: 404 });
   }
@@ -16966,6 +17018,16 @@ export class FleetCoordinator {
       (!org || orgMatchesForFilter(lease.org, org));
   }
 
+  private commitRunEvidence<T>(write: (storage: CoordinatorStorageView) => Promise<T>): Promise<T> {
+    if (!this.state.provisioning) return this.state.storage.transaction(write);
+    return this.state.provisioning.commitAndWake(async (storage) => {
+      // Native migration has already preserved any pre-existing alarm. Mark a
+      // fresh store before the first evidence wake becomes the native alarm.
+      if ((await storage.get(legacyAlarmKey)) === undefined) await setLegacyWake(storage);
+      return write(storage);
+    });
+  }
+
   private async createRun(request: Request, requestedRunID?: string): Promise<Response> {
     if (requestedRunID !== undefined && !/^run_[a-f0-9]{32}$/.test(requestedRunID)) {
       return json({ error: "invalid_run_id" }, { status: 400 });
@@ -16973,24 +17035,29 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const input = await readJson<RunCreateRequest>(request);
+    if (!validAdmissionCommand(input))
+      return json({ error: "invalid_command_binding" }, { status: 400 });
     const leaseID = input.leaseID ?? "";
     if (leaseID && !validLeaseID(leaseID)) {
       return json({ error: "invalid_lease_id" }, { status: 400 });
     }
-    const createRequestSHA256 = requestedRunID ? await runAdmissionFingerprint(input) : undefined;
+    const createRequestSHA256 = await runAdmissionFingerprint(input);
+    const principal =
+      input.commandSHA256 === undefined ? await legacyAdmissionPrincipal(request) : undefined;
     const id = requestedRunID ?? newRunID();
     const now = new Date().toISOString();
-    const committed = await this.state.storage.transaction(async (storage) => {
+    const committed = await this.commitRunEvidence(async (storage) => {
       const existing = await storage.get<RunRecord>(runKey(id));
       if (existing) {
         if (
           existing.owner !== owner ||
           existing.org !== org ||
+          (existing.legacyAdmissionPrincipal && existing.legacyAdmissionPrincipal !== principal) ||
           (await this.runRequesterIsRestricted(existing, storage))
         ) {
           return { kind: "missing" as const };
         }
-        if (!createRequestSHA256 || existing.createRequestSHA256 !== createRequestSHA256) {
+        if (!requestedRunID || existing.createRequestSHA256 !== createRequestSHA256) {
           return { kind: "conflict" as const };
         }
         return { kind: "replay" as const, run: existing };
@@ -17004,9 +17071,11 @@ export class FleetCoordinator {
       ) {
         return { kind: "missing" as const };
       }
-      const run = this.initialRunRecord(id, owner, org, input, now, lease);
-      if (createRequestSHA256) run.createRequestSHA256 = createRequestSHA256;
+      const run = await this.initialRunRecord(id, request, input, now, lease);
+      run.createRequestSHA256 = createRequestSHA256;
+      if (principal) run.legacyAdmissionPrincipal = principal;
       const event = boundedRunEvent(id, 1, now, { type: "run.started", phase: "starting" });
+      await this.runLogStorage().setDeadline(storage, run, evidenceDeadline(run, "diagnostic"));
       await storage.put(runKey(id), run);
       await storage.put(runEventKey(id, 1), event);
       return { kind: "created" as const, run, event };
@@ -17016,41 +17085,51 @@ export class FleetCoordinator {
       return json({ error: "run_id_conflict" }, { status: 409 });
     }
     if (committed.kind === "created") await this.broadcastRunEvent(committed.run, committed.event);
-    return json(
-      { run: publicRunRecord(committed.run) },
-      {
-        status: committed.kind === "created" ? 201 : 200,
-      },
+    return runAdmissionResponse(
+      committed.run,
+      input,
+      principal,
+      createRequestSHA256,
+      committed.kind === "created" ? 201 : 200,
     );
   }
 
-  private initialRunRecord(
+  private async initialRunRecord(
     id: string,
-    owner: string,
-    org: string,
+    request: Request,
     input: RunCreateRequest,
     now: string,
     lease?: LeaseRecord,
-  ): RunRecord {
+  ): Promise<RunRecord> {
     const leaseID = input.leaseID ?? "";
     const command = Array.isArray(input.command) ? input.command.map(String) : [];
-    const label = sanitizeRunLabel(input.label);
-    // Attribution stays outside the admission identity so exact retries survive worker rollouts.
-    const source = sanitizeRunSource(input.source);
+    const source = sanitizeRunSource(input.source, this.env, request);
+    const projected = validCommandDigest(input.commandSHA256);
+    const category =
+      projected && command.length === 1 && workloadCategories.some((c) => c === command[0])
+        ? command[0]!
+        : workloadCategory(command);
     const run: RunRecord = {
       id,
       ...(input.leaseBinding === true ? { leaseBinding: true } : {}),
       leaseID,
       leaseIDs: [],
-      owner,
-      org,
+      owner: requestOwner(request),
+      org: requestOrg(request, this.env),
       leaseOwners: [],
-      provider: lease?.provider ?? input.provider ?? "hetzner",
-      target: lease?.target ?? input.target ?? "linux",
-      class: lease?.class ?? input.class ?? "",
-      serverType: lease?.serverType ?? input.serverType ?? "",
-      command,
       ...(source ? { source } : {}),
+      provider:
+        lease?.provider ??
+        (input.provider && isCoordinatorProvider(input.provider) ? input.provider : "hetzner"),
+      target:
+        lease?.target ??
+        (input.target === "windows" || input.target === "macos" ? input.target : "linux"),
+      class: "",
+      serverType: "",
+      command: [category],
+      evidenceVersion: 1,
+      ...(!projected && { legacyClient: true }),
+      commandSHA256: projected ? input.commandSHA256! : await commandSHA256(command),
       state: "running",
       phase: "starting",
       logBytes: 0,
@@ -17060,16 +17139,10 @@ export class FleetCoordinator {
       eventCount: 1,
     };
     const windowsMode = lease?.windowsMode ?? input.windowsMode;
-    if (windowsMode) {
+    if (windowsMode === "normal" || windowsMode === "wsl2") {
       run.windowsMode = windowsMode;
     }
-    if (lease?.slug) {
-      run.slug = lease.slug;
-    }
-    if (lease) this.setRunLeaseAttribution(run, lease);
-    if (label) {
-      run.label = label;
-    }
+    if (lease) await this.setRunLeaseAttribution(run, lease);
     return run;
   }
 
@@ -17105,41 +17178,93 @@ export class FleetCoordinator {
     if (method === "PUT" && action === undefined) {
       return this.createRun(request, runID);
     }
-    if (method === "GET" && action === undefined) {
+    if (method === "PUT" && action === "readers") return this.replaceRunReaders(request, runID);
+    if (method === "POST" && action === "diagnostics") return this.runDiagnostics(request, runID);
+    if (method === "GET") {
       const run = await this.getRun(runID);
-      const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      return run && (await this.runReadableToRequest(run, request, lease))
-        ? json({ run: publicRunRecord(run) })
-        : notFound();
-    }
-    if (method === "GET" && action === "logs") {
-      const run = await this.getRun(runID);
-      const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
-        return notFound();
+      if (!run || !(await this.runReadableToRequest(run, request))) return notFound();
+      const workload = this.workloadReader(
+        run,
+        requestOwner(request),
+        requestOrg(request, this.env),
+      );
+      if (!action) {
+        // Recovery of a caller-held original can bind historical argv and slug
+        // without publishing either string or trusting the client's display.
+        const historicalBinding =
+          (!run.evidenceVersion || run.legacyClient) &&
+          this.runPrincipalCanWrite(run, request) &&
+          new URL(request.url).searchParams.get("view") === "v2-binding"
+            ? {
+                commandSHA256: run.commandSHA256 ?? (await commandSHA256(run.command)),
+                legacySlugSHA256:
+                  run.legacySlugSHA256 ?? `sha256:${await sha256Hex(run.slug ?? "")}`,
+              }
+            : {};
+        return json({
+          run: {
+            ...this.runDetail(run, request),
+            ...historicalBinding,
+          },
+        });
       }
-      return this.runLogResponse(runID);
-    }
-    if (method === "GET" && action === "receipt") {
-      const run = await this.getRun(runID);
-      const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
-        return notFound();
+      if (action === "receipt") {
+        if (!this.runPrincipalCanWrite(run, request) && !isAdminRequest(request)) return notFound();
+        if (run.legacyReceiptSignatureSHA256 || run.terminalReceipt?.schema_version === 2) {
+          if (!workload) return notFound();
+          const headers = { "cache-control": "private, no-store" };
+          if (new URL(request.url).searchParams.get("view") === "commitment") {
+            const signatureSHA256 =
+              run.legacyReceiptSignatureSHA256 ??
+              `sha256:${await sha256Hex(run.terminalReceipt!.signature)}`;
+            return json({ signatureSHA256 }, { headers });
+          }
+          return json(
+            {
+              error: "legacy_receipt_withheld",
+              message:
+                "The original v2 receipt may contain command text. Use the caller-held original for verification.",
+            },
+            { status: 410, headers },
+          );
+        }
+        return run.terminalReceipt?.schema_version === 3 &&
+          run.evidenceVersion === 1 &&
+          run.workloadEvidenceVersion === 1
+          ? json({ receipt: run.terminalReceipt })
+          : json({ error: "receipt_unavailable" }, { status: 404 });
       }
-      return run.terminalReceipt
-        ? json({ receipt: run.terminalReceipt })
-        : json({ error: "receipt_unavailable" }, { status: 404 });
-    }
-    if (method === "GET" && action === "events") {
-      const run = await this.getRun(runID);
-      const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
-        return notFound();
+      if (!workload) return notFound();
+      if (action === "export.json" || action === "export.log") {
+        if (
+          run.workloadEvidenceVersion !== 1 ||
+          run.logEvicted ||
+          run.state === "running" ||
+          run.evidenceVersion !== 1
+        )
+          return notFound();
+        if (action === "export.log") return this.runLogResponse(runID, request);
+        return json(
+          {
+            ...this.workloadSummary(run),
+            evidenceExport: 1,
+            ...(run.results && { results: boundedTestResults(run.results, this.env) }),
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
       }
-      const url = new URL(request.url);
-      const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
-      const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      if (action === "logs")
+        return run.workloadEvidenceVersion === 1 ? this.runLogResponse(runID, request) : notFound();
+      if (action === "events") {
+        const url = new URL(request.url);
+        return json({
+          events: await this.runEvents(
+            runID,
+            finiteQueryNumber(url.searchParams.get("after")) ?? 0,
+            clampLimit(url.searchParams.get("limit"), 500),
+          ),
+        });
+      }
     }
     if ((method === "POST" || method === "PUT") && action === "events") {
       return this.appendRunEvent(request, runID);
@@ -17182,7 +17307,7 @@ export class FleetCoordinator {
       if (run.leaseID !== previous || run.leaseIDs?.includes(leaseID)) return "conflict";
       run.leaseID = lease.id;
       run.phase = "leased";
-      this.setRunLeaseAttribution(run, lease);
+      await this.setRunLeaseAttribution(run, lease);
       await storage.put(runKey(runID), run);
       return run;
     });
@@ -17212,6 +17337,8 @@ export class FleetCoordinator {
       const current = await storage.get<RunRecord>(runKey(runID));
       if (!current || !(await this.runWritableByRequest(current, request, storage)))
         return undefined;
+      if (current.state !== "running" || !(Date.now() < evidenceDeadline(current, "diagnostic")))
+        return undefined;
       current.telemetry = appendRunTelemetrySample(current.telemetry, telemetry);
       await storage.put(runKey(runID), current);
       return current;
@@ -17225,6 +17352,12 @@ export class FleetCoordinator {
       return notFound();
     }
     const input = await readJson<RunFinishRequest>(request);
+    if (input.receipt?.schema_version === 2 && run.evidenceVersion === 1) {
+      if (!run.legacyAdmissionPrincipal)
+        return json({ error: "legacy_receipt_requires_legacy_admission" }, { status: 400 });
+      if (run.legacyAdmissionPrincipal !== (await legacyAdmissionPrincipal(request)))
+        return notFound();
+    }
     return this.commitRunFinish(request, runID, run, input);
   }
 
@@ -17237,6 +17370,7 @@ export class FleetCoordinator {
       !input.admission ||
       typeof input.admission !== "object" ||
       Array.isArray(input.admission) ||
+      !validAdmissionCommand(input.admission) ||
       !Number.isInteger(input.exitCode) ||
       input.exitCode < 1 ||
       input.exitCode > 255 ||
@@ -17250,11 +17384,16 @@ export class FleetCoordinator {
     const owner = requestOwner(request),
       org = requestOrg(request, this.env);
     const fingerprint = await runAdmissionFingerprint(input.admission);
+    const principal =
+      input.admission.commandSHA256 === undefined
+        ? await legacyAdmissionPrincipal(request)
+        : undefined;
     const existing = await this.getRun(runID);
     if (
       existing &&
       (existing.owner !== owner ||
         existing.org !== org ||
+        (existing.legacyAdmissionPrincipal && existing.legacyAdmissionPrincipal !== principal) ||
         (await this.runRequesterIsRestricted(existing)))
     ) {
       return notFound();
@@ -17270,18 +17409,60 @@ export class FleetCoordinator {
     }
     const run =
       existing ??
-      this.initialRunRecord(runID, owner, org, input.admission, new Date().toISOString());
+      (await this.initialRunRecord(runID, request, input.admission, new Date().toISOString()));
     if (!existing) {
       run.eventCount = 0;
       run.createRequestSHA256 = fingerprint;
+      if (principal) run.legacyAdmissionPrincipal = principal;
     }
     return this.commitRunFinish(
       request,
       runID,
       run,
       { exitCode: input.exitCode, syncMs: 0, commandMs: 0, log: input.message },
-      { fingerprint, input: input.admission },
+      { fingerprint, principal, input: input.admission },
     );
+  }
+
+  private runSummary(run: RunRecord, request: Request): RunRecord {
+    return this.runPrincipalCanWrite(run, request) || isAdminRequest(request)
+      ? publicRunRecord(run)
+      : this.workloadSummary(run);
+  }
+
+  // All authorized readers must receive identical export bytes. Keep the
+  // owner/admin operational projection out of portable workload exports.
+  private workloadSummary(run: RunRecord): RunRecord {
+    const safe = publicRunRecord(run);
+    return {
+      id: safe.id,
+      leaseID: safe.leaseID,
+      state: safe.state,
+      command: safe.command,
+      startedAt: safe.startedAt,
+      logBytes: safe.logBytes,
+      logTruncated: safe.logTruncated,
+      ...(safe.endedAt && { endedAt: safe.endedAt }),
+      ...(safe.exitCode !== undefined && { exitCode: safe.exitCode }),
+      ...(safe.logEvicted && { logEvicted: safe.logEvicted }),
+      owner: "",
+      org: "",
+      provider: "",
+      class: "",
+      serverType: "",
+    };
+  }
+
+  private runDetail(run: RunRecord, request: Request): RunRecord {
+    const detail = this.runSummary(run, request);
+    if (
+      run.results &&
+      run.workloadEvidenceVersion === 1 &&
+      this.workloadReader(run, requestOwner(request), requestOrg(request, this.env))
+    ) {
+      detail.results = boundedTestResults(run.results, this.env);
+    }
+    return detail;
   }
 
   private async commitRunFinish(
@@ -17289,7 +17470,7 @@ export class FleetCoordinator {
     runID: string,
     run: RunRecord,
     input: RunFinishRequest,
-    admission?: { fingerprint: string; input: RunCreateRequest },
+    admission?: { fingerprint: string; principal: string | undefined; input: RunCreateRequest },
   ): Promise<Response> {
     const admissionFingerprint = admission?.fingerprint;
     const now = new Date();
@@ -17304,37 +17485,65 @@ export class FleetCoordinator {
       !admission && integerInRange(input.commandStatus, 0, 255) ? input.commandStatus : undefined;
     const blockedStage = sanitizeRunClassification(input.blockedStage);
     const retryLikely = sanitizeRunClassification(input.retryLikely);
-    const logInput = normalizeRunLogInput(input);
+    const chunkLog = Array.isArray(input.logChunks) ? input.logChunks.map(String).join("") : "";
+    const source = chunkLog || input.log || "";
+    const originalRetained = retainedRunLogText(source, maxStoredRunLogBytes);
+    const sourceTruncated = Boolean(input.logTruncated) || originalRetained !== source;
+    const legacyReceipt = input.receipt?.schema_version === 2;
     const telemetry = sanitizeRunTelemetry(input.telemetry, now);
     const requestedFingerprint = await terminalFinishSHA256({
       exitCode,
       syncMs: normalizedSyncMs,
       commandMs: normalizedCommandMs,
-      log: logInput.source,
-      logTruncated: logInput.truncated,
+      log: source,
+      logTruncated: sourceTruncated,
       cleanupFailure,
       commandStatus,
-      blockedStage,
-      retryLikely,
+      // A pre-upgrade terminal row may have hashed a valid classification outside
+      // the current display allowlist. Preserve that input only in the digest.
+      blockedStage: legacyReceipt ? legacyFinishClassification(input.blockedStage) : blockedStage,
+      retryLikely: legacyReceipt ? legacyFinishClassification(input.retryLikely) : retryLikely,
       results: input.results,
       telemetry: input.telemetry,
       receipt: input.receipt,
     });
+    const finishResponse = (record: RunRecord) =>
+      admission
+        ? runAdmissionResponse(record, admission.input, admission.principal, admission.fingerprint)
+        : json({ run: this.runDetail(record, request) });
     if (run.state !== "running") {
       return run.terminalFinishSHA256 === requestedFingerprint
-        ? json({ run: publicRunRecord(run) })
+        ? finishResponse(run)
         : json({ error: "terminal_run_conflict" }, { status: 409 });
     }
+    // Legacy clients did not scrub caller-only secrets. Even a complete line
+    // can be a bare forwarded environment value unknown to the coordinator.
+    const legacyOutput =
+      legacyReceipt ||
+      run.legacyClient === true ||
+      !!run.legacyAdmissionPrincipal ||
+      !run.evidenceVersion;
+    const withheldLog = source ? "[legacy client output withheld]\n" : "";
+    const log = legacyOutput
+      ? withheldLog
+      : retainedRunLogText(
+          coordinatorDiagnosticText(this.env, source, request),
+          maxStoredRunLogBytes,
+        );
+    const retainedLogSHA256 = "sha256:" + (await sha256Hex(log));
     let receipt: TerminalRunReceipt | undefined;
     if (input.receipt !== undefined) {
+      if (input.receipt?.schema_version === 3 && run.evidenceVersion !== 1)
+        return json({ error: "receipt_upgrade_required" }, { status: 400 });
       try {
+        const signedLog = legacyReceipt ? originalRetained : log;
         receipt = await verifyTerminalReceipt(input.receipt, {
           run,
           exitCode,
           syncMs: normalizedSyncMs,
           commandMs: normalizedCommandMs,
-          log: logInput.log,
-          logTruncated: logInput.truncated,
+          log: signedLog,
+          logTruncated: Boolean(input.logTruncated) || signedLog !== source,
           observedAt: now,
         });
       } catch (error) {
@@ -17347,6 +17556,17 @@ export class FleetCoordinator {
         );
       }
     }
+    const logBytes = textEncoder.encode(log).byteLength;
+    const legacyReceiptSignatureSHA256 =
+      receipt?.schema_version === 2 ? `sha256:${await sha256Hex(receipt.signature)}` : undefined;
+    const storedBinding = { ...run };
+    if (!run.evidenceVersion) {
+      delete storedBinding.slug;
+      storedBinding.legacySlugSHA256 =
+        run.legacySlugSHA256 ?? `sha256:${await sha256Hex(run.slug ?? "")}`;
+      storedBinding.command = [workloadCategory(run.command)];
+      storedBinding.commandSHA256 = run.commandSHA256 ?? (await commandSHA256(run.command));
+    }
     const terminalLogPrefix = runTerminalLogPrefix(
       runID,
       requestedFingerprint,
@@ -17357,13 +17577,19 @@ export class FleetCoordinator {
       | { kind: "duplicate"; run: RunRecord }
       | { kind: "conflict"; run: RunRecord }
       | { kind: "committed"; run: RunRecord; event: RunEventRecord };
-    const retained = await this.runLogStorage().reserve(terminalLogPrefix, logInput.bytes);
+    const retained = await this.runLogStorage().reserve(terminalLogPrefix, logBytes);
     try {
-      if (retained) await writeTerminalRunLog(this.state.storage, terminalLogPrefix, logInput.log);
-      committed = await this.state.storage.transaction(async (storage) => {
+      if (retained) await writeTerminalRunLog(this.state.storage, terminalLogPrefix, log);
+      committed = await this.commitRunEvidence(async (storage) => {
         let current = await storage.get<RunRecord>(runKey(runID));
         if (admissionFingerprint) {
-          if (current && (current.owner !== run.owner || current.org !== run.org))
+          if (
+            current &&
+            (current.owner !== run.owner ||
+              current.org !== run.org ||
+              (current.legacyAdmissionPrincipal &&
+                current.legacyAdmissionPrincipal !== admission?.principal))
+          )
             return { kind: "missing" as const };
           if (
             current &&
@@ -17383,19 +17609,19 @@ export class FleetCoordinator {
                   !this.leaseVisibleToRequest(lease, request, false)))
             )
               return { kind: "missing" as const };
-            current = this.initialRunRecord(
+            current = await this.initialRunRecord(
               runID,
-              run.owner,
-              run.org,
+              request,
               admission!.input,
               run.startedAt,
               lease,
             );
             current.eventCount = 0;
             current.createRequestSHA256 = admissionFingerprint;
+            if (admission?.principal) current.legacyAdmissionPrincipal = admission.principal;
           }
         }
-        if (!current || (await this.runRequesterIsRestricted(current, storage)))
+        if (!current || !(await this.runWritableByRequest(current, request, storage)))
           return { kind: "missing" as const };
         if (current.state !== "running") {
           return current.terminalFinishSHA256 === requestedFingerprint
@@ -17420,15 +17646,33 @@ export class FleetCoordinator {
         if (Number.isFinite(started) && Number.isFinite(ended)) {
           next.durationMs = ended - started;
         }
-        next.logBytes = logInput.bytes;
-        next.logTruncated = logInput.truncated;
+        next.workloadEvidenceVersion = 1;
+        next.logBytes = logBytes;
+        next.logTruncated = Boolean(input.logTruncated) || log !== source;
+        next.retainedLogSHA256 = retainedLogSHA256;
         if (cleanupFailure) next.cleanupFailure = cleanupFailure;
         if (commandStatus !== undefined) next.commandStatus = commandStatus;
         if (blockedStage) next.blockedStage = blockedStage;
         if (retryLikely) next.retryLikely = retryLikely;
-        if (input.results) next.results = boundedTestResults(input.results);
+        if (legacyOutput) delete next.results;
+        if (input.results) {
+          const results = legacyOutput
+            ? { ...input.results, files: [], failed: [] }
+            : input.results;
+          next.results = boundedTestResults(results, this.env, request);
+        }
         if (telemetry) next.telemetry = mergeRunTelemetry(next.telemetry, telemetry);
-        if (receipt) next.terminalReceipt = receipt;
+        if (!current.evidenceVersion) {
+          // An in-flight run admitted before the upgrade may still carry its original argv.
+          next.commandSHA256 = storedBinding.commandSHA256!;
+          next.command = storedBinding.command;
+          next.legacySlugSHA256 = storedBinding.legacySlugSHA256!;
+          delete next.slug;
+          delete next.label;
+        }
+        if (legacyReceiptSignatureSHA256)
+          next.legacyReceiptSignatureSHA256 = legacyReceiptSignatureSHA256;
+        if (receipt?.schema_version === 3) next.terminalReceipt = receipt;
         next.terminalFinishSHA256 = requestedFingerprint;
         next.terminalLogPrefix = terminalLogPrefix;
         await this.runLogStorage().commit(storage, next, terminalLogPrefix, retained);
@@ -17442,6 +17686,18 @@ export class FleetCoordinator {
         next.eventCount = seq;
         next.lastEventAt = endedAt;
         await storage.put(runEventKey(next.id, seq), event);
+        await this.runLogStorage().setDeadline(
+          storage,
+          next,
+          Math.min(
+            evidenceDeadline(next, "diagnostic"),
+            evidenceDeadline(
+              next,
+              "workload",
+              workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+            ),
+          ),
+        );
         await storage.put(runKey(next.id), next);
         return { kind: "committed" as const, run: next, event };
       });
@@ -17465,7 +17721,9 @@ export class FleetCoordinator {
         current.owner !== run.owner ||
         current.org !== run.org ||
         current.terminalFinishSHA256 !== requestedFingerprint ||
-        !sameTerminalRunBinding(current, run)
+        current.createRequestSHA256 !== run.createRequestSHA256 ||
+        current.legacyAdmissionPrincipal !== run.legacyAdmissionPrincipal ||
+        !sameTerminalRunBinding(current, storedBinding)
       ) {
         throw error;
       }
@@ -17489,7 +17747,7 @@ export class FleetCoordinator {
       await this.broadcastRunEvent(committed.run, committed.event);
     }
     await this.runLogStorage().warn();
-    return json({ run: publicRunRecord(committed.run) });
+    return finishResponse(committed.run);
   }
 
   private async *runLogChunks(runID: string, reverse = false): AsyncGenerator<string> {
@@ -17523,7 +17781,15 @@ export class FleetCoordinator {
     }
   }
 
-  private runLogResponse(runID: string): Response {
+  private runLogResponse(runID: string, request: Request): Response {
+    const allowed = async () => {
+      const current = await this.getRun(runID);
+      return (
+        current?.workloadEvidenceVersion === 1 &&
+        this.workloadReader(current, requestOwner(request), requestOrg(request, this.env)) &&
+        !(await this.runRequesterIsRestricted(current))
+      );
+    };
     // Pin before returning the body: pruning may run before the first client pull.
     const release = this.retainRunLogReader(runID);
     const chunks = this.runLogChunks(runID);
@@ -17535,7 +17801,13 @@ export class FleetCoordinator {
             if (next.done) {
               release();
               controller.close();
-            } else controller.enqueue(textEncoder.encode(next.value));
+            } else {
+              if (!(await allowed())) {
+                await chunks.return(undefined);
+                throw new Error("run evidence access expired");
+              }
+              controller.enqueue(textEncoder.encode(next.value));
+            }
           } catch (error) {
             release();
             throw error;
@@ -17551,7 +17823,13 @@ export class FleetCoordinator {
       },
       { highWaterMark: 0 },
     );
-    return new Response(body, { headers: { "content-type": "text/plain; charset=utf-8" } });
+    return new Response(body, {
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "x-crabbox-run-evidence": "1",
+        "cache-control": "no-store",
+      },
+    });
   }
 
   private async readRunLogTail(runID: string, limit: number): Promise<string> {
@@ -17601,33 +17879,20 @@ export class FleetCoordinator {
     const viewerOrg = requestOrg(request, this.env);
     const possible = (run: RunHint) =>
       matches(run) &&
-      (admin ||
-        (run.owner === viewer && run.org === viewerOrg) ||
-        !run.leaseIDs ||
-        !run.leaseOwners ||
-        run.leaseOwners.some((entry) => entry.owner === viewer && entry.org === viewerOrg) ||
-        (!run.leaseOwners.length && validLeaseID(run.leaseID)));
+      sameOrgIdentityKey(run.org, viewerOrg) &&
+      (admin || run.owner === viewer || (!owner && !org && run.readers?.includes(viewer) === true));
     const runs = await this.recentRuns(
       limit,
       possible,
       async (run) => {
-        if (!matches(run)) return false;
-        if (admin && !leaseID && !this.hasRuntimeAdapterRequesterRestrictions()) {
-          return true;
-        }
-        let currentLease = await this.ensureRunLeaseAttribution(run);
-        if (leaseID && !this.runReferencesLease(run, leaseID)) {
-          return false;
-        }
-        if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
-          currentLease = await this.getLease(run.leaseID);
-        }
-        return this.runReadableToRequest(run, request, currentLease);
+        if (!matches(run) || !(await this.runReadableToRequest(run, request))) return false;
+        if (leaseID && !run.leaseIDs) await this.ensureRunLeaseAttribution(run);
+        return !leaseID || this.runReferencesLease(run, leaseID);
       },
       state,
       JSON.stringify([admin, viewer, viewerOrg, owner, org, state, leaseID]),
     );
-    return json({ runs: runs.map(publicRunRecord) });
+    return json({ runs: runs.map((run) => this.runSummary(run, request)) });
   }
 
   private async listExternalRunners(request: Request): Promise<Response> {
@@ -20498,6 +20763,9 @@ export class FleetCoordinator {
         `${checkpoint[0]}:${pendingEvents.keys().next().value ?? ""}`,
       );
     }
+    if (!this.state.provisioning) {
+      retainAlarm(await earliestEvidenceWake(this.state.storage), "run-evidence", "next-expiry");
+    }
     const runPruneCursor = await this.state.storage.get<string>(runPruneCursorKey);
     if (runPruneCursor !== undefined) {
       retainAlarm(now + 1000, "run-prune", runPruneCursor, now);
@@ -22160,42 +22428,29 @@ export class FleetCoordinator {
   }
 
   private async pruneTerminalRuns(): Promise<void> {
-    const cutoff = Date.now() - terminalRunRetentionMs(this.env.CRABBOX_RUN_RETENTION_DAYS);
-    const storedCursor = await this.state.storage.get<string>(runPruneCursorKey);
-    const startAfter = storedCursor?.startsWith("run:") ? storedCursor : undefined;
+    await this.runLogStorage().expireDue(Date.now());
+    const previous = await this.state.storage.get<string>(runPruneCursorKey);
     const page = await this.state.storage.list<RunRecord>({
       prefix: "run:",
-      limit: storageRecordScanBatchSize,
-      ...(startAfter ? { startAfter } : {}),
+      limit: 16,
+      ...(previous && { startAfter: previous }),
+      noCache: true,
     });
-    if (page.size === 0) {
-      if (storedCursor !== undefined) {
-        await this.state.storage.delete(runPruneCursorKey);
-      }
-      return;
-    }
-    let deleted = 0;
-    let prunedBytes = 0;
-    let lastScanned: string | undefined;
+    let last = previous ?? "run:";
     for (const [key, run] of page) {
-      lastScanned = key;
-      const terminalAt = terminalRunTimestamp(run);
-      if (key === runKey(run.id) && terminalAt !== undefined && terminalAt <= cutoff) {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- each run and its artifacts are removed before advancing the maintenance cursor.
-        await this.deleteTerminalRun(run.id, cutoff);
-        deleted += 1;
-        prunedBytes += run.storedLogBytes ?? run.logBytes;
-        if (deleted >= terminalRunPruneBatchSize || prunedBytes >= 16 * 1024 * 1024) {
-          break;
+      if (key === runKey(run.id) && run.evidenceVersion === 1) {
+        // oxlint-disable-next-line no-await-in-loop -- resume this run if its deletion budget is exhausted.
+        const complete = await this.runLogStorage().expireEvidence(run.id, Date.now());
+        if (!complete) {
+          // oxlint-disable-next-line no-await-in-loop -- record a durable stopping point before returning.
+          await this.state.storage.put(runPruneCursorKey, last);
+          return;
         }
       }
+      last = key;
     }
-    const pageEnd = [...page.keys()].at(-1);
-    if (lastScanned && (lastScanned !== pageEnd || page.size === storageRecordScanBatchSize)) {
-      await this.state.storage.put(runPruneCursorKey, lastScanned);
-    } else {
-      await this.state.storage.delete(runPruneCursorKey);
-    }
+    if (page.size === 16) await this.state.storage.put(runPruneCursorKey, last);
+    else if (previous !== undefined) await this.state.storage.delete(runPruneCursorKey);
   }
 
   private async deleteTerminalRun(runID: string, cutoff: number): Promise<void> {
@@ -22311,7 +22566,15 @@ export class FleetCoordinator {
       limit,
       noCache: true,
     });
-    return [...events.values()];
+    return [...events]
+      .filter(
+        ([key, event]) =>
+          event?.runID === runID &&
+          Number.isSafeInteger(event.seq) &&
+          event.seq > after &&
+          key === runEventKey(runID, event.seq),
+      )
+      .map(([, event]) => runEventSummary(event, true));
   }
 
   private leaseVisibleToRequest(lease: LeaseRecord, request: Request, admin: boolean): boolean {
@@ -22658,6 +22921,7 @@ export class FleetCoordinator {
     storage: CoordinatorStorageView = this.state.storage,
   ): Promise<boolean> {
     if (!this.hasRuntimeAdapterRequesterRestrictions()) return false;
+    if (run.evidenceAttributionIncomplete) return true;
     const ids = new Set(run.leaseIDs);
     if (validLeaseID(run.leaseID)) ids.add(run.leaseID);
     // Older rows can carry previous lease IDs only in retained run events.
@@ -22681,8 +22945,8 @@ export class FleetCoordinator {
 
   private runPrincipalCanWrite(run: RunRecord, request: Request): boolean {
     return (
-      isAdminRequest(request) ||
-      (run.owner === requestOwner(request) && run.org === requestOrg(request, this.env))
+      run.owner === requestOwner(request) &&
+      sameOrgIdentityKey(run.org, requestOrg(request, this.env))
     );
   }
 
@@ -22693,59 +22957,142 @@ export class FleetCoordinator {
   ): Promise<boolean> {
     return (
       this.runPrincipalCanWrite(run, request) &&
+      Date.now() <
+        evidenceDeadline(
+          run,
+          "workload",
+          workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+        ) &&
       !(await this.runRequesterIsRestricted(run, storage))
     );
   }
 
-  private async runReadableToRequest(
-    run: RunRecord,
-    request: Request,
-    lease?: LeaseRecord,
-  ): Promise<boolean> {
-    if (await this.runRequesterIsRestricted(run)) return false;
-    if (this.runPrincipalCanWrite(run, request)) {
-      return true;
-    }
-    const owner = requestOwner(request);
-    const org = requestOrg(request, this.env);
+  private workloadReader(run: RunRecord, owner: string, org: string): boolean {
     return (
-      run.leaseOwners?.some(
-        (attribution) => attribution.owner === owner && attribution.org === org,
-      ) ||
-      (!run.leaseOwners?.length && lease?.owner === owner && lease.org === org)
+      Date.now() <
+        evidenceDeadline(
+          run,
+          "workload",
+          workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+        ) &&
+      sameOrgIdentityKey(run.org, org) &&
+      (run.owner === owner || (run.evidenceVersion === 1 && run.readers?.includes(owner) === true))
+    );
+  }
+
+  private async runReadableToRequest(run: RunRecord, request: Request): Promise<boolean> {
+    if (
+      !sameOrgIdentityKey(run.org, requestOrg(request, this.env)) ||
+      !(Date.now() < evidenceDeadline(run, "record"))
+    )
+      return false;
+    if (await this.runRequesterIsRestricted(run)) return false;
+    return (
+      isAdminRequest(request) ||
+      this.runPrincipalCanWrite(run, request) ||
+      this.workloadReader(run, requestOwner(request), requestOrg(request, this.env))
     );
   }
 
   private runReadableToControl(
     run: RunRecord,
     attachment: Extract<BridgeAttachment, { kind: "control" }>,
-    lease?: LeaseRecord,
   ): boolean {
-    if (!attachment.admin && !isCurrentOrgKey(attachment.org)) {
-      return false;
-    }
-    return Boolean(
-      attachment.admin ||
-      (run.owner === attachment.owner && sameOrgIdentityKey(run.org, attachment.org)) ||
-      run.leaseOwners?.some(
-        (attribution) =>
-          attribution.owner === attachment.owner &&
-          sameOrgIdentityKey(attribution.org, attachment.org),
-      ) ||
-      (!run.leaseOwners?.length &&
-        lease?.owner === attachment.owner &&
-        sameOrgIdentityKey(lease.org, attachment.org)),
-    );
+    return this.workloadReader(run, attachment.owner, attachment.org);
   }
 
-  private setRunLeaseAttribution(run: RunRecord, lease: LeaseRecord): void {
-    if (run.leaseBinding && run.leaseID === lease.id) {
+  private async replaceRunReaders(request: Request, runID: string): Promise<Response> {
+    const input = await readJson<{ readers?: unknown }>(request);
+    if (
+      !Array.isArray(input.readers) ||
+      input.readers.length > 32 ||
+      !input.readers.every(
+        (id: unknown) =>
+          typeof id === "string" &&
+          id.length > 0 &&
+          id.length <= 254 &&
+          !/\s/.test(id) &&
+          coordinatorDiagnosticText(this.env, id, request) === id,
+      )
+    ) {
+      return json({ error: "invalid_readers" }, { status: 400 });
+    }
+    const readers = [...new Set<string>(input.readers)];
+    const saved = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(runID));
+      if (
+        !run ||
+        run.evidenceVersion !== 1 ||
+        !(await this.runWritableByRequest(run, request, storage)) ||
+        !(
+          Date.now() <
+          evidenceDeadline(
+            run,
+            "workload",
+            workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+          )
+        )
+      )
+        return false;
+      run.readers = readers;
+      await storage.put(runKey(runID), run);
+      return true;
+    });
+    return saved ? json({ readers }) : notFound();
+  }
+
+  private async runDiagnostics(request: Request, runID: string): Promise<Response> {
+    const { reason } = await readJson<{ reason?: string }>(request);
+    if (!reason || !["failure-analysis", "support", "incident-response"].includes(reason))
+      return json({ error: "diagnostic_reason_required" }, { status: 400 });
+    const result = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(runID));
+      if (
+        !run ||
+        !isAdminRequest(request) ||
+        run.evidenceVersion !== 1 ||
+        !sameOrgIdentityKey(run.org, requestOrg(request, this.env)) ||
+        !(Date.now() < evidenceDeadline(run, "diagnostic")) ||
+        (await this.runRequesterIsRestricted(run, storage))
+      )
+        return undefined;
+      const accessedAt = new Date().toISOString();
+      await storage.put(`run-audit:${run.id}:${crypto.randomUUID()}`, {
+        runID,
+        actor: requestOwner(request),
+        org: run.org,
+        reason,
+        accessedAt,
+      });
+      return {
+        run: publicRunRecord(run),
+        source: sanitizeRunSource(run.source, this.env, request),
+        telemetry: sanitizeRunTelemetry(run.telemetry, new Date()),
+      };
+    });
+    return result ? json(result, { headers: { "cache-control": "no-store" } }) : notFound();
+  }
+
+  private async setRunLeaseAttribution(run: RunRecord, lease: LeaseRecord): Promise<void> {
+    if (
+      (run.leaseBinding || (run.state === "running" && run.evidenceVersion === 1)) &&
+      run.leaseID === lease.id
+    ) {
       run.provider = lease.provider;
+      run.estimatedHourlyUSD = lease.estimatedHourlyUSD;
       run.target = lease.target ?? "linux";
-      run.class = lease.class;
-      run.serverType = lease.serverType;
-      if (lease.slug) run.slug = lease.slug;
+      run.class = isCanonicalProviderClass(lease.class) ? lease.class : "";
+      run.serverType = "";
+      if (lease.slug)
+        run.slug =
+          lease.slug === leaseSlugFromID(lease.id)
+            ? lease.slug
+            : "sha256:" + (await sha256Hex(lease.slug));
       else delete run.slug;
+      if (run.legacyClient) {
+        if (lease.slug && run.slug !== lease.slug) run.legacySlugSHA256 = run.slug!;
+        else delete run.legacySlugSHA256;
+      }
       if (lease.windowsMode) run.windowsMode = lease.windowsMode;
       else delete run.windowsMode;
     }
@@ -22792,7 +23139,8 @@ export class FleetCoordinator {
       if (!lease) {
         continue;
       }
-      this.setRunLeaseAttribution(discovered, lease);
+      // oxlint-disable-next-line no-await-in-loop -- retain only projected identity from this lease.
+      await this.setRunLeaseAttribution(discovered, lease);
       if (leaseID === run.leaseID) {
         currentLease = lease;
       }
@@ -22934,6 +23282,17 @@ export class FleetCoordinator {
       const run = await storage.get<RunRecord>(runKey(runID));
       if (!run || !(await this.runWritableByRequest(run, request, storage)))
         return { kind: "missing" as const };
+      if (
+        !(
+          Date.now() <
+          evidenceDeadline(
+            run,
+            "workload",
+            workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+          )
+        )
+      )
+        return { kind: "missing" as const };
       const identityKey = id ? `runevent-id:${runID}:${id}` : undefined;
       if (identityKey) {
         const retained = await storage.get<{ seq: number; fingerprint: string }>(identityKey);
@@ -22958,7 +23317,39 @@ export class FleetCoordinator {
         }
       }
       const seq = (run.eventCount ?? 0) + 1;
-      const event = boundedRunEvent(runID, seq, now, input);
+      const event = runEventSummary(boundedRunEvent(runID, seq, now, input));
+      const stream = event.stream;
+      if (
+        stream &&
+        !run.legacyClient &&
+        !run.legacyAdmissionPrincipal &&
+        run.evidenceVersion === 1 &&
+        typeof input.data === "string" &&
+        !run.sealedStreams?.[stream] &&
+        Date.now() <
+          evidenceDeadline(
+            run,
+            "workload",
+            workloadRetentionDays(this.env.CRABBOX_RUN_RETENTION_DAYS),
+          )
+      ) {
+        // A fragment may open a credential that continues in another request.
+        // Only complete independent lines can be published without storing raw carry.
+        if (
+          input.data.endsWith("\n") &&
+          !/[\r"\\]|-----BEGIN|^\s*[^\S\n]|(?:authorization|bearer|basic)\s*:?\s*$/im.test(
+            input.data,
+          )
+        ) {
+          event.data = truncateString(
+            coordinatorDiagnosticText(this.env, input.data, request),
+            MAX_EVENT_STRING_BYTES,
+          );
+          event.evidenceVersion = 1;
+        } else {
+          run.sealedStreams = { ...run.sealedStreams, [stream]: true };
+        }
+      }
       const previousLeaseID = run.leaseID;
       applyRunEventSummary(run, event);
       await this.runLogStorage().index(storage, run);
@@ -22967,7 +23358,7 @@ export class FleetCoordinator {
         (run.leaseID !== previousLeaseID || !run.leaseIDs?.includes(run.leaseID))
       ) {
         const lease = await this.getLeaseFrom(storage, run.leaseID);
-        if (lease) this.setRunLeaseAttribution(run, lease);
+        if (lease) await this.setRunLeaseAttribution(run, lease);
       }
       run.eventCount = seq;
       run.lastEventAt = now;
@@ -22983,7 +23374,15 @@ export class FleetCoordinator {
       return json({ error: "run_event_id_conflict" }, { status: 409 });
     if (committed.kind === "committed")
       await this.broadcastRunEvent(committed.run, committed.event);
-    return json({ event: committed.event }, { status: committed.kind === "committed" ? 201 : 200 });
+    return json(
+      {
+        event: runEventSummary(
+          committed.event,
+          this.workloadReader(committed.run, requestOwner(request), requestOrg(request, this.env)),
+        ),
+      },
+      { status: committed.kind === "committed" ? 201 : 200 },
+    );
   }
 
   private async listProviderMachinesSafe(provider: Provider): Promise<ProviderMachine[]> {
@@ -23011,11 +23410,7 @@ export class FleetCoordinator {
         continue;
       }
       const after = attachment.subscriptions?.[run.id];
-      if (
-        after === undefined ||
-        after >= event.seq ||
-        !this.runReadableToControl(run, attachment)
-      ) {
+      if (after === undefined || after >= event.seq) {
         continue;
       }
       // oxlint-disable-next-line eslint/no-await-in-loop -- validate each subscriber before its event can be sent.
@@ -23023,6 +23418,15 @@ export class FleetCoordinator {
         continue;
       }
       if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
+        continue;
+      // oxlint-disable-next-line no-await-in-loop -- recheck the run grant after asynchronous connection validation.
+      const current = await this.getRun(run.id);
+      if (
+        !current ||
+        !this.runReadableToControl(current, attachment) ||
+        // oxlint-disable-next-line no-await-in-loop -- verify requester restrictions on the freshly read run.
+        (await this.runRequesterIsRestricted(current))
+      )
         continue;
       try {
         attachment.subscriptions = { ...attachment.subscriptions, [run.id]: event.seq };
@@ -23034,7 +23438,7 @@ export class FleetCoordinator {
       sendControl(socket, {
         type: "run_events",
         runID: run.id,
-        events: [event],
+        events: [runEventSummary(event, true)],
         nextSeq: event.seq,
       });
     }
@@ -24530,6 +24934,11 @@ function terminalRunLogChunkKey(prefix: string, index: number): string {
 
 function runEventPrefix(runID: string): string {
   return `runevent:${runID}:`;
+}
+
+function privateRunResponse(response: Response): Response {
+  if (response.ok) response.headers.set("cache-control", "private, no-store");
+  return response;
 }
 
 function runEventKey(runID: string, seq: number): string {
@@ -27857,26 +28266,6 @@ function retainRecentRun(runs: RunRecord[], run: RunRecord, limit: number): void
   }
 }
 
-function terminalRunRetentionMs(value: string | undefined): number {
-  const parsed = Number(value ?? "");
-  const days =
-    Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : defaultTerminalRunRetentionDays;
-  return Math.min(days, 3650) * 24 * 60 * 60 * 1000;
-}
-
-function terminalRunTimestamp(run: RunRecord): number | undefined {
-  if (run.state === "running") {
-    return undefined;
-  }
-  for (const value of [run.endedAt, run.lastEventAt, run.startedAt]) {
-    const timestamp = Date.parse(value ?? "");
-    if (Number.isFinite(timestamp)) {
-      return timestamp;
-    }
-  }
-  return undefined;
-}
-
 function clampLimit(value: string | null, fallback: number): number {
   const parsed = Number(value ?? "");
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -28948,25 +29337,6 @@ function boundedEgressAllowlist(values: string[] | undefined): string[] {
   return out;
 }
 
-function normalizeRunLogInput(input: RunFinishRequest): {
-  log: string;
-  source: string;
-  bytes: number;
-  truncated: boolean;
-} {
-  const chunkLog = Array.isArray(input.logChunks)
-    ? input.logChunks.map((chunk) => String(chunk)).join("")
-    : "";
-  const rawLog = chunkLog || input.log || "";
-  const bounded = retainedRunLogText(rawLog, maxStoredRunLogBytes);
-  return {
-    log: bounded,
-    source: rawLog,
-    bytes: textEncoder.encode(bounded).byteLength,
-    truncated: Boolean(input.logTruncated) || bounded !== rawLog,
-  };
-}
-
 async function writeTerminalRunLog(
   storage: ProviderStateStorageView,
   prefix: string,
@@ -29125,6 +29495,56 @@ function applyRunEventSummary(run: RunRecord, event: RunEventRecord): void {
   }
 }
 
+// Ingress replaces these headers with the authenticated identity. Bind the durable
+// admission to that identity without tying retries to a particular session token.
+async function legacyAdmissionPrincipal(request: Request): Promise<string | undefined> {
+  const auth = request.headers.get("x-crabbox-auth");
+  if (!auth || !request.headers.has("x-crabbox-owner")) return undefined;
+  return sha256Hex(
+    JSON.stringify([
+      auth,
+      requestOwner(request),
+      request.headers.get("x-crabbox-github-login"),
+      auth === "bearer" && isAdminRequest(request),
+    ]),
+  );
+}
+
+function runAdmissionResponse(
+  run: RunRecord,
+  input: RunCreateRequest,
+  principal: string | undefined,
+  fingerprint: string,
+  status = 200,
+): Response {
+  const projected = publicRunRecord(run);
+  if (
+    principal &&
+    principal === run.legacyAdmissionPrincipal &&
+    fingerprint === run.createRequestSHA256 &&
+    Array.isArray(input.command) &&
+    input.command.every((arg) => typeof arg === "string")
+  ) {
+    projected.command = input.command;
+  }
+  return json({ run: projected }, { status, headers: { "cache-control": "private, no-store" } });
+}
+
+function validAdmissionCommand(input: RunCreateRequest): boolean {
+  if (!input || typeof input !== "object") return false;
+  if (
+    input.command !== undefined &&
+    (!Array.isArray(input.command) || !input.command.every((arg) => typeof arg === "string"))
+  )
+    return false;
+  return (
+    input.commandSHA256 === undefined ||
+    (validCommandDigest(input.commandSHA256) &&
+      input.command?.length === 1 &&
+      workloadCategories.some((c) => c === input.command![0]))
+  );
+}
+
 function runAdmissionFingerprint(input: RunCreateRequest): Promise<string> {
   return sha256Hex(
     JSON.stringify([
@@ -29137,26 +29557,9 @@ function runAdmissionFingerprint(input: RunCreateRequest): Promise<string> {
       input.serverType ?? "",
       Array.isArray(input.command) ? input.command.map(String) : [],
       sanitizeRunLabel(input.label) ?? "",
+      ...(input.commandSHA256 !== undefined ? [input.commandSHA256] : []),
     ]),
   );
-}
-
-function sanitizeRunSource(value: unknown): RunSource | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const { repository, head } = value as RunSource;
-  const safeRepository =
-    typeof repository === "string" &&
-    /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repository)
-      ? repository.toLowerCase()
-      : undefined;
-  const safeHead =
-    typeof head === "string" && /^[a-f0-9]{40}$/i.test(head) ? head.toLowerCase() : undefined;
-  return safeRepository || safeHead
-    ? {
-        ...(safeRepository ? { repository: safeRepository } : {}),
-        ...(safeHead ? { head: safeHead } : {}),
-      }
-    : undefined;
 }
 
 function sanitizeRunLabel(value: unknown): string | undefined {
@@ -29167,11 +29570,8 @@ function sanitizeRunLabel(value: unknown): string | undefined {
   return label ? label.slice(0, 120) : undefined;
 }
 
-function sanitizeRunClassification(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const text = value.trim();
+function legacyFinishClassification(value: unknown): string | undefined {
+  const text = typeof value === "string" ? value.trim() : "";
   return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(text) ? text : undefined;
 }
 
@@ -29198,37 +29598,41 @@ function phaseForRunEvent(event: RunEventRecord): string {
   }
 }
 
-function boundedTestResults(results: TestResultSummary): TestResultSummary {
-  const files = Array.isArray(results.files) ? results.files : [];
-  const failed = Array.isArray(results.failed) ? results.failed : [];
+function boundedTestResults(
+  results: TestResultSummary,
+  env: Env,
+  request?: Request,
+): TestResultSummary {
+  const clean = (value: unknown) =>
+    typeof value === "string"
+      ? truncateString(coordinatorDiagnosticText(env, value, request), MAX_RESULT_STRING_BYTES)
+      : "";
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
   return {
-    ...results,
-    files: files
-      .slice(0, MAX_RESULT_FILES)
-      .map((file) => truncateString(file, MAX_RESULT_STRING_BYTES)),
-    failed: failed.slice(0, MAX_RESULT_FAILURES).map(boundedTestFailure),
+    format: "junit",
+    suites: count(results.suites),
+    tests: count(results.tests),
+    errors: count(results.errors),
+    failures: count(results.failures),
+    skipped: count(results.skipped),
+    timeSeconds: count(results.timeSeconds),
+    files: Array.isArray(results.files) ? results.files.slice(0, MAX_RESULT_FILES).map(clean) : [],
+    failed: Array.isArray(results.failed)
+      ? results.failed
+          .slice(0, MAX_RESULT_FAILURES)
+          .filter((entry) => entry && (entry.kind === "failure" || entry.kind === "error"))
+          .map((entry) => ({
+            kind: entry.kind,
+            suite: clean(entry.suite),
+            name: clean(entry.name),
+            ...(entry.file ? { file: clean(entry.file) } : {}),
+            ...(entry.classname ? { classname: clean(entry.classname) } : {}),
+            ...(entry.type ? { type: clean(entry.type) } : {}),
+            ...(entry.message ? { message: clean(entry.message) } : {}),
+          }))
+      : [],
   };
-}
-
-function boundedTestFailure(failure: TestFailure): TestFailure {
-  const out: TestFailure = {
-    suite: truncateString(failure.suite, MAX_RESULT_STRING_BYTES),
-    name: truncateString(failure.name, MAX_RESULT_STRING_BYTES),
-    kind: failure.kind,
-  };
-  if (failure.classname) {
-    out.classname = truncateString(failure.classname, MAX_RESULT_STRING_BYTES);
-  }
-  if (failure.file) {
-    out.file = truncateString(failure.file, MAX_RESULT_STRING_BYTES);
-  }
-  if (failure.message) {
-    out.message = truncateString(failure.message, MAX_RESULT_STRING_BYTES);
-  }
-  if (failure.type) {
-    out.type = truncateString(failure.type, MAX_RESULT_STRING_BYTES);
-  }
-  return out;
 }
 
 function truncateString(value: string, maxBytes: number): string {
@@ -29341,8 +29745,8 @@ function sanitizeLeaseTelemetry(
     capturedAt: sanitizeTelemetryTimestamp(input.capturedAt, now),
   };
   const source = typeof input.source === "string" ? input.source.trim() : "";
-  if (source) {
-    telemetry.source = source.slice(0, 32);
+  if (["guest", "linux", "windows", "darwin", "ssh", "ssh-linux", "provider"].includes(source)) {
+    telemetry.source = source;
   }
   let hasMetric = false;
   const cpuCount = sanitizeTelemetryNumber(input.cpuCount, 1_000_000);

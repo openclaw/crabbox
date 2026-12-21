@@ -264,7 +264,21 @@ func prepareArtifactFiles(root *os.Root, files []artifactFile, snapshot bool) (_
 			writer = io.MultiWriter(snapshotFile, hash)
 			operation = "snapshot artifact"
 		}
-		size, copyErr := io.Copy(writer, source)
+		var payload io.Reader = source
+		if file.Name == "metadata.json" {
+			// Classify the exact bytes that will be hashed and uploaded. Older
+			// collects could stop after metadata and before adding run.json.
+			data, err := io.ReadAll(io.LimitReader(source, (256<<10)+1))
+			if err == nil {
+				err = validateUnboundArtifactMetadata(data)
+			}
+			if err != nil {
+				_ = source.Close()
+				return nil, cleanup, err
+			}
+			payload = bytes.NewReader(data)
+		}
+		size, copyErr := io.Copy(writer, payload)
 		closeErr := source.Close()
 		if copyErr != nil {
 			return nil, cleanup, Exit(2, "%s %s: %v", operation, file.Name, copyErr)
@@ -498,8 +512,9 @@ func publishArtifactFilesBroker(ctx context.Context, coord *CoordinatorClient, o
 	}
 	ensureArtifactPublishPrefix(&opts)
 	input := CoordinatorArtifactUploadRequest{
-		Prefix: opts.Prefix,
-		Files:  make([]CoordinatorArtifactUploadInput, 0, len(files)),
+		EvidenceScope: "unbound",
+		Prefix:        opts.Prefix,
+		Files:         make([]CoordinatorArtifactUploadInput, 0, len(files)),
 	}
 	for _, file := range files {
 		if err := requireArtifactValidation(file); err != nil {

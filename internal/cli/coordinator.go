@@ -716,6 +716,8 @@ type CoordinatorRunSource struct {
 }
 
 type CoordinatorRun struct {
+	LegacySlugSHA256          string                     `json:"legacySlugSHA256,omitempty"`
+	CommandSHA256             string                     `json:"commandSHA256,omitempty"`
 	LeaseBinding              bool                       `json:"leaseBinding,omitempty"`
 	EventAppendIdempotent     bool                       `json:"eventAppendIdempotent,omitempty"`
 	AdmissionFailedBeforeWork bool                       `json:"admissionFailedBeforeWork,omitempty"`
@@ -931,8 +933,9 @@ type CoordinatorRunEventInput struct {
 }
 
 type CoordinatorArtifactUploadRequest struct {
-	Prefix string                           `json:"prefix,omitempty"`
-	Files  []CoordinatorArtifactUploadInput `json:"files"`
+	EvidenceScope string                           `json:"evidenceScope,omitempty"`
+	Prefix        string                           `json:"prefix,omitempty"`
+	Files         []CoordinatorArtifactUploadInput `json:"files"`
 }
 
 type CoordinatorArtifactUploadInput struct {
@@ -2501,17 +2504,15 @@ func imagePath(imageID, action string, refs ...CoordinatorImageRef) string {
 
 func runAdmissionBody(leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource) map[string]any {
 	body := map[string]any{
-		"leaseBinding": true,
-		"leaseID":      leaseID,
-		"provider":     cfg.Provider,
-		"target":       cfg.TargetOS,
-		"windowsMode":  cfg.WindowsMode,
-		"class":        cfg.Class,
-		"serverType":   cfg.ServerType,
-		"command":      command,
-	}
-	if strings.TrimSpace(label) != "" {
-		body["label"] = strings.TrimSpace(label)
+		"leaseBinding":  true,
+		"leaseID":       leaseID,
+		"provider":      cfg.Provider,
+		"target":        cfg.TargetOS,
+		"windowsMode":   cfg.WindowsMode,
+		"class":         cfg.Class,
+		"serverType":    cfg.ServerType,
+		"command":       []string{workloadCategory(command)},
+		"commandSHA256": commandSHA256(command),
 	}
 	if source != (CoordinatorRunSource{}) {
 		body["source"] = source
@@ -2552,7 +2553,10 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 			if ctx.Err() != nil {
 				return CoordinatorRun{}, ctx.Err()
 			}
-			if res.Run.ID != runID || res.Run.State != "running" || res.Run.Phase != "starting" || !slices.Equal(res.Run.Command, command) {
+			if res.Run.ID == runID && res.Run.CommandSHA256 == "" {
+				return CoordinatorRun{}, Exit(7, "coordinator lacks command digest admission; upgrade the coordinator before using this CLI")
+			}
+			if res.Run.ID != runID || res.Run.State != "running" || res.Run.Phase != "starting" || !matchesRunCommand(res.Run, command) {
 				return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched or already-started run admission for %s", runID)
 			}
 			if res.Run.LeaseBinding && (res.Run.LeaseID != leaseID || res.Run.EventCount != 1 || (leaseID != "" && !slices.Contains(res.Run.LeaseIDs, leaseID))) {
@@ -2600,7 +2604,7 @@ func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID
 		return CoordinatorRun{}, err
 	}
 	_, endedErr := time.Parse(time.RFC3339Nano, res.Run.EndedAt)
-	if endedErr != nil || res.Run.ID != runID || !res.Run.AdmissionFailedBeforeWork || res.Run.State != "failed" || res.Run.Phase != "failed" || res.Run.ExitCode == nil || *res.Run.ExitCode != code || res.Run.CommandMs != 0 || !slices.Equal(res.Run.Command, command) {
+	if endedErr != nil || res.Run.ID != runID || !res.Run.AdmissionFailedBeforeWork || res.Run.State != "failed" || res.Run.Phase != "failed" || res.Run.ExitCode == nil || *res.Run.ExitCode != code || res.Run.CommandMs != 0 || !matchesRunCommand(res.Run, command) {
 		return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched admission failure for %s", runID)
 	}
 	return res.Run, nil
@@ -2795,6 +2799,25 @@ func (c *CoordinatorClient) Run(ctx context.Context, runID string) (CoordinatorR
 	return res.Run, err
 }
 
+// Pre-upgrade run summaries withhold the original slug and argv. For v2
+// recovery, bind the caller-held slug against the coordinator's stored value.
+func (c *CoordinatorClient) runForReceipt(ctx context.Context, runID string, original *terminalRunReceipt) (CoordinatorRun, error) {
+	if original == nil || original.SchemaVersion != 2 {
+		return c.Run(ctx, runID)
+	}
+	var res CoordinatorRunResponse
+	if err := c.doRead(ctx, "/v1/runs/"+url.PathEscape(runID)+"?view=v2-binding", &res); err != nil {
+		return CoordinatorRun{}, err
+	}
+	if res.Run.LegacySlugSHA256 != "" {
+		if res.Run.LegacySlugSHA256 != sha256Digest([]byte(original.Slug)) {
+			return CoordinatorRun{}, fmt.Errorf("historical receipt slug binding mismatch")
+		}
+		res.Run.Slug = original.Slug
+	}
+	return res.Run, nil
+}
+
 func (c *CoordinatorClient) RunLogs(ctx context.Context, runID string) (string, error) {
 	var buf bytes.Buffer
 	err := c.doRead(ctx, "/v1/runs/"+url.PathEscape(runID)+"/logs", &buf)
@@ -2804,17 +2827,35 @@ func (c *CoordinatorClient) RunLogs(ctx context.Context, runID string) (string, 
 // RunReceipt participates in terminal-commit verification; its owner controls
 // the deadline and replay policy, even though the transport is a GET.
 func (c *CoordinatorClient) RunReceipt(ctx context.Context, runID string) (terminalRunReceipt, error) {
+	receipt, _, err := c.readRunReceipt(ctx, runID, nil)
+	return receipt, err
+}
+
+// During v2 recovery the caller holds the signed original. Ask for an
+// independent read of its commitment after replaying the entire pinned finish.
+func (c *CoordinatorClient) readRunReceipt(ctx context.Context, runID string, original *terminalRunReceipt) (terminalRunReceipt, bool, error) {
 	var res struct {
-		Receipt json.RawMessage `json:"receipt"`
+		Receipt         json.RawMessage `json:"receipt"`
+		SignatureSHA256 string          `json:"signatureSHA256"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/v1/runs/"+url.PathEscape(runID)+"/receipt", nil, &res); err != nil {
-		return terminalRunReceipt{}, err
+	path := "/v1/runs/" + url.PathEscape(runID) + "/receipt"
+	if original != nil && original.SchemaVersion == 2 {
+		path += "?view=commitment"
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &res); err != nil {
+		return terminalRunReceipt{}, false, err
+	}
+	if original != nil && original.SchemaVersion == 2 && res.SignatureSHA256 != "" {
+		if res.SignatureSHA256 != sha256Digest([]byte(original.Signature)) || len(res.Receipt) != 0 {
+			return terminalRunReceipt{}, false, fmt.Errorf("stored v2 receipt commitment differs from the original")
+		}
+		return *original, true, nil
 	}
 	receipt, err := decodeTerminalRunReceipt(res.Receipt)
 	if err != nil {
-		return terminalRunReceipt{}, fmt.Errorf("invalid terminal receipt: %w", err)
+		return terminalRunReceipt{}, false, fmt.Errorf("invalid terminal receipt: %w", err)
 	}
-	return receipt, nil
+	return receipt, false, nil
 }
 
 func (c *CoordinatorClient) Health(ctx context.Context) error {

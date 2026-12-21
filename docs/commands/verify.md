@@ -45,14 +45,12 @@ sorted keys, and the Ed25519 signature is computed over those bytes. Because
 `public_key` is inside the signed payload, swapping in a different key also
 fails verification.
 
-Schema v2 terminal receipts are emitted for non-zero local runs and stored by
-the coordinator for brokered terminal runs. They additionally bind the run,
-lease, slug, raw command digest, final exit code, sync/command/total timing,
-timestamps, retained log hash, truncation state, full observed stream hash, and
-signer fingerprint. Their signature input is a fixed length-prefixed field
-sequence shared by the Go CLI and Worker verifier. Command display text is
-bounded; unusually long displays are replaced by a marker containing the exact
-raw-argument digest.
+Schema v2 and v3 terminal receipts bind the run, lease, slug, exact argv
+digest, final exit code, timing, retained log hash, truncation state, full
+stream hash, and signer fingerprint. Each version uses its original
+length-prefixed signing format. A v2 receipt includes command display text.
+Current clients sign a fixed workload category in v3. Both versions can be
+verified offline with the original receipt file.
 
 ## Keys
 

@@ -32,6 +32,7 @@
 ### Fixed
 
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
+- Run history: scrub retained logs and test results, share workload output per run, and restrict repository and commit details to time-limited, audited administrator reads. Signed receipts remain verifiable after log expiry, and upgraded clients can recover a signed v2 finish using its original pending file and pins.
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 

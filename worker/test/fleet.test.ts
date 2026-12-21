@@ -38,6 +38,7 @@ import { prepareCoordinatorRequest, routeCoordinatorRequest } from "../src/coord
 import {
   CloudflareCoordinatorRuntime,
   coordinatorRequestQueue,
+  evidenceWakeKey,
   legacyAlarmKey,
   setLegacyWake,
   type CoordinatorRuntime,
@@ -136,7 +137,9 @@ import { ProvisioningAttemptsError } from "../src/provisioning-attempts";
 import { ReadyPoolAccess, portablePoolReservationKey } from "../src/ready-pool-access";
 import { setPoolWake } from "../src/ready-pool-wake";
 import * as retainedReconcile from "../src/retained-lease-reconcile";
+import { workloadCategory } from "../src/run-evidence";
 import { RunLogStorage, runLogBudget } from "../src/run-log-storage";
+import { commandSHA256 } from "../src/run-receipt";
 import { verifyTerminalReceipt } from "../src/run-receipt";
 import {
   runtimeAdapterDesktopRelayTimeoutMs,
@@ -290,6 +293,10 @@ async function testSHA256Digest(value: Uint8Array): Promise<string> {
   return `sha256:${Buffer.from(hashed).toString("hex")}`;
 }
 
+async function projectedCommand(argv: string[]) {
+  return { command: [workloadCategory(argv)], commandSHA256: await commandSHA256(argv) };
+}
+
 async function testTerminalReceipt(input: {
   run: RunRecord;
   exitCode: number;
@@ -297,6 +304,7 @@ async function testTerminalReceipt(input: {
   commandMs: number;
   log: string;
   mutate?: (receipt: Record<string, unknown>) => void;
+  version?: 2 | 3;
 }): Promise<Record<string, unknown>> {
   const commandBytes: number[] = [...new TextEncoder().encode("crabbox-command-v1\0")];
   for (const argument of input.run.command) {
@@ -314,14 +322,16 @@ async function testTerminalReceipt(input: {
   const key = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
   const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey));
   const receipt: Record<string, unknown> = {
-    schema_version: 2,
+    schema_version: input.version ?? 3,
     receipt_type: "terminal",
     started_at: started.toISOString(),
     ended_at: ended.toISOString(),
     provider: input.run.provider,
     run_id: input.run.id,
     command: input.run.command.join(" "),
-    command_sha256: await testSHA256Digest(Uint8Array.from(commandBytes)),
+    command_sha256:
+      (input.version !== 2 && input.run.commandSHA256) ||
+      (await testSHA256Digest(Uint8Array.from(commandBytes))),
     exit_code: input.exitCode,
     sync_ms: input.syncMs,
     command_ms: input.commandMs,
@@ -356,7 +366,7 @@ async function testTerminalReceipt(input: {
     "public_key",
     "signer",
   ];
-  const parts = [new TextEncoder().encode("crabbox-terminal-receipt-v2\0")];
+  const parts = [new TextEncoder().encode(`crabbox-terminal-receipt-v${receipt.schema_version}\0`)];
   for (const field of fields) {
     const value = new TextEncoder().encode(String(receipt[field] ?? ""));
     const length = new Uint8Array(4);
@@ -2287,7 +2297,14 @@ describe("runtime adapter relay", () => {
   it("revalidates idle admin controls before broadcasting subscribed run events", async () => {
     const oldAdminToken = "old-admin-token";
     const fleet = testFleet(new MemoryStorage(), {}, { CRABBOX_ADMIN_TOKEN: oldAdminToken });
-    const run = testRun({ id: "run_admin_revocation", owner: "other@example.com" });
+    const run = testRun({
+      id: "run_admin_revocation",
+      owner: "other@example.com",
+      org: "example-org",
+      evidenceVersion: 1,
+      startedAt: new Date().toISOString(),
+      readers: ["admin@example.com"],
+    });
     const socket = new FakeWebSocket({
       kind: "control",
       clientID: "control-idle-rotated-admin",
@@ -19451,7 +19468,15 @@ describe("fleet lease identity and idle", () => {
     const id = "run_000000000001";
     storage.seed(
       `run:${id}`,
-      testRun({ id, owner: "alice@example.com", org: "example-org", leaseIDs: [] }),
+      testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        startedAt: new Date().toISOString(),
+        id,
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseIDs: [],
+      }),
     );
     for (let index = 0; index < 128; index++) {
       storage.seed(
@@ -19484,6 +19509,9 @@ describe("fleet lease identity and idle", () => {
     storage.seed(
       `run:${id}`,
       testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        startedAt: new Date().toISOString(),
         id,
         owner: "alice@example.com",
         org: "example-org",
@@ -19629,6 +19657,7 @@ describe("fleet lease identity and idle", () => {
     storage.seed(
       `run:${id}`,
       testRun({
+        evidenceVersion: 1,
         id,
         state: "failed",
         endedAt: new Date(Date.now() - 40 * 86400_000).toISOString(),
@@ -19679,12 +19708,15 @@ describe("fleet lease identity and idle", () => {
     storage.seed(
       `run:${id}`,
       testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        startedAt: new Date().toISOString(),
         id,
         owner: "alice@example.com",
         org: "example-org",
         leaseIDs: [],
         state: "failed",
-        endedAt: new Date(Date.now() - 40 * 86400_000).toISOString(),
+        endedAt: new Date(Date.now() - 86400_000).toISOString(),
       }),
     );
     storage.seed(`runlog:${id}:chunk:000000`, "first\n");
@@ -19716,6 +19748,39 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<RunRecord>(`run:${id}`)?.logEvicted).toBe("retention");
     expect(storage.value(`runlog:${id}:chunk:000000`)).toBeUndefined();
     expect(storage.value(`runlog:${id}:chunk:000001`)).toBeUndefined();
+  });
+
+  it("expires workload bytes while outstanding log readers still hold a stream", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    const now = Date.now();
+    const row = testRun({
+      id,
+      owner: "alice@example.com",
+      org: "example-org",
+      state: "failed",
+      evidenceVersion: 1,
+      workloadEvidenceVersion: 1,
+      endedAt: new Date(now - 29 * 86400000).toISOString(),
+    });
+    storage.seed("run:" + id, row);
+    storage.seed("runlog:" + id + ":chunk:000000", "first\n");
+    storage.seed("runlog:" + id + ":chunk:000001", "second\n");
+    const fleet = testFleet(storage);
+    const response = await fleet.fetch(
+      request("GET", "/v1/runs/" + id + "/logs", {
+        headers: { "x-crabbox-owner": row.owner, "x-crabbox-org": "example-org" },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("first\n");
+    storage.seed("run:" + id, { ...row, endedAt: new Date(now - 31 * 86400000).toISOString() });
+    await new RunLogStorage(storage, 1024, () => true).expireEvidence(id, now);
+    expect((await storage.list({ prefix: "runlog:" + id + ":" })).size).toBe(0);
+    const next = await reader.read().catch(() => undefined);
+    expect(next?.value).toBeUndefined();
+    expect(storage.value<RunRecord>("run:" + id)?.logEvicted).toBe("retention");
   });
 
   it("bounds per-lease bridge history caches and reloads evicted hydration markers", async () => {
@@ -41177,6 +41242,9 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("renders lease detail pages with run logs and stop controls", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-05-02T00:00:00Z"));
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, { hetzner: fakeProvider() });
     const headers = {
@@ -41233,7 +41301,10 @@ describe("fleet lease identity and idle", () => {
         leaseID: "cbx_000000000001",
         owner: "peter@example.com",
         org: "openclaw",
-        command: ["go", "test", "./..."],
+        command: ["test"],
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        endedAt: new Date().toISOString(),
         state: "failed",
         phase: "failed",
         exitCode: 1,
@@ -41337,13 +41408,13 @@ describe("fleet lease identity and idle", () => {
     expect(body).toContain('class="telemetry-chart"');
     expect(body).toContain("<span>0.42</span>");
     expect(body).toContain("<span>50%</span>");
-    expect(body).toContain("load 0.42 · mem 75% · +512 B");
+    expect(body).not.toContain("load 0.42 · mem 75% · +512 B");
     expect(body).toContain("table-search");
     expect(body).toContain("/portal/runs/run_000000000001");
     expect(body).toContain("/portal/runs/run_000000000001/logs");
     expect(body).toContain("/portal/runs/run_000000000001/events");
     expect(body).toContain("/portal/leases/cbx_000000000001/release");
-    expect(body).toContain("run_000000000002");
+    expect(body).not.toContain("run_000000000002");
 
     const logs = await fleet.fetch(
       request("GET", "/portal/runs/run_000000000001/logs", { headers }),
@@ -41369,7 +41440,7 @@ describe("fleet lease identity and idle", () => {
     expect(runBody).toContain("run_000000000001 · cbx_000000000001 · failed");
     expect(runBody).not.toContain('<span class="mono">go test ./...</span>');
     expect(runBody).toContain("run_000000000001");
-    expect(runBody).toContain("go test ./...");
+    expect(runBody).not.toContain("go test ./...");
     expect(runBody).toContain("data-copy-command");
     expect(runBody).toContain("portal log");
     expect(runBody).toContain('data-copy-target="#run-log-tail"');
@@ -41381,16 +41452,16 @@ describe("fleet lease identity and idle", () => {
     expect(runBody).toContain("<dt>area</dt><dd>command</dd>");
     expect(runBody).not.toContain("<dt>blocked</dt><dd>unknown</dd>");
     expect(runBody).not.toContain("<dt>retry</dt><dd>unknown</dd>");
-    expect(runBody).toContain('class="run-telemetry-grid"');
+    expect(runBody).toContain("<strong>not sampled</strong>");
     expect(runBody).toContain(".run-artifact-card .oc-action { width:100%; }");
     expect(runBody).toContain("@media (max-width: 980px)");
     expect(runBody).toContain(
       ".run-telemetry-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }",
     );
-    expect(runBody).toContain("<span>load</span>");
-    expect(runBody).toContain("<strong>0.42 / 0.24 / 0.12</strong>");
-    expect(runBody).toContain("<strong>1.5 KiB / 2.0 KiB (75%)</strong>");
-    expect(runBody).toContain("<small>delta +512 B</small>");
+    expect(runBody).not.toContain("<span>load</span>");
+    expect(runBody).not.toContain("<strong>0.42 / 0.24 / 0.12</strong>");
+    expect(runBody).not.toContain("<strong>1.5 KiB / 2.0 KiB (75%)</strong>");
+    expect(runBody).not.toContain("<small>delta +512 B</small>");
     expect(runBody).toContain("table-search");
     expect(runBody).toContain("renders detail");
     expect(runBody).toContain("/portal/leases/cbx_000000000001");
@@ -52089,13 +52160,414 @@ describe("fleet lease identity and idle", () => {
 });
 
 describe("fleet run history", () => {
+  const historyTestEpoch = Date.now() - 86400000;
+  it("schedules evidence on an idle coordinator and sanitizes caller credentials before retention", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const headers = {
+      "x-crabbox-owner": "owner",
+      "x-crabbox-org": "example-org",
+      authorization: "Bearer synthetic-caller-credential",
+    };
+    const created = await fleet.fetch(
+      request("POST", "/v1/runs", { headers, body: { command: ["test"] } }),
+    );
+    const { run } = (await created.json()) as { run: RunRecord };
+    expect(await storage.getAlarm()).toBe(Date.parse(run.startedAt) + 86400000);
+    const path = "/v1/runs/" + run.id;
+    const finish = await fleet.fetch(
+      request("POST", path + "/finish", {
+        headers,
+        body: { exitCode: 1, logChunks: ["example synthetic-caller-", "credential value"] },
+      }),
+    );
+    expect(finish.status).toBe(200);
+    const stored = storage.value<RunRecord>("run:" + run.id)!;
+    expect(await storage.getAlarm()).toBe(Date.parse(stored.endedAt!) + 7 * 86400000);
+    expect((await storage.list({ prefix: "run-evidence-due:" })).size).toBe(1);
+    const logs = await fleet.fetch(request("GET", path + "/logs", { headers }));
+    expect(logs.status).toBe(200);
+    expect(await logs.text()).not.toContain("synthetic-caller-credential");
+    const retention = new RunLogStorage(
+      storage as unknown as CoordinatorStorage,
+      1024,
+      () => false,
+    );
+    await retention.expireDue(Date.parse(stored.endedAt!) + 30 * 86400000);
+    expect(storage.value<RunRecord>("run:" + run.id)?.logEvicted).toBe("retention");
+    expect((await storage.list({ prefix: "runlog:" + run.id + ":" })).size).toBe(0);
+  });
+
+  it("resumes evidence expiry in bounded pages and retains calendar-year summaries", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_0123456789ab";
+    const endedAt = "2024-02-29T12:30:00.000Z";
+    const run = testRun({
+      id,
+      endedAt,
+      startedAt: endedAt,
+      state: "failed",
+      telemetry: { samples: [{ capturedAt: endedAt, cpuCount: 4 }] },
+      evidenceVersion: 1,
+      readers: ["reader"],
+    });
+    storage.seed("run:" + id, run);
+    for (let i = 0; i < 40; i++) storage.seed(`runevent:${id}:${i}`, { runID: id, seq: i });
+    storage.seed("runlog:" + id, "sample");
+    storage.seed("run-audit:" + id + ":example", { reason: "support" });
+    const logs = new RunLogStorage(storage as unknown as CoordinatorStorage, 1024, () => false);
+    await logs.expireEvidence(id, Date.parse("2024-03-07T12:30Z"));
+    expect(storage.value<RunRecord>("run:" + id)?.telemetry).toBeUndefined();
+    expect(await logs.expireEvidence(id, Date.parse("2024-03-30T12:30Z"))).toBe(false);
+    expect((await storage.list({ prefix: `runevent:${id}:` })).size).toBe(8);
+    expect(await logs.expireEvidence(id, Date.parse("2024-03-30T12:30Z"))).toBe(true);
+    expect(storage.value("runlog:" + id)).toBeUndefined();
+    expect(storage.value("run-audit:" + id + ":example")).toBeDefined();
+    await logs.expireEvidence(id, Date.parse("2025-02-28T12:29:59Z"));
+    expect(storage.value("run:" + id)).toBeDefined();
+    await logs.expireEvidence(id, Date.parse("2025-02-28T12:30Z"));
+    expect(storage.value("run:" + id)).toBeUndefined();
+    expect(storage.value("run-audit:" + id + ":example")).toBeUndefined();
+  });
+  it.each([
+    [0, 1],
+    [1, 7],
+  ] as const)(
+    "expires source at the diagnostic deadline for exit code %i",
+    async (exitCode, days) => {
+      const storage = new MemoryStorage();
+      const fleet = testFleet(storage);
+      const source = { repository: "example/private-project", head: "a".repeat(40) };
+      const created = await fleet.fetch(
+        request("POST", "/v1/runs", {
+          body: {
+            source,
+            ...(await projectedCommand(["build"])),
+          },
+        }),
+      );
+      expect(created.status).toBe(201);
+      const { run } = (await created.json()) as { run: RunRecord };
+      const path = "/v1/runs/" + run.id;
+      expect(
+        (await fleet.fetch(request("POST", path + "/finish", { body: { exitCode, log: "done" } })))
+          .status,
+      ).toBe(200);
+      const key = "run:" + run.id;
+      const due = Date.parse(storage.value<RunRecord>(key)!.endedAt!) + days * 86400000;
+      const logs = new RunLogStorage(storage, 1024, () => false);
+      await logs.expireDue(due - 1);
+      expect(storage.value<RunRecord>(key)?.source).toEqual(source);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(due);
+      try {
+        const diagnostic = await fleet.fetch(
+          request("POST", path + "/diagnostics", {
+            headers: { "x-crabbox-admin": "true" },
+            body: { reason: "support" },
+          }),
+        );
+        expect(diagnostic.status).toBe(404);
+      } finally {
+        clock.mockRestore();
+      }
+      await logs.expireDue(due);
+      expect(storage.value<RunRecord>(key)).not.toHaveProperty("source");
+      expect(storage.value<RunRecord>(key)).toMatchObject({
+        command: ["build"],
+        commandSHA256: run.commandSHA256,
+      });
+    },
+  );
+
+  it("applies only reviewed legacy source deadlines independently of workload expiry", async () => {
+    const storage = new MemoryStorage();
+    const logs = new RunLogStorage(storage, 1024, () => false, 2);
+    const id = "run_00000000abcd";
+    const endedAt = "2024-03-01T12:30:00.000Z";
+    const start = Date.parse(endedAt);
+    const source = { repository: "example/private-project", head: "b".repeat(40) };
+    const telemetry = { samples: [{ capturedAt: endedAt, cpuCount: 4 }] };
+    storage.seed(
+      "run:" + id,
+      testRun({ id, startedAt: endedAt, endedAt, state: "failed", source, telemetry }),
+    );
+    const day = 86400000;
+    const first = (await logs.inventoryLegacy(null, start + 2 * day)).rows[0]!;
+    expect(first.expires).toEqual({ diagnostic: false, workload: true, record: false });
+    expect(await logs.expireEvidence(id, start + 2 * day, first.review)).toBe(true);
+    expect(storage.value<RunRecord>("run:" + id)).toMatchObject({ source, telemetry });
+    await logs.expireEvidence(id, start + 7 * day);
+    expect(storage.value<RunRecord>("run:" + id)).toMatchObject({ source, telemetry });
+    expect(await logs.expireEvidence(id, start + 7 * day, first.review)).toBeUndefined();
+    const next = (await logs.inventoryLegacy(null, start + 7 * day)).rows[0]!;
+    expect(await logs.expireEvidence(id, start + 7 * day, next.review)).toBe(true);
+    expect(storage.value<RunRecord>("run:" + id)).not.toHaveProperty("source");
+    expect(storage.value<RunRecord>("run:" + id)).not.toHaveProperty("telemetry");
+  });
+
+  it("inventories legacy evidence without writes and applies one reviewed expiry page", async () => {
+    const storage = new MemoryStorage();
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "example-admin",
+      CRABBOX_SHARED_TOKEN: "example-reader",
+      CRABBOX_DEFAULT_ORG: "example-org",
+      CRABBOX_RUN_RETENTION_DAYS: "2.9",
+    } as Env;
+    const fleet = testFleet(storage, {}, env);
+    const path = "/v1/admin/legacy-evidence";
+    const call = (method: string, body?: unknown, token = env.CRABBOX_ADMIN_TOKEN!) =>
+      routeCoordinatorRequest(
+        request(method, path, { headers: { authorization: `Bearer ${token}` }, body }),
+        env,
+        (req) => fleet.fetch(req),
+      );
+    const endedAt = new Date(Date.now() - 3 * 86400000).toISOString();
+    const id = "run_000000000001";
+    const other = "run_000000000002";
+    const source = { repository: "example/legacy-private", head: "a".repeat(40) };
+    for (const key of [id, other]) {
+      storage.seed(
+        "run:" + key,
+        testRun({
+          source,
+          org: "example-org",
+          id: key,
+          startedAt: endedAt,
+          endedAt,
+          state: "succeeded",
+          logBytes: 4,
+        }),
+      );
+      storage.seed("runlog:" + key, "text");
+    }
+    const oldLegacy = "run_000000000003";
+    const oldVersioned = "run_000000000004";
+    const ancient = new Date(Date.now() - 400 * 86400000).toISOString();
+    for (const key of [oldLegacy, oldVersioned]) {
+      storage.seed(
+        "run:" + key,
+        testRun({
+          id: key,
+          startedAt: ancient,
+          endedAt: ancient,
+          state: "succeeded",
+          ...(key === oldVersioned && { evidenceVersion: 1 as const }),
+        }),
+      );
+      storage.seed("run-audit:" + key + ":fixture", { reason: "support" });
+    }
+    const logs = new RunLogStorage(storage, 4, () => false, 2);
+    await logs.expireEvidence(id, Date.now());
+    await logs.maintain();
+    await fleet.alarm();
+    expect(storage.value("runlog:" + id)).toBe("text");
+    expect(storage.value("run:" + oldLegacy)).toBeDefined();
+    expect(storage.value("run-audit:" + oldLegacy + ":fixture")).toBeDefined();
+    expect(storage.value("run:" + oldVersioned)).toBeUndefined();
+    expect(storage.value("run-audit:" + oldVersioned + ":fixture")).toBeUndefined();
+    await fleet.ready();
+    expect(storage.value<RunRecord>("run:" + id)?.source).toEqual(source);
+    const summary = await fleet.fetch(
+      request("GET", "/v1/runs/" + id, {
+        headers: {
+          "x-crabbox-admin": "true",
+          "x-crabbox-org": "example-org",
+        },
+      }),
+    );
+    expect(summary.status).toBe(200);
+    const detail = await summary.json();
+    expect(detail).toHaveProperty("run.id", id);
+    expect(detail).not.toHaveProperty("run.source");
+    const before = [...(await storage.list({ prefix: "" })).entries()];
+    const inventory = await call("GET");
+    expect(inventory.status).toBe(200);
+    const { rows } = (await inventory.json()) as {
+      rows: { id: string; review: string; expires: unknown }[];
+    };
+    const row = rows.find((r) => r.id === id)!;
+    expect(row.expires).toEqual({ diagnostic: true, workload: true, record: false });
+    expect((await call("POST", { id: other, review: row.review })).status).toBe(409);
+    expect((await call("POST", row, env.CRABBOX_SHARED_TOKEN)).status).toBe(404);
+    expect([...(await storage.list({ prefix: "" })).entries()]).toEqual(before);
+    const applied = await call("POST", { id, review: row.review });
+    expect(await applied.json()).toEqual({ id, complete: true });
+    expect(storage.value("runlog:" + id)).toBeUndefined();
+    expect(storage.value("run:" + id)).not.toHaveProperty("source");
+    expect(storage.value<RunRecord>("run:" + other)?.source).toEqual(source);
+    expect(storage.value("runlog:" + other)).toBe("text");
+    expect((await call("POST", row)).status).toBe(409);
+    const expired = rows.find((r) => r.id === oldLegacy)!;
+    expect(expired.expires).toEqual({ diagnostic: true, workload: true, record: true });
+    expect((await call("POST", { id: oldLegacy, review: expired.review })).status).toBe(200);
+    expect(storage.value("run:" + oldLegacy)).toBeUndefined();
+    expect(storage.value("run-audit:" + oldLegacy + ":fixture")).toBeUndefined();
+  });
+
+  it("requires run shares for workload evidence and records admin diagnostic access first", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const call = (
+      method: string,
+      path: string,
+      owner: string,
+      body?: unknown,
+      admin = false,
+      org = "example-org",
+    ) =>
+      fleet.fetch(
+        request(method, path, {
+          body,
+          headers: {
+            "x-crabbox-owner": owner,
+            "x-crabbox-org": org,
+            "x-crabbox-admin": String(admin),
+          },
+        }),
+      );
+    const source = { repository: "example/private-project", head: "c".repeat(40) };
+    const response = await call("POST", "/v1/runs", "alice", {
+      source,
+      ...(await projectedCommand(["test", "synthetic-private-argument"])),
+    });
+    const { run } = (await response.json()) as { run: RunRecord };
+    expect(response.status).toBe(201);
+    expect(run).not.toHaveProperty("source");
+    expect(run.command).toEqual(["test"]);
+    const path = "/v1/runs/" + run.id;
+    expect(
+      (
+        await call("POST", path + "/finish", "alice", {
+          exitCode: 1,
+          log: "safe log",
+          receipt: await testTerminalReceipt({
+            run,
+            exitCode: 1,
+            syncMs: 0,
+            commandMs: 0,
+            log: "safe log",
+          }),
+          results: { tests: 1 },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await call("GET", path + "/logs", "operator", undefined, true)).status).toBe(404);
+    expect((await call("GET", path, "operator", undefined, true, "other-org")).status).toBe(404);
+    await Promise.all(
+      ["export.json", "export.log"].map(async (action) => {
+        expect((await call("GET", path + "/" + action, "operator", undefined, true)).status).toBe(
+          404,
+        );
+        expect((await call("GET", path + "/" + action, "alice")).status).toBe(200);
+      }),
+    );
+    const summary = (await (await call("GET", path, "operator", undefined, true)).json()) as {
+      run: RunRecord;
+    };
+    expect(summary.run.results).toBeUndefined();
+    expect((await call("PUT", path + "/readers", "alice", { readers: ["reader"] })).status).toBe(
+      200,
+    );
+    const ownerExport = await (await call("GET", path + "/export.json", "alice")).text();
+    const sharedExport = await (await call("GET", path + "/export.json", "reader")).text();
+    expect(sharedExport).toBe(ownerExport);
+    expect(JSON.parse(sharedExport)).toMatchObject({ owner: "", org: "", evidenceExport: 1 });
+
+    expect(await (await call("GET", path + "/logs", "reader")).text()).toBe("safe log");
+    await Promise.all(
+      [
+        call("GET", "/v1/runs", "alice"),
+        call("GET", path, "operator", undefined, true),
+        call("GET", path, "reader"),
+        call("GET", path + "/export.json", "reader"),
+        call("GET", path + "/receipt", "alice"),
+        call("GET", "/portal/runs/" + run.id, "alice"),
+      ].map(async (pending) => {
+        const res = await pending;
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        expect(text).toContain(run.id);
+        expect(text).not.toContain(source.repository);
+        expect(text).not.toContain(source.head);
+      }),
+    );
+    expect((await call("GET", path + "/receipt", "reader")).status).toBe(404);
+    expect(summary.run.commandSHA256).toBe(run.commandSHA256);
+    expect(summary.run.command).toEqual(["test"]);
+    await Promise.all(
+      [
+        call("POST", path + "/diagnostics", "alice", { reason: "support" }),
+        call("POST", path + "/diagnostics", "reader", { reason: "support" }),
+        call("POST", path + "/diagnostics", "operator", { reason: "support" }, true, "other-org"),
+      ].map(async (pending) => expect((await pending).status).toBe(404)),
+    );
+    expect((await call("PUT", path + "/readers", "alice", { readers: [] })).status).toBe(200);
+    expect((await call("GET", path + "/logs", "reader")).status).toBe(404);
+    expect((await call("POST", path + "/diagnostics", "operator", {}, true)).status).toBe(400);
+    const auditRows = () => storage.list({ prefix: "run-audit:" + run.id + ":" });
+    expect((await auditRows()).size).toBe(0);
+    const authorized = await call(
+      "POST",
+      path + "/diagnostics",
+      "operator",
+      { reason: "support" },
+      true,
+    );
+    expect(authorized.status).toBe(200);
+    expect(authorized.headers.get("cache-control")).toBe("private, no-store");
+    expect(await authorized.json()).toMatchObject({ source, run: { id: run.id } });
+    expect([...(await auditRows()).values()]).toEqual([
+      expect.objectContaining({ actor: "operator", reason: "support", runID: run.id }),
+    ]);
+    storage.beforePut = async (key) => {
+      if (key.startsWith("run-audit:")) throw Error("audit unavailable");
+    };
+    const unavailable = await call(
+      "POST",
+      path + "/diagnostics",
+      "operator",
+      { reason: "support" },
+      true,
+    );
+    expect(unavailable.status).toBe(500);
+    expect(await unavailable.text()).not.toContain(source.repository);
+  });
+  it("scrubs joined terminal output and projects result fields before storage", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const created = await fleet.fetch(
+      request("POST", "/v1/runs", { body: { ...(await projectedCommand(["true"])) } }),
+    );
+    const { run } = (await created.json()) as { run: RunRecord };
+    const path = `/v1/runs/${run.id}`;
+    const body = {
+      exitCode: 1,
+      logChunks: ["token=syn", "thetic-value done"],
+      results: {
+        tests: 2,
+        unexpected: "synthetic-value",
+        failed: [{ kind: "failure", name: "case", message: "token=synthetic-value" }],
+      },
+    };
+    expect((await fleet.fetch(request("POST", path + "/finish", { body }))).status).toBe(200);
+    expect((await fleet.fetch(request("POST", path + "/finish", { body }))).status).toBe(200);
+    expect(await (await fleet.fetch(request("GET", path + "/logs"))).text()).toBe(
+      "token=[redacted] done",
+    );
+    const result = storage.value<RunRecord>(`run:${run.id}`)?.results;
+    expect(result).toMatchObject({ tests: 2, failed: [{ message: "token=[redacted]" }] });
+    expect(result).not.toHaveProperty("unexpected");
+  });
+
   it("replays an idempotent event after a lost commit acknowledgement without duplicating output", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
-    const created = await fleet.fetch(request("POST", "/v1/runs", { body: { command: ["true"] } }));
+    const created = await fleet.fetch(
+      request("POST", "/v1/runs", { body: { ...(await projectedCommand(["true"])) } }),
+    );
     const { run } = (await created.json()) as { run: RunRecord };
     const path = `/v1/runs/${run.id}/events`;
-    const body = { id: "a".repeat(32), type: "stdout", stream: "stdout", data: "hello" };
+    const body = { id: "a".repeat(32), type: "stdout", stream: "stdout", data: "hello\n" };
     let fault = true;
     storage.afterCommit = async (keys) => {
       if (fault && keys.has(`run:${run.id}`)) {
@@ -52107,7 +52579,7 @@ describe("fleet run history", () => {
     expect(first.status).toBe(500);
     const retry = await fleet.fetch(request("PUT", path, { body }));
     expect(retry.status).toBe(200);
-    expect(await retry.json()).toMatchObject({ event: { seq: 2, data: "hello" } });
+    expect(await retry.json()).toMatchObject({ event: { seq: 2, data: "hello\n" } });
     const conflict = await fleet.fetch(
       request("PUT", path, { body: { ...body, data: "different" } }),
     );
@@ -52234,6 +52706,7 @@ describe("fleet run history", () => {
         `run:${runID}`,
         testRun({
           id: runID,
+          startedAt: new Date().toISOString(),
           owner: "alice@example.com",
           org: "example-org",
           leaseID: "",
@@ -52254,6 +52727,7 @@ describe("fleet run history", () => {
           kind: "control",
           clientID: "ctrl_memory",
           auth: "proxy",
+          startedAt: new Date().toISOString(),
           owner: "alice@example.com",
           org: "example-org",
           subscriptions: {},
@@ -52301,7 +52775,7 @@ describe("fleet run history", () => {
       }
       expect(result).toEqual(
         route === "legacy attribution"
-          ? { status: 200, auditStatus: 200, leaseIDs: ["cbx_000000000002"] }
+          ? { status: 200, auditStatus: 404, leaseIDs: undefined }
           : { status: 200, sequences: [total - 1, total] },
       );
       // Count materialized payload, without requiring the test runner to exhaust its heap.
@@ -52309,7 +52783,7 @@ describe("fleet run history", () => {
         (route === "legacy attribution" ? 128 : 2) * 16 * 1024,
       );
       expect(reads.reduce((sum, count) => sum + count, 0)).toBe(
-        route === "legacy attribution" ? total : 2,
+        route === "legacy attribution" ? 0 : 2,
       );
     },
   );
@@ -52480,7 +52954,13 @@ describe("fleet run history", () => {
     });
     storage.seed(`lease:${lease.id}`, lease);
     const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
-    const run = testRun({ leaseID: lease.id, owner: lease.owner, org: lease.org });
+    const run = testRun({
+      startedAt: new Date().toISOString(),
+      evidenceVersion: 1,
+      leaseID: lease.id,
+      owner: lease.owner,
+      org: lease.org,
+    });
     storage.seed(`run:${run.id}`, run);
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -52513,10 +52993,11 @@ describe("fleet run history", () => {
         request("POST", `/v1/runs/${run.id}/telemetry`, { headers, body: { telemetry: sample } }),
       );
       await vi.waitFor(async () => {
-        const live = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
-        expect(await live.json()).toMatchObject({
-          run: { state: "running", telemetry: { samples: [sample] } },
-        });
+        const view = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
+        const live = (await view.json()) as { run: RunRecord };
+        expect(live.run.state).toBe("running");
+        expect(live.run.telemetry).toBeUndefined();
+        expect(storage.value<RunRecord>(`run:${run.id}`)?.telemetry?.samples).toEqual([sample]);
       });
       expect((await appended).status).toBe(200);
       expect(
@@ -52630,7 +53111,16 @@ describe("fleet run history", () => {
       return ((await response.json()) as { runs: RunRecord[] }).runs.map((r) => r.id);
     };
     const run = (id: string, owner: string) =>
-      testRun({ id, leaseID: "", leaseIDs: [], leaseOwners: [], owner, org: "example-org" });
+      testRun({
+        id,
+        startedAt: new Date(historyTestEpoch).toISOString(),
+        evidenceVersion: 1,
+        leaseID: "",
+        leaseIDs: [],
+        leaseOwners: [],
+        owner,
+        org: "example-org",
+      });
     const alice = headers["x-crabbox-owner"];
     const bob = "bob@example.com";
     for (let i = 0; i < 300; i++) {
@@ -52655,7 +53145,7 @@ describe("fleet run history", () => {
       await tx.put("run:" + first[0], run(first[0]!, bob));
       await tx.put("run:" + shared.id, {
         ...shared,
-        leaseOwners: [{ owner: alice, org: shared.org }],
+        readers: [alice],
         state: "succeeded",
       });
     });
@@ -52705,7 +53195,7 @@ describe("fleet run history", () => {
         leaseID: "",
         leaseIDs: index === 1 || index === 2 ? undefined : [],
         leaseOwners: [],
-        startedAt: new Date(1_000_000_000_000 + time).toISOString(),
+        startedAt: new Date(historyTestEpoch + time).toISOString(),
       });
       storage.seed("run:" + run.id, run);
     }
@@ -52727,13 +53217,15 @@ describe("fleet run history", () => {
         leaseIDs: [],
         leaseOwners: [],
         state: i >= 8093 ? "failed" : "succeeded",
-        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+        startedAt: new Date(historyTestEpoch + i).toISOString(),
       });
       storage.seed("run:" + run.id, run);
     }
     const latest = async () => {
       const response = await fleet.fetch(
-        request("GET", "/v1/runs?state=failed&limit=1", { headers: { "x-crabbox-admin": "true" } }),
+        request("GET", "/v1/runs?state=failed&limit=1", {
+          headers: { "x-crabbox-admin": "true", "x-crabbox-org": "openclaw" },
+        }),
       );
       expect(response.status).toBe(200);
       return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
@@ -52770,7 +53262,7 @@ describe("fleet run history", () => {
         leaseIDs: [],
         leaseOwners: [],
         state: i < 2 ? "failed" : "succeeded",
-        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+        startedAt: new Date(historyTestEpoch + i).toISOString(),
       });
     for (let i = 0; i < 8200; i++) {
       const run = row(i);
@@ -52825,7 +53317,7 @@ describe("fleet run history", () => {
     const fleet = testFleet(storage);
     await fleet.ready();
     const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
-    const headers = { "x-crabbox-admin": "true" };
+    const headers = { "x-crabbox-admin": "true", "x-crabbox-org": "openclaw" };
     const list = async (state: string) => {
       const response = await fleet.fetch(
         request("GET", "/v1/runs?limit=1&state=" + state, { headers }),
@@ -52838,7 +53330,7 @@ describe("fleet run history", () => {
         leaseIDs: [],
         leaseOwners: [],
         state: i < 1025 ? "failed" : "succeeded",
-        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+        startedAt: new Date(historyTestEpoch + i).toISOString(),
       });
     for (let i = 0; i < 8200; i++) {
       const run = row(i);
@@ -52976,7 +53468,7 @@ describe("fleet run history", () => {
     expect(await list()).toMatchObject([{ id: run.id }]);
   });
 
-  it("prunes 128 expired terminal log payloads per pass while preserving records and events", async () => {
+  it("expires 16 run payloads per pass while preserving operational records", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
     const expiredAt = new Date(Date.now() - 31 * 86400_000).toISOString();
@@ -52984,7 +53476,7 @@ describe("fleet run history", () => {
       const id = `run_${index.toString().padStart(12, "0")}`;
       storage.seed(
         `run:${id}`,
-        testRun({ id, state: "succeeded", endedAt: expiredAt, logBytes: 1 }),
+        testRun({ id, evidenceVersion: 1, state: "succeeded", endedAt: expiredAt, logBytes: 1 }),
       );
       storage.seed(`runlog:${id}`, "x");
     }
@@ -52997,15 +53489,18 @@ describe("fleet run history", () => {
     storage.seed("lease:cbx_000000000001", testLease({ id: "cbx_000000000001" }));
     await fleet.alarm();
     expect((await storage.list({ prefix: "run:" })).size).toBe(261);
-    expect((await storage.list({ prefix: "runlog:" })).size).toBe(133);
-    expect(storage.value("maintenance:run-prune-cursor")).toBe("run:run_000000000127");
+    expect((await storage.list({ prefix: "runlog:" })).size).toBe(245);
+    expect(storage.value("maintenance:run-prune-cursor")).toBe("run:run_000000000015");
     expect(storage.alarm()).toBeLessThanOrEqual(Date.now() + 1500);
     await fleet.alarm();
-    expect((await storage.list({ prefix: "runlog:" })).size).toBe(5);
-    await fleet.alarm();
+    expect((await storage.list({ prefix: "runlog:" })).size).toBe(229);
+    for (let i = 0; i < 15; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each alarm resumes the previous page.
+      await fleet.alarm();
+    }
     expect((await storage.list({ prefix: "runlog:" })).size).toBe(1);
     expect(storage.value("runlog:run_running")).toBe("y");
-    expect(storage.value("runevent:run_000000000000:000000000001")).toEqual({ seq: 1 });
+    expect(storage.value("runevent:run_000000000000:000000000001")).toBeUndefined();
     expect(storage.value("lease:cbx_000000000001")).toBeDefined();
     expect(storage.value<RunRecord>("run:run_000000000000")?.logEvicted).toBe("retention");
   });
@@ -53022,7 +53517,7 @@ describe("fleet run history", () => {
       fleet.fetch(
         request("PUT", `${path}/lease?previousLeaseID=${previous}&leaseID=${leaseID}`, { headers }),
       );
-    const body = { leaseBinding: true, command: ["echo", "ok"] };
+    const body = { leaseBinding: true, ...(await projectedCommand(["echo", "ok"])) };
     expect((await fleet.fetch(request("PUT", path, { headers: actor, body }))).status).toBe(201);
     expect((await bind("", first)).status).toBe(404);
     const lease = testLease({
@@ -53057,7 +53552,8 @@ describe("fleet run history", () => {
     const ack = await bound.json();
     expect(ack).toMatchObject({
       run: {
-        ...body,
+        leaseBinding: true,
+        command: ["command"],
         owner: "alice@example.com",
         leaseID: first,
         leaseIDs: [first],
@@ -53068,6 +53564,17 @@ describe("fleet run history", () => {
       },
     });
     expect(await (await bind("", first)).json()).toEqual(ack);
+    expect((await fleet.fetch(request("GET", path, { headers: owner }))).status).toBe(404);
+    expect(
+      (
+        await fleet.fetch(
+          request("PUT", path + "/readers", {
+            headers: actor,
+            body: { readers: [owner["x-crabbox-owner"]] },
+          }),
+        )
+      ).status,
+    ).toBe(200);
     expect((await bind("", next)).status).toBe(409);
     const replaced = await bind(first, next);
     expect(replaced.status).toBe(200);
@@ -53075,7 +53582,7 @@ describe("fleet run history", () => {
     expect(replacement).toMatchObject({
       leaseID: next,
       leaseIDs: [first, next],
-      slug: "next",
+      slug: "sha256:" + (await sha256Hex("next")),
       provider: "gcp",
       target: "linux",
       leaseOwners: [
@@ -53107,8 +53614,15 @@ describe("fleet run history", () => {
       ).status,
     ).toBe(201);
     expect(
-      await (await fleet.fetch(request("GET", path, { headers: owner }))).json(),
-    ).toMatchObject({ run: { leaseID: next, slug: "next", provider: "gcp", eventCount: 2 } });
+      await (await fleet.fetch(request("GET", path, { headers: actor }))).json(),
+    ).toMatchObject({
+      run: {
+        leaseID: next,
+        slug: "sha256:" + (await sha256Hex("next")),
+        provider: "gcp",
+        eventCount: 2,
+      },
+    });
     expect(
       (
         await fleet.fetch(
@@ -53161,31 +53675,65 @@ describe("fleet run history", () => {
     ).toEqual(["run.started", "command.finished"]);
   });
 
-  it("keeps the original normalized workload source across admission replays", async () => {
-    const fleet = testFleet(new MemoryStorage());
-    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
-    const path = `/v1/runs/run_${"b".repeat(32)}`;
+  it("keeps the original normalized source private across admission replays", async () => {
+    const storage = new MemoryStorage();
     const head = "a".repeat(40);
-    const source = { repository: "Example/Project", head: head.toUpperCase() };
-    const create = (body: { source: unknown }) =>
-      fleet.fetch(request("PUT", path, { headers, body }));
-    expect((await create({ source })).status).toBe(201);
-    expect((await create({ source: { repository: "example/project", head } })).status).toBe(200);
-    expect((await create({ source: { repository: "example/other", head } })).status).toBe(200);
-    const read = await fleet.fetch(request("GET", path, { headers }));
-    expect(await read.json()).toMatchObject({
-      run: { source: { repository: "example/project", head } },
+    const fleet = testFleet(storage, {}, { CRABBOX_ADMIN_TOKEN: "repo-credential" } as Env);
+    const headers = {
+      "x-crabbox-owner": "alice@example.com",
+      "x-crabbox-org": "example-org",
+      authorization: "Bearer " + head,
+    };
+    const id = "run_" + "b".repeat(32);
+    const path = "/v1/runs/" + id;
+    const create = (source: unknown) =>
+      fleet.fetch(request("PUT", path, { headers, body: { source } }));
+    const first = await create({
+      repository: "Example/Project",
+      head: head.toUpperCase(),
+      extra: "discarded",
+    });
+    expect(first.status).toBe(201);
+    expect(await first.json()).not.toHaveProperty("run.source");
+    const replay = await create({ repository: "example/other" });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).not.toHaveProperty("run.source");
+    expect(storage.value<RunRecord>("run:" + id)?.source).toEqual({
+      repository: "example/project",
     });
 
-    const invalid = await fleet.fetch(
-      request("PUT", `/v1/runs/run_${"c".repeat(32)}`, {
-        headers,
-        body: { source: { repository: "https://example.org/private", head: "main" } },
-      }),
-    );
-    expect(invalid.status).toBe(201);
-    const { run } = (await invalid.json()) as { run: RunRecord };
-    expect(run).not.toHaveProperty("source");
+    const diagnostic = () =>
+      fleet.fetch(
+        request("POST", path + "/diagnostics", {
+          headers: { ...headers, "x-crabbox-admin": "true" },
+          body: { reason: "support" },
+        }),
+      );
+    const stored = storage.value<RunRecord>("run:" + id)!;
+    storage.seed("run:" + id, {
+      ...stored,
+      source: { repository: "example/repo-credential", head },
+    });
+    const read = await diagnostic();
+    expect(read.status).toBe(200);
+    expect(await read.json()).not.toHaveProperty("source");
+
+    const invalid = [
+      { repository: "example/repo-credential", head },
+      { repository: "example/ghp_" + "z".repeat(36) },
+      { repository: "https://example.org/private", head: "main" },
+      { repository: "example/" + "a".repeat(101), head: "a".repeat(41) },
+    ];
+    for (const source of invalid) {
+      // oxlint-disable-next-line no-await-in-loop -- inspect each new admission.
+      const response = await fleet.fetch(
+        request("POST", "/v1/runs", { headers, body: { source } }),
+      );
+      expect(response.status).toBe(201);
+      // oxlint-disable-next-line no-await-in-loop -- inspect the committed row by its returned ID.
+      const { run } = (await response.json()) as { run: RunRecord };
+      expect(storage.value<RunRecord>("run:" + run.id)).not.toHaveProperty("source");
+    }
   });
 
   it.each([false, true])(
@@ -53526,7 +54074,7 @@ describe("fleet run history", () => {
       run: { leaseID: string; slug: string; phase: string; eventCount: number };
     };
     expect(readBody.run.leaseID).toBe("cbx_000000000001");
-    expect(readBody.run.slug).toBe("blue-lobster");
+    expect(readBody.run.slug).toBe("sha256:" + (await sha256Hex("blue-lobster")));
     expect(readBody.run.phase).toBe("command");
     expect(readBody.run.eventCount).toBe(3);
 
@@ -53567,7 +54115,7 @@ describe("fleet run history", () => {
     ]);
   });
 
-  it("gives lease owners read-only audit access to shared-user runs", async () => {
+  it("requires an explicit read grant for the lease owner across run routes", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
     const ownerHeaders = {
@@ -53576,11 +54124,11 @@ describe("fleet run history", () => {
     };
     const actorHeaders = {
       "x-crabbox-owner": "bob@example.com",
-      "x-crabbox-org": "elsewhere",
+      "x-crabbox-org": "example-org",
     };
     const strangerHeaders = {
       "x-crabbox-owner": "stranger@example.com",
-      "x-crabbox-org": "elsewhere",
+      "x-crabbox-org": "example-org",
     };
     storage.seed(
       "lease:cbx_000000000001",
@@ -53607,7 +54155,7 @@ describe("fleet run history", () => {
       testLease({
         id: "cbx_000000000003",
         owner: "bob@example.com",
-        org: "elsewhere",
+        org: "example-org",
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       }),
     );
@@ -53617,7 +54165,7 @@ describe("fleet run history", () => {
         headers: actorHeaders,
         body: {
           leaseID: "cbx_000000000001",
-          command: ["pnpm", "test"],
+          ...(await projectedCommand(["pnpm", "test"])),
         },
       }),
     );
@@ -53625,7 +54173,7 @@ describe("fleet run history", () => {
     const { run } = (await create.json()) as { run: RunRecord };
     expect(run).toMatchObject({
       owner: "bob@example.com",
-      org: "elsewhere",
+      org: "example-org",
       leaseIDs: ["cbx_000000000001"],
       leaseOwners: [{ owner: "alice@example.com", org: "example-org" }],
     });
@@ -53641,6 +54189,20 @@ describe("fleet run history", () => {
     );
     expect(reattribute.status).toBe(404);
 
+    expect(
+      (await fleet.fetch(request("GET", `/v1/runs/${run.id}/events`, { headers: ownerHeaders })))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await fleet.fetch(
+          request("PUT", `/v1/runs/${run.id}/readers`, {
+            headers: actorHeaders,
+            body: { readers: [ownerHeaders["x-crabbox-owner"]] },
+          }),
+        )
+      ).status,
+    ).toBe(200);
     const listed = await fleet.fetch(
       request("GET", "/v1/runs?leaseID=cbx_000000000001", { headers: ownerHeaders }),
     );
@@ -53648,8 +54210,8 @@ describe("fleet run history", () => {
       runs: [
         {
           id: run.id,
-          owner: "bob@example.com",
-          leaseOwners: [{ owner: "alice@example.com", org: "example-org" }],
+          owner: "",
+          provider: "",
         },
       ],
     });
@@ -53849,7 +54411,7 @@ describe("fleet run history", () => {
       request("GET", "/v1/runs?leaseID=cbx_000000000001", { headers: ownerHeaders }),
     );
     await expect(ownerList.json()).resolves.toMatchObject({
-      runs: [{ id: run.id, owner: "bob@example.com" }],
+      runs: [],
     });
   });
 
@@ -53915,7 +54477,7 @@ describe("fleet run history", () => {
     ).toBe(404);
   });
 
-  it("reconstructs backing lease audit access for legacy runs", async () => {
+  it("denies legacy run access based only on a backing lease", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
     const ownerHeaders = {
@@ -53966,23 +54528,15 @@ describe("fleet run history", () => {
     const listed = await fleet.fetch(
       request("GET", "/v1/runs?leaseID=cbx_000000000001", { headers: ownerHeaders }),
     );
-    await expect(listed.json()).resolves.toMatchObject({
-      runs: [{ id: "run_000000000001" }],
-    });
+    expect(await listed.json()).toEqual({ runs: [] });
     expect(
       (await fleet.fetch(request("GET", "/v1/runs/run_000000000001", { headers: ownerHeaders })))
         .status,
-    ).toBe(200);
-    expect(storage.value<RunRecord>("run:run_000000000001")).toMatchObject({
-      leaseIDs: ["cbx_000000000001", "cbx_000000000002"],
-      leaseOwners: [
-        { owner: "alice@example.com", org: orgKeyForLabel("example-org") },
-        { owner: "bob@example.com", org: orgKeyForLabel("elsewhere") },
-      ],
-    });
+    ).toBe(404);
+    expect(storage.value<RunRecord>("run:run_000000000001")?.leaseOwners).toBeUndefined();
   });
 
-  it("lets admins record a replacement lease outside their owner scope", async () => {
+  it("rejects an admin replacing a lease on another owner’s run", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
     storage.seed(
@@ -54011,11 +54565,10 @@ describe("fleet run history", () => {
         body: { type: "lease.created", leaseID: "cbx_000000000001" },
       }),
     );
-    expect(response.status).toBe(201);
+    expect(response.status).toBe(404);
     expect(storage.value<RunRecord>("run:run_000000000001")).toMatchObject({
-      leaseID: "cbx_000000000001",
-      leaseIDs: ["cbx_000000000001"],
-      leaseOwners: [{ owner: "alice@example.com", org: orgKeyForLabel("example-org") }],
+      leaseID: "",
+      leaseIDs: [],
     });
   });
 
@@ -54069,6 +54622,8 @@ describe("fleet run history", () => {
         leaseID: "cbx_000000000001",
         owner: "peter@example.com",
         org: "openclaw",
+        startedAt: new Date().toISOString(),
+        evidenceVersion: 1,
         eventCount: 1,
       }),
     );
@@ -54366,7 +54921,7 @@ describe("fleet run history", () => {
           provider: "aws",
           class: "beast",
           serverType: "c7a.48xlarge",
-          command: ["go", "test", "./..."],
+          ...(await projectedCommand(["go", "test", "./..."])),
         },
       }),
     );
@@ -54431,7 +54986,7 @@ describe("fleet run history", () => {
     expect(finished.run.blockedStage).toBe("unknown");
     expect(finished.run.retryLikely).toBe("unknown");
     expect(finished.run.results?.tests).toBe(2);
-    expect(finished.run.telemetry?.end).toMatchObject({ load1: 0.2, memoryPercent: 75 });
+    expect(finished.run.telemetry).toBeUndefined();
 
     const listed = await fleet.fetch(
       request("GET", "/v1/runs?leaseID=cbx_000000000001", { headers: ownerHeaders }),
@@ -54451,6 +55006,254 @@ describe("fleet run history", () => {
     expect(receipt.status).toBe(404);
   });
 
+  it("binds legacy admission echoes and verifies v2 originals before scrubbing", async () => {
+    const storage = new MemoryStorage();
+    const env = {
+      CRABBOX_SHARED_TOKEN: "synthetic-client",
+      CRABBOX_SHARED_OWNER: "alice@example.com",
+      CRABBOX_DEFAULT_ORG: "example-org",
+      CRABBOX_ADMIN_TOKEN: "synthetic-admin",
+    } as Env;
+    const fleet = testFleet(storage, {}, env);
+    const submit = (
+      method: string,
+      path: string,
+      body?: unknown,
+      token = env.CRABBOX_SHARED_TOKEN!,
+      owner = "alice@example.com",
+    ) =>
+      routeCoordinatorRequest(
+        request(method, path, {
+          headers: { authorization: `Bearer ${token}`, "x-crabbox-owner": owner },
+          body,
+        }),
+        env,
+        (incoming) => fleet.fetch(incoming),
+      );
+    const leaseID = "cbx_000000000001";
+    const originalSlug = "fixture-private-slug";
+    storage.seed(
+      "lease:" + leaseID,
+      testLease({
+        id: leaseID,
+        slug: originalSlug,
+        state: "active",
+        owner: "alice@example.com",
+        org: "example-org",
+        provider: "aws",
+      }),
+    );
+    const marker = "synthetic-legacy-canary";
+    storage.beforePut = async (_key, value) => {
+      expect(JSON.stringify(value)).not.toContain(marker);
+    };
+    const admission = {
+      leaseID,
+      command: ["npm", "test", "--", marker],
+      source: { repository: "example/private" },
+    };
+    const path = `/v1/runs/run_${"2".repeat(32)}`;
+    const checkAdmission = async (response: Response, status: number) => {
+      expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      const { run } = (await response.json()) as { run: RunRecord };
+      expect(run).not.toHaveProperty("source");
+      expect(run.command).toEqual(admission.command);
+      return run;
+    };
+    const run = await checkAdmission(await submit("PUT", path, admission), 201);
+    await checkAdmission(await submit("PUT", path, admission), 200);
+    await checkAdmission(await submit("POST", "/v1/runs", admission), 201);
+    expect((await submit("PUT", path, { ...admission, command: ["other"] })).status).toBe(409);
+    expect((await submit("PUT", path, admission, "synthetic-admin")).status).toBe(404);
+    expect((await submit("PUT", path, admission, "wrong-token")).status).toBe(401);
+    const get = await submit("GET", path);
+    expect(await get.json()).toMatchObject({ run: { command: ["test"] } });
+    const abandoned = `/v1/runs/run_${"3".repeat(32)}/admission-failure`;
+    const failure = { admission, exitCode: 7, message: "admission timed out" };
+    await checkAdmission(await submit("POST", abandoned, failure), 200);
+    await checkAdmission(await submit("POST", abandoned, failure), 200);
+    expect((await submit("POST", abandoned, failure, "synthetic-admin")).status).toBe(404);
+    const output = await submit("POST", path + "/events", {
+      type: "stdout",
+      stream: "stdout",
+      data: marker + "\n",
+    });
+    expect(output.status).toBe(201);
+    const log = `starting\nAuthorization: Bearer ${marker}\n${marker}\n`;
+    expect(run.slug).toBe(`sha256:${await sha256Hex(originalSlug)}`);
+    const receipt = await testTerminalReceipt({
+      run: { ...run, slug: originalSlug },
+      version: 2,
+      exitCode: 1,
+      syncMs: 0,
+      commandMs: 1,
+      log,
+    });
+    const finish = {
+      receipt,
+      exitCode: 1,
+      commandMs: 1,
+      logChunks: [log.slice(0, 17), log.slice(17)],
+      results: { tests: 3, files: [marker], failed: [{ kind: "error", name: marker }] },
+    };
+    const post = (body: unknown) => submit("POST", path + "/finish", body);
+    expect((await submit("POST", path + "/finish", finish, "synthetic-admin")).status).toBe(404);
+    const modernPath = `/v1/runs/run_${"6".repeat(32)}`;
+    const modern = await submit("PUT", modernPath, {
+      command: ["test"],
+      commandSHA256: receipt.command_sha256,
+    });
+    const modernRun = ((await modern.json()) as { run: RunRecord }).run;
+    expect(modernRun.command).toEqual(["test"]);
+    const downgrade = await testTerminalReceipt({
+      run: { ...modernRun, command: admission.command },
+      version: 2,
+      exitCode: 1,
+      syncMs: 0,
+      commandMs: 1,
+      log,
+    });
+    expect(
+      (await submit("POST", modernPath + "/finish", { ...finish, receipt: downgrade })).status,
+    ).toBe(400);
+    expect((await post({ ...finish, logChunks: [log.replace(marker, "other")] })).status).toBe(400);
+    expect((await post({ ...finish, receipt: { ...receipt, command: "changed" } })).status).toBe(
+      400,
+    );
+    const wrongCommand = await testTerminalReceipt({
+      run,
+      version: 2,
+      exitCode: 1,
+      syncMs: 0,
+      commandMs: 1,
+      log,
+      mutate: (value) => {
+        value.command_sha256 = `sha256:${"f".repeat(64)}`;
+      },
+    });
+    expect((await post({ ...finish, receipt: wrongCommand })).status).toBe(400);
+    const wrongSlug = await testTerminalReceipt({
+      run: { ...run, slug: "another-slug" },
+      version: 2,
+      exitCode: 1,
+      syncMs: 0,
+      commandMs: 1,
+      log,
+    });
+    expect((await post({ ...finish, receipt: wrongSlug })).status).toBe(400);
+    const first = await post(finish);
+    expect(first.status).toBe(200);
+    const replay = await post(finish);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    expect((await post({ ...finish, results: { tests: 3 } })).status).toBe(409);
+    expect(
+      (await post({ ...finish, logChunks: [log.replace(marker, "different-original")] })).status,
+    ).toBe(409);
+    const withheld = await submit("GET", path + "/receipt");
+    expect(withheld.status).toBe(410);
+    expect(await withheld.json()).toMatchObject({ error: "legacy_receipt_withheld" });
+    const proof = await submit("GET", path + "/receipt?view=commitment");
+    expect(await proof.json()).toEqual({
+      signatureSHA256: `sha256:${await sha256Hex(String(receipt.signature))}`,
+    });
+    expect(
+      (
+        await submit(
+          "GET",
+          path + "/receipt?view=commitment",
+          undefined,
+          "synthetic-admin",
+          "bob@example.com",
+        )
+      ).status,
+    ).toBe(404);
+    expect(await (await submit("GET", path + "/logs")).text()).toBe(
+      "[legacy client output withheld]\n",
+    );
+    expect(await (await submit("GET", path)).json()).toMatchObject({
+      run: { results: { tests: 3, files: [], failed: [] } },
+    });
+    expect(await (await submit("GET", "/v1/runs")).text()).not.toContain(marker);
+    const persisted = JSON.stringify([...(await storage.list({ prefix: "" })).entries()]);
+    expect(persisted).not.toContain(marker);
+    expect(persisted).not.toContain(receipt.signature);
+    expect(JSON.stringify(storage.value("run:" + run.id))).not.toContain(originalSlug);
+  });
+
+  it("finishes in-flight pre-upgrade runs with original bindings and only republishes safe evidence", async () => {
+    const storage = new MemoryStorage();
+    const fleet = testFleet(storage);
+    const headers = {
+      "x-crabbox-owner": "alice@example.com",
+      "x-crabbox-org": "example-org",
+      "x-crabbox-auth": "github",
+      "x-crabbox-github-login": "alice",
+    };
+    const command = ["echo", "synthetic-secret-argument"];
+    const old = testRun({
+      id: `run_${"c".repeat(32)}`,
+      owner: "alice@example.com",
+      org: "example-org",
+      command,
+      slug: "legacy-runner",
+      label: "synthetic-secret-label",
+      startedAt: new Date().toISOString(),
+    });
+    const key = `run:${old.id}`,
+      path = `/v1/runs/${old.id}`;
+    storage.seed(key, old);
+    const call = (method: string, suffix: string, body?: unknown) =>
+      fleet.fetch(request(method, path + suffix, { headers, body }));
+    const receipt = await testTerminalReceipt({
+      run: old,
+      version: 2,
+      log: "ok",
+      syncMs: 0,
+      commandMs: 1,
+      exitCode: 0,
+    });
+    const binding = await (await call("GET", "?view=v2-binding")).json();
+    expect(binding).toMatchObject({
+      run: {
+        commandSHA256: receipt.command_sha256,
+        legacySlugSHA256: `sha256:${await sha256Hex("legacy-runner")}`,
+      },
+    });
+    expect(JSON.stringify(binding)).not.toContain("synthetic-secret");
+    const body = {
+      exitCode: 0,
+      commandMs: 1,
+      log: "ok",
+      receipt,
+      blockedStage: "old_custom_stage",
+    };
+    const finish = await call("POST", "/finish", body);
+    expect(finish.status).toBe(200);
+    const saved = storage.value<RunRecord>(key)!;
+    expect(saved.commandSHA256).toBe(receipt.command_sha256);
+    expect(saved.terminalReceipt).toBeUndefined();
+    expect(JSON.stringify(saved)).not.toContain("synthetic-secret");
+    expect(JSON.stringify(saved)).not.toContain("old_custom_stage");
+    expect((await call("POST", "/finish", body)).status).toBe(200);
+    expect(
+      (await call("POST", "/finish", { ...body, blockedStage: "different_stage" })).status,
+    ).toBe(409);
+
+    // A row finalized by the older coordinator still has a signed original on disk.
+    // It can confirm a caller's commitment without disclosing the display text.
+    storage.seed(key, {
+      ...saved,
+      legacyReceiptSignatureSHA256: undefined,
+      terminalReceipt: receipt,
+    });
+    expect((await call("GET", "/receipt")).status).toBe(410);
+    expect(await (await call("GET", "/receipt?view=commitment")).json()).toEqual({
+      signatureSHA256: saved.legacyReceiptSignatureSHA256,
+    });
+  });
+
   it("persists signed terminal receipts and rejects conflicting finishes", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
@@ -54464,7 +55267,7 @@ describe("fleet run history", () => {
         body: {
           leaseID: "cbx_000000000001",
           provider: "aws",
-          command: ["sh", "-c", "printf 'failed\\n'; exit 17"],
+          ...(await projectedCommand(["sh", "-c", "printf 'failed\\n'; exit 17"])),
         },
       }),
     );
@@ -54579,7 +55382,7 @@ describe("fleet run history", () => {
       const create = await fleet.fetch(
         request("POST", "/v1/runs", {
           headers,
-          body: { leaseID: lease.id, command: ["echo", "done"] },
+          body: { leaseID: lease.id, ...(await projectedCommand(["echo", "done"])) },
         }),
       );
       const { run } = (await create.json()) as { run: RunRecord };
@@ -54633,7 +55436,8 @@ describe("fleet run history", () => {
         expect(response.status).toBe(201);
         // oxlint-disable-next-line eslint/no-await-in-loop -- inspect each append before the next delivery.
         const { event } = (await response.json()) as { event: RunEventRecord };
-        expect(event).toMatchObject(lateEvent);
+        expect(event.type).toBe(lateEvent.type);
+        expect(event.message).toBeUndefined();
         appendedEvents.push(event);
         // oxlint-disable-next-line eslint/no-await-in-loop -- assert that no individual late event rewrites terminal metadata.
         const read = await fleet.fetch(request("GET", `/v1/runs/${run.id}`, { headers }));
@@ -54699,7 +55503,7 @@ describe("fleet run history", () => {
     const fleet = testFleet(storage);
     const create = await fleet.fetch(
       request("POST", "/v1/runs", {
-        body: { provider: "aws", command: ["false"] },
+        body: { provider: "aws", ...(await projectedCommand(["false"])) },
       }),
     );
     const { run } = (await create.json()) as { run: RunRecord };
@@ -54746,7 +55550,10 @@ describe("fleet run history", () => {
         "x-crabbox-org": "example-org",
       };
       const create = await fleet.fetch(
-        request("POST", "/v1/runs", { headers, body: { command: ["echo", "done"] } }),
+        request("POST", "/v1/runs", {
+          headers,
+          body: { ...(await projectedCommand(["echo", "done"])) },
+        }),
       );
       const { run } = (await create.json()) as { run: RunRecord };
       const log = rereadFails ? "done\n".repeat(20_000) : "done\n";
@@ -54855,7 +55662,7 @@ describe("fleet run history", () => {
     const fleet = testFleet(storage);
     const create = await fleet.fetch(
       request("POST", "/v1/runs", {
-        body: { provider: "aws", command: ["false"] },
+        body: { provider: "aws", ...(await projectedCommand(["false"])) },
       }),
     );
     const { run } = (await create.json()) as { run: RunRecord };
@@ -55042,9 +55849,19 @@ describe("fleet run history", () => {
       }),
     );
     expect(firstSample.status).toBe(200);
-    const sampled = (await firstSample.json()) as { run: RunRecord };
-    expect(sampled.run.telemetry?.start).toMatchObject({ load1: 0.4, memoryPercent: 40 });
-    expect(sampled.run.telemetry?.samples).toHaveLength(1);
+    expect(((await firstSample.json()) as { run: RunRecord }).run.telemetry).toBeUndefined();
+    const diagnostics = async () =>
+      (await (
+        await fleet.fetch(
+          request("POST", `/v1/runs/${run.id}/diagnostics`, {
+            headers: { ...ownerHeaders, "x-crabbox-admin": "true" },
+            body: { reason: "support" },
+          }),
+        )
+      ).json()) as { telemetry: RunRecord["telemetry"] };
+    const sampled = await diagnostics();
+    expect(sampled.telemetry?.start).toMatchObject({ load1: 0.4, memoryPercent: 40 });
+    expect(sampled.telemetry?.samples).toHaveLength(1);
     const oversized = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/telemetry`, {
         headers: ownerHeaders,
@@ -55084,12 +55901,13 @@ describe("fleet run history", () => {
       }),
     );
     expect(finish.status).toBe(200);
-    const finished = (await finish.json()) as { run: RunRecord };
-    expect(finished.run.telemetry?.end).toMatchObject({ load1: 1.2, memoryPercent: 60 });
-    expect(finished.run.telemetry?.samples?.map((sample) => sample.load1)).toEqual([0.4, 0.9]);
+    expect(((await finish.json()) as { run: RunRecord }).run.telemetry).toBeUndefined();
+    const finished = await diagnostics();
+    expect(finished.telemetry?.end).toMatchObject({ load1: 1.2, memoryPercent: 60 });
+    expect(finished.telemetry?.samples?.map((sample) => sample.load1)).toEqual([0.4, 0.9]);
   });
 
-  it("renders run telemetry ties with stored samples over start and end over stored samples", async () => {
+  it("withholds stored telemetry from ordinary run pages", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
     const headers = {
@@ -55142,16 +55960,8 @@ describe("fleet run history", () => {
     const page = await fleet.fetch(request("GET", "/portal/runs/run_000000000001", { headers }));
     expect(page.status).toBe(200);
     const body = await page.text();
-    // Load is 2, 3, 4; only the middle sample retains memory and disk metrics.
-    expect(body).toContain("<small>3 samples</small>");
-    expect(body).toContain('<polyline points="0.0,14.0 50.0,8.0 100.0,2.0" />');
-    expect(body).toContain("<span>4.00</span>");
-    expect(body).toContain(
-      '<div class="telemetry-line"><span>memory</span><span class="muted">waiting for samples</span></div>',
-    );
-    expect(body).toContain(
-      '<div class="telemetry-line"><span>disk</span><span class="muted">waiting for samples</span></div>',
-    );
+    expect(body).not.toContain("<small>3 samples</small>");
+    expect(body).not.toContain("<span>4.00</span>");
   });
 
   it("accepts Go nil slices in passing test results", async () => {
@@ -55225,8 +56035,18 @@ describe("fleet run history", () => {
       ),
     ) as Fixture[];
     const fixture = fixtures.find((entry) => entry.name === name)!;
+    const receipts = JSON.parse(
+      await readFile(
+        new URL("../../internal/cli/testdata/terminal-log-wire-v3-receipts.json", import.meta.url),
+        "utf8",
+      ),
+    ) as Record<string, Fixture["finish"]["receipt"]>;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-08-23T10:00:01Z"));
     const body = {
       ...fixture.finish,
+      receipt: receipts[name]!,
       log: expandLogTextRuns(fixture.finish.log),
       logChunks: fixture.finish.logChunks.flatMap((chunk) =>
         Array<string>(chunk.count).fill(expandLogTextRuns(chunk.parts)),
@@ -55253,7 +56073,9 @@ describe("fleet run history", () => {
       id: "run_unicode",
       provider: "aws",
       leaseID: undefined,
-      command: ["synthetic-output"],
+      command: ["command"],
+      evidenceVersion: 1,
+      commandSHA256: body.receipt.command_sha256,
       startedAt: "2026-08-23T10:00:00Z",
     });
     storage.seed(`run:${run.id}`, run);
@@ -55313,7 +56135,13 @@ describe("fleet run history", () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage);
     const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
-    const run = testRun({ owner: "alice@example.com", org: "example-org", id: "run_unicode_tail" });
+    const run = testRun({
+      startedAt: new Date().toISOString(),
+      evidenceVersion: 1,
+      owner: "alice@example.com",
+      org: "example-org",
+      id: "run_unicode_tail",
+    });
     storage.seed(`run:${run.id}`, run);
     const finish = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/finish`, {
@@ -55354,9 +56182,11 @@ describe("fleet run history", () => {
       const fleet = testFleet(storage);
       const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
       const run = testRun({
+        startedAt: new Date().toISOString(),
         owner: "alice@example.com",
         org: "example-org",
         id: "run_unicode_normalization",
+        evidenceVersion: 1,
       });
       storage.seed(`run:${run.id}`, run);
       const finish = await fleet.fetch(
@@ -55388,7 +56218,7 @@ describe("fleet run history", () => {
           provider: "aws",
           class: "beast",
           serverType: "c7a.48xlarge",
-          command: ["pnpm", "test"],
+          ...(await projectedCommand(["pnpm", "test"])),
         },
       }),
     );
@@ -55425,7 +56255,8 @@ describe("fleet run history", () => {
         })
       ).size,
     ).toBe(3);
-    expect(storage.transactionPutCounts.at(-1)).toBe(4);
+    // The finish commits the log tally and moves the staging and run deadlines.
+    expect(storage.transactionPutCounts.at(-1)).toBeLessThanOrEqual(7);
 
     const logs = await fleet.fetch(request("GET", `/v1/runs/${run.id}/logs`));
     const logText = await logs.text();
@@ -55443,6 +56274,7 @@ describe("fleet run history", () => {
         id: "cbx_000000000001",
         provider: "aws",
         class: "beast",
+        slug: "fixture-custom-alias",
         serverType: "c7i.24xlarge",
         owner: "peter@example.com",
         org: "openclaw",
@@ -55467,7 +56299,8 @@ describe("fleet run history", () => {
     const { run } = (await create.json()) as { run: RunRecord };
     expect(run.provider).toBe("aws");
     expect(run.class).toBe("beast");
-    expect(run.serverType).toBe("c7i.24xlarge");
+    expect(run.serverType).toBe("");
+    expect(run.slug).toBe("sha256:" + (await sha256Hex("fixture-custom-alias")));
   });
 
   it("hides run records and logs from other non-admin users", async () => {
@@ -55530,7 +56363,7 @@ describe("fleet run history", () => {
           provider: "aws",
           class: "beast",
           serverType: "c7a.48xlarge",
-          command: ["go", "test", "./..."],
+          ...(await projectedCommand(["go", "test", "./..."])),
         },
       }),
     );
@@ -58972,7 +59805,11 @@ describe("synthetic acknowledgement reliability", () => {
     const response = await fleet.fetch(
       request("POST", "/v1/runs", {
         headers,
-        body: { leaseID, command: ["printf", "synthetic acknowledgement\\n"] },
+        body: {
+          leaseID,
+          command: ["command"],
+          commandSHA256: await commandSHA256(["printf", "synthetic acknowledgement\\n"]),
+        },
       }),
     );
     expect(response.status).toBe(201);
@@ -59991,7 +60828,9 @@ describe("synthetic acknowledgement reliability", () => {
             : [leaseCurrentKey(leaseID), `lease:${leaseID}`],
         );
         expect(storage.value(leaseMaintenanceKey(leaseID))).toBe(deleteServer ? 1 : undefined);
-        expect(observedGet.mock.calls.length).toBeLessThanOrEqual(9);
+        const evidenceReads = observedGet.mock.calls.filter(([key]) => key === evidenceWakeKey);
+        expect(evidenceReads.length).toBeLessThanOrEqual(2);
+        expect(observedGet.mock.calls.length - evidenceReads.length).toBeLessThanOrEqual(9);
         expect(observedPut.mock.calls.filter(([key]) => key.startsWith("lease:"))).toHaveLength(1);
         expect(observedPut).toHaveBeenCalledTimes(3);
         expect(storage.alarm()).toBe(before);
@@ -60690,7 +61529,7 @@ describe("synthetic acknowledgement reliability", () => {
     try {
       const storage = new MemoryStorage();
       const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60_000).toISOString();
-      for (let index = 0; index < 385; index++) {
+      for (let index = 0; index < 49; index++) {
         const id = `run_${index.toString().padStart(12, "0")}`;
         storage.seed(
           `run:${id}`,
@@ -60700,6 +61539,7 @@ describe("synthetic acknowledgement reliability", () => {
             org: "example-org",
             state: "succeeded",
             startedAt: expiredAt,
+            evidenceVersion: 1,
             endedAt: expiredAt,
             logBytes: 1,
           }),
@@ -60707,7 +61547,7 @@ describe("synthetic acknowledgement reliability", () => {
         storage.seed(`runlog:${id}`, "x");
       }
       const fleet = testFleet(storage);
-      for (const remaining of [257, 129, 1]) {
+      for (const remaining of [33, 17, 1]) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each pass must advance its cursor without escalating.
         await fleet.alarm();
         // oxlint-disable-next-line eslint/no-await-in-loop -- verify the actual batch before delivering another alarm.
@@ -60717,7 +61557,11 @@ describe("synthetic acknowledgement reliability", () => {
       }
       await fleet.alarm();
       expect(await storage.list({ prefix: "runlog:" })).toHaveLength(0);
-      expect(storage.alarm()).toBeUndefined();
+      const metadataExpiry = new Date(expiredAt);
+      metadataExpiry.setUTCFullYear(metadataExpiry.getUTCFullYear() + 1);
+      if (metadataExpiry.getUTCMonth() !== new Date(expiredAt).getUTCMonth())
+        metadataExpiry.setUTCDate(0);
+      expect(storage.alarm()).toBe(metadataExpiry.getTime());
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
@@ -66923,6 +67767,9 @@ describe("control credential continuation", () => {
     const attachment = socket.deserializeAttachment() as Record<string, unknown>;
     const run = testRun({
       id: "run_credential_control",
+      evidenceVersion: 1,
+      workloadEvidenceVersion: 1,
+      startedAt: new Date().toISOString(),
       owner,
       org: "example-org",
       leaseIDs: [],
@@ -66948,9 +67795,11 @@ describe("control credential continuation", () => {
       internal.broadcastRunEvent(run, {
         seq: 1,
         runID: run.id,
-        type: "log",
+        type: "stdout",
+        stream: "stdout",
+        evidenceVersion: 1,
         createdAt: new Date().toISOString(),
-        log: "synthetic output",
+        data: "synthetic output\n",
       });
     const revoke = () => {
       if (auth === "github") env.CRABBOX_GITHUB_REVOKED_USERS = owner;
@@ -66988,7 +67837,7 @@ describe("control credential continuation", () => {
       expect(f.socket.sentJSON()).toContainEqual(
         expect.objectContaining({
           type: "run_events",
-          events: [expect.objectContaining({ log: "synthetic output" })],
+          events: [expect.objectContaining({ data: "synthetic output\n" })],
         }),
       );
       expect(f.storage.value<LeaseRecord>(`lease:${f.lease.id}`)?.idleTimeoutSeconds).toBe(777);
@@ -67186,13 +68035,13 @@ describe("control credential continuation", () => {
             })
           : request("GET", `/v1/runs/${run.id}`, { headers }),
       );
-      expect(response.status).toBe(200);
-      expect(raced).toBe(true);
-      expect(f.storage.value(key)).toMatchObject({
-        eventCount: 77,
-        state: "succeeded",
-        phase: "succeeded",
-      });
+      expect(response.status).toBe(writer === "telemetry" ? 404 : 200);
+      expect(raced).toBe(writer === "telemetry");
+      expect(f.storage.value(key)).toEqual(
+        writer === "telemetry"
+          ? { ...run, eventCount: 77, state: "succeeded", phase: "succeeded" }
+          : run,
+      );
     },
   );
 
@@ -67996,18 +68845,36 @@ describe("bounded run log storage", () => {
     storage.seed(
       `run:${id}`,
       testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
         id,
         owner: "alice@example.com",
         org: "example-org",
         state: running ? "running" : "succeeded",
         logBytes: Buffer.byteLength(log),
-        startedAt: `2026-11-${String(day).padStart(2, "0")}T00:00:00.000Z`,
-        ...(running ? {} : { endedAt: `2026-11-${String(day).padStart(2, "0")}T00:00:00.000Z` }),
+        startedAt: new Date(Date.now() - (8 - day) * 86400000).toISOString(),
+        ...(running ? {} : { endedAt: new Date(Date.now() - (8 - day) * 86400000).toISOString() }),
       }),
     );
     storage.seed(`runlog:${id}`, log);
   }
 
+  it("restarts orphan staging cleanup without releasing byte accounting between pages", async () => {
+    const storage = new MemoryStorage();
+    const prefix =
+      "runlog:run_0123456789ab:finish:" + "a".repeat(64) + ":" + crypto.randomUUID() + ":";
+    const make = () =>
+      new RunLogStorage(storage as unknown as CoordinatorStorage, 1024, () => false);
+    expect(await make().reserve(prefix, 129)).toBe(true);
+    for (let i = 0; i < 129; i++) storage.seed(prefix + "chunk:" + i, "x");
+    const at = Date.now() + 3_600_001;
+    await make().expireDue(at);
+    expect(await make().capacity()).toMatchObject({ storedBytes: 129 });
+    expect((await storage.list({ prefix })).size).toBe(1);
+    await make().expireDue(at);
+    expect(await make().capacity()).toMatchObject({ storedBytes: 0 });
+    expect((await storage.list({ prefix: "run-evidence-due:" })).size).toBe(0);
+  });
   it("defaults invalid budgets safely", () => {
     for (const value of [undefined, "0", "-1", "Infinity", "bad", "1.5"]) {
       expect(runLogBudget(value)).toBe(512 * 1024 * 1024);
@@ -68066,7 +68933,14 @@ describe("bounded run log storage", () => {
     const fleet = testFleet(storage);
     storage.seed(
       "run:run_new",
-      testRun({ id: "run_new", owner: "alice@example.com", org: "example-org" }),
+      testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        startedAt: new Date().toISOString(),
+        id: "run_new",
+        owner: "alice@example.com",
+        org: "example-org",
+      }),
     );
     const response = await fleet.fetch(
       request("POST", "/v1/runs/run_new/finish", { headers, body: { exitCode: 0, log: "new" } }),
@@ -68089,7 +68963,17 @@ describe("bounded run log storage", () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(storage, {}, { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" });
     for (const id of ["run_first", "run_second", "run_failed"]) {
-      storage.seed(`run:${id}`, testRun({ id, owner: "alice@example.com", org: "example-org" }));
+      storage.seed(
+        `run:${id}`,
+        testRun({
+          evidenceVersion: 1,
+          workloadEvidenceVersion: 1,
+          startedAt: new Date().toISOString(),
+          id,
+          owner: "alice@example.com",
+          org: "example-org",
+        }),
+      );
     }
     const finish = (id: string, log = "123456") =>
       fleet.fetch(
@@ -68117,7 +69001,7 @@ describe("bounded run log storage", () => {
     const storage = new MemoryStorage();
     seedLog(storage, "run_running", "running output", 1, true);
     const logs = new RunLogStorage(storage, 1, () => false);
-    expect(await logs.maintain()).toBe(true);
+    expect(await logs.maintain()).toBe(false);
     expect(await logs.reserve("runlog:run_new:finish:attempt:", 1)).toBe(false);
     expect(storage.value("runlog:run_running")).toBe("running output");
     expect(storage.value<RunRecord>("run:run_running")?.logEvicted).toBeUndefined();
@@ -68139,7 +69023,17 @@ describe("run-log capacity regression", () => {
       { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" },
     );
     for (const id of ["run_budget_first", "run_budget_second"]) {
-      storage.seed(`run:${id}`, testRun({ id, owner: "alice@example.com", org: "example-org" }));
+      storage.seed(
+        `run:${id}`,
+        testRun({
+          evidenceVersion: 1,
+          workloadEvidenceVersion: 1,
+          startedAt: new Date().toISOString(),
+          id,
+          owner: "alice@example.com",
+          org: "example-org",
+        }),
+      );
       // oxlint-disable-next-line eslint/no-await-in-loop -- accumulate stored output across sequential finishes.
       const result = await fleet.fetch(
         request("POST", `/v1/runs/${id}/finish`, { headers, body: { exitCode: 0, log: "123456" } }),

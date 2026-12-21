@@ -30,11 +30,16 @@ By default `collect` writes:
 - `screenshot.png`
 - `doctor.txt`
 - `webvnc-status.json` when a coordinator login is configured
-- `logs.txt` and `run.json` when `--run <run-id>` is provided
+- `run-evidence-binding.json` when `--run <run-id>` is provided
 
-The default bundle directory is private. An explicit `--output` directory keeps
-its existing sharing permissions, while retained `logs.txt` and `run.json`
-remain owner-only. Publishing is unchanged.
+The default bundle directory is private. With `--run`, collect checks that
+the run belongs to the selected lease and records the coordinator and digests
+of the authorized exports. Publish checks the digests again and writes a private
+manifest with authenticated references for `logs.txt` and `run.json`. Each
+download requires current run access. Requested screenshots and video stay local. Run-bound collection skips
+lease doctor and WebVNC diagnostic files. An administrator can retrieve run
+telemetry through the reason-audited diagnostic route. An authorized reader can explicitly materialize the
+exports with `artifacts pull` and then owns those copies.
 
 `--all` enables `--video` and `--gif`, so the bundle also records `screen.mp4`,
 writes a `screen.contact.png` contact sheet, and produces a trimmed

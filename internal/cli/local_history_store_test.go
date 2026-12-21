@@ -334,7 +334,8 @@ func TestLocalHistoryStoreRetentionIncludesIncomplete(t *testing.T) {
 		t.Fatalf("oldest retained: %v", err)
 	}
 	old := records[0]
-	old.UpdatedAt = time.Now().Add(-31 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	old.UpdatedAt = time.Now().AddDate(-1, 0, -1).UTC().Format(time.RFC3339Nano)
+	old.EndedAt = old.UpdatedAt
 	data, err := json.Marshal(old)
 	if err != nil {
 		t.Fatal(err)
@@ -727,5 +728,63 @@ func TestLocalHistoryStoreEquivalentTimestampTie(t *testing.T) {
 	}
 	if len(records) != 1 || records[0].ID != localHistoryTestRecord(1200).ID {
 		t.Fatalf("timestamp tie %+v", records)
+	}
+}
+
+func TestLocalHistoryEvidenceExpiryAndLegacyView(t *testing.T) {
+	path := localHistoryTestHome(t)
+	rec := localHistoryTestRecord(800)
+	w, err := beginLocalHistory(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Commit(rec, runLogSnapshot{Log: "synthetic workload"}, &TestResultSummary{Tests: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, _, err = readLocalHistory(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(path, "runs", rec.ID)
+	update := func() {
+		t.Helper()
+		b, e := json.Marshal(rec)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(filepath.Join(directory, "record.json"), b, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	rec.Version = 1
+	rec.Slug = "synthetic-private"
+	rec.Diagnostic = "synthetic-private"
+	update()
+	view, log, results, err := readLocalHistory(rec.ID)
+	if err != nil || view.Slug != "" || view.Diagnostic != "" || log != "" || results != nil {
+		t.Fatalf("unsafe legacy projection: %v", err)
+	}
+	rec.Version = 2
+	rec.Slug = ""
+	rec.Diagnostic = ""
+	rec.EndedAt = time.Now().Add(-31 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	update()
+	_, log, results, err = readLocalHistory(rec.ID)
+	if err != nil || log != "" || results != nil {
+		t.Fatalf("expired payload visible: %v", err)
+	}
+	if _, err = pruneLocalHistory(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"log.txt", "results.json"} {
+		if _, err = os.Stat(filepath.Join(directory, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("retained %s", name)
+		}
+	}
+	if _, err = os.Stat(filepath.Join(directory, "record.json")); err != nil {
+		t.Fatal(err)
 	}
 }
