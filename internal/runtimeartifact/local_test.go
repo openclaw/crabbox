@@ -115,10 +115,6 @@ func manifestBytes(t *testing.T, m manifest) []byte {
 	return data
 }
 
-// OpenLocal selects and verifies one companion through a fresh LocalSet. Use
-// OpenLocalSet once when an operation needs multiple target opens. No network,
-// compilation, provider access, or executable invocation occurs here. The caller
-// owns target CPU compatibility with the producer's Go feature-level flags.
 func OpenLocal(ctx context.Context, manifestPath, controllerPath string, target Target, expectedProtocol string) (*Artifact, error) {
 	set, err := OpenLocalSet(ctx, manifestPath, controllerPath, expectedProtocol)
 	if err != nil {
@@ -247,12 +243,13 @@ func TestOpenLocal(t *testing.T) {
 	})
 	t.Run("snapshot_both_targets", func(t *testing.T) {
 		dir, m := makePack(t)
-		name := filepath.Join(dir, "runtime.json")
-		writeFile(t, name, manifestBytes(t, m))
-		set, err := OpenLocalSet(t.Context(), name, filepath.Join(dir, "controller"), "CBX-REMOTE-1")
+		t.Chdir(dir)
+		writeFile(t, "runtime.json", manifestBytes(t, m))
+		set, err := OpenLocalSet(t.Context(), "runtime.json", "controller", "CBX-REMOTE-1")
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Chdir(t.TempDir())
 		for _, arch := range []string{"amd64", "arm64"} {
 			a, err := set.Open(t.Context(), Target{"linux", arch})
 			if err != nil {
@@ -279,7 +276,6 @@ func TestOpenLocal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The new manifest adds arm64 and changes the existing amd64 mapping.
 		m.Artifacts[0].Path = "new-amd64-location"
 		writeFile(t, name, manifestBytes(t, m))
 		a, err := set.Open(t.Context(), Target{"linux", "amd64"})
