@@ -548,8 +548,6 @@ func TestWebVNCWebSocketHeaderDeadlineNetwork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The dial-options test checks the production duration. Exercise the
-		// same transport behavior on real sockets with a shorter fixture budget.
 		options.HTTPClient.Transport.(*http.Transport).ResponseHeaderTimeout = headerBudget
 		return options
 	}
