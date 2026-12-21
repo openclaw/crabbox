@@ -28,6 +28,7 @@ import {
   enforceCostLimitUsage,
   leaseCost,
   leaseExtensionReservationUSD,
+  quotedLeaseCost,
   usageSummary,
   type CostLimits,
 } from "../src/usage";
@@ -992,6 +993,11 @@ describe("usage accounting", () => {
       });
     },
   );
+
+  it("uses a c7a.2xlarge rate when AWS returns no quote", async () => {
+    const cost = await quotedLeaseCost({}, "aws", "c7a.2xlarge", 1800, async () => undefined);
+    expect(cost).toEqual({ hourlyUSD: 0.9, maxUSD: 0.45 });
+  });
 
   it("supports cost rate overrides", () => {
     const cost = leaseCost(

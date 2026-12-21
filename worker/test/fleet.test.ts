@@ -68159,8 +68159,8 @@ it("keeps the org under budget through a failed cleanup and one successful retry
 });
 
 it.each([
-  ["c7a.2xlarge", "4.85", 201, [["3", 3.35, 3.35]]],
-  ["c7a.2xlarge", "4.84", 429, []],
+  ["c7a.2xlarge", "2.51", 201, [["0.9", 1.01, 1.01]]],
+  ["c7a.2xlarge", "2.50", 429, []],
   ["t3.small", "100", 429, []],
 ] as const)(
   "limits a failed Spot quote before launching %s under a $%s cap",
@@ -68199,7 +68199,7 @@ it.each([
     expect(lease?.lifetimePolicy).toBeUndefined();
     expect(await response.json()).toMatchObject(
       status === 201
-        ? { lease: { pricingFallback: { maxHourlyUSD: 3 }, maxEstimatedUSD: 3.35 } }
+        ? { lease: { pricingFallback: { maxHourlyUSD: 0.9 }, maxEstimatedUSD: 1.01 } }
         : { error: "cost_limit_exceeded" },
     );
   },
@@ -68240,7 +68240,7 @@ describe("AWS quote failure diagnostics", () => {
       const body = (await create.json()) as {
         lease: { id: string; pricingFallback: { reason: string }; estimatedHourlyUSD: number };
       };
-      expect(body.lease).toMatchObject({ estimatedHourlyUSD: 3, pricingFallback: { reason } });
+      expect(body.lease).toMatchObject({ estimatedHourlyUSD: 0.9, pricingFallback: { reason } });
       expect(storage.value<LeaseRecord>(`lease:${body.lease.id}`)).toMatchObject({
         pricingFallback: { reason },
       });
