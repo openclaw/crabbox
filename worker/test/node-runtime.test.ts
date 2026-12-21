@@ -459,7 +459,7 @@ describe("NodeCoordinatorRuntime", () => {
       throw failure;
     }
     const socket = Object.assign(new EventEmitter(), {
-      close: vi.fn(fail),
+      close: vi.fn<(code?: number, reason?: string) => void>(fail),
       terminate: vi.fn<() => void>(),
     });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -487,7 +487,7 @@ describe("NodeCoordinatorRuntime", () => {
         });
         return context;
       });
-      expect(contexts.sort()).toEqual([
+      expect(contexts.toSorted()).toEqual([
         "websocket_close",
         "websocket_close_handler",
         "websocket_error_handler",

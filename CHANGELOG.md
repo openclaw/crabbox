@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- Coordinator: group Cloudflare and Node exception logs by operation and failure kind while keeping request paths and exception text out of those events.
+- Coordinator: group Cloudflare and Node exception logs by operation and failure kind while keeping request paths and exception text out of those events. [PR 3446](https://github.com/openclaw/crabbox/pull/3446).
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 
