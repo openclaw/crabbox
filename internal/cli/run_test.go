@@ -2728,6 +2728,7 @@ exit 0
 				createRunCalls atomic.Int32
 				storedReceipt  terminalRunReceipt
 			)
+			startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				runID := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/v1/runs/"), "/", 2)[0]
 				switch {
@@ -2757,11 +2758,11 @@ exit 0
 					admittedRunID.Store(runID)
 					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
 						ID: runID, LeaseID: leaseID, Provider: "aws", State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256,
-						StartedAt: "2026-08-24T00:00:00Z",
+						StartedAt: startedAt,
 					}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
 					_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{
-						RunID: runID, Seq: 1, Type: "run.event", CreatedAt: "2026-08-24T00:00:00Z",
+						RunID: runID, Seq: 1, Type: "run.event", CreatedAt: startedAt,
 					}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/leases/"+leaseID+"/heartbeat":
 					_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
@@ -2778,7 +2779,7 @@ exit 0
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
 						ID: runID, LeaseID: leaseID, Provider: "aws", State: "succeeded",
-						StartedAt: "2026-08-24T00:00:00Z",
+						StartedAt: startedAt,
 					}})
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/"+runID+"/receipt":
 					mu.Lock()

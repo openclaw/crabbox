@@ -4460,6 +4460,7 @@ func TestRunMissingOriginReplacementLeaseStaysPlainManifest(t *testing.T) {
 		receipt  terminalRunReceipt
 		mu       sync.Mutex
 	)
+	startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		runID := strings.SplitN(strings.TrimPrefix(request.URL.Path, "/v1/runs/"), "/", 2)[0]
 		lease := func(id, state string) CoordinatorLease {
@@ -4477,11 +4478,11 @@ func TestRunMissingOriginReplacementLeaseStaysPlainManifest(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-				ID: runID, Provider: providerName, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256, StartedAt: "2026-08-29T00:00:00Z",
+				ID: runID, Provider: providerName, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256, StartedAt: startedAt,
 			}})
 		case request.Method == http.MethodPost && request.URL.Path == "/v1/runs/"+runID+"/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{
-				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: "2026-08-29T00:00:00Z",
+				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: startedAt,
 			}})
 		case request.Method == http.MethodPost && request.URL.Path == "/v1/runs/"+runID+"/finish":
 			var body struct {
@@ -4495,7 +4496,7 @@ func TestRunMissingOriginReplacementLeaseStaysPlainManifest(t *testing.T) {
 			receipt = body.Receipt
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-				ID: runID, Provider: providerName, State: "succeeded", StartedAt: "2026-08-29T00:00:00Z",
+				ID: runID, Provider: providerName, State: "succeeded", StartedAt: startedAt,
 			}})
 		case request.Method == http.MethodGet && request.URL.Path == "/v1/runs/"+runID+"/receipt":
 			mu.Lock()
