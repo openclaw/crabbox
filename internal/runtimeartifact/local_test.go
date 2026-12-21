@@ -77,7 +77,7 @@ func TestFilesystemArtifactSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer second.Close()
-				data[0] ^= 0xff // The producer still owns its original buffer.
+				data[0] ^= 0xff
 				if got := first.Identity(); got != (Identity{Target: target, ProtocolVersion: "1", Size: int64(len(want)), SHA256: digest(want), Capability: Filesystem, BuildID: buildID}) {
 					t.Fatalf("filesystem identity: %+v", got)
 				}
