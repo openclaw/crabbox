@@ -421,31 +421,82 @@ describe("NodeCoordinatorRuntime", () => {
     vi.useRealTimers();
   });
 
-  it("contains WebSocket message handler failures to the offending socket", async () => {
+  it("classifies job queue failures", () => {
     const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const [event, onError] = mocks.boss.on.mock.calls[0];
+      expect(event).toBe("error");
+      (onError as (error: unknown) => void)({
+        message: "Network connection lost fixture-message",
+        stack: "fixture-stack",
+        remote: true,
+      });
+      expect(log.mock.calls).toEqual([[expect.any(String)]]);
+      expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+        event: "coordinator.node_failure",
+        context: "job_queue",
+        kind: "unavailable",
+        overloaded: false,
+        retryable: false,
+        remote: true,
+      });
+    } finally {
+      runtime.beginShutdown();
+      log.mockRestore();
+    }
+  });
+
+  it("contains WebSocket handler failures and logs only their classification", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const failure = Object.assign(new Error("fixture-message"), {
+      name: "fixture-name",
+      stack: "fixture-stack",
+      overloaded: true,
+      retryable: true,
+    });
+    function fail(): never {
+      throw failure;
+    }
     const socket = Object.assign(new EventEmitter(), {
-      close: vi.fn<(code?: number, reason?: string) => void>(),
+      close: vi.fn(fail),
       terminate: vi.fn<() => void>(),
     });
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    runtime.acceptWebSocket(socket as unknown as WebSocket, {}, [], {
-      message: async () => {
-        throw new Error("invalid peer frame");
-      },
-      close: vi.fn<(code: number, reason: string) => void>(),
-      error: vi.fn<() => void>(),
-    });
-    socket.emit("message", Buffer.from("bad"), false);
-
-    await vi.waitFor(() => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      runtime.acceptWebSocket(socket as unknown as WebSocket, {}, [], {
+        message: fail,
+        close: fail,
+        error: fail,
+      });
+      socket.emit("message", Buffer.from("fixture-frame"), false);
+      await vi.waitFor(() => expect(socket.terminate).toHaveBeenCalledOnce());
       expect(socket.close).toHaveBeenCalledWith(1011, "coordinator handler failed");
-    });
-    expect(errorLog).toHaveBeenCalledWith(
-      "coordinator websocket message handler failed",
-      expect.any(Error),
-    );
-    errorLog.mockRestore();
+      socket.emit("error", failure);
+      socket.emit("close", 1011, "fixture-reason");
+      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(4));
+      const contexts = log.mock.calls.map((args) => {
+        expect(args).toEqual([expect.any(String)]);
+        const { context, ...metadata } = JSON.parse(args[0]);
+        expect(metadata).toEqual({
+          event: "coordinator.node_failure",
+          kind: "overloaded",
+          overloaded: true,
+          retryable: true,
+          remote: false,
+        });
+        return context;
+      });
+      expect(contexts.sort()).toEqual([
+        "websocket_close",
+        "websocket_close_handler",
+        "websocket_error_handler",
+        "websocket_message",
+      ]);
+    } finally {
+      runtime.beginShutdown();
+      log.mockRestore();
+    }
   });
 
   it("accepts ephemeral sockets through the Node websocket runtime", async () => {

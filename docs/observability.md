@@ -538,10 +538,16 @@ coordinator the same event goes to the process log. If the runtime reports no
 specific cause, capture the guest helper's local log as well.
 
 Query strings are redacted from logged request URLs because OAuth callbacks
-carry authorization codes there. Durable
-Object dispatch failures log one JSON line with
-`event: "coordinator.durable_object_failure"`, the failure kind, method, and
-pathname. `wrangler tail` streams only Worker invocations, so use
+carry authorization codes there. For Durable Object failures, filter for
+`coordinator.durable_object_failure`. The JSON event records the operation
+(dispatch, scheduled, storage, or run-event buffering), HTTP method (`OTHER` for
+unrecognized methods), failure kind, and retryable, overloaded, and remote flags.
+For Node queue, WebSocket handler, request handler, and shutdown failures, filter
+process logs for `coordinator.node_failure`. Its context identifies the operation
+and it carries the same failure kind and flags. These events omit URLs and
+exception text.
+
+`wrangler tail` streams only Worker invocations, so use
 Workers Logs for alarm cadence and Durable Object console output. Running log
 queries through the API (`POST /accounts/{account_id}/workers/observability/telemetry/query`)
 needs a dedicated token with the account-level Workers Observability Write

@@ -29,6 +29,8 @@
 
 ### Fixed
 
+- Coordinator: group Cloudflare and Node exception logs by operation and failure kind while keeping request paths and exception text out of those events.
+
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 
 - Run: reduce peak memory when uploading large scripts and retrying an upload by reusing the script bytes already loaded. [PR 3421](https://github.com/openclaw/crabbox/pull/3421).

@@ -15,7 +15,6 @@ import {
 import { AWSVPCCache } from "./aws-vpc-cache";
 import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
-  classifyDurableObjectFailure,
   durableObjectFailureResponse,
   isDurableObjectStorageFailure,
   logDurableObjectFailure,
@@ -2009,10 +2008,9 @@ export class FleetCoordinator {
       // Storage failures caught inside the coordinator never reach the Worker boundary.
       // Preserve the same retryable response there without replaying a possibly committed write.
       const kind = isDurableObjectStorageFailure(error)
-        ? classifyDurableObjectFailure(error)
+        ? logDurableObjectFailure(error, "storage", request.method)
         : "internal_error";
       if (kind !== "internal_error") {
-        logDurableObjectFailure(error, request);
         return runEventAppendFailureResponse(request) ?? durableObjectFailureResponse(kind);
       }
       return json({ error: coordinatorErrorMessage(this.env, error) }, { status: 500 });
@@ -23781,7 +23779,7 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
       } catch (error) {
         const failure = runEventAppendFailureResponse(request);
         if (failure) {
-          logDurableObjectFailure(error, request);
+          logDurableObjectFailure(error, "run_event_buffer", request.method);
           return failure;
         }
         throw error;

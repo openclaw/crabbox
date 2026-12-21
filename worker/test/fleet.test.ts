@@ -917,7 +917,8 @@ describe("coordinator storage failure responses", () => {
         expect(response.headers.get("retry-after")).toBe(retryAfter);
         expect(response.headers.get("cache-control")).toBe("no-store");
         expect(read.mock.calls.filter(([key]) => key === "lease:cbx_000000000001")).toHaveLength(1);
-        expect(logged).toHaveBeenCalledTimes(1);
+        expect(logged.mock.calls).toEqual([[expect.any(String)]]);
+        expect(JSON.parse(logged.mock.calls[0][0])).toMatchObject({ context: "storage" });
       } finally {
         logged.mockRestore();
       }
@@ -52423,17 +52424,16 @@ describe("fleet run history", () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: "run_event_append_unavailable" });
+      expect(logged.mock.calls).toEqual([[expect.any(String)]]);
       expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
         {
           event: "coordinator.durable_object_failure",
           kind: "unavailable",
           method: "POST",
-          path: "/v1/runs/run_example/events",
+          context: "run_event_buffer",
           retryable: true,
           overloaded: false,
           remote: true,
-          name: "Error",
-          message: error.message,
         },
       ]);
       expect(JSON.stringify(logged.mock.calls)).not.toContain("private-");

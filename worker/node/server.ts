@@ -19,7 +19,11 @@ import {
   nodeCoordinatorEnv,
   requiresAWSDeploymentReadiness,
 } from "./aws-deployment";
-import { NodeCoordinatorRuntime, type NodeUpgradeContext } from "./node-runtime";
+import {
+  logNodeCoordinatorFailure,
+  NodeCoordinatorRuntime,
+  type NodeUpgradeContext,
+} from "./node-runtime";
 import {
   RequestBodyTooLargeError,
   closeServer,
@@ -71,7 +75,7 @@ const server = createServer((request, response) => {
   void activeRequests
     .run(() => handleRequest(request, response))
     .catch((error) => {
-      console.error("coordinator request handler failed", error);
+      logNodeCoordinatorFailure("request_handler", error);
       response.destroy();
     });
 });
@@ -251,7 +255,7 @@ async function orderlyShutdown(): Promise<void> {
 }
 
 function shutdownFailed(error: unknown): void {
-  console.error("coordinator shutdown failed", error);
+  logNodeCoordinatorFailure("shutdown", error);
   process.exit(1);
 }
 
