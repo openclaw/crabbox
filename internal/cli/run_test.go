@@ -6115,10 +6115,13 @@ type fullResyncActionsTestOptions struct {
 	actionsRepo      string
 	noOrigin         bool
 	explicitHydrate  bool
+	hydrateRepo      string
+	seedFallback     bool
 }
 
 type fullResyncActionsTestResult struct {
 	err             error
+	runAfterErr     error
 	stdout          string
 	stderr          string
 	events          []string
@@ -6162,7 +6165,7 @@ jobs:
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"init", "-q"},
+		{"init", "-q", "-b", "main"},
 		{"config", "user.email", "test@example.com"},
 		{"config", "user.name", "Crabbox Test"},
 		{"remote", "add", "origin", "https://github.com/example-org/crabbox.git"},
@@ -6177,6 +6180,9 @@ jobs:
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+	}
+	if opts.seedFallback {
+		runGit(t, repoRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
 	}
 	t.Chdir(repoRoot)
 	sshPath := filepath.Join(dir, "ssh")
@@ -6210,6 +6216,12 @@ $current"
 done
 if [ -n "$decoded_view" ]; then remote=$decoded_view; fi
 case "$remote" in
+  *"origin_git clone"*)
+    if [ "$CRABBOX_FAKE_SEED_FALLBACK" = "1" ]; then
+      printf '%s\n' 'fatal: unable to access: Could not resolve host: github.com' >&2
+      exit 78
+    fi
+    ;;
   *'rm -f -- "$meta_dir/sync-fingerprint"'*)
     if [ "${CRABBOX_FAKE_PREPARATION_TIMING:-0}" = "1" ]; then sleep 0.03; fi
     if [ "${CRABBOX_FAKE_FINGERPRINT_FAIL:-0}" = "1" ]; then
@@ -6304,7 +6316,7 @@ EOF
       printf '%s\n' \
         'RUN_ID=local-cbx_env_profile_test' \
         'ENV_FILE=/home/crabbox/.crabbox/actions/cbx_env_profile_test.env.sh'
-    else
+    elif [ "$CRABBOX_FAKE_EXPLICIT_HYDRATE" != "1" ]; then
       printf 'WORKSPACE=%s\n' "$CRABBOX_FAKE_ADOPTED_WORKSPACE"
       printf '%s\n' \
         'RUN_ID=123' \
@@ -6331,7 +6343,11 @@ exit 0
 	if err := os.WriteFile(rsyncPath, []byte(rsyncScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	config := fmt.Sprintf("actions:\n  workflow: .github/workflows/hydrate.yml\n  repo: %q\nsync:\n  fingerprint: false\n  gitSeed: false\n", opts.actionsRepo)
+	config := fmt.Sprintf("actions:\n  workflow: .github/workflows/hydrate.yml\n  repo: %q\nsync:\n  fingerprint: false\n  gitSeed: %t\n", opts.actionsRepo, opts.seedFallback)
+	if opts.seedFallback {
+		config += "  baseRef: main\n"
+		t.Setenv("CRABBOX_FAKE_SEED_FALLBACK", "1")
+	}
 	if opts.workRoot != "" {
 		config += fmt.Sprintf("workRoot: %q\n", opts.workRoot)
 	}
@@ -6404,20 +6420,18 @@ exit 0
 	}
 	var stdout, stderr bytes.Buffer
 	app := App{Stdout: &stdout, Stderr: &stderr}
-	var err error
+	var err, runAfterErr error
 	if opts.explicitHydrate {
-		cfg, configErr := loadConfig()
-		if configErr != nil {
-			t.Fatal(configErr)
-		}
-		repo, repoErr := findRepo()
-		if repoErr != nil {
-			t.Fatal(repoErr)
-		}
+		t.Setenv("CRABBOX_FAKE_EXPLICIT_HYDRATE", "1")
 		const leaseID = "cbx_env_profile_test"
-		target := SSHTarget{User: "crabbox", Host: "127.0.0.1", Port: "22", TargetOS: targetLinux}
-		fields := actionsHydrateFields(leaseID, githubActionsLeaseLabel(leaseID), cfg.Actions.Job, 0, cfg.Actions.Fields)
-		_, err = app.hydrateActionsLocally(context.Background(), cfg, repo, target, leaseID, cfg.Actions.Job, fields, time.Minute, false, false, nil)
+		hydrateArgs := []string{"actions", "hydrate", "--provider", "run-env-profile-test", "--id", leaseID, "--wait-timeout", "5s"}
+		if opts.hydrateRepo != "" {
+			hydrateArgs = append(hydrateArgs, "--repo", opts.hydrateRepo)
+		}
+		err = app.Run(t.Context(), hydrateArgs)
+		runAfterErr = (App{Stdout: io.Discard, Stderr: io.Discard}).Run(t.Context(), []string{
+			"run", "--provider", "run-env-profile-test", "--id", leaseID, "--no-sync", "--no-hydrate", "--", "pnpm", "test",
+		})
 	} else {
 		err = app.runCommand(context.Background(), args)
 	}
@@ -6434,6 +6448,7 @@ exit 0
 	}
 	return fullResyncActionsTestResult{
 		err:             err,
+		runAfterErr:     runAfterErr,
 		stdout:          stdout.String(),
 		stderr:          stderr.String(),
 		events:          strings.Fields(string(eventsData)),
@@ -6519,12 +6534,63 @@ func TestRunCommandVerifiesFreshActionsWorkspaceBeforeCommand(t *testing.T) {
 	assertRunEvents(t, result.events, []string{"owner-acquire", "verify-workspace", "invalidate", "reset", "sync", "clear", "hydrate", "verify-workspace", "owner-release"})
 }
 
-func TestExplicitLocalActionsHydrationPreservesEnvironmentHandoff(t *testing.T) {
-	result := runFullResyncActionsTest(t, fullResyncActionsTestOptions{explicitHydrate: true, noOrigin: true})
-	if result.err != nil {
-		t.Fatalf("explicit hydration failed: %v\n%s", result.err, result.stderr)
+func TestExplicitLocalActionsHydrationVerifiesWorkspaceBeforeSuccess(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		options  fullResyncActionsTestOptions
+		exitCode int
+		message  string
+	}{
+		{
+			name:     "file-only fallback without a Git root",
+			options:  fullResyncActionsTestOptions{seedFallback: true, identityExit: "2"},
+			exitCode: 7,
+			message:  "cannot verify Actions workspace Git root and origin; refusing workspace adoption",
+		},
+		{name: "same origin after fallback", options: fullResyncActionsTestOptions{seedFallback: true}},
+		{
+			name:    "configured origin",
+			options: fullResyncActionsTestOptions{noOrigin: true, actionsRepo: "example-org/workflow", hydratedOrigin: "git@github.com:example-org/workflow.git"},
+		},
+		{
+			name:     "flag-only foreign origin",
+			options:  fullResyncActionsTestOptions{hydrateRepo: "example-org/workflow", hydratedOrigin: "git@github.com:example-org/workflow.git"},
+			exitCode: 2,
+			message:  "Actions workspace repository does not match an authorized repository",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := tt.options
+			opts.explicitHydrate = true
+			result := runFullResyncActionsTest(t, opts)
+			if opts.seedFallback && !strings.Contains(result.stderr, "git origin fallback reason=origin_unavailable; using plain manifest sync") {
+				t.Fatalf("explicit hydration did not exercise the file-only fallback: %v\n%s", result.err, result.stderr)
+			}
+			hasSummary := strings.Contains(result.stdout, "actions hydrated local ")
+			hasCompletion := strings.Contains(result.stdout, "actions hydrate complete ")
+			wantEvents := []string{"owner-acquire", "clear", "sync", "hydrate", "verify-workspace"}
+			if tt.exitCode != 0 {
+				var exitErr ExitError
+				if !AsExitError(result.err, &exitErr) || exitErr.Code != tt.exitCode ||
+					!strings.Contains(exitErr.Message, "local Actions hydration failed") || !strings.Contains(exitErr.Message, tt.message) || hasSummary || hasCompletion {
+					t.Fatalf("hydrate error=%v, want exit %d with %q and no success output\nstdout=%s\nstderr=%s", result.err, tt.exitCode, tt.message, result.stdout, result.stderr)
+				}
+				if result.runAfterErr == nil || !strings.Contains(result.runAfterErr.Error(), tt.message) {
+					t.Fatalf("run after failed hydration returned %v, want %q", result.runAfterErr, tt.message)
+				}
+			} else {
+				if result.err != nil || !hasSummary || !hasCompletion || result.runAfterErr != nil {
+					t.Fatalf("hydrate error=%v, run error=%v\nstdout=%s\nstderr=%s", result.err, result.runAfterErr, result.stdout, result.stderr)
+				}
+				wantEvents = append(wantEvents, "env-handoff")
+			}
+			wantEvents = append(wantEvents, "owner-release", "owner-acquire", "verify-workspace")
+			if tt.exitCode == 0 {
+				wantEvents = append(wantEvents, "command")
+			}
+			assertRunEvents(t, result.events, append(wantEvents, "owner-release"))
+		})
 	}
-	assertRunEvents(t, result.events, []string{"clear", "hydrate", "env-handoff"})
 }
 
 func TestRunCommandPreservesSameRepositoryCustomActionsWorkspace(t *testing.T) {

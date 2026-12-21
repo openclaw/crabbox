@@ -63,6 +63,12 @@ Local hydration supports Linux and Windows WSL2 targets. With
 commands through `provider=ssh`, but Actions hydration still requires Linux,
 Windows WSL2, or native Windows with `--github-runner`.
 
+Local hydration verifies that the workflow's workspace is an exact Git root
+and that its origin matches the invoking checkout or the configured
+`actions.repo`. A file-only sync fallback can succeed when the workflow leaves a
+workspace with that Git identity. If verification fails, hydration exits with
+an error before preparing the environment for a later `run`.
+
 For GitHub-runner hydration, `--wait-timeout` bounds the wait for the hydration
 marker, starting when the workflow is dispatched. Crabbox prints secret-free
 setup stages such as `release-metadata`, `archive-download`, `checksum`,
