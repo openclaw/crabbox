@@ -11,7 +11,6 @@ type File struct {
 	Data []byte
 }
 
-// Build creates a FAT16 image with long filenames in its root directory.
 func Build(label string, files []File, shortNameFormat string) ([]byte, error) {
 	const (
 		bytesPerSector    = 512
