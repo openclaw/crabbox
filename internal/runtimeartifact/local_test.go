@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -606,7 +607,13 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := MarshalCapabilities(t.Context(), dir, controller, inputs)
+	reordered := slices.Clone(inputs)
+	slices.Reverse(reordered)
+	for i, in := range reordered {
+		reordered[i].Capabilities = slices.Clone(in.Capabilities)
+		slices.Reverse(reordered[i].Capabilities)
+	}
+	again, err := MarshalCapabilities(t.Context(), dir, controller, reordered)
 	if err != nil || !bytes.Equal(data, again) {
 		t.Fatalf("deterministic manifest: %v", err)
 	}
@@ -666,7 +673,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := OpenCapabilitySet(t.Context(), manifestPath, controller, required); err == nil {
 		t.Fatal("v1 inferred filesystem capability")
 	}
-	// A partial operator pack need not provide the official six-target inventory.
 	partial, err := MarshalCapabilities(t.Context(), dir, controller, inputs[:1])
 	if err != nil {
 		t.Fatal(err)
@@ -679,7 +685,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := partialSet.Open(t.Context(), Target{"windows", "amd64"}); err == nil {
 		t.Fatal("missing target admitted")
 	}
-	// The existing snapshot continues to select its original six entries.
 	a, err = set.Open(t.Context(), Target{"windows", "arm64"})
 	if err != nil {
 		t.Fatal(err)
