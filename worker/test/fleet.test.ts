@@ -143,7 +143,6 @@ import {
   runtimeAdapterRelayFrameLimit,
   runtimeAdapterRelayTimeoutMs,
 } from "../src/runtime-adapter-relay";
-import * as sharedImages from "../src/shared-image-qualification";
 import { leaseProviderName } from "../src/slug";
 import type {
   Env,
@@ -47160,7 +47159,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("stores declared image capabilities in the selectable AWS image catalog", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     vi.spyOn(provider, "getImage").mockResolvedValue({
@@ -47199,7 +47197,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("stores catalog-only variants with explicit selectors without replacing the default", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const defaultKey = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     storage.seed(defaultKey, {
@@ -47595,7 +47592,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("clears catalog-only selector metadata on ordinary re-promotion", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const catalogKey = "image:aws:variant:linux:x86_64:ubuntu26.04:eu-west-1:ami-variant";
     storage.seed(catalogKey, {
@@ -47651,7 +47647,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("moves a catalog-only AMI to one canonical variant scope", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     vi.spyOn(provider, "getImage").mockResolvedValue({
@@ -47690,7 +47685,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("does not publish a new variant when stale-role cleanup fails", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const staleKey = "image:aws:variant:linux:x86_64:ubuntu26.04:eu-west-1:ami-variant";
     storage.seed(staleKey, {
@@ -47736,7 +47730,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("rolls back catalog-only replacement when the final variant write fails", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const staleKey = "image:aws:variant:linux:x86_64:ubuntu26.04:eu-west-1:ami-variant";
     const stale = {
@@ -47785,7 +47778,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("keeps the previous ordinary default when variant cleanup fails", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const defaultKey = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     storage.seed(defaultKey, {
@@ -47840,7 +47832,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("keeps the previous ordinary default when the new default write fails", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const defaultKey = "image:aws:promoted:windows:x86_64:eu-west-1";
     storage.seed(defaultKey, {
@@ -47880,7 +47871,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("re-reads regional capability history after provider validation", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const catalogKey = "image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-shared";
     storage.seed(catalogKey, {
@@ -47939,7 +47929,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("keeps same-string AMI history and cleanup within the effective Region", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const euVariantKey = "image:aws:variant:linux:x86_64:ubuntu26.04:eu-west-1:ami-shared";
     const usVariantKey = "image:aws:variant:linux:x86_64:ubuntu26.04:us-east-1:ami-shared";
@@ -48001,7 +47990,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("preserves capability inventory through ordinary to variant to ordinary routes", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     vi.spyOn(provider, "getImage").mockResolvedValue({
@@ -48202,7 +48190,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("promotes and selects Azure OS disk snapshots by target, architecture, and location", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AzureProvider({} as Env, undefined, storage, "westeurope");
     const snapshot: ProviderImage = {
@@ -48219,8 +48206,6 @@ describe("fleet lease identity and idle", () => {
       architecture: "amd64",
       serverType: "Standard_D192ds_v6",
     };
-    snapshot.immutableID = "generation-one";
-    vi.spyOn(provider, "getImage").mockResolvedValue(snapshot);
     const url = new URL(
       "https://crabbox.test/v1/images/snapshot-devtools/promote?provider=azure&target=linux&region=WestEurope&os=ubuntu%3A26.04",
     );
@@ -48517,7 +48502,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("preserves catalog capabilities when re-promoting an older image", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     vi.spyOn(provider, "getImage").mockImplementation(async (imageID) => ({
@@ -48553,7 +48537,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("captures and restores AWS image defaults without clobbering a newer promotion", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const key = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     const baseRevision = "revision-previous";
@@ -48703,7 +48686,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("restores cross-region AWS default aliases without overwriting a concurrent promotion", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const portableKey = "image:aws:promoted:linux:x86_64:ubuntu26.04";
     const regionalKey = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
@@ -48720,10 +48702,6 @@ describe("fleet lease identity and idle", () => {
       revision: "revision-prior",
     };
     storage.seed(portableKey, prior);
-    const otherRegion = vi
-      .spyOn(AWSProvider.prototype, "getImage")
-      .mockResolvedValue({ ...prior, region: "us-east-2" });
-    onTestFinished(() => otherRegion.mockRestore());
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     const getImage = vi.spyOn(provider, "getImage").mockImplementation(async (imageID) => ({
       id: imageID,
@@ -48811,11 +48789,7 @@ describe("fleet lease identity and idle", () => {
     expect(
       storage.value("image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-candidate"),
     ).toBeUndefined();
-    expect(getImage.mock.calls.map(([imageID]) => imageID)).toEqual([
-      "ami-candidate",
-      prior.id,
-      "ami-candidate",
-    ]);
+    expect(getImage.mock.calls).toEqual([["ami-candidate"], ["ami-candidate"]]);
   });
 
   it.each([
@@ -48829,7 +48803,6 @@ describe("fleet lease identity and idle", () => {
   ])(
     "applies receipt-only retirement scope $region/$catalog/$retirementRegion",
     async ({ region, catalog, retirementRegion, restored }) => {
-      mockQualifiedCatalogImages();
       const storage = new MemoryStorage();
       const portableKey = "image:aws:promoted:linux:x86_64:ubuntu26.04";
       const regionalKey = `${portableKey}:eu-west-1`;
@@ -48853,10 +48826,6 @@ describe("fleet lease identity and idle", () => {
           revision: "revision-catalog",
         });
       }
-      const otherRegion = vi
-        .spyOn(AWSProvider.prototype, "getImage")
-        .mockResolvedValue({ ...prior, region: "us-east-2" });
-      onTestFinished(() => otherRegion.mockRestore());
       const provider = new AWSProvider({} as Env, "eu-west-1", storage);
       vi.spyOn(provider, "getImage").mockImplementation(async (imageID) => ({
         id: imageID,
@@ -48914,7 +48883,6 @@ describe("fleet lease identity and idle", () => {
   ])(
     "orders rowless retirement and republication at frozen time $firstRegion/$secondRegion",
     async ({ firstRegion, secondRegion }) => {
-      mockQualifiedCatalogImages();
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("2026-09-05T00:00:00Z"));
       try {
@@ -48942,6 +48910,7 @@ describe("fleet lease identity and idle", () => {
             new Request(url, { method: "POST", body: JSON.stringify(body) }),
             url,
           );
+          expect(result).not.toBeInstanceOf(Response);
           return result as {
             image: { id: string; revision: string; promotedAt: string };
             previous: Record<string, unknown>;
@@ -48980,10 +48949,10 @@ describe("fleet lease identity and idle", () => {
         const next = await promote("ami-next", { expectedCurrent: { state: "capture" } });
         expect((await restore(next)).image).toEqual(fresh.image);
         const latest = await promote("ami-latest", { expectedCurrent: { state: "capture" } });
-        expect(await restore({ ...latest, previous: displaced.previous })).toMatchObject({
-          status: 409,
+        expect((await restore({ ...latest, previous: displaced.previous })).image).toMatchObject({
+          id: "none",
+          state: "absent",
         });
-        expect(storage.value(regionalKey)).toEqual(latest.image);
       } finally {
         vi.useRealTimers();
       }
@@ -48998,7 +48967,6 @@ describe("fleet lease identity and idle", () => {
   ] as const)(
     "keeps image markers, catalog, and checkpoint pins atomic on failed %s",
     async (failure) => {
-      mockQualifiedCatalogImages();
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("2026-09-05T00:00:00Z"));
       try {
@@ -49088,7 +49056,6 @@ describe("fleet lease identity and idle", () => {
   );
 
   it("does not restore a revision retired by an overlapping rollback", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const key = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     const catalogPrefix = "image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:";
@@ -49160,7 +49127,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("does not restore a failed revision after the same image is republished", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const key = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     const catalogKey = "image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-candidate";
@@ -49224,7 +49190,6 @@ describe("fleet lease identity and idle", () => {
   it.each(["promotion retirement", "provider deletion"] as const)(
     "does not restore a saved revision after explicit AWS %s",
     async (removal) => {
-      mockQualifiedCatalogImages();
       const storage = new MemoryStorage();
       const key = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
       const catalogPrefix = "image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:";
@@ -49310,7 +49275,6 @@ describe("fleet lease identity and idle", () => {
   );
 
   it("upgrades revisionless AWS defaults through capture, restore, and stale rejection", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const key = "image:aws:promoted:linux:x86_64:ubuntu26.04:eu-west-1";
     const catalogKey = "image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-previous";
@@ -49397,7 +49361,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("does not restore a deleted receipt-only revisionless AWS default", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const imageID = "ami-legacy";
     const key = "image:aws:promoted";
@@ -49488,7 +49451,6 @@ describe("fleet lease identity and idle", () => {
   });
 
   it("CAS-clears a newly promoted AWS default when capture found no previous image", async () => {
-    mockQualifiedCatalogImages();
     const storage = new MemoryStorage();
     const provider = new AWSProvider({} as Env, "eu-west-1", storage);
     vi.spyOn(provider, "getImage").mockResolvedValue({
@@ -61151,13 +61113,6 @@ function awsLegacyRecoveryFixture(keep = false) {
     inspect,
     recover,
   };
-}
-
-function mockQualifiedCatalogImages(): void {
-  const admission = vi
-    .spyOn(sharedImages, "sharedImageQualification")
-    .mockResolvedValue("c".repeat(64));
-  onTestFinished(() => admission.mockRestore());
 }
 
 function testFleet(

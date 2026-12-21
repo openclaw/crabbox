@@ -157,14 +157,14 @@ Flags:
 --json                   print the promoted image record as JSON
 ```
 
-Shared promotion requires one current qualification from the coordinator deployment owner.
+When the deployment owner enables admission for a provider, shared promotion requires a signed dedicated-bake qualification.
 The coordinator checks the provider identity before writing a default, selecting a catalog
 variant for publication, or enabling Fast Snapshot Restore. Creating a private checkpoint,
 forking it, or launching an explicit image for testing does not require shared admission.
 Prepare the evidence using the [shared promotion procedure](../features/image-bake-runbook.md#qualify-an-image-for-shared-promotion).
 
 For Azure, create a native `disk-snapshot` checkpoint from the prepared lease,
-wait for it to succeed, then qualify the exact snapshot generation before promoting its name or resource ID. Azure
+wait for it to succeed, then, when admission is enabled, qualify the exact snapshot generation before promoting its name or resource ID. Azure
 promotion accepts only Crabbox-owned OS disk snapshots and scopes selection by
 target, architecture, Azure VM size, Linux OS selector, and location. Fast Snapshot Restore
 flags are rejected for Azure.
@@ -198,8 +198,8 @@ exact prior default aliases and the new promotion revision in one transaction.
 To restore that state after a failed smoke, pass the receipt back with
 `image promote <failed-image-id> --restore-receipt <path>`. The coordinator
 restores only aliases still owned by that failed revision, preserves any
-concurrent newer alias, and retires the exact failed catalog revision. Each restored image
-must still match current qualification. Receipts captured before the coordinator began binding
+concurrent newer alias, and retires the exact failed catalog revision. With admission enabled, each restored image
+must still match trusted qualification. Older receipts captured before the coordinator began binding
 their contents to the published revision require an explicit CAS promotion of a qualified
 previous image or a CAS clear to stock. Generic
 stale compare-and-swap requests do not mutate the catalog.

@@ -751,61 +751,6 @@ test("attestation gate requires FSR denial and exact mint or retained launch evi
   assert.doesNotThrow(() =>
     module.verifyQualificationEvidence(retainedAttestation, retainedProof, retained),
   );
-  const { sharedRetainedQualification } = await import("./shared-image-qualification.mjs");
-  const policy = {
-    accountId: "123456789012",
-    region: "eu-west-1",
-    baseAmiId: "ami-00000001",
-    rootGB: 8,
-    subnetId: "subnet-1234",
-    securityGroupId: "sg-1234",
-  };
-  const config = {
-    ...policy,
-    rootGB: 400,
-    retainedImage: {
-      ...retained,
-      snapshotId: "snap-00000001",
-      sourceSha: "1".repeat(40),
-      capsuleSha256: "2".repeat(64),
-    },
-  };
-  const identity = {
-    runId: "image-qualification-123-1",
-    candidateSha: "3".repeat(40),
-    candidateWorker: "crabbox-image-qualification-123-1",
-    deploymentHash: "4".repeat(64),
-    authoritySha: "5".repeat(40),
-    authorityVersion: "v1",
-    policyHash: module.digest(module.canonical(policy)),
-    expiresAt: "2026-09-04T00:38:00Z",
-    enrolledAt: "2026-09-04T00:00:00Z",
-  };
-  const deployment = { ...identity, policyConfigDigest: module.digest(module.canonical(config)) };
-  const projected = {
-    ...retainedAttestation,
-    version: 1,
-    ...identity,
-    finalizingAt: "2026-09-04T00:10:00Z",
-    finalizedAt: "2026-09-04T00:12:00Z",
-  };
-  delete projected.finalReceipt;
-  const finalization = { result: "finalized", runId: identity.runId, attestation: projected };
-  const execProof = structuredClone(retainedProof);
-  execProof.execution.leaseDigest = module.digest("cbx_000000000001");
-  execProof.execution.instanceDigest = module.digest("i-00000001");
-  execProof.catalog.failedImageDigest = execProof.execution.selectedImageDigest;
-  const admit = (c = config) =>
-    sharedRetainedQualification(deployment, finalization, execProof, c, policy);
-  assert.equal(admit().sourceSha, config.retainedImage.sourceSha);
-  assert.throws(() =>
-    admit({ ...config, retainedImage: { ...config.retainedImage, snapshotId: "snap-00000002" } }),
-  );
-  assert.throws(() =>
-    admit({ ...config, retainedImage: { ...config.retainedImage, sourceSha: "9".repeat(40) } }),
-  );
-  execProof.execution.smokeCount = 0;
-  assert.throws(() => admit(), /fresh smoke/);
   for (const mutate of [
     (a) => a.operations.push(operation("RunInstances", "2026-09-04T00:00:07.000Z")),
     (a) => a.operations.push(operation("CreateImage", "2026-09-04T00:00:07.000Z")),

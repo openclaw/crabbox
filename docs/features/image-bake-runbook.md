@@ -39,63 +39,97 @@ bootstrap small, which is what produces fast boots.
 
 ## Qualify an image for shared promotion
 
-Capture and test candidates privately. Use a clean source lease dedicated to the bake
-and run the full smoke on a fresh lease booted from the immutable candidate. A checkpoint
-of a working project can still be forked privately. An available image, a checkpoint pin,
-and a successful command on the source machine do not establish shared qualification.
+The coordinator can require a protected builder's signed capture and candidate-test
+statement before the first shared write. AWS and Azure have separate rollout controls.
+Install the reader first. Enable a provider only after its private issuer can deliver
+evidence for **every** production bake route and the retained images needed for rollback.
 
-The coordinator deployment owner sets `CRABBOX_SHARED_IMAGE_QUALIFICATIONS` to a JSON
-array produced from trusted bake evidence. Keep this setting under deployment-owner
-control. Promotion requests cannot supply or amend it. Import only original artifacts
-from the approved bake or successful protected qualification run. Verify the repository,
-workflow revision, run/attempt and immutable artifact digests against the trusted producer
-before importing. The offline importer validates the evidence contents. It does not
-authenticate the origin of local files.
+| Production route | Evidence available before first promotion | Private issuer handoff |
+| --- | --- | --- |
+| AWS Linux, ordinary or measured | Dedicated source capture and full explicit-candidate smoke. Measured mode also completes the candidate cohort. | Supply the capture and candidate evidence before CAS promotion. The promoted cohort and promotion receipt come later. |
+| AWS Windows | Dedicated source checkpoint and fresh Windows candidate smoke | Verify the actual base for the selected Windows version and the checkpoint source lease. |
+| AWS macOS | AMI from the prepared source and candidate smoke on the selected host type | Verify source ownership, approved base, distinct instance and lease, and exact host type. |
+| Azure Linux or Windows | Native OS disk snapshot and an explicit fresh candidate fork on the matching VM size | The private builder must establish source and candidate evidence. Bind both the ARM path and the snapshot unique ID. |
 
-Two existing AWS evidence formats can be imported offline:
+The AWS wrappers accept an optional local executable in `CRABBOX_IMAGE_ADMISSION_HOOK`.
+It runs after the successful candidate tests and before the first promotion. Arguments
+are provider, target, region, image ID, source lease ID, and candidate lease ID. These
+are lookup coordinates. The protected attester must independently verify its evidence.
+The hook returns success after the record is available to the reader. A nonzero exit
+uses the normal failed-bake cleanup. The stock hosted publisher does not provision an
+issuer or hook. Keep AWS in the reader-only stage until the protected publisher or
+an independent private attester can complete that handoff for all three targets.
+For Azure, complete the handoff before invoking ordinary snapshot promotion.
+
+### Build authority and evidence format
+
+The deployment owner pins the raw 32-byte Ed25519 public key of an authority dedicated
+to approving shared bakes for that provider. Keep its signing capability outside the
+guest, tenant project, and coordinator API. The authority must authenticate the approved
+builder workflow, revision and run, verify exclusive use of a newly allocated builder
+from identified stock or an independently qualified immutable parent, follow the
+capture from that exact builder to the provider object, and verify the full successful
+smoke in a distinct newly allocated instance and lease booted from the exact candidate.
+Do not issue a record solely from an owner label, checkpoint pin, smoke output, or
+the inputs to the hook. The isolated retained qualification workflow can supply boot
+evidence. It never supplies the original capture provenance. The isolated mint
+workflow removes its own candidate on teardown.
+
+A record contains `statement` (a UTF-8 JSON string) and `signature` (base64 of the
+Ed25519 signature over the exact bytes of that string). The statement fields are:
+
+- `schema` = `crabbox.dedicated-image-bake.v1`, `builderRun` identifies the protected
+  run, `sourceUse` = `exclusive-new-builder`, `sourceBase` = `stock` or
+  `qualified-parent`, and `candidateTest` = `fresh-explicit-full-smoke`.
+- `sourceSha` (full Git SHA), `capsuleSha256`, `baseImageDigest`,
+  `captureEvidenceDigest`, and `smokeEvidenceDigest` bind the reviewed inputs,
+  immutable base, original capture evidence, and fresh-candidate evidence.
+- `sourceLeaseDigest`, `sourceInstanceDigest`, `leaseDigest`, and `instanceDigest`
+  are lowercase SHA-256 hex over the exact source and candidate identifiers respectively.
+  `qualifiedAt` is the time of the successful candidate qualification.
+- `provider`, `region`, `resourceID`, `immutableID`, `target`, `architecture`,
+  and Linux `os` identify the object and selection scope. Include `serverType` for
+  Azure and macOS. AWS requires `accountID` and every backing snapshot in
+  `snapshots`. For Azure use the snapshot unique ID as `immutableID`.
+
+Validate a signed record offline with Node from `.node-version`. The first file
+contains the deployment-approved public key in standard base64. Keep the output private.
 
 ```sh
-node scripts/shared-image-qualification.mjs measured \
-  "$measurement_dir" "$passed_manifest" "$private_promotion_receipt"
-
-node scripts/shared-image-qualification.mjs retained \
-  "$deploy_dir/deployment.json" "$final_dir/finalization.json" "$execution_dir"
+node scripts/shared-image-qualification.mjs approved-key.txt signed-bake.json > private-records.json
 ```
 
-Measured mode replays all three fresh-lease cohorts and checks the successful manifest
-against the exact image and publication revision. Retained mode uses the successful
-**protected finalizer** and deployment and executor artifacts from the same run. Set
-`QUALIFICATION_MODE=retained` and restore the run's original
-`QUALIFICATION_AWS_REGION`, `QUALIFICATION_SUBNET_ID`, `QUALIFICATION_SECURITY_GROUP_ID`,
-`QUALIFICATION_BASE_AMI_ID`, and four `QUALIFICATION_RETAINED_*` inputs. Supply the
-authority's `QUALIFICATION_AWS_ACCOUNT_ID` and original 8–20 GiB `QUALIFICATION_ROOT_GB`
-policy value. The importer checks the protected configuration and authority policy digests.
-The qualification Worker's isolated per-run catalog can exercise promotion before its
-protected finalizer completes. Only the resulting evidence is eligible for shared admission.
+The output is Workers KV bulk-input format. The lookup key is the SHA-256 of the
+UTF-8 JSON array `[provider,region,resourceID]` without whitespace (lowercase the
+Azure ARM path). A protected writer owns the private namespace. The coordinator
+only looks up individual records. Allow for Workers KV propagation before promoting.
+For a small retained set or a Node deployment, put the envelope objects directly in
+the policy's `records` object indexed by the same keys. Inline mode reads only that
+object. Size it within the deployment binding limit.
 
-The record binds provider, region, resource and immutable IDs, target, OS, architecture,
-source commit, recipe or capsule SHA-256, evidence SHA-256, fresh lease and instance
-digests, and qualification time. AWS
-also requires the owner account and complete backing snapshot set. Each entry contains the record and its SHA-256 over canonical JSON with sorted keys.
-Pin that digest from the trusted producer together with the record. The coordinator
-recomputes it before admission. Keep exactly one entry per resource and region. Replace it with fresh evidence when the accepted source changes
-or 30 days elapse. Restart or redeploy using your normal configuration procedure. The CLI
-then uses the usual `image promote` commands. Admission applies to new catalog writes.
+### Roll out and roll back
 
-AWS supports default, transactional and catalog-only promotion. Azure supports snapshot
-defaults. Other providers have no shared coordinator image promotion route.
-
-The bundled evidence importers cover AWS Linux x86-64. For another image class, a trusted
-bake producer must independently verify clean source, a successful full smoke on a fresh
-candidate lease, and the same immutable identity before issuing a record. For Azure this
-requires the full snapshot ARM resource ID and the snapshot's provider-issued unique ID.
-A reusable snapshot name or ARM path alone cannot identify the tested bytes. Without
-such a producer, use an explicit private image or checkpoint fork.
-
-For rollback, keep the original capture receipt and the prior images' qualifications.
-Use the exact receipt or CAS-promote a qualified previous image. When no previous image
-qualifies, CAS-clear the failed default to stock. Catalog retirement remains available
-for removing an obsolete shared role.
+1. Provision the private reader. For the managed Cloudflare deploy, the optional
+   coordinator environment secret `CRABBOX_SHARED_IMAGE_NAMESPACE_ID` binds the
+   existing namespace. Provisioning it alone preserves current producer behavior.
+2. Verify the issuer and its protected inputs privately. Backfill only images with
+   original authorized capture provenance and fresh candidate proof. Inventory existing
+   defaults, aliases, variants and in-flight CAS receipts. Finish in-flight rollbacks
+   before cutover. Existing catalog selections continue working. Explicitly retire
+   unwanted shared roles.
+3. Enable AWS or Azure using the corresponding coordinator secret
+   `CRABBOX_AWS_SHARED_IMAGE_ADMISSION` or `CRABBOX_AZURE_SHARED_IMAGE_ADMISSION`,
+   JSON with `issuerKey` and optional `records`. Node uses the same environment
+   bindings with inline records. An enabled provider rejects missing, unreadable,
+   mismatched, or unsigned evidence before publication or AWS FSR. The isolated
+   qualification deployment needs neither production policy nor production records.
+4. Keep the rollback images' evidence available. A captured receipt binds its original
+   aliases. A legacy receipt without this binding needs explicit CAS promotion of the
+   qualified previous image or a CAS clear to stock. Retirement and private checkpoint
+   forks remain available. Qualification for an immutable object has no age cutoff.
+   Withdraw a record to prevent new admissions or restores after propagation, or
+   replace the pinned issuer to revoke its authority. Retire existing catalog roles
+   separately when withdrawing an image from selection.
 
 ## What to bake (and what not to)
 

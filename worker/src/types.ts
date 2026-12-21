@@ -42,7 +42,9 @@ export interface Env {
     timestamp: string;
   };
   HETZNER_TOKEN: string;
-  CRABBOX_SHARED_IMAGE_QUALIFICATIONS?: string;
+  CRABBOX_AWS_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_AZURE_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_SHARED_IMAGE_RECORDS?: { get(key: string, type: "json"): Promise<unknown> };
   CRABBOX_AWS_QUALIFICATION_TRANSPORT?: AWSQualificationTransportBinding;
   awsCredentialProvider?: AWSCredentialProvider;
   AWS_ACCESS_KEY_ID?: string;

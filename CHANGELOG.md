@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- Require source-bound, fresh-lease qualification before sharing an image through the coordinator catalog or restoring an AWS default. Private checkpoints remain available.
+- Coordinator: support staged admission of dedicated builder images before AWS and Azure shared promotion, including AWS rollback.
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.

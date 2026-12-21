@@ -104,12 +104,18 @@ function fixture(t, document = scoped, options = {}) {
     assert.deepEqual(submitted.vars.GIT_OWNED_SETTING, source.vars.GIT_OWNED_SETTING);
     const rest = structuredClone(submitted);
     delete rest.vars[bindingName];
+    if (options.imageNamespace) {
+      assert.deepEqual(rest.kv_namespaces, [{binding: "CRABBOX_SHARED_IMAGE_RECORDS", id: options.imageNamespace}]);
+      delete rest.kv_namespaces;
+    }
     assert.deepEqual(rest, source, "Only the runtime-owned exception binding may change");
     state.versionId = uploadedId;
     state.deploymentId = changedId;
     state.bindings = Object.hasOwn(submitted.vars, bindingName)
       ? [{ name: bindingName, type: "plain_text", text: submitted.vars[bindingName] }]
       : [];
+    for (const ns of submitted.kv_namespaces ?? [])
+      state.bindings.push({name: ns.binding, type: "kv_namespace", namespace_id: ns.id});
     fs.writeFileSync(
       init.env.WRANGLER_OUTPUT_FILE_PATH,
       JSON.stringify({
@@ -634,4 +640,18 @@ test("a real failed preparation command reports its stage and safe recovery with
     return true;
   });
   assert.equal(f.calls.length, 0);
+});
+
+test("deploy provisions the shared reader alone and preserves it on ordinary redeploy", async (t) => {
+  const imageNamespace = "1".repeat(32);
+  const f = fixture(t, scoped, {imageNamespace});
+  await f.run({env: {CRABBOX_SHARED_IMAGE_NAMESPACE_ID: imageNamespace}});
+  await f.run();
+  assert.equal(f.submitted().kv_namespaces[0].id, imageNamespace);
+});
+
+test("readback rejects loss of a previously enabled provider admission policy", async (t) => {
+  const policy = {name: "CRABBOX_AWS_SHARED_IMAGE_ADMISSION", type: "secret_text"};
+  const f = fixture(t, scoped, {state: {bindings: [plaintext(scoped), policy]}});
+  await assert.rejects(f.run(), /Post-deployment version\/policy mismatch/);
 });
