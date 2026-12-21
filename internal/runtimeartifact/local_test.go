@@ -507,6 +507,9 @@ func TestMarshalLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		t.Fatal("manifest is missing its trailing newline")
+	}
 	reversed := []ArtifactInput{inputs[1], inputs[0]}
 	other, err := MarshalLocal(context.Background(), dir, filepath.Join(dir, "controller"), reversed, "CBX-REMOTE-1")
 	if err != nil || !bytes.Equal(other, data) {
@@ -519,6 +522,9 @@ func TestMarshalLocal(t *testing.T) {
 	m, err := readManifest(filepath.Join(dir, "runtime.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(m.Artifacts) != 2 || m.Artifacts[0].Arch != "amd64" || m.Artifacts[1].Arch != "arm64" {
+		t.Fatalf("unexpected artifact order: %v", m.Artifacts)
 	}
 	if m.ControllerSHA256 != digest(controller) {
 		t.Fatalf("controller digest: got %s", m.ControllerSHA256)
