@@ -11,7 +11,10 @@ func hetznerCloudInit(cfg Config, publicKey string) string {
 		return cloudInit(cfg, publicKey)
 	}
 	reset := ""
+	forkServiceConfig := ""
 	if cfg.HetznerCheckpointSourceID != "" {
+		// The packaged unit appends FLAGS after its default --state argument.
+		forkServiceConfig = "UnsetEnvironment=FLAGS\n"
 		reset = `rm -rf -- /var/lib/tailscale
 rm -f -- /var/lib/crabbox/tailscale-*
 sync
@@ -45,7 +48,7 @@ After=cloud-init.service cloud-init-network.service
 
 [Service]
 ExecCondition=` + hetznerTailscaleGuard + `
-UNIT
+` + forkServiceConfig + `UNIT
 mv -f -- "$dropin.tmp" "$dropin"
 systemctl daemon-reload
 ` + reset + `printf '%s\n' "$instance_id" > "$instance_file.tmp"

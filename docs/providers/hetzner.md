@@ -121,7 +121,10 @@ architecture. Explicit `--class` and `--type` fork overrides still apply.
 On a native fork, Crabbox clears the copied Tailscale state on the new server's
 first boot, even when the fork omits `--tailscale`. With `--tailscale`, the
 fork joins with its own auth key and hostname and keeps that identity across
-reboots. The source server and snapshot keep their existing state.
+reboots. The fork uses the managed Tailscale state directory and ignores
+inherited daemon `FLAGS` from `/etc/default/tailscaled`, which could point at a
+copied state file elsewhere. The source server and snapshot keep their existing
+state.
 
 Direct leases provisioned with the Tailscale startup guard carry it into their
 snapshots. The guard checks Hetzner's current server ID before `tailscaled`

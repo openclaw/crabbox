@@ -85,8 +85,15 @@ func TestHetznerCheckpointTailscaleUserData(t *testing.T) {
 			}
 			early := strings.Join(config.Bootcmd, "\n")
 			final := strings.Join(config.Runcmd, "\n")
-			if got := strings.Contains(early, "/etc/systemd/system/tailscaled.service.d") && strings.Contains(early, "ExecCondition="+guard); got != (tc.tailscale || tc.fork) {
-				t.Errorf("boot installs the instance guard = %t, want %t", got, tc.tailscale || tc.fork)
+			hasGuard := strings.Contains(early, "/etc/systemd/system/tailscaled.service.d") &&
+				strings.Contains(early, "After=cloud-init.service cloud-init-network.service") &&
+				strings.Contains(early, "ExecCondition="+guard)
+			if hasGuard != (tc.tailscale || tc.fork) {
+				t.Errorf("boot installs the ordered instance guard = %t, want %t", hasGuard, tc.tailscale || tc.fork)
+			}
+			ignoreFlags := strings.Index(early, "UnsetEnvironment=FLAGS")
+			if got := ignoreFlags >= 0; got != tc.fork {
+				t.Errorf("boot discards the inherited packaged daemon flags = %t, want %t", got, tc.fork)
 			}
 			checkSource := strings.Index(early, `[ -z "$source_id" ] || [ "$bound_id" != "$source_id" ]`)
 			saveInstance := strings.Index(early, `mv -f -- "$instance_file.tmp" "$instance_file"`)
@@ -95,9 +102,13 @@ func TestHetznerCheckpointTailscaleUserData(t *testing.T) {
 			}
 			if tc.fork {
 				sameInstance := strings.Index(early, `= "$instance_id" ]; then`)
+				reload := strings.Index(early, "mv -f -- \"$dropin.tmp\" \"$dropin\"\nsystemctl daemon-reload")
 				resetState := strings.Index(early, reset)
 				if !strings.Contains(early, "source_id='42'") || sameInstance < 0 || resetState <= checkSource || saveInstance <= resetState {
 					t.Error("bootcmd must skip a reset on the same instance and publish the new instance ID only after clearing the copied state")
+				}
+				if ignoreFlags < 0 || reload <= ignoreFlags || saveInstance <= reload {
+					t.Error("bootcmd must load the drop-in that ignores state overrides before publishing the new instance ID")
 				}
 				var bootstrap string
 				for _, file := range config.WriteFiles {
