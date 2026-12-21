@@ -462,13 +462,13 @@ func TestCheckpointManagedUseClaimsAndLeaseRouteStayRequestScoped(t *testing.T) 
 	cfg := defaultConfig()
 	cfg.Provider = "aws"
 	cfg.AWSSnapshot = checkpoint.Image.ID
-	if _, err := coord.CreateLease(withCheckpointLeaseClaim(context.Background(), checkpoint.ID, claim.Claim), cfg, "ssh-ed25519 public", false, "cbx_000000000002", "fork"); err != nil {
+	if _, err := coord.CreateLease(withCheckpointLeaseProvisioned(context.Background(), checkpoint.ID, claim.Claim, nil), cfg, "ssh-ed25519 public", false, "cbx_000000000002", "fork"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := coord.checkpointUseAction(context.Background(), checkpoint.ID, claim.Claim, "renew"); err != nil {
+	if err := coord.checkpointUseAction(context.Background(), checkpoint.ID, claim.Claim, "renew"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := coord.checkpointUseAction(context.Background(), checkpoint.ID, claim.Claim, "complete"); err != nil {
+	if err := coord.checkpointUseAction(context.Background(), checkpoint.ID, claim.Claim, "complete"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -561,7 +561,7 @@ func TestCheckpointManagedLeaseRouteFailsClosedOnOlderCoordinator(t *testing.T) 
 	if _, err := rand.Read(tokenBytes); err != nil {
 		t.Fatal(err)
 	}
-	_, err := coord.CreateLease(withCheckpointLeaseClaim(context.Background(), "chk_legacy_route", hex.EncodeToString(tokenBytes)), cfg, "ssh-ed25519 public", false, "cbx_000000000002", "fork")
+	_, err := coord.CreateLease(withCheckpointLeaseProvisioned(context.Background(), "chk_legacy_route", hex.EncodeToString(tokenBytes), nil), cfg, "ssh-ed25519 public", false, "cbx_000000000002", "fork")
 	if err == nil || !strings.Contains(err.Error(), "upgrade the coordinator") {
 		t.Fatalf("older coordinator error = %v", err)
 	}
@@ -1208,7 +1208,7 @@ func TestCoordinatorFixedCheckpointRequiresMatchingContext(t *testing.T) {
 			backend := &coordinatorLeaseBackend{}
 			ctx := context.Background()
 			if contextCheckpoint != "" {
-				ctx = withCheckpointLeaseClaim(ctx, contextCheckpoint, "claim")
+				ctx = withCheckpointLeaseProvisioned(ctx, contextCheckpoint, "claim", nil)
 			}
 			_, err := backend.Acquire(ctx, AcquireRequest{RequestedLeaseID: "cbx_000000000002", RequestedCheckpointID: "chk_requested"})
 			if err == nil || !strings.Contains(err.Error(), "exact checkpoint use context") {

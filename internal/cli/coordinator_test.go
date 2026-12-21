@@ -139,6 +139,14 @@ func TestCoordinatorRunEvents(t *testing.T) {
 	}
 }
 
+func (c *CoordinatorClient) FinishRun(ctx context.Context, runID string, exitCode int, sync, command time.Duration, log string, truncated bool, results *TestResultSummary, telemetry *RunTelemetrySummary, classification FailureClassification, receipt *terminalRunReceipt) (CoordinatorRun, error) {
+	data, err := encodeRunFinish(exitCode, sync, command, log, truncated, results, telemetry, classification, receipt)
+	if err != nil {
+		return CoordinatorRun{}, err
+	}
+	return c.finishRunBytes(ctx, runID, data)
+}
+
 func TestCoordinatorFinishRunSendsLogChunks(t *testing.T) {
 	var finishBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1309,6 +1317,10 @@ func TestCoordinatorLeaseWatchCancelsWhenLeaseReleased(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("lease watcher did not cancel after release")
 	}
+}
+
+func (c *CoordinatorClient) CreateLease(ctx context.Context, cfg Config, publicKey string, keep bool, leaseID, slug string) (CoordinatorLease, error) {
+	return c.CreateLeaseWithAttempt(ctx, cfg, publicKey, keep, leaseID, slug, newCreateAttemptID())
 }
 
 func TestCoordinatorCreateLeaseSendsAWSSSHCIDRs(t *testing.T) {

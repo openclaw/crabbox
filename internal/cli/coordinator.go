@@ -1194,10 +1194,6 @@ func coordinatorIPv4FirstDialer(dialer *net.Dialer) func(context.Context, string
 	}
 }
 
-func (c *CoordinatorClient) CreateLease(ctx context.Context, cfg Config, publicKey string, keep bool, leaseID, slug string) (CoordinatorLease, error) {
-	return c.CreateLeaseWithAttempt(ctx, cfg, publicKey, keep, leaseID, slug, newCreateAttemptID())
-}
-
 func (c *CoordinatorClient) CreateLeaseWithAttempt(ctx context.Context, cfg Config, publicKey string, keep bool, leaseID, slug, createAttemptID string) (CoordinatorLease, error) {
 	return c.createLease(ctx, cfg, publicKey, keep, leaseID, slug, createAttemptID, false)
 }
@@ -1391,10 +1387,6 @@ func (c *CoordinatorClient) RegisterLease(ctx context.Context, leaseID string, i
 	return res.Lease, err
 }
 
-func (c *CoordinatorClient) UpdateLeaseTailscale(ctx context.Context, id string, meta TailscaleMetadata) (CoordinatorLease, error) {
-	return c.UpdateLeaseTailscaleForProvider(ctx, id, "", meta)
-}
-
 func (c *CoordinatorClient) UpdateLeaseTailscaleForProvider(ctx context.Context, id, expectedProvider string, meta TailscaleMetadata) (CoordinatorLease, error) {
 	return c.updateLeaseTailscaleForGeneration(ctx, id, expectedProvider, "", meta)
 }
@@ -1503,10 +1495,6 @@ func (c *CoordinatorClient) CancelLeaseCreate(ctx context.Context, id, createAtt
 	return result, err
 }
 
-func (c *CoordinatorClient) CompleteRuntimeAdapterDelete(ctx context.Context, id, adapterID, workspaceID, registrationID string) (CoordinatorLease, error) {
-	return c.CompleteRuntimeAdapterDeleteForProvider(ctx, id, "", adapterID, workspaceID, registrationID)
-}
-
 func (c *CoordinatorClient) CompleteRuntimeAdapterDeleteForProvider(ctx context.Context, id, expectedProvider, adapterID, workspaceID, registrationID string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
@@ -1528,10 +1516,6 @@ func (c *CoordinatorClient) CompleteRuntimeAdapterDeleteForProvider(ctx context.
 	}
 	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/release", body, &res)
 	return res.Lease, err
-}
-
-func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDelete(ctx context.Context, id, adapterID, workspaceID string) (CoordinatorLease, error) {
-	return c.CompleteLegacyRuntimeAdapterDeleteForProvider(ctx, id, "", adapterID, workspaceID)
 }
 
 func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDeleteForProvider(ctx context.Context, id, expectedProvider, adapterID, workspaceID string) (CoordinatorLease, error) {
@@ -1556,32 +1540,16 @@ func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDeleteForProvider(ctx co
 	return res.Lease, err
 }
 
-func (c *CoordinatorClient) TouchLease(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", nil, nil)
-}
-
 func (c *CoordinatorClient) TouchLeaseForProvider(ctx context.Context, id, expectedProvider string) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, nil, nil)
-}
-
-func (c *CoordinatorClient) TouchLeaseWithTelemetry(ctx context.Context, id string, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", nil, telemetry)
 }
 
 func (c *CoordinatorClient) TouchLeaseWithTelemetryForProvider(ctx context.Context, id, expectedProvider string, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, nil, telemetry)
 }
 
-func (c *CoordinatorClient) UpdateLeaseIdleTimeout(ctx context.Context, id string, idleTimeout time.Duration) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", &idleTimeout, nil)
-}
-
 func (c *CoordinatorClient) UpdateLeaseIdleTimeoutForProvider(ctx context.Context, id, expectedProvider string, idleTimeout time.Duration) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, &idleTimeout, nil)
-}
-
-func (c *CoordinatorClient) UpdateLeaseIdleTimeoutWithTelemetry(ctx context.Context, id string, idleTimeout time.Duration, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", &idleTimeout, telemetry)
 }
 
 func (c *CoordinatorClient) UpdateLeaseIdleTimeoutWithTelemetryForProvider(ctx context.Context, id, expectedProvider string, idleTimeout time.Duration, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
@@ -2118,10 +2086,6 @@ func (c *CoordinatorClient) AdminLeaseAudit(ctx context.Context, state, provider
 	return res.Audits, err
 }
 
-func (c *CoordinatorClient) AdminReleaseLease(ctx context.Context, id string, deleteServer bool) (CoordinatorLease, error) {
-	return c.AdminReleaseLeaseForProvider(ctx, id, deleteServer, "")
-}
-
 func (c *CoordinatorClient) AdminReleaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
@@ -2631,14 +2595,6 @@ func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID
 		return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched admission failure for %s", runID)
 	}
 	return res.Run, nil
-}
-
-func (c *CoordinatorClient) FinishRun(ctx context.Context, runID string, exitCode int, sync, command time.Duration, log string, truncated bool, results *TestResultSummary, telemetry *RunTelemetrySummary, classification FailureClassification, receipt *terminalRunReceipt) (CoordinatorRun, error) {
-	data, err := encodeRunFinish(exitCode, sync, command, log, truncated, results, telemetry, classification, receipt)
-	if err != nil {
-		return CoordinatorRun{}, err
-	}
-	return c.finishRunBytes(ctx, runID, data)
 }
 
 // Encode once: retries and recovery must submit the original finish, not rebuild it.

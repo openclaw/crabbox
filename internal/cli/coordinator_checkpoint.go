@@ -91,13 +91,6 @@ type checkpointLeaseClaim struct {
 	LeaseCreated func()
 }
 
-func withCheckpointLeaseClaim(ctx context.Context, checkpointID, token string) context.Context {
-	return context.WithValue(ctx, checkpointLeaseClaimContextKey{}, checkpointLeaseClaim{
-		CheckpointID: checkpointID,
-		Token:        token,
-	})
-}
-
 func withCheckpointLeaseProvisioned(ctx context.Context, checkpointID, token string, leaseCreated func()) context.Context {
 	return context.WithValue(ctx, checkpointLeaseClaimContextKey{}, checkpointLeaseClaim{
 		CheckpointID: checkpointID,
@@ -307,7 +300,7 @@ func (c *CoordinatorClient) BeginCheckpointUse(ctx context.Context, id string) (
 	return response, err
 }
 
-func (c *CoordinatorClient) checkpointUseAction(ctx context.Context, id, token, action string) (coordinatorCheckpoint, string, error) {
+func (c *CoordinatorClient) checkpointUseAction(ctx context.Context, id, token, action string) error {
 	var response struct {
 		Checkpoint coordinatorCheckpoint `json:"checkpoint"`
 		ExpiresAt  string                `json:"expiresAt"`
@@ -316,7 +309,7 @@ func (c *CoordinatorClient) checkpointUseAction(ctx context.Context, id, token, 
 		"action": action,
 		"claim":  token,
 	}, &response)
-	return response.Checkpoint, response.ExpiresAt, c.checkpointOperationError(ctx, err)
+	return c.checkpointOperationError(ctx, err)
 }
 
 func (c *CoordinatorClient) DeleteCheckpoint(ctx context.Context, id string) error {

@@ -219,7 +219,7 @@ func (f *coordinatorAsyncFixture) acquire(ctx context.Context) (CoordinatorLease
 		f.cfg.Provider, f.cfg.TargetOS, f.cfg.WindowsMode = "aws", targetLinux, ""
 		f.cfg.AWSSnapshot = "snap-0123456789abcdef0"
 		f.backend.cfg = f.cfg
-		ctx = withCheckpointLeaseClaim(ctx, "chk_async_fixed", "synthetic-checkpoint-claim")
+		ctx = withCheckpointLeaseProvisioned(ctx, "chk_async_fixed", "synthetic-checkpoint-claim", nil)
 	}
 	return f.backend.createCoordinatorLeaseWithProgressMode(ctx, f.cfg, "synthetic-public-key", true, f.requested, "azure-resume", f.fixed)
 }

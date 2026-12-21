@@ -409,7 +409,7 @@ func (r *execControllerWorkspaceRunner) StopLocal(ctx context.Context, identifie
 		// Revocation must remain available while controller-state durability or
 		// child-registry storage is unavailable. The fixed local-only stop command
 		// verifies the WebVNC daemon identity before signaling it.
-		if err := r.runWithStartedUntracked(ctx, request, []string{"webvnc", "daemon", "stop", "--id", daemonID}, io.Discard, nil); err != nil {
+		if err := r.runWithStartedUntrackedEnv(ctx, request, []string{"webvnc", "daemon", "stop", "--id", daemonID}, io.Discard, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -1122,10 +1122,6 @@ func controllerTrackedChildScript() string {
 		"exit \"$code\"\n"
 }
 
-func (r *execControllerWorkspaceRunner) runWithStartedUntracked(ctx context.Context, request controllerWorkspaceRequest, args []string, stdout io.Writer, onStarted func() error) error {
-	return r.runWithStartedUntrackedEnv(ctx, request, args, stdout, onStarted, nil)
-}
-
 func (r *execControllerWorkspaceRunner) runWithStartedUntrackedEnv(ctx context.Context, request controllerWorkspaceRequest, args []string, stdout io.Writer, onStarted func() error, extraEnv map[string]string) error {
 	policy, err := r.childCredentialPolicy(request, args)
 	if err != nil {
@@ -1372,7 +1368,7 @@ func (r *execControllerWorkspaceRunner) registerControllerChild(pid int, workspa
 		Operation:      operation,
 	}
 	dir := controllerChildStateDirectory(r.controllerStatePath())
-	if err := ensureControllerStateDirectory(dir); err != nil {
+	if err := ensureControllerStateDirectoryWithSync(dir, syncControllerDirectory); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, nonce+".json")
@@ -1484,10 +1480,6 @@ func uniqueNonBlankStrings(values ...string) []string {
 	return out
 }
 
-func controllerChildEnv(base []string, config string, request controllerWorkspaceRequest) []string {
-	return controllerChildEnvWithOverrides(base, config, request, nil)
-}
-
 func controllerChildEnvWithOverrides(base []string, config string, request controllerWorkspaceRequest, overrides map[string]string) []string {
 	values := map[string]string{
 		controllerProviderScopeEnv:          request.ProviderScope,
@@ -1540,14 +1532,6 @@ func controllerChildEnvWithOverrides(base []string, config string, request contr
 type controllerChildCredentialPolicy struct {
 	denied    []string
 	ownerName string
-}
-
-func (r *execControllerWorkspaceRunner) childEnvironment(base []string, request controllerWorkspaceRequest, args []string, overrides map[string]string) ([]string, error) {
-	policy, err := r.childCredentialPolicy(request, args)
-	if err != nil {
-		return nil, err
-	}
-	return r.childEnvironmentWithPolicy(base, request, overrides, policy), nil
 }
 
 func (r *execControllerWorkspaceRunner) childEnvironmentWithPolicy(base []string, request controllerWorkspaceRequest, overrides map[string]string, policy controllerChildCredentialPolicy) []string {
