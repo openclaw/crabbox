@@ -3241,11 +3241,10 @@ export class AzureClient {
       azureSnapshotPath(this.resourceGroup, azureResourceName(name)),
       API_VERSIONS.disks,
     );
-    return azureSnapshotProviderImage(
-      snapshot,
-      azureResourceName(name),
-      snapshot.location || this.defaultLocation,
-    );
+    return {
+      ...azureSnapshotProviderImage(snapshot, azureResourceName(name), snapshot.location ?? ""),
+      state: snapshot.properties?.provisioningState?.toLowerCase() || "unknown",
+    };
   }
 
   private async deleteDiskSnapshot(name: string): Promise<void> {

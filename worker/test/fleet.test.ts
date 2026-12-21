@@ -49173,12 +49173,7 @@ describe("fleet lease identity and idle", () => {
     expect(
       storage.value("image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-candidate"),
     ).toBeUndefined();
-    expect(getImage.mock.calls.map(([imageID]) => imageID)).toEqual([
-      "ami-candidate",
-      "ami-candidate",
-      "ami-candidate",
-      "ami-candidate",
-    ]);
+    expect(getImage.mock.calls).toEqual([["ami-candidate"], ["ami-candidate"]]);
   });
 
   it.each([
@@ -49337,8 +49332,12 @@ describe("fleet lease identity and idle", () => {
         expect.soft(Date.parse(fresh.image.promotedAt)).toBe(Date.now() + 2);
         const next = await promote("ami-next", { expectedCurrent: { state: "capture" } });
         expect((await restore(next)).image).toEqual(fresh.image);
+        // Capture the old revisionless aliases again so the receipt belongs to this promotion.
+        storage.seed(portableKey, revisionless);
+        storage.seed(regionalKey, revisionless);
         const latest = await promote("ami-latest", { expectedCurrent: { state: "capture" } });
-        expect((await restore({ ...latest, previous: displaced.previous })).image).toMatchObject({
+        expect(latest.previous).toEqual(displaced.previous);
+        expect((await restore(latest)).image).toMatchObject({
           id: "none",
           state: "absent",
         });

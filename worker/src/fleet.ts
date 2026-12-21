@@ -69,6 +69,7 @@ import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
+import { sharedImageQualification, imageQualificationRequired } from "./shared-image-qualification";
 import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
@@ -23998,6 +23999,8 @@ class CreateAttemptConflictError extends Error {}
 
 class LeaseReleaseResolutionConflictError extends Error {}
 
+class ImageQualificationError extends Error {}
+
 class LeaseProviderIdentityMismatchError extends Error {}
 
 class LeaseCleanupInProgressError extends Error {}
@@ -32219,7 +32222,22 @@ export class AzureProvider implements CloudProvider {
       serverType,
       promotedAt: new Date().toISOString(),
     };
-    await imageCatalogTransaction(this.storage, async (transaction) => {
+    const admission = this.env.CRABBOX_AZURE_SHARED_IMAGE_ADMISSION;
+    if (admission !== undefined) {
+      const observed = await this.getImage(imageID, "azure-os-disk-snapshot");
+      const qualification = await sharedImageQualification(admission, this.env, observed, promoted);
+      if (
+        !qualification ||
+        observed.provider !== "azure" ||
+        !image.resourceID ||
+        image.resourceID.toLowerCase() !== observed.resourceID?.toLowerCase() ||
+        image.immutableID !== observed.immutableID ||
+        (imageID !== observed.id && imageID.toLowerCase() !== observed.resourceID?.toLowerCase())
+      )
+        return imageQualificationRequired();
+      promoted.qualificationDigest = qualification;
+    }
+    return await imageCatalogTransaction(this.storage, async (transaction) => {
       const key = promotedAzureImageKey(promoted);
       const previous = await transaction.get<PromotedImageRecord>(key);
       if (
@@ -32230,8 +32248,8 @@ export class AzureProvider implements CloudProvider {
       }
       await transaction.put(key, promoted);
       await pinCheckpointPromotion(transaction, "azure", promoted, key, checkpoint);
+      return { image: promoted };
     });
-    return { image: promoted };
   }
 
   async retirePromotedImage(imageID: string, region?: string): Promise<number> {
@@ -35586,8 +35604,10 @@ export class AWSProvider implements CloudProvider {
     const region = imageRegion || this.region;
     const provider =
       region === this.region ? this : new AWSProvider(this.env, region, this.storage);
-    const image = mergeAWSImageMetadata(await provider.getImage(imageID), metadata);
-    if (image.state !== "available") {
+    const publishes = !restorePrevious && !clearDefault;
+    const observed = !publishes && prior ? prior : await provider.getImage(imageID);
+    const image = mergeAWSImageMetadata(observed, metadata);
+    if (publishes && image.state !== "available") {
       return json(
         { error: "image_not_available", message: `image ${imageID} is ${image.state}` },
         { status: 409 },
@@ -35643,6 +35663,27 @@ export class AWSProvider implements CloudProvider {
       os: imageOS ?? "",
       region: effectiveRegion,
     };
+    const admission = this.env.CRABBOX_AWS_SHARED_IMAGE_ADMISSION;
+    let qualificationDigest: string | undefined;
+    if (publishes && admission !== undefined) {
+      if (observed.id !== imageID || observed.region !== region || observed.provider !== "aws")
+        return imageQualificationRequired();
+      qualificationDigest = await sharedImageQualification(
+        admission,
+        this.env,
+        observed,
+        nextScope,
+      );
+      if (!qualificationDigest) return imageQualificationRequired();
+    }
+    if (!publishes && fastSnapshotRestore)
+      return json(
+        {
+          error: "invalid_fast_snapshot_restore",
+          message: "Fast Snapshot Restore requires a new image promotion",
+        },
+        { status: 400 },
+      );
     if (restorePrevious) {
       const expectedAliases = promotedAWSImageDefaultAliases(nextScope);
       const restoredAliases = restorePrevious.aliases?.map(({ alias }) => alias) ?? [];
@@ -35700,6 +35741,50 @@ export class AWSProvider implements CloudProvider {
         return imagePromotionConflict(expectedCurrentInput, preflightConflict, promotionScope);
       }
     }
+    const restoreDigest = restorePrevious
+      ? await sha256Hex(canonicalJSONStringify(restorePrevious))
+      : undefined;
+    const qualifiedAliases = new Set<ImageDefaultAliasName>();
+    if (restorePrevious) {
+      const current = await promotedAWSImageDefault(this.storage, {
+        ...nextScope,
+        serverType: nextScope.serverType ?? "",
+      });
+      if (
+        (admission !== undefined || current?.rollbackDigest !== undefined) &&
+        current?.rollbackDigest !== restoreDigest
+      )
+        return imageQualificationRequired();
+      /* oxlint-disable eslint/no-await-in-loop -- Check up to three captured aliases against their original scopes. */
+      for (const { alias, key: slot } of promotedAWSImageDefaultAliases(nextScope)) {
+        const entry = restorePrevious.aliases!.find((saved) => saved.alias === alias)!;
+        if (admission === undefined || entry.state !== "present") continue;
+        const currentSlot = await this.storage.get<PromotedImageRecord>(slot);
+        if (!sameImageDefaultState(imageDefaultState(currentSlot), imageDefaultState(current)))
+          continue;
+        const saved = entry.image;
+        if (await awsImageRevisionRetired(this.storage, saved, effectiveRegion)) continue;
+        if (!saved.region) return imageQualificationRequired();
+        const adapter =
+          saved.region === this.region
+            ? this
+            : new AWSProvider(this.env, saved.region, this.storage);
+        try {
+          const priorImage = await adapter.getImage(saved.id);
+          if (
+            priorImage.provider !== "aws" ||
+            priorImage.id !== saved.id ||
+            !(await sharedImageQualification(admission, this.env, priorImage, saved))
+          )
+            return imageQualificationRequired();
+          qualifiedAliases.add(alias);
+        } catch (error) {
+          if (isProviderImageNotFound(error)) return imageQualificationRequired();
+          throw error;
+        }
+      }
+      /* oxlint-enable eslint/no-await-in-loop */
+    }
     const fastSnapshotRestores =
       fastSnapshotRestoreAvailabilityZones.length > 0
         ? await provider.enableFastSnapshotRestore(
@@ -35750,6 +35835,11 @@ export class AWSProvider implements CloudProvider {
           };
         }
         if (restorePrevious) {
+          if (
+            (admission !== undefined || currentDefault?.rollbackDigest !== undefined) &&
+            currentDefault?.rollbackDigest !== restoreDigest
+          )
+            throw new ImageQualificationError();
           await retireExpectedCatalogRevision(transaction, expectedCurrent);
           for (const { alias, key } of promotedAWSImageDefaultAliases(nextScope)) {
             // Restore only aliases still owned by this failed revision. A concurrent promotion
@@ -35777,8 +35867,11 @@ export class AWSProvider implements CloudProvider {
               await transaction.delete(key);
               continue;
             }
+            const restoredImage = priorAlias.image;
+            if (admission !== undefined && !qualifiedAliases.has(alias))
+              throw new ImageQualificationError();
             // oxlint-disable-next-line eslint/no-await-in-loop
-            await transaction.put(key, priorAlias.image);
+            await transaction.put(key, restoredImage);
             // oxlint-disable-next-line eslint/no-await-in-loop
             await pinCheckpointPromotion(transaction, "aws", priorAlias.image, key);
           }
@@ -35810,9 +35903,14 @@ export class AWSProvider implements CloudProvider {
           ...nextScope,
           promotedAt: await nextAWSImagePromotionTimestamp(transaction, imageID, effectiveRegion),
           revision: crypto.randomUUID(),
+          ...(qualificationDigest ? { qualificationDigest } : {}),
           ...(capabilities ? { capabilities } : {}),
           ...(catalogOnly && variantSelectors ? { catalogOnly: true, variantSelectors } : {}),
         };
+        if (!qualificationDigest) delete next.qualificationDigest;
+        delete next.rollbackDigest;
+        if (expectedCurrentInput?.state === "capture")
+          next.rollbackDigest = await sha256Hex(canonicalJSONStringify(receiptPrevious));
         await deletePromotedAWSImageRecords(transaction, imageID, ["image:aws:variant:"], {
           region: effectiveRegion,
         });
@@ -35842,6 +35940,7 @@ export class AWSProvider implements CloudProvider {
       }
       return promoted;
     } catch (error) {
+      if (error instanceof ImageQualificationError) return imageQualificationRequired();
       if (error instanceof InvalidImageCapabilitiesError) {
         return json(
           {

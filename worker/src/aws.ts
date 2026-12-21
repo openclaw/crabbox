@@ -2752,11 +2752,14 @@ export class EC2SpotClient {
     const root = await this.ec2("DescribeImages", {
       "ImageId.1": imageID,
     });
-    const image = record(items(record(root["imagesSet"])["item"])[0]);
+    const matches = items(record(root["imagesSet"])["item"]);
+    if (matches.length > 1) throw new Error("AWS returned ambiguous image identity");
+    const image = record(matches[0]);
     const id = asString(image["imageId"]);
     if (!id) {
       throw new Error(`aws image not found: ${imageID}`);
     }
+    if (id !== imageID) throw new Error("AWS returned a different image identity");
     return {
       id,
       name: asString(image["name"]),

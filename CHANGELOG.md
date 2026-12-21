@@ -64,6 +64,7 @@
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
 - Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
 - Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).
+- Coordinator: support staged admission of dedicated builder images before AWS and Azure shared promotion, including AWS rollback. [PR 3450](https://github.com/openclaw/crabbox/pull/3450)
 - Coordinator: reject AWS Linux and Windows releases that would leave compute running without an enforced lifetime and verified stop readiness. Preserve retries of retained releases. [PR 3367](https://github.com/openclaw/crabbox/pull/3367).
 - Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
 - Coordinator: avoid duplicate pricing during lease admission and skip unnecessary history reads for filtered run listings. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
