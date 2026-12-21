@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// CreateTemp creates a file with a protected current-user DACL and verifies the
-// original handle before returning it for writing. The caller owns its cleanup.
 func CreateTemp(dir, pattern string) (*os.File, error) {
 	if strings.ContainsAny(pattern, `/\`) {
 		return nil, &os.PathError{Op: "createtemp", Path: pattern, Err: errors.New("pattern contains path separator")}

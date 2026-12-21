@@ -80,3 +80,23 @@ func TestWritePrivateDoesNotCreateParentDirectory(t *testing.T) {
 		t.Fatalf("error=%v", err)
 	}
 }
+
+func TestWritePrivatePreservesReusedStagingName(t *testing.T) {
+	const marker = "created after publication"
+	path := filepath.Join(t.TempDir(), "state")
+	var reused string
+	err := WritePrivate(path, ".state-*", []byte("published"), func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		reused = from
+		return os.WriteFile(reused, []byte(marker), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(reused)
+	if err != nil || string(got) != marker {
+		t.Fatalf("file at reused staging name: %q, %v", got, err)
+	}
+}
