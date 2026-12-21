@@ -1701,7 +1701,7 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 	recordCommand := runScriptRecordCommand(script, command)
 	timingRecordCommand = recordCommand
 	timeline.advance("history.admit")
-	recorder = newRunRecorder(ctx, coord, cfg, recordCommand, runLabelValue, a.Stderr, strings.TrimSpace(*leaseIDFlag) != "", executionRunID)
+	recorder = newRunRecorder(ctx, coord, cfg, recordCommand, runLabelValue, a.Stderr, strings.TrimSpace(*leaseIDFlag) != "", executionRunID, coordinatorRunSource(repo, freshPR, *noSync))
 	if recorder.createErr != nil && !recorder.createPending && !*syncOnly {
 		return recordFailure(recorder.requireHandle())
 	}

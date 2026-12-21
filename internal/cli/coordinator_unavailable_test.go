@@ -100,7 +100,7 @@ func TestCoordinatorRunAdmissionBackoffAndBinding(t *testing.T) {
 				c.Token = "changed-test"
 				return response, err
 			})
-			run, err := c.CreateRun(t.Context(), admissionTestRunID, "", Config{}, []string{"true"}, "test")
+			run, err := c.CreateRun(t.Context(), admissionTestRunID, "", Config{}, []string{"true"}, "test", CoordinatorRunSource{})
 			if err != nil || run.ID != admissionTestRunID || len(bodies) != 2 {
 				t.Fatalf("run=%s err=%v requests=%d", run.ID, err, len(bodies))
 			}
@@ -132,7 +132,7 @@ func TestCoordinatorRunAdmissionStopsBeforeBudgetOrOn400(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			c := &CoordinatorClient{BaseURL: server.URL, Client: server.Client(), readRetryWriter: io.Discard}
-			_, err := c.CreateRun(ctx, admissionTestRunID, "", Config{}, []string{"true"}, "")
+			_, err := c.CreateRun(ctx, admissionTestRunID, "", Config{}, []string{"true"}, "", CoordinatorRunSource{})
 			var response CoordinatorHTTPError
 			if !errors.As(err, &response) || response.StatusCode != status || calls.Load() != 1 || time.Since(start) >= 500*time.Millisecond {
 				t.Fatalf("err=%v calls=%d elapsed=%s", err, calls.Load(), time.Since(start))
@@ -156,7 +156,7 @@ func TestCoordinatorRunAdmissionAttemptAndOverallBudgets(t *testing.T) {
 					}
 					return &http.Response{StatusCode: 503, Header: http.Header{"Retry-After": []string{"8"}}, Body: io.NopCloser(strings.NewReader("busy"))}, nil
 				})}}
-				_, err := c.CreateRun(t.Context(), admissionTestRunID, "", Config{}, []string{"true"}, "")
+				_, err := c.CreateRun(t.Context(), admissionTestRunID, "", Config{}, []string{"true"}, "", CoordinatorRunSource{})
 				wantCalls := 4
 				if slow {
 					wantCalls = 3

@@ -19,6 +19,26 @@ import (
 	"time"
 )
 
+func TestCoordinatorRunSource(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	synced := Repo{RemoteURL: "git@github.com:Example/Project.git", Head: strings.ToUpper(head)}
+	if got := coordinatorRunSource(synced, FreshPRSpec{}, false); got != (CoordinatorRunSource{Repository: "example/project", Head: head}) {
+		t.Fatalf("workspace source=%#v", got)
+	}
+	if got := coordinatorRunSource(synced, FreshPRSpec{Owner: "Example", Repo: "Other", Number: 123}, false); got != (CoordinatorRunSource{Repository: "example/other"}) {
+		t.Fatalf("fresh PR source=%#v", got)
+	}
+	if got := coordinatorRunSource(synced, FreshPRSpec{}, true); got != (CoordinatorRunSource{}) {
+		t.Fatalf("no-sync source=%#v", got)
+	}
+	if got := coordinatorRunSource(Repo{RemoteURL: "https://private.example/hidden/project", Head: "main"}, FreshPRSpec{}, false); got != (CoordinatorRunSource{}) {
+		t.Fatalf("unsupported source=%#v", got)
+	}
+	if got := coordinatorRunSource(Repo{RemoteURL: "../private-project", Head: head}, FreshPRSpec{}, false); got != (CoordinatorRunSource{Head: head}) {
+		t.Fatalf("local source=%#v", got)
+	}
+}
+
 func TestRunRecorderCapturesTelemetryOnlyWithRunHandle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell ssh fixture")
@@ -59,7 +79,7 @@ func TestRunRecorderCapturesTelemetryOnlyWithRunHandle(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"run":{"id":"run_123"}}`)), Header: make(http.Header)}, nil
 				})}}
 			}
-			rec := newRunRecorder(t.Context(), client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
+			rec := newRunRecorder(t.Context(), client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 			rec.runID = test.runID
 			target := SSHTarget{User: "runner", Host: "example.test", Port: "22", FallbackPorts: []string{}}
 			rec.CaptureTelemetryStart(t.Context(), target)
@@ -105,7 +125,7 @@ func TestRunRecorderTelemetryUploadDoesNotBlockCommandAdmission(t *testing.T) {
 			<-release
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"run":{"id":"run_123"}}`)), Header: make(http.Header)}, nil
 		})}}
-		rec := newRunRecorder(t.Context(), client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID)
+		rec := newRunRecorder(t.Context(), client, Config{}, []string{"true"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 		rec.runID = "run_123"
 		target := SSHTarget{User: "runner", Host: "example.test", Port: "22", FallbackPorts: []string{}}
 		admitted := make(chan struct{})
@@ -334,7 +354,7 @@ func TestRunRecorderRedactsCoordinatorDiagnosticEvents(t *testing.T) {
 			}
 			rec := newRunRecorder(context.Background(), client, Config{
 				Morph: MorphConfig{APIKey: configuredSecret},
-			}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID)
+			}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 			rec.runID = "run_123"
 
 			test.record(rec)
@@ -378,7 +398,7 @@ func TestRunRecorderPreservesRawStreamEventData(t *testing.T) {
 	}
 	rec := newRunRecorder(context.Background(), client, Config{
 		Morph: MorphConfig{APIKey: configuredSecret},
-	}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID)
+	}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 	rec.runID = "run_123"
 
 	stdout := rec.StreamWriter("stdout")
@@ -408,7 +428,7 @@ func TestRunRecorderRedactsRefreshedRuntimeDiagnosticSecrets(t *testing.T) {
 		BaseURL: "https://example.test",
 		Client:  &http.Client{Transport: runEventRecordingRoundTripper{events: &events}},
 	}
-	rec := newRunRecorder(context.Background(), client, Config{}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), client, Config{}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 	rec.runID = "run_123"
 	t.Setenv("AWS_SESSION_TOKEN", refreshedSecret)
 
@@ -438,7 +458,7 @@ func TestRunRecorderRedactsDiagnosticSecretsAfterLateCoordinatorAttachment(t *te
 
 	rec := newRunRecorder(context.Background(), nil, Config{
 		Morph: MorphConfig{APIKey: configuredSecret},
-	}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID)
+	}, []string{"go", "test"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 	t.Setenv("AWS_SESSION_TOKEN", refreshedSecret)
 
 	var events []CoordinatorRunEventInput
@@ -495,10 +515,10 @@ func TestRunRecorderRedactsPersistedCoordinatorDiagnosticEvents(t *testing.T) {
 		Token:   os.Getenv("CRABBOX_RUN_RECORDER_PROOF_TOKEN"),
 		Client:  &http.Client{Timeout: 10 * time.Second},
 	}
-	rec := newRunRecorder(context.Background(), nil, cfg, []string{"go", "test"}, "security-redaction-proof", io.Discard, true, requestedRunID)
+	rec := newRunRecorder(context.Background(), nil, cfg, []string{"go", "test"}, "security-redaction-proof", io.Discard, true, requestedRunID, CoordinatorRunSource{})
 	t.Setenv("AWS_SESSION_TOKEN", refreshedSecret)
 	rec.UseCoordinator(client)
-	run, err := client.CreateRun(context.Background(), requestedRunID, "", cfg, rec.command, rec.label)
+	run, err := client.CreateRun(context.Background(), requestedRunID, "", cfg, rec.command, rec.label, rec.source)
 	if err != nil {
 		t.Fatalf("create coordinator run: %v", err)
 	}
@@ -667,7 +687,7 @@ func TestRunRecorderDoesNotRetryUnsupportedAdmissionAfterLease(t *testing.T) {
 		http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 	}))
 	defer server.Close()
-	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID)
+	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID, CoordinatorRunSource{})
 	err := rec.AttachLease(t.Context(), "cbx_target", "target", Config{})
 	if calls != 1 || rec.createPending || err == nil || !strings.Contains(err.Error(), "upgrade the coordinator") || !strings.Contains(err.Error(), admissionTestRunID) {
 		t.Fatalf("unsupported admission was retried or lost diagnosis: calls=%d pending=%v err=%v", calls, rec.createPending, err)
@@ -797,7 +817,7 @@ func TestRunRecorderDefersCreateForExplicitLeaseRuns(t *testing.T) {
 			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"bob@example.com","org":"elsewhere","provider":"aws","class":"standard","serverType":"t3.small","command":["pnpm","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
-	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"pnpm", "test"}, "", &harness.stderr, true, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"pnpm", "test"}, "", &harness.stderr, true, admissionTestRunID, CoordinatorRunSource{})
 	rec.Event("leasing.started", "leasing", "")
 	createBodies, _ := harness.snapshot(t)
 	if len(createBodies) != 0 {
@@ -834,7 +854,7 @@ func TestRunRecorderRecoversTransientCreateBeforeLease(t *testing.T) {
 			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["go","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
-	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID, CoordinatorRunSource{})
 	rec.Event("leasing.started", "leasing", "")
 	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config)
 	createBodies, _ := harness.snapshot(t)
@@ -874,7 +894,7 @@ func TestRunRecorderMarksHistoryUnavailableAfterPersistentCreateFailure(t *testi
 		}
 		return runRecorderTestResponse{status: http.StatusServiceUnavailable, body: `{"error":"still_unavailable"}`}
 	})
-	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID, CoordinatorRunSource{})
 	rec.AttachLease(t.Context(), "cbx_abcdef123456", "blue-lobster", harness.config)
 	createBodies, _ := harness.snapshot(t)
 
@@ -910,7 +930,7 @@ func TestRunRecorderRetriesFailedLeaseCreateOnReplacementLease(t *testing.T) {
 			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_replacement123","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["go","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
-	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID, CoordinatorRunSource{})
 	rec.AttachLease(t.Context(), "cbx_initial123456", "blue-lobster", harness.config)
 	if rec.runID != "" || !rec.createPending || !rec.historyUnavailable {
 		t.Fatalf("after failed attach runID=%q createPending=%v historyUnavailable=%v", rec.runID, rec.createPending, rec.historyUnavailable)
@@ -1005,7 +1025,7 @@ func TestRunRecorderSuppressesMissingEventEndpoint(t *testing.T) {
 		Provider:   "aws",
 		Class:      "standard",
 		ServerType: "t3.small",
-	}, []string{"pnpm", "test"}, "", &stderr, true, admissionTestRunID)
+	}, []string{"pnpm", "test"}, "", &stderr, true, admissionTestRunID, CoordinatorRunSource{})
 	if rec.runID != "" || rec.finished {
 		t.Fatalf("existing-lease run must defer its handle until lease resolution: %#v", rec)
 	}

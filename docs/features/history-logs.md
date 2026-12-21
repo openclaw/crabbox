@@ -13,6 +13,13 @@ durable, queryable record. Direct-provider runs and delegated runs do not produc
 central history — there you have only the live terminal output and any local
 captures you ask for, unless you explicitly enable private local history.
 
+Brokered run JSON includes `source.repository` when the CLI can identify a
+GitHub repository, and `source.head` for a known local checkout commit. A local
+commit can have uncommitted changes. Fresh PR runs record the target repository.
+Runs made with `--no-sync` and older records omit these fields. Use
+`--label` or a named job's `label` to distinguish workloads in a repository.
+These fields are reported by the caller and visible to authorized run readers.
+
 ## Private local history
 
 `crabbox run --record-local -- <command>` retains a bounded local record keyed

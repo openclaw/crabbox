@@ -223,7 +223,7 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 		json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
 	}))
 	defer server.Close()
-	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID)
+	rec := newRunRecorder(t.Context(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, Config{}, []string{"true"}, "", io.Discard, false, admissionTestRunID, CoordinatorRunSource{})
 	defer rec.Failed(nil)
 	defer close(release)
 	cfg := Config{Provider: "aws"}
@@ -593,7 +593,7 @@ func TestRunRecorderExistingLeaseCreateDoesNotWaitForDiagnostic(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := Config{Provider: "aws"}
-	rec := newRunRecorder(context.Background(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, cfg, []string{"true"}, "", io.Discard, true, admissionTestRunID)
+	rec := newRunRecorder(context.Background(), &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}, cfg, []string{"true"}, "", io.Discard, true, admissionTestRunID, CoordinatorRunSource{})
 	attached := make(chan error, 1)
 	go func() { attached <- rec.AttachLease(t.Context(), "cbx_existing", "existing", cfg) }()
 	<-started
