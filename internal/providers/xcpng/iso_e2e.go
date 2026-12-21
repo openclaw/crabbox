@@ -615,7 +615,7 @@ func (r *isoE2ERuntime) prepareWindowsAnswerMedia(ctx context.Context, opts ISOE
 		summary.Reason = fmt.Sprintf("generate Windows autounattend password: %v", err)
 		return err
 	}
-	payload, err := newWindowsAutounattendPayload(opts.Config, r.leaseID, strings.TrimPrefix(r.leaseID, "cbx_"), publicKey, initialPassword)
+	payload, err := newWindowsAutounattendPayload(opts.Config, strings.TrimPrefix(r.leaseID, "cbx_"), publicKey, initialPassword)
 	if err != nil {
 		summary.Classification = "test_failed"
 		summary.Phase = "windows_answer_generation"

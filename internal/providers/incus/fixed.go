@@ -169,7 +169,7 @@ func (b *backend) acquireDurable(ctx context.Context, req core.AcquireRequest) (
 				return core.LeaseTarget{}, err
 			}
 		}
-		inst, _, err := b.waitForAddress(ctx, client, name)
+		inst, err := b.waitForAddress(ctx, client, name)
 		if err != nil {
 			return core.LeaseTarget{}, err
 		}

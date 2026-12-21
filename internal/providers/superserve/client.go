@@ -391,45 +391,23 @@ func (c *httpSuperserveClient) dataPlaneTarget(sandboxID string) (dataPlaneTarge
 			},
 		}, nil
 	}
-	sandboxHost, ok := deriveSuperserveSandboxHost(parsed.Hostname())
-	if !ok {
-		return dataPlaneTarget{}, core.Exit(2, "provider=superserve cannot derive a data-plane sandbox host from base URL %s; use the production/staging Superserve API or a loopback development endpoint", c.baseURL)
-	}
-	if supportsSuperserveSharedHost(sandboxHost) {
-		return dataPlaneTarget{
-			baseURL: "https://" + sandboxHost,
-			headers: map[string]string{
-				"X-Superserve-Sandbox-Id": sandboxID,
-			},
-		}, nil
-	}
-	return dataPlaneTarget{baseURL: "https://" + dataPlaneSubdomainHost(sandboxID, sandboxHost)}, nil
+	return dataPlaneTarget{
+		baseURL: "https://" + deriveSuperserveSandboxHost(parsed.Hostname()),
+		headers: map[string]string{
+			"X-Superserve-Sandbox-Id": sandboxID,
+		},
+	}, nil
 }
 
-func deriveSuperserveSandboxHost(apiHost string) (string, bool) {
+func deriveSuperserveSandboxHost(apiHost string) string {
 	switch strings.ToLower(strings.TrimSpace(apiHost)) {
 	case "api-staging.superserve.ai":
-		return "staging-sandbox.superserve.ai", true
-	case "api.superserve.ai":
-		return "sandbox.superserve.ai", true
+		return "staging-sandbox.superserve.ai"
 	default:
 		// Match the official SDK: custom control-plane URLs use the production
 		// sandbox data plane unless the caller is using a loopback endpoint.
-		return "sandbox.superserve.ai", true
+		return "sandbox.superserve.ai"
 	}
-}
-
-func supportsSuperserveSharedHost(host string) bool {
-	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "sandbox.superserve.ai", "staging-sandbox.superserve.ai":
-		return true
-	default:
-		return false
-	}
-}
-
-func dataPlaneSubdomainHost(sandboxID, sandboxHost string) string {
-	return "boxd-" + strings.TrimSpace(sandboxID) + "." + strings.TrimSpace(sandboxHost)
 }
 
 func (c *httpSuperserveClient) execBuffered(ctx context.Context, sandboxID, token string, body execRequest) (execResult, error) {

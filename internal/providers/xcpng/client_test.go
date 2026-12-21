@@ -23,10 +23,7 @@ import (
 
 func TestXMLRPCRequestEncodingKeepsCredentialOutOfURL(t *testing.T) {
 	credential := "credential-value"
-	body, err := encodeXMLRPCRequest("session.login_with_password", "root", credential, "1.0", "crabbox")
-	if err != nil {
-		t.Fatal(err)
-	}
+	body := encodeXMLRPCRequest("session.login_with_password", "root", credential, "1.0", "crabbox")
 	text := string(body)
 	if !strings.Contains(text, "<methodName>session.login_with_password</methodName>") || !strings.Contains(text, credential) {
 		t.Fatalf("body=%s", text)
@@ -41,10 +38,7 @@ func TestXMLRPCRequestEncodingKeepsCredentialOutOfURL(t *testing.T) {
 }
 
 func TestXMLRPCRequestEncodesXenAPIIntegersAsDecimalStrings(t *testing.T) {
-	body, err := encodeXMLRPCRequest("VM.set_memory_static_max", "session", "vm", int64(24*1024*1024*1024), 1500)
-	if err != nil {
-		t.Fatal(err)
-	}
+	body := encodeXMLRPCRequest("VM.set_memory_static_max", "session", "vm", int64(24*1024*1024*1024), 1500)
 	text := string(body)
 	for _, want := range []string{"<string>25769803776</string>", "<string>1500</string>"} {
 		if !strings.Contains(text, want) {

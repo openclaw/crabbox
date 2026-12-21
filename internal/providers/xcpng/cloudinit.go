@@ -163,7 +163,7 @@ func newLinuxAutoinstallPayload(cfg core.Config, leaseID, slug, publicKey string
 	return xcpNgLinuxAutoinstallPayload{UserData: userData.String(), MetaData: metaData}, nil
 }
 
-func newWindowsAutounattendPayload(cfg core.Config, leaseID, slug, publicKey, initialPassword string) (xcpNgWindowsAutounattendPayload, error) {
+func newWindowsAutounattendPayload(cfg core.Config, slug, publicKey, initialPassword string) (xcpNgWindowsAutounattendPayload, error) {
 	rawUser := strings.TrimSpace(core.Blank(cfg.XCPNg.User, cfg.SSHUser))
 	if rawUser == "" {
 		return xcpNgWindowsAutounattendPayload{}, exit(2, "xcp-ng windows autounattend user is required")
