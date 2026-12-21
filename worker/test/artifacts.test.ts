@@ -4,18 +4,22 @@ import { artifactUploadResponse } from "../src/artifacts";
 import type { Env } from "../src/types";
 
 describe("artifact broker namespaces", () => {
-  it.each(["run.json", "logs.txt", "metadata.json", "run-evidence-binding.json"])(
-    "refuses ambiguous legacy upload capabilities for %s",
-    async (name) => {
-      await expect(
-        artifactUploadResponse(
-          {} as Env,
-          { files: [{ name }] },
-          { org: "example-org", owner: "alice" },
-        ),
-      ).rejects.toThrow("authenticated run exports");
-    },
-  );
+  it.each([
+    "run.json",
+    "logs.txt",
+    "metadata.json",
+    "/metadata.json",
+    " run.json ",
+    "run-evidence-binding.json",
+  ])("refuses ambiguous legacy upload capabilities for %s", async (name) => {
+    await expect(
+      artifactUploadResponse(
+        {} as Env,
+        { files: [{ name }] },
+        { org: "example-org", owner: "alice" },
+      ),
+    ).rejects.toThrow("authenticated run exports");
+  });
   it("encodes slash, backslash, and Unicode identity values opaquely", async () => {
     const org = "org/团队";
     const owner = "alice\\团队";

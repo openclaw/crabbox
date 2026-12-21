@@ -442,14 +442,12 @@ func TestRunReadyPoolEndpointPrecedesExplicitSSHPort(t *testing.T) {
 				case "GET /v1/leases/" + leaseID, "POST /v1/leases/" + leaseID + "/heartbeat":
 					_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
 				case "PUT /v1/runs/" + runID:
-					var body struct {
-						Command []string `json:"command"`
-					}
+					var body CoordinatorRun
 					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 						http.Error(w, err.Error(), http.StatusBadRequest)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command}})
+					_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256}})
 				case "POST /v1/runs/" + runID + "/finish":
 					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running"}})
 				case "POST /v1/runs/" + runID + "/events":

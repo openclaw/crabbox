@@ -69,16 +69,15 @@ export async function artifactUploadResponse(
   request: ArtifactUploadRequest,
   scope: ArtifactUploadScope,
 ): Promise<ArtifactUploadResponse> {
+  const files = normalizeArtifactFiles(request.files ?? []);
   if (
     "runID" in request ||
     "runId" in request ||
     (request.evidenceScope !== undefined && request.evidenceScope !== "unbound") ||
     (request.evidenceScope !== "unbound" &&
-      request.files?.some((file) => file?.name?.toLowerCase() === "metadata.json")) ||
-    request.files?.some(
-      (file) =>
-        typeof file.name === "string" &&
-        /(?:^|[\\/])(?:run\.json|logs\.txt|run-evidence-binding\.json)$/i.test(file.name),
+      files.some((file) => file.name.toLowerCase() === "metadata.json")) ||
+    files.some((file) =>
+      /(?:^|\/)(?:run\.json|logs\.txt|run-evidence-binding\.json)$/i.test(file.name),
     )
   ) {
     throw new Error("use authenticated run exports for run evidence");
@@ -86,7 +85,6 @@ export async function artifactUploadResponse(
   const config = artifactConfig(env);
   const org = artifactIdentity(scope.org, "organization");
   const owner = artifactIdentity(scope.owner, "owner");
-  const files = normalizeArtifactFiles(request.files ?? []);
   if (files.length === 0) {
     throw new Error("artifacts upload request requires at least one file");
   }

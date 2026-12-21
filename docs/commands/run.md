@@ -906,8 +906,9 @@ Brokered runs submit a schema v3 terminal receipt with the finish request even
 when `--attest` is omitted. The CLI verifies that the coordinator returns the
 exact persisted receipt before treating the finish as recorded, so a
 coordinator that predates receipt storage fails closed instead of silently
-discarding the evidence. Deploy the coordinator before distributing a
-receipt-bearing CLI. Retrieve and verify committed evidence later with
+discarding the evidence. Stage the CLI and drain existing signed v2 writers
+before switching their coordinator and clients together. Follow the
+[cohort rollout procedure](../features/history-logs.md#command-binding-and-upgrades). Retrieve and verify committed evidence later with
 [`crabbox receipt <run-id>`](receipt.md). Signing uses a per-user Ed25519 key
 minted on first use under the user config dir. Pass `--attest-key <path>` to
 use an existing PKCS8 PEM Ed25519 key instead.
@@ -1133,7 +1134,7 @@ is raw or Actions-hydrated.
 
 When available, an additional image line separates the configured reference,
 runtime image ID, and reported repository digests. The same optional
-`imageEvidence` object is retained in timing JSON and opt-in local history and
+`imageEvidence` object is retained in timing JSON and
 included in `--emit-proof` output. These initial image observations are unsigned;
 they do not change signed receipt or checkpoint identities. See
 [local-container image evidence](../providers/local-container.md#initial-image-evidence).
@@ -1219,7 +1220,7 @@ failure bundles and the deferred digest, so one-shot deletion does not lose it.
 For [Local Container](../providers/local-container.md#memory-failure-evidence),
 actual container settings, total runtime RAM, and swap are separate observations,
 not an exact effective or free-memory bound.
-Runner timing is unsigned local telemetry. It is not part of receipt v2, does
+Runner timing is unsigned local telemetry. It is not part of the terminal receipt, does
 not change signing, and must not be treated as attested evidence. App
 finalization emits the failure digest, timing record, timing JSON, local receipt
 persistence, and coordinator finish in that order after cleanup. Timing sink

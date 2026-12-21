@@ -346,6 +346,8 @@ func retainPendingRunFinish(p pendingRunFinish) (string, error) {
 	return path, nil
 }
 
+var syncPendingFinishRemoval = localHistorySync
+
 func removePendingRunFinish(path, digest string) error {
 	if path == "" {
 		return nil
@@ -377,7 +379,7 @@ func removePendingRunFinish(path, digest string) error {
 	if err = dir.Remove(filepath.Base(path)); err != nil {
 		return err
 	}
-	return localHistorySync(dir)
+	return syncPendingFinishRemoval(dir)
 }
 
 func recoverPendingRunFinish(ctx context.Context, coord *CoordinatorClient, runID, path, signer, digest string) (terminalRunReceipt, error) {
