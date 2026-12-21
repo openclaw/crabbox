@@ -33,7 +33,9 @@ func awsUserData(cfg Config, publicKey string) string {
 			sandboxBootstrap += `    crabbox_install_packages bubblewrap
     runuser -u ` + shellQuote(cfg.SSHUser) + ` -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
 		}
-		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap, awsLinuxWorkloadTempFile(cfg))
+		return cloudInitWithExtras(cfg, publicKey, cloudInitExtras{
+			config: aptConfig, bootstrap: sandboxBootstrap, writeFiles: awsLinuxWorkloadTempFile(cfg),
+		})
 	}
 }
 
@@ -46,22 +48,34 @@ func awsLinuxWorkloadTempFile(cfg Config) string {
 }
 
 func cloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", "", "")
+	return cloudInitWithExtras(cfg, publicKey, cloudInitExtras{})
 }
 
-func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap, additionalWriteFiles string) string {
+type cloudInitExtras struct {
+	config          string
+	bootcmd         string
+	beforeBootstrap string
+	bootstrap       string
+	writeFiles      string
+}
+
+func cloudInitWithExtras(cfg Config, publicKey string, extras cloudInitExtras) string {
 	portLines := ""
 	for _, port := range sshPortCandidates(cfg.SSHPort, cfg.SSHFallbackPorts) {
 		portLines += fmt.Sprintf("      Port %s\n", port)
 	}
 	readyChecks := cloudInitOptionalReadyChecks(cfg)
-	writeFiles := additionalWriteFiles + cloudInitOptionalWriteFiles(cfg)
+	writeFiles := extras.writeFiles + cloudInitOptionalWriteFiles(cfg)
 	bootstrap := cloudInitOptionalBootstrap(cfg)
-	if additionalBootstrap != "" {
+	if extras.bootstrap != "" {
 		if bootstrap != "" {
 			bootstrap += "\n"
 		}
-		bootstrap += additionalBootstrap
+		bootstrap += extras.bootstrap
+	}
+	bootcmd := sharedLinuxBootstrapStart()
+	if extras.bootcmd != "" {
+		bootcmd += "\n" + extras.bootcmd
 	}
 	yamlSSHUser := yamlInlineString(cfg.SSHUser)
 	yamlPublicKey := yamlInlineString(publicKey)
@@ -71,7 +85,7 @@ func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBoot
 	finish := "    retry /usr/local/lib/crabbox-ready-checks\n    touch /var/lib/crabbox/bootstrapped\n"
 	core := `    #!/bin/bash
     exec > >(tee -a /var/log/cloud-init-output.log) 2>&1
-` + indentCloudInitRuncmd(sharedLinuxBootstrapPrelude()) + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + indentCloudInitRuncmd(linuxMinimalReadinessBootstrap) + "\n" + fmt.Sprintf(`    mkdir -p %[1]s /var/cache/crabbox/pnpm /var/cache/crabbox/npm
+` + indentCloudInitRuncmd(extras.beforeBootstrap) + indentCloudInitRuncmd(sharedLinuxBootstrapPrelude()) + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + indentCloudInitRuncmd(linuxMinimalReadinessBootstrap) + "\n" + fmt.Sprintf(`    mkdir -p %[1]s /var/cache/crabbox/pnpm /var/cache/crabbox/npm
 `, shellWorkRoot) + indentCloudInitRuncmd(sharedLinuxOwnershipRepair(cfg.SSHUser, []string{cfg.WorkRoot, "/var/cache/crabbox"})) + `    install -d /var/lib/crabbox
 ` + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + cloudInitEarlyBootstrap(cfg) + "\n"
 	final := "    systemctl start crabbox-bootstrap.service\n"
@@ -148,7 +162,7 @@ runcmd:
     bash -euxo pipefail <<'BOOT'
 %[8]s
     BOOT
-`, yamlSSHUser, yamlPublicKey, shellWorkRoot, portLines, readyChecks, writeFiles, shellSSHUser, final, indentCloudInitScriptFile(core), indentCloudInitRuncmd(sharedLinuxBootstrapStart()), additionalConfig, workspaceAfter)
+`, yamlSSHUser, yamlPublicKey, shellWorkRoot, portLines, readyChecks, writeFiles, shellSSHUser, final, indentCloudInitScriptFile(core), indentCloudInitRuncmd(bootcmd), extras.config, workspaceAfter)
 
 }
 

@@ -118,6 +118,24 @@ the project snapshot. `checkpoint fork` boots through the normal Hetzner create
 path with the numeric snapshot ID, recorded location, and compatible
 architecture. Explicit `--class` and `--type` fork overrides still apply.
 
+On a native fork, Crabbox clears the copied Tailscale state on the new server's
+first boot, even when the fork omits `--tailscale`. With `--tailscale`, the
+fork joins with its own auth key and hostname and keeps that identity across
+reboots. The fork uses the managed Tailscale state directory and ignores
+inherited daemon `FLAGS` from `/etc/default/tailscaled`, which could point at a
+copied state file elsewhere. The source server and snapshot keep their existing
+state.
+
+Direct leases provisioned with the Tailscale startup guard carry it into their
+snapshots. The guard checks Hetzner's current server ID before `tailscaled`
+starts and blocks a copied identity until the fork clears it. Snapshots without
+the guard rely on Ubuntu's normal systemd ordering to run cloud-init's early
+reset before `tailscaled` starts. If cloud-init is disabled, fails before the
+reset, or the image starts `tailscaled` before cloud-init's network stage
+finishes, an unguarded daemon can still connect with the source identity.
+For a startup guarantee, capture from a lease provisioned with the guard.
+Taking a new checkpoint of an older lease does not add it.
+
 Brokered Hetzner leases continue to use workspace archives. The coordinator
 does not implement Hetzner snapshot creation or promotion. A direct
 `crabbox image delete <snapshot-id> --provider hetzner` is available only when
