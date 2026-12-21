@@ -259,7 +259,7 @@ func TestBridgeClientPreservesCallerRedirectPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = api.OpenAPI(context.Background())
-	if err == nil || !strings.Contains(err.Error(), callerErr.Error()) || callerChecks != 1 {
+	if !errors.Is(err, callerErr) || strings.Contains(err.Error(), callerErr.Error()) || callerChecks != 1 {
 		t.Fatalf("OpenAPI error = %v, caller checks = %d", err, callerChecks)
 	}
 }

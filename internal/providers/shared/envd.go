@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	core "github.com/openclaw/crabbox/internal/cli"
 )
 
 type EnvdUploadFileRequest struct {
@@ -28,7 +30,7 @@ type EnvdUploadFileRequest struct {
 func UploadEnvdFile(ctx context.Context, upload EnvdUploadFileRequest) error {
 	endpoint, err := url.Parse(upload.Endpoint)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("envd upload", err)
 	}
 	query := endpoint.Query()
 	query.Set("path", upload.TargetPath)
@@ -38,7 +40,7 @@ func UploadEnvdFile(ctx context.Context, upload EnvdUploadFileRequest) error {
 	endpoint.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), nil)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("envd", err)
 	}
 	upload.SetHeaders(req)
 	return WithMultipartFile(ctx, upload.TargetPath, upload.Content, func(body io.ReadCloser, contentType string) error {
@@ -46,7 +48,7 @@ func UploadEnvdFile(ctx context.Context, upload EnvdUploadFileRequest) error {
 		req.Header.Set("Content-Type", contentType)
 		resp, err := SecureHTTPClient(upload.HTTPClient, req.URL, upload.RedirectError).Do(req)
 		if err != nil {
-			return err
+			return core.HTTPRequestError("envd", err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -102,7 +104,7 @@ func StartEnvdProcess(ctx context.Context, process EnvdProcessRequest) (int, err
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, process.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("envd", err)
 	}
 	process.SetHeaders(httpReq)
 	httpReq.Header.Set("Connect-Protocol-Version", "1")
@@ -117,7 +119,7 @@ func StartEnvdProcess(ctx context.Context, process EnvdProcessRequest) (int, err
 	}
 	resp, err := SecureHTTPClient(process.HTTPClient, httpReq.URL, process.RedirectError).Do(httpReq)
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("envd", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {

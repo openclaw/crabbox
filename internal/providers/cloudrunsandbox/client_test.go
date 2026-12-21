@@ -793,6 +793,7 @@ func (r recordingLocalExec) Run(_ context.Context, req core.LocalCommandRequest)
 }
 
 func TestCompactJSONRemoteRequestAndExecEnvelopes(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	type key struct{}
 	for _, parentDeadline := range []bool{false, true} {
 		for _, tc := range []struct {
@@ -831,7 +832,7 @@ func TestCompactJSONRemoteRequestAndExecEnvelopes(t *testing.T) {
 						t.Fatal("timeout context lost parent values or was not derived")
 					}
 					testutil.RequireRequestEnvelope(t, req, captured, http.MethodPost, endpoint, tc.want, headers)
-					return nil, errors.New("synthetic-transport-stop")
+					return nil, transportErr
 				})}}
 				var err error
 				if tc.exec {
@@ -847,7 +848,7 @@ func TestCompactJSONRemoteRequestAndExecEnvelopes(t *testing.T) {
 						t.Fatalf("out=%s", out)
 					}
 				}
-				if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+				if !errors.Is(err, transportErr) || calls != 1 {
 					t.Fatalf("error=%v calls=%d", err, calls)
 				}
 				deadline, ok := captured.Deadline()

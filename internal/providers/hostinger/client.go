@@ -191,7 +191,7 @@ func hostingerRedirectError(destination *url.URL) error {
 func (c *hostingerClient) do(ctx context.Context, method, path string, body any, out any) error {
 	req, err := shared.NewCompactJSONRequest(ctx, method, c.apiURL+path, body)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("hostinger", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
@@ -200,7 +200,7 @@ func (c *hostingerClient) do(ctx context.Context, method, path string, body any,
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("hostinger", err)
 	}
 	return shared.DecodeBoundedJSONResponse(resp, hostingerMaxResponseBytes, out, providerName, func(code int, status, body string) error {
 		return &hostingerAPIError{StatusCode: code, Status: status, Body: redactToken(c.token, body)}

@@ -226,6 +226,7 @@ func TestMorphClientListInstancesAndWakeOnRequest(t *testing.T) {
 }
 
 func TestCompactJSONRequestEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "ctx")
 	const base = "https://api.example.test/base"
@@ -250,14 +251,14 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 			httpClient := &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, endpoint, tc.want, headers)
-				return nil, errors.New("synthetic-transport-stop")
+				return nil, transportErr
 			})}
 			c := &morphClient{apiURL: base, apiKey: "synthetic-token", httpClient: httpClient}
 			out, err := c.doRaw(ctx, http.MethodPost, path, nil, tc.body)
 			if out != nil {
 				t.Fatalf("out=%v", out)
 			}
-			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+			if !errors.Is(err, transportErr) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
 		})

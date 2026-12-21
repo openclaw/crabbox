@@ -2853,7 +2853,7 @@ func (c *CoordinatorClient) doHTTP(ctx context.Context, method, path string, dat
 func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path string, data []byte, hasBody bool, out any, headers http.Header) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
@@ -2873,7 +2873,7 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	defer resp.Body.Close()
 	err = decodeCoordinatorResponse(method, path, resp.StatusCode, resp.Body, out)
@@ -2888,11 +2888,8 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 
 func (c *CoordinatorClient) secureHTTPClient() *http.Client {
 	trusted, _ := url.Parse(c.BaseURL)
-	return redirectCheckedHTTPClient(c.Client, func(req *http.Request) error {
-		if !SameHTTPOrigin(trusted, req.URL) {
-			return fmt.Errorf("coordinator refused cross-origin redirect to %s", req.URL.Redacted())
-		}
-		return nil
+	return OriginCheckedHTTPClient(c.Client, trusted, func(*url.URL) error {
+		return errors.New("coordinator refused cross-origin redirect")
 	})
 }
 

@@ -189,14 +189,14 @@ func (c *cloudflareClient) uploadFile(ctx context.Context, sandboxID, localPath,
 	endpoint := c.sandboxEndpoint(sandboxID, "/files") + "&path=" + url.QueryEscape(remotePath)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+endpoint, file)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloudflare", err)
 	}
 	httpReq.ContentLength = info.Size()
 	httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	httpReq.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloudflare", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -208,13 +208,13 @@ func (c *cloudflareClient) uploadFile(ctx context.Context, sandboxID, localPath,
 func (c *cloudflareClient) execStream(ctx context.Context, sandboxID string, req shared.CommandStreamRequest, stdout, stderr io.Writer) (int, error) {
 	httpReq, err := shared.NewJSONRequest(ctx, http.MethodPost, c.baseURL+c.sandboxEndpoint(sandboxID, "/exec-stream"), req)
 	if err != nil {
-		return 0, err
+		return 0, core.HTTPRequestError("cloudflare", err)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	httpReq.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return 0, err
+		return 0, core.HTTPRequestError("cloudflare", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -234,7 +234,7 @@ func (c *cloudflareClient) sandboxEndpoint(sandboxID, suffix string) string {
 func (c *cloudflareClient) doJSON(ctx context.Context, method, endpoint string, input any, output any) error {
 	req, err := shared.NewJSONRequest(ctx, method, c.baseURL+endpoint, input)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloudflare", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if input != nil {
@@ -242,7 +242,7 @@ func (c *cloudflareClient) doJSON(ctx context.Context, method, endpoint string, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloudflare", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

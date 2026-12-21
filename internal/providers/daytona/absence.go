@@ -147,7 +147,7 @@ func (c *daytonaSDKClient) absenceInventoryPage(ctx context.Context, cursor stri
 	}
 	response, err := c.api.GetConfig().HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("daytona inventory", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

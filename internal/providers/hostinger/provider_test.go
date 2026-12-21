@@ -116,7 +116,7 @@ func TestClientRejectsRedirectBeforeForwardingToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ListVMs(context.Background()); err == nil || !strings.Contains(err.Error(), "refused cross-origin or insecure redirect") {
+	if _, err := client.ListVMs(context.Background()); err == nil || !strings.Contains(err.Error(), "refused cross-origin redirect") {
 		t.Fatalf("ListVMs err=%v", err)
 	}
 	if targetAuthorization != "" {
@@ -2907,6 +2907,7 @@ func (f *fakeAPI) StopVM(_ context.Context, id string) error {
 }
 
 func TestCompactJSONRequestEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "ctx")
 	const base = "https://api.example.test/base"
@@ -2932,11 +2933,11 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 			httpClient := &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, endpoint, tc.want, headers)
-				return nil, errors.New("synthetic-transport-stop")
+				return nil, transportErr
 			})}
 			c := &hostingerClient{apiURL: base, token: "synthetic-token", httpClient: httpClient}
 			err := c.do(ctx, http.MethodPost, path, tc.body, nil)
-			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+			if !errors.Is(err, transportErr) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
 		})

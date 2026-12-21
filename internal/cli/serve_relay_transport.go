@@ -82,7 +82,7 @@ func DialServeRelay(ctx context.Context, coordinator *CoordinatorClient, session
 	defer cancelConnect()
 	endpoint, err := url.Parse(coordinator.BaseURL)
 	if err != nil {
-		return nil, err
+		return nil, HTTPRequestError("coordinator relay", err)
 	}
 	switch endpoint.Scheme {
 	case "https":
@@ -105,6 +105,7 @@ func DialServeRelay(ctx context.Context, coordinator *CoordinatorClient, session
 	}
 	socket, _, err := websocket.Dial(connectCtx, endpoint.String(), &websocket.DialOptions{HTTPHeader: headers, HTTPClient: coordinator.secureHTTPClient(), CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
+		err = HTTPRequestError("coordinator", err)
 		diag.closed("dial", err)
 		return nil, fmt.Errorf("serve relay connection: %w", err)
 	}

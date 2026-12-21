@@ -432,7 +432,7 @@ func (c *client) doRequest(ctx context.Context, httpClient *http.Client, method,
 	}
 	req, err := http.NewRequestWithContext(ctx, method, joinURLPath(c.baseURL, route), reader)
 	if err != nil {
-		return nil, fmt.Errorf("%s request %s: %w", providerName, route, err)
+		return nil, core.HTTPRequestError("cloudflare-sandbox", err)
 	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if body != nil && contentType != "" {
@@ -443,12 +443,7 @@ func (c *client) doRequest(ctx context.Context, httpClient *http.Client, method,
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		requestErr := err
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) && urlErr.Err != nil {
-			requestErr = urlErr.Err
-		}
-		return nil, fmt.Errorf("%s %s %s: %s", providerName, method, route, c.redact(requestErr.Error()))
+		return nil, core.HTTPRequestError("cloudflare-sandbox", err)
 	}
 	return resp, nil
 }

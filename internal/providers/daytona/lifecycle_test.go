@@ -826,7 +826,7 @@ func TestDaytonaHTTPRedirectPolicy(t *testing.T) {
 			destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { destinationCalls++; w.WriteHeader(200) }))
 			defer destination.Close()
 			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+				http.Redirect(w, r, destination.URL+"/private-path?private-query", http.StatusTemporaryRedirect)
 			}))
 			defer source.Close()
 			cfg := core.BaseConfig()
@@ -856,7 +856,7 @@ func TestDaytonaHTTPRedirectPolicy(t *testing.T) {
 			if destinationCalls != 0 {
 				t.Fatal("redirect contacted another origin")
 			}
-			if surface != "upload" && (err == nil || !strings.Contains(err.Error(), "cross-origin")) {
+			if surface != "upload" && (err == nil || strings.Contains(err.Error(), "private-") || !strings.Contains(err.Error(), "cross-origin")) {
 				t.Fatalf("redirect error=%v", err)
 			}
 		})

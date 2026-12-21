@@ -47,7 +47,7 @@ func daytonaToolboxUploadURL(sandbox *apidaytona.Sandbox, sandboxID, remotePath 
 	}
 	u, err := url.Parse(proxyURL + "/" + strings.Trim(sandboxID, "/") + "/files/upload")
 	if err != nil {
-		return "", fmt.Errorf("daytona toolbox upload URL: %w", err)
+		return "", core.HTTPRequestError("daytona toolbox upload", err)
 	}
 	q := u.Query()
 	q.Set("path", remotePath)
@@ -102,8 +102,9 @@ func uploadDaytonaFileStream(ctx context.Context, client *http.Client, endpoint 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		err = core.HTTPRequestError("daytona upload archive", err)
 		_ = pr.CloseWithError(err)
-		return fmt.Errorf("daytona upload archive: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
