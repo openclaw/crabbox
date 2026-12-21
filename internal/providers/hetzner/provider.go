@@ -79,6 +79,10 @@ func (Provider) ApplyNativeCheckpointForkConfig(req core.NativeCheckpointForkReq
 	if req.Record.Metadata[checkpointMetadataSourceType] != "server" {
 		return core.Exit(2, "Hetzner checkpoint source type is missing or unsupported")
 	}
+	sourceID, err := parsePositiveID(req.Record.Metadata[checkpointMetadataSourceServer], "checkpoint source server")
+	if err != nil {
+		return err
+	}
 	providerArch := strings.TrimSpace(req.Record.Architecture)
 	if providerArch == "" || req.Record.Metadata[checkpointMetadataSourceArchitecture] != providerArch {
 		return core.Exit(2, "Hetzner checkpoint architecture metadata is missing or mismatched")
@@ -104,6 +108,7 @@ func (Provider) ApplyNativeCheckpointForkConfig(req core.NativeCheckpointForkReq
 		return core.Exit(2, "Hetzner checkpoint source location is missing or mismatched")
 	}
 	req.Config.Location = req.Record.Region
+	req.Config.HetznerCheckpointSourceID = strconv.FormatInt(sourceID, 10)
 	return nil
 }
 func (Provider) RegisterFlags(*flag.FlagSet, core.Config) any { return core.NoProviderFlags() }

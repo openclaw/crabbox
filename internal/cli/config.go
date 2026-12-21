@@ -85,6 +85,7 @@ type Config struct {
 	locationExplicit              bool
 	Image                         string
 	imageExplicit                 bool
+	HetznerCheckpointSourceID     string `json:"-" yaml:"-"`
 	AWSRegion                     string
 	awsRegionOnly                 bool
 	AWSSSHTransport               string

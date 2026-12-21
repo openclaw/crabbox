@@ -297,7 +297,7 @@ func (c *HetznerClient) CreateServer(ctx context.Context, cfg Config, publicKey,
 	now := time.Now().UTC()
 	labels := DirectLeaseLabels(cfg, leaseID, slug, "hetzner", "", keep, now)
 	cfg = WithGuestLeaseExpiry(cfg, labels)
-	userData, err := hetznerUserData(cloudInit(cfg, publicKey))
+	userData, err := hetznerUserData(hetznerCloudInit(cfg, publicKey))
 	if err != nil {
 		return Server{}, err
 	}

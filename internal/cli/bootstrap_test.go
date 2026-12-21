@@ -787,7 +787,7 @@ func TestAWSUserDataUbuntuAPTPolicy(t *testing.T) {
 				if _, ok := document["apt"]; ok {
 					t.Fatal("custom image or unqualified target must retain its APT policy")
 				}
-				if got != cloudInitWithExtras(cfg, "ssh-ed25519 test", "", "", awsLinuxWorkloadTempFile(cfg)) {
+				if got != cloudInitWithExtras(cfg, "ssh-ed25519 test", cloudInitExtras{writeFiles: awsLinuxWorkloadTempFile(cfg)}) {
 					t.Fatal("excluded image must retain the ordinary cloud-init bytes apart from the AWS workload profile")
 				}
 				return
