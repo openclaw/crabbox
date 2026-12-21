@@ -217,7 +217,7 @@ For uncapped, local-only output, mirror the streams to files:
 crabbox run --capture-stdout out.log --capture-stderr err.log -- ./test.sh
 ```
 
-On the SSH path the CLI scrubs stream captures before writing them on the operator's machine. Explicit capture streams bypass coordinator log storage. The signed full-stream hash also remains
+Explicit local captures keep the original stream bytes and bypass coordinator log storage. The signed full-stream hash also remains
 raw; only the retained-text hash uses the normalized representation. Nonempty
 captured streams therefore make the retained log byte-incomplete even when its
 text is below the cap. Use distinct paths for stdout, stderr, and any

@@ -111,7 +111,7 @@ func (w *runEvidenceWriter) Write(p []byte) (int, error) {
 }
 
 func (w *runEvidenceWriter) flush() error {
-	if len(w.pending) == 0 {
+	if w == nil || len(w.pending) == 0 {
 		return nil
 	}
 	source := string(w.pending)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -119,5 +120,18 @@ func TestRunEvidencePublicCIFlag(t *testing.T) {
 		if (clean == tc.message) != tc.unchanged {
 			t.Errorf("unexpected redaction for %q: %q", tc.message, clean)
 		}
+	}
+}
+
+func TestRunEvidenceScrubsJUnitFields(t *testing.T) {
+	const value = "synthetic-forwarded-value"
+	result := &TestResultSummary{
+		Format: "junit", Files: []string{"reports/" + value + ".xml"}, Tests: 2, Failures: 1,
+		Failed: []TestFailure{{Kind: "failure", Suite: value, Name: "safe name", Classname: value, File: value, Message: "Cookie: token=" + value, Type: value}},
+	}
+	scrubRunResults(result, []string{value})
+	encoded, err := json.Marshal(result)
+	if err != nil || bytes.Contains(encoded, []byte(value)) || result.Failed[0].Name != "safe name" || result.Tests != 2 || result.Failures != 1 {
+		t.Fatal("expected scrubbed JUnit details with original counts and safe names")
 	}
 }

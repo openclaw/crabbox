@@ -21,8 +21,9 @@ from the `run.started` event in [`events`](events.md).
 ## What gets stored
 
 When `crabbox run` executes against a coordinator, it streams the remote
-process stdout and stderr to your terminal. It scrubs the retained stream
-before writing a bounded copy to the coordinator. The retained log is the combined command output, capped at 8 MiB
+process stdout and stderr to your terminal. The CLI scrubs selected environment
+values and recognizable credentials before writing a bounded copy to the
+coordinator. The retained log is the combined command output, capped at 8 MiB
 per run; the coordinator stores it in 64 KiB chunks so a noisy parallel run
 stays within per-value storage limits. Aggregate storage is separately bounded
 by `CRABBOX_RUN_LOG_BUDGET_BYTES` (512 MiB by default). The run owner and explicitly granted readers can retrieve workload logs
@@ -30,6 +31,11 @@ for up to 30 days. Operators can shorten that period with
 `CRABBOX_RUN_RETENTION_DAYS`. Capacity pressure can evict the payload sooner.
 Expired workload endpoints deny access. The operational summary and current
 signed receipt can remain available for up to 12 calendar months.
+
+The signed receipt continues to bind the full original stream. When scrubbing
+changes bytes, its retained hash covers the scrubbed output and its truncation
+flag marks the difference. Unrecognized secrets in arbitrary output can still
+require manual review.
 
 When output exceeds the cap, Crabbox keeps the most recent 8 MiB, starting
 at a whole UTF-8 character, and marks the run as truncated. The oldest
