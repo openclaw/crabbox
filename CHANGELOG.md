@@ -31,7 +31,7 @@
 
 ### Fixed
 
-- Run logs: scrub selected environment values and recognizable credentials from retained output, streamed events and JUnit results while preserving live output and explicit local captures.
+- Run logs: scrub selected environment values and recognizable credentials from retained output, streamed events and JUnit results while preserving live output and explicit local captures. [PR 3452](https://github.com/openclaw/crabbox/pull/3452)
 
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
 
