@@ -11387,7 +11387,31 @@ describe("fleet lease identity and idle", () => {
       expect(sent).not.toHaveBeenCalled();
     });
 
-    it("consumes a ticket once and rejects a revoked membership or legacy grant", async () => {
+    it("reissues a stored v0.85.1 native VNC ticket for the same workspace after upgrade", async () => {
+      const f = await fixture();
+      const ticket = await f.ticket();
+      const key = `native-vnc-ticket:${ticket}`;
+      const now = Date.now();
+      f.storage.seed(key, {
+        ticket,
+        workspaceID,
+        leaseID: f.lease.id,
+        owner: f.lease.owner,
+        org: f.lease.org,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 60_000).toISOString(),
+      });
+      const rejected = await f.consume(ticket);
+      expect(rejected.status).toBe(401);
+      expect(await rejected.json()).toEqual({ error: "native_vnc_ticket_invalid" });
+      expect(f.storage.value(key)).toBeUndefined();
+      expect(f.runtime.createdSockets).toHaveLength(0);
+
+      await f.attach("native-vnc");
+      expect(f.runtime.createdSockets).toHaveLength(1);
+    });
+
+    it("consumes a ticket once and rejects a revoked membership", async () => {
       const f = await fixture();
       const ticket = await f.ticket();
       const key = `native-vnc-ticket:${ticket}`;
@@ -11397,7 +11421,6 @@ describe("fleet lease identity and idle", () => {
       f.revokeMembership();
       expect((await f.consume(ticket)).status).toBe(401);
       expect(f.storage.value(key)).toBeUndefined();
-      f.storage.seed(key, { ...stored, auth: undefined });
       expect((await f.consume(ticket)).status).toBe(401);
       expect(f.runtime.createdSockets).toHaveLength(0);
     });
