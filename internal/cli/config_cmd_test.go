@@ -99,7 +99,7 @@ func TestProviderConfigurationStatusStates(t *testing.T) {
 
 func TestProviderStatusSelectionAndOfflineContract(t *testing.T) {
 	view := providerConfigStatus(Config{})
-	if view.SchemaVersion != 1 || view.Kind != "offline" || len(view.Providers) != len(RegisteredProviderNames()) {
+	if view.SchemaVersion != 1 || view.Kind != "offline" || len(view.Providers) != len(registeredProviders()) {
 		t.Fatal("incorrect offline registry projection")
 	}
 	for name, entry := range view.Providers {

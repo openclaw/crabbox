@@ -215,7 +215,7 @@ func providerMatrix() []providerMatrixEntry {
 	providers := registeredProviders()
 	entries := make([]providerMatrixEntry, 0, len(providers))
 	for _, provider := range providers {
-		entries = append(entries, providerMatrixEntryFor(provider))
+		entries = append(entries, providerMatrixEntryForSpec(provider, provider.Spec()))
 	}
 	return entries
 }
@@ -237,10 +237,6 @@ func configuredProviderMatrix() ([]providerMatrixEntry, error) {
 		entries = append(entries, entry)
 	}
 	return entries, nil
-}
-
-func providerMatrixEntryFor(provider Provider) providerMatrixEntry {
-	return providerMatrixEntryForSpec(provider, provider.Spec())
 }
 
 func providerMatrixEntryForSpec(provider Provider, spec ProviderSpec) providerMatrixEntry {

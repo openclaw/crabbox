@@ -112,7 +112,7 @@ func TestDescribeProviderClassCatalogMatchesMatrixForCanonicalAndAliases(t *test
 		if provider.Spec().Kind != ProviderKindSSHLease && provider.Spec().Kind != ProviderKindDelegatedRun {
 			continue
 		}
-		matrixCatalog := providerMatrixEntryFor(provider).ClassCatalog
+		matrixCatalog := providerMatrixEntryForSpec(provider, provider.Spec()).ClassCatalog
 		for _, requested := range append([]string{provider.Spec().Name}, provider.Spec().Aliases...) {
 			description, err := describeProvider(requested)
 			if err != nil {

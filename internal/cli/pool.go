@@ -520,16 +520,6 @@ func stripANSI(value string) string {
 	return ansiEscapePattern.ReplaceAllString(value, "")
 }
 
-func activeCoordinatorLeaseIDs(leases []CoordinatorLease) map[string]struct{} {
-	ids := make(map[string]struct{}, len(leases))
-	for _, lease := range leases {
-		if lease.ID != "" {
-			ids[lease.ID] = struct{}{}
-		}
-	}
-	return ids
-}
-
 func coordinatorMachineOrphanField(labels map[string]string, activeLeaseIDs map[string]struct{}) string {
 	leaseID := labels["lease"]
 	if leaseID == "" {
