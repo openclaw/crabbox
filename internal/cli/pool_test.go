@@ -113,7 +113,7 @@ func TestDirectLeaseExpiresAtUsesTTLAsCap(t *testing.T) {
 }
 
 func TestCoordinatorMachineOrphanField(t *testing.T) {
-	active := activeCoordinatorLeaseIDs([]CoordinatorLease{{ID: "cbx_active"}})
+	active := map[string]struct{}{"cbx_active": {}}
 	tests := map[string]struct {
 		labels map[string]string
 		want   string

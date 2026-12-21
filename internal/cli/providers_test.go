@@ -38,7 +38,7 @@ func TestProviderMatrixFixedLeaseIDCapabilities(t *testing.T) {
 				want = append(want, Feature("fixed-lease-id"))
 			}
 			for range 2 {
-				entry := providerMatrixEntryFor(provider)
+				entry := providerMatrixEntryForSpec(provider, provider.Spec())
 				if !reflect.DeepEqual(FeatureSet(entry.Features), want) {
 					t.Fatalf("features=%v, want %v", entry.Features, want)
 				}

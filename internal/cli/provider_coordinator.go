@@ -1233,26 +1233,6 @@ func (b *coordinatorLeaseBackend) adminListClient() (*CoordinatorClient, error) 
 	return coord, err
 }
 
-func (b *coordinatorLeaseBackend) listMachines(ctx context.Context) ([]CoordinatorMachine, map[string]struct{}, error) {
-	coord, err := b.adminListClient()
-	if err != nil {
-		return nil, nil, err
-	}
-	machines, err := coord.Pool(ctx, b.cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	activeLeases, truncated, err := coord.ActiveAdminLeases(ctx)
-	if err != nil {
-		fmt.Fprintf(b.rt.Stderr, "warning: active lease lookup failed; orphan status unavailable: %v\n", err)
-		return machines, nil, nil
-	}
-	if truncated {
-		fmt.Fprintln(b.rt.Stderr, "warning: active lease lookup reached the legacy coordinator limit; orphan status may be incomplete")
-	}
-	return machines, activeCoordinatorLeaseIDs(activeLeases), nil
-}
-
 func (b *coordinatorLeaseBackend) allowListLeasesFallback(adminErr error) error {
 	if b.cfg.CoordToken == "" && len(b.cfg.CoordTokenCommand) == 0 {
 		return adminErr

@@ -27,7 +27,7 @@ func TestFixedLeaseIDCatalogMatchesBackends(t *testing.T) {
 	for _, entry := range entries {
 		catalog[entry.Provider] = entry.Features.Has(core.FeatureFixedLeaseID)
 	}
-	names := core.RegisteredProviderNames()
+	names := allBuiltInProviderNames()
 	if len(names) == 0 {
 		t.Fatal("no providers registered")
 	}

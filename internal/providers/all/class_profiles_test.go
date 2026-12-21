@@ -23,7 +23,7 @@ func TestProductionProviderClassCatalogCompleteness(t *testing.T) {
 	compatibilityProviders := map[string]struct{}{
 		"aws": {}, "azure": {}, "gcp": {}, "hetzner": {}, "namespace-instance": {},
 	}
-	for _, name := range core.RegisteredProviderNames() {
+	for _, name := range allBuiltInProviderNames() {
 		provider, err := core.ProviderFor(name)
 		if err != nil {
 			t.Fatalf("ProviderFor(%q): %v", name, err)
@@ -244,7 +244,7 @@ func TestClassProfileCandidatesMatchRuntimeLoops(t *testing.T) {
 }
 
 func TestMappedProviderProfilePrimaryMatchesProviderResolver(t *testing.T) {
-	for _, name := range core.RegisteredProviderNames() {
+	for _, name := range allBuiltInProviderNames() {
 		provider, err := core.ProviderFor(name)
 		if err != nil || provider.Spec().ClassDisposition != core.ProviderClassDispositionMapped {
 			continue

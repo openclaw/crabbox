@@ -3,9 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -77,20 +79,34 @@ func TestCoordinatorCurrentLeasesRejectsNonadvancingCursor(t *testing.T) {
 	}
 }
 
-func TestListMachinesActiveAdminLeasesPagination(t *testing.T) {
-	calls := 0
+func TestStreamListActiveAdminLeasesPagination(t *testing.T) {
+	var activeCalls, provisioningCalls atomic.Int32
 	var stderr strings.Builder
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/pool" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"machines": []CoordinatorMachine{{}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"machines": []CoordinatorMachine{
+				{ID: "first", Labels: map[string]string{"lease": "first"}},
+				{ID: "last", Labels: map[string]string{"lease": "last"}},
+				{ID: "pending", Labels: map[string]string{"lease": "pending"}},
+				{ID: "unmatched", Labels: map[string]string{"lease": "expired"}},
+			}})
 			return
 		}
-		calls++
 		q := r.URL.Query()
-		if r.URL.Path != "/v1/admin/leases" || q.Get("state") != "active" || q.Get("limit") != "100" || q.Get("pagination") != "keyset-v1" || q.Get("projection") != "summary" {
+		if r.URL.Path != "/v1/admin/leases" || q.Get("limit") != "100" || q.Get("pagination") != "keyset-v1" || q.Get("projection") != "summary" {
 			t.Errorf("unexpected request %s", r.URL)
 		}
 		res := map[string]any{"pagination": "keyset-v1", "leases": []CoordinatorLease{}}
+		if q.Get("state") == "provisioning" {
+			provisioningCalls.Add(1)
+			res["leases"] = []CoordinatorLease{{ID: "pending", State: "provisioning"}}
+			_ = json.NewEncoder(w).Encode(res)
+			return
+		}
+		activeCalls.Add(1)
+		if q.Get("state") != "active" {
+			t.Errorf("unexpected state in %s", r.URL)
+		}
 		switch q.Get("cursor") {
 		case "":
 			res["leases"] = []CoordinatorLease{{ID: "first", State: "active"}}
@@ -108,16 +124,25 @@ func TestListMachinesActiveAdminLeasesPagination(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Coordinator, cfg.CoordAdminToken = server.URL, "synthetic-admin"
 	backend := &coordinatorLeaseBackend{cfg: cfg, rt: Runtime{Stderr: &stderr}}
-	machines, ids, err := backend.listMachines(t.Context())
-	if err != nil || len(machines) != 1 || len(ids) != 2 || calls != 3 || stderr.Len() != 0 {
-		t.Fatalf("machines=%v ids=%v calls=%d err=%v warning=%s", machines, ids, calls, err, &stderr)
+	var servers []Server
+	err := backend.StreamList(t.Context(), ListRequest{All: true}, func(page ListPage) error {
+		servers = append(servers, page.Servers...)
+		return nil
+	})
+	if err != nil || len(servers) != 4 || activeCalls.Load() != 3 || provisioningCalls.Load() != 1 || stderr.Len() != 0 {
+		t.Fatalf("servers=%v active calls=%d provisioning calls=%d err=%v warning=%s", servers, activeCalls.Load(), provisioningCalls.Load(), err, &stderr)
 	}
-	if _, ok := ids["last"]; !ok {
-		t.Fatal("last page missing")
+	orphans := make(map[string]string, len(servers))
+	for _, server := range servers {
+		orphans[server.CloudID] = server.Labels["orphan"]
+	}
+	want := map[string]string{"first": "", "last": "", "pending": "", "unmatched": "orphan=no-active-lease"}
+	if !maps.Equal(orphans, want) {
+		t.Fatalf("orphan status=%v want %v", orphans, want)
 	}
 }
 
-func TestListMachinesActiveAdminLeasesLegacyAndFailureWarnings(t *testing.T) {
+func TestStreamListActiveAdminLeasesLegacyAndFailureWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		count   int
@@ -129,47 +154,78 @@ func TestListMachinesActiveAdminLeasesLegacyAndFailureWarnings(t *testing.T) {
 		{name: "failure", failure: true, warning: "warning: active lease lookup failed; orphan status unavailable: coordinator GET /v1/admin/leases?limit=100&pagination=keyset-v1&projection=summary&state=active: http 403: forbidden\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32
 			var stderr strings.Builder
+			leases := make([]CoordinatorLease, tc.count)
+			machines := make([]CoordinatorMachine, 0, tc.count+1)
+			for i := range leases {
+				id := fmt.Sprintf("lease-%d", i)
+				leases[i] = CoordinatorLease{ID: id, State: "active"}
+				machines = append(machines, CoordinatorMachine{ID: CoordinatorID(id), Labels: map[string]string{"lease": id}})
+			}
+			machines = append(machines, CoordinatorMachine{ID: "unmatched", Labels: map[string]string{"lease": "expired"}})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/pool" {
-					_ = json.NewEncoder(w).Encode(map[string]any{"machines": []CoordinatorMachine{{}}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"machines": machines})
 					return
 				}
-				calls++
+				q := r.URL.Query()
+				if r.URL.Path != "/v1/admin/leases" {
+					t.Errorf("unexpected request %s", r.URL)
+				}
+				if q.Get("state") == "provisioning" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"pagination": "keyset-v1", "leases": []CoordinatorLease{}})
+					return
+				}
+				call := calls.Add(1)
 				if tc.failure {
 					http.Error(w, "forbidden", http.StatusForbidden)
 					return
 				}
-				if calls == 1 {
-					if r.URL.Query().Get("pagination") != "keyset-v1" {
+				if call == 1 {
+					if q.Get("pagination") != "keyset-v1" {
 						t.Error("missing negotiation")
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"leases": []CoordinatorLease{}})
 					return
 				}
-				if calls != 2 || r.URL.Query().Get("limit") != "500" || r.URL.Query().Get("pagination") != "" || r.URL.Query().Get("state") != "active" {
-					t.Errorf("unexpected legacy call %d %s", calls, r.URL)
-				}
-				leases := make([]CoordinatorLease, tc.count)
-				for i := range leases {
-					leases[i] = CoordinatorLease{ID: fmt.Sprintf("lease-%d", i), State: "active"}
+				if call != 2 || q.Get("limit") != "500" || q.Get("pagination") != "" || q.Get("state") != "active" {
+					t.Errorf("unexpected legacy call %d %s", call, r.URL)
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"leases": leases})
 			}))
 			defer server.Close()
 			cfg := baseConfig()
+			cfg.Provider = ""
 			cfg.Coordinator, cfg.CoordAdminToken = server.URL, "synthetic-admin"
 			backend := &coordinatorLeaseBackend{cfg: cfg, rt: Runtime{Stderr: &stderr}}
-			machines, ids, err := backend.listMachines(t.Context())
-			if err != nil || len(machines) != 1 || len(ids) != tc.count {
-				t.Fatalf("machines=%v ids=%d err=%v", machines, len(ids), err)
+			var servers []Server
+			err := backend.StreamList(t.Context(), ListRequest{All: true}, func(page ListPage) error {
+				servers = append(servers, page.Servers...)
+				return nil
+			})
+			if err != nil || len(servers) != len(machines) {
+				t.Fatalf("servers=%d want %d, err=%v", len(servers), len(machines), err)
 			}
 			if stderr.String() != tc.warning {
 				t.Fatalf("warning=%q want %q", stderr.String(), tc.warning)
 			}
-			if tc.failure && (ids != nil || calls != 1) {
-				t.Fatalf("ids=%v calls=%d", ids, calls)
+			for i, lease := range leases {
+				if server := servers[i]; server.CloudID != lease.ID || server.Labels["orphan"] != "" {
+					t.Fatalf("matched lease %q emitted server %q with labels %v", lease.ID, server.CloudID, server.Labels)
+				}
+			}
+			inventory := servers[len(servers)-1]
+			if inventory.CloudID != "unmatched" {
+				t.Fatalf("last server=%q want unmatched inventory", inventory.CloudID)
+			}
+			orphan, available := inventory.Labels["orphan"]
+			if tc.failure {
+				if available || calls.Load() != 1 {
+					t.Fatalf("orphan available=%t calls=%d", available, calls.Load())
+				}
+			} else if orphan != "orphan=no-active-lease" || calls.Load() != 2 {
+				t.Fatalf("orphan=%q calls=%d", orphan, calls.Load())
 			}
 		})
 	}

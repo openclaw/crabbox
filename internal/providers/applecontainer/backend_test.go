@@ -1319,10 +1319,20 @@ func TestAppleContainerConfigShowSection(t *testing.T) {
 }
 
 func TestAppleContainerConfigShowSharedCanonicalCoverage(t *testing.T) {
+	var out bytes.Buffer
+	if err := (core.App{Stdout: &out, Stderr: io.Discard}).Run(t.Context(), []string{"providers", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatal(err)
+	}
 	owners := 0
 	coverage := map[string]int{}
-	for _, name := range core.RegisteredProviderNames() {
-		provider, err := core.ProviderFor(name)
+	for _, entry := range entries {
+		provider, err := core.ProviderFor(entry.Provider)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -39,7 +39,7 @@ func (b *coordinatorLeaseBackend) streamUserLeases(ctx context.Context, req List
 	})
 	for _, capped := range truncated {
 		if capped {
-			b.warnLegacyListLimit()
+			fmt.Fprintln(b.rt.Stderr, "warning: coordinator list reached its legacy 500-lease limit; older kept leases may be omitted; update the coordinator or inspect them by exact lease ID")
 			break
 		}
 	}
@@ -59,10 +59,6 @@ func currentCoordinatorLeases(leases []CoordinatorLease, provider string) []Coor
 		}
 	}
 	return redactCoordinatorLeaseListSecrets(current)
-}
-
-func (b *coordinatorLeaseBackend) warnLegacyListLimit() {
-	fmt.Fprintln(b.rt.Stderr, "warning: coordinator list reached its legacy 500-lease limit; older kept leases may be omitted; update the coordinator or inspect them by exact lease ID")
 }
 
 // The admin pool is a provider resource view, not a lease history view. Match

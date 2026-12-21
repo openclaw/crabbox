@@ -1,6 +1,8 @@
 package all
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
 	"io"
 	"reflect"
@@ -122,7 +124,7 @@ func TestManualBatchBCodespacesGenericTypeInput(t *testing.T) {
 
 func TestProviderActionsRunnerRestrictions(t *testing.T) {
 	restricted := map[string]bool{"local-container": true, "apple-container": true, "multipass": true, "serve": true, "utm": true, "ssh-host": true}
-	for _, name := range core.RegisteredProviderNames() {
+	for _, name := range allBuiltInProviderNames() {
 		provider, err := core.ProviderFor(name)
 		if err != nil {
 			t.Fatal(err)
@@ -141,7 +143,7 @@ func TestProviderAuthenticationDeclarations(t *testing.T) {
 		"local_context": true, "external_contract": true, "shared_secret": true,
 		"identity_token": true, "coordinator": true, "none": true,
 	}
-	names := core.RegisteredProviderNames()
+	names := allBuiltInProviderNames()
 	if len(names) == 0 {
 		t.Fatal("no providers registered")
 	}
@@ -762,7 +764,20 @@ func TestAppleVMRegistersAsBuiltInProvider(t *testing.T) {
 }
 
 func TestAllBuiltInProviderNamesCoverRegistry(t *testing.T) {
-	want := core.RegisteredProviderNames()
+	var out bytes.Buffer
+	if err := (core.App{Stdout: &out, Stderr: io.Discard}).Run(t.Context(), []string{"providers", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		want = append(want, entry.Provider)
+	}
 	got := append([]string(nil), allBuiltInProviderNames()...)
 	slices.Sort(got)
 	slices.Sort(want)
@@ -1610,7 +1625,7 @@ func mustProvider(t *testing.T, name string) core.Provider {
 
 func TestClassSpecsReportCompleteShapesForEveryClass(t *testing.T) {
 	seen := 0
-	for _, providerName := range core.RegisteredProviderNames() {
+	for _, providerName := range allBuiltInProviderNames() {
 		provider, err := core.ProviderFor(providerName)
 		if err != nil {
 			t.Fatalf("ProviderFor(%q): %v", providerName, err)

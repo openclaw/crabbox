@@ -380,7 +380,7 @@ func resolvePondPeers(ctx context.Context, rt Runtime, pond, provider string, fl
 //   - none — Blacksmith and providers with no Crabbox bridge adapter.
 //     Surfaced with a documented note so doctor stays honest.
 func resolvePondPeersForProvider(ctx context.Context, rt Runtime, provider string, claims []leaseClaim, flags pondPeersFlags) ([]BridgePeer, error) {
-	class := providerTransportClass(provider)
+	class := providerCapabilities(provider).Primary()
 	peers := make([]BridgePeer, 0, len(claims))
 	var deferredBridgeErr error
 	var bridge BridgeProvider
@@ -394,7 +394,7 @@ func resolvePondPeersForProvider(ctx context.Context, rt Runtime, provider strin
 		if useBridge {
 			if !bridgeLoaded {
 				bridgeLoaded = true
-				bridge, bridgeLoadErr = loadBridgeProvider(provider, rt)
+				bridge, bridgeLoadErr = loadBridgeProviderFunc(provider, rt)
 			}
 			if (caps.Tailscale || caps.TailscaleEgress) && claimHasTailscaleMetadata(claim) && bridgeLoadErr == nil {
 				if validator, ok := bridge.(TailnetPeerValidator); ok {
@@ -599,23 +599,6 @@ func bridgePeerFromClaim(claim leaseClaim, class string) BridgePeer {
 	return peer
 }
 
-// providerTransportClass returns the *primary* (recommended) transport for a
-// provider. It used to hardcode a 1:1 mapping; that's now derived from the
-// provider's capability set so a single provider can advertise multiple
-// planes (Hetzner has both Tailscale and SSH-mesh) and the recommended one is
-// picked deterministically.
-//
-// Most call sites in `pond peers` and the doctor reachability matrix still
-// want one value per peer for single-valued reporting; those keep using this
-// function. The full set of available transports is exposed via
-// `providerCapabilities(p).Available()` and surfaced on
-// `BridgePeer.Transports` so callers that want the multi-transport view
-// (e.g. `pond connect` deciding which members it can SSH into regardless of
-// whether they ALSO support Tailscale) read the capabilities directly.
-func providerTransportClass(provider string) string {
-	return providerCapabilities(provider).Primary()
-}
-
 func cloneStringMap(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil
@@ -654,10 +637,6 @@ func filterClaimsForPond(claims []leaseClaim, pond, provider string) []leaseClai
 // package var so unit tests can inject a fake bridge without going through
 // provider registration. Production code lets it default to the real lookup.
 var loadBridgeProviderFunc = realLoadBridgeProvider
-
-func loadBridgeProvider(provider string, rt Runtime) (BridgeProvider, error) {
-	return loadBridgeProviderFunc(provider, rt)
-}
 
 func realLoadBridgeProvider(provider string, rt Runtime) (BridgeProvider, error) {
 	if strings.TrimSpace(provider) == "" {
