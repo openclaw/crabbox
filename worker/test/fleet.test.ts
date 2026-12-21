@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Script, createContext } from "node:vm";
@@ -168,6 +169,7 @@ import {
   leaseUsage,
   type UsageGroup,
 } from "../src/usage";
+import * as workspaceSSH from "../src/workspace-ssh";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
 import { withProviderHTTP } from "./fixtures/provider-http";
 
@@ -9736,12 +9738,14 @@ describe("fleet lease identity and idle", () => {
         ),
       },
       {
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
         CRABBOX_PUBLIC_URL: "https://crabbox.example.com",
         CRABBOX_WORKSPACE_SSH_PUBLIC_KEY: "ssh-ed25519 workspace-test",
         CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-private-key",
       },
     );
     const headers = {
+      "x-crabbox-auth": "proxy",
       "x-crabbox-owner": "alice@example.com",
       "x-crabbox-org": "example-org",
     };
@@ -9984,6 +9988,7 @@ describe("fleet lease identity and idle", () => {
     const otherOwnerNativeVNC = await fleet.fetch(
       request("POST", `/v1/workspaces/${body.id}/connections/native-vnc`, {
         headers: {
+          "x-crabbox-auth": "proxy",
           "x-crabbox-owner": "bob@example.com",
           "x-crabbox-org": "example-org",
         },
@@ -11056,12 +11061,366 @@ describe("fleet lease identity and idle", () => {
     expect(internals.workspaceTerminals.has(key)).toBe(false);
   });
 
+  describe("managed workspace session grants", () => {
+    const org = "example-org";
+    const workspaceID = "workspace-session";
+    const path = `/v1/workspaces/${workspaceID}`;
+    const modes = ["terminal", "native-vnc"] as const;
+
+    async function fixture(tokenTTL = 3600, leaseTTL = 1800) {
+      const storage = new MemoryStorage();
+      const runtime = new FakeCoordinatorRuntime(storage);
+      const env = {
+        CRABBOX_PUBLIC_URL: "https://crabbox.test",
+        CRABBOX_SESSION_SECRET: "workspace-session-test",
+        CRABBOX_DEFAULT_ORG: org,
+        CRABBOX_GITHUB_ALLOWED_ORG: org,
+        CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS: "0",
+        CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-key",
+        CRABBOX_RUNTIME_ADAPTER_OWNER: testGitHubOwner,
+        CRABBOX_RUNTIME_ADAPTER_TOKEN: "adapter-credential",
+        CRABBOX_SHARED_TOKEN: "shared-credential",
+        CRABBOX_SHARED_OWNER: testGitHubOwner,
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
+        CRABBOX_TRUSTED_USER_ORG: org,
+        CRABBOX_ADMIN_TOKEN: "admin-credential",
+      };
+      const fleet = new FleetCoordinator(runtime, env as Env);
+      let membershipActive = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.hostname === "api.github.com" && url.pathname === "/user") {
+            return Response.json({ id: testGitHubAccountID });
+          }
+          if (
+            url.hostname === "api.github.com" &&
+            url.pathname === `/user/memberships/orgs/${org}`
+          ) {
+            return Response.json({
+              state: membershipActive ? "active" : "inactive",
+              organization: { login: org },
+            });
+          }
+          throw new Error("unexpected fixture request");
+        }),
+      );
+      const lease = testLease({
+        workspaceID,
+        owner: testGitHubOwner,
+        org,
+        expiresAt: new Date(Date.now() + leaseTTL * 1000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      storage.seed(workspaceFixtureKey(workspaceID, lease.owner, org), {
+        id: workspaceID,
+        leaseID: lease.id,
+        org: lease.org,
+        owner: lease.owner,
+        desktop: true,
+        sshHostKeySha256: "a".repeat(64),
+        provider: lease.provider,
+      });
+      const token = await issueUserToken(env as Env, {
+        owner: lease.owner,
+        ownerSource: "github-verified-email",
+        org,
+        login: "alice",
+        githubAccessToken: "fixture-credential",
+        ttlSeconds: tokenTTL,
+      });
+      const route = (incoming: Request) =>
+        routeCoordinatorRequest(incoming, env as Env, (forwarded) => fleet.fetch(forwarded), {
+          trustedProxy: true,
+        });
+      const ticket = async (credential = token) => {
+        const response = await route(
+          request("POST", path + "/connections/native-vnc", {
+            headers: { authorization: `Bearer ${credential}` },
+          }),
+        );
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { ticket: string }).ticket;
+      };
+      const consume = (value: string) =>
+        route(
+          request("GET", "/v1/native-vnc/handoff", {
+            headers: { authorization: `Bearer ${value}`, upgrade: "websocket" },
+          }),
+        );
+      const terminal = (credential = token) =>
+        route(
+          request("GET", path + "/terminal", {
+            headers: {
+              authorization: `Bearer ${credential}`,
+              upgrade: "websocket",
+              "x-crabbox-owner": testGitHubOwner,
+            },
+          }),
+        );
+      const logout = () =>
+        route(
+          request("POST", "/portal/logout", {
+            headers: { cookie: `__Host-crabbox_session=${token}`, origin: "https://crabbox.test" },
+          }),
+        );
+      const channel = Object.assign(new EventEmitter(), {
+        stderr: new EventEmitter(),
+        close: vi.fn<() => void>(),
+        write: vi.fn<(value: string | Uint8Array) => boolean>(() => true),
+      });
+      const client = Object.assign(new EventEmitter(), {
+        end: vi.fn<() => void>(),
+        shell: (_options: unknown, done: (error: null, stream: EventEmitter) => void) =>
+          done(null, channel),
+        forwardOut: (
+          _src: string,
+          _sport: number,
+          _dest: string,
+          _port: number,
+          done: (error: null, stream: EventEmitter) => void,
+        ) => done(null, channel),
+        exec: (_cmd: string, done: (error: null, stream: EventEmitter) => void) => {
+          const password = new EventEmitter();
+          done(null, password);
+          queueMicrotask(() => {
+            password.emit("data", new TextEncoder().encode("fixture-password"));
+            password.emit("close");
+          });
+        },
+      });
+      const connect = vi
+        .spyOn(workspaceSSH, "connectWorkspaceSSH")
+        .mockResolvedValue(
+          client as unknown as Awaited<ReturnType<typeof workspaceSSH.connectWorkspaceSSH>>,
+        );
+      const accept = vi.spyOn(runtime, "acceptEphemeralWebSocket");
+      onTestFinished(() => {
+        for (const [, handlers] of accept.mock.calls) handlers.close(1000, "test complete");
+        connect.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      });
+      const attach = async (mode: (typeof modes)[number], credential = token) => {
+        const response =
+          mode === "terminal"
+            ? await terminal(credential)
+            : await consume(await ticket(credential));
+        expect(response.ok).toBe(true);
+        const socket = runtime.createdSockets.at(-1)!;
+        const handlers = accept.mock.calls.at(-1)![1];
+        if (mode === "native-vnc") {
+          await vi.waitUntil(() =>
+            socket
+              .sentJSON()
+              .some(
+                (frame) => (frame as { schema: string }).schema === "crabbox/native-vnc-ready/v1",
+              ),
+          );
+          await handlers.message("start");
+        }
+        await vi.waitFor(() => expect(channel.listenerCount("data")).toBe(1));
+        if (mode === "terminal") await vi.waitUntil(() => channel.write.mock.calls.length > 0);
+        return { socket, handlers };
+      };
+      return {
+        storage,
+        lease,
+        token,
+        ticket,
+        consume,
+        logout,
+        attach,
+        route,
+        terminal,
+        channel,
+        client,
+        env,
+        runtime,
+        revokeMembership: () => {
+          membershipActive = false;
+        },
+      };
+    }
+
+    for (const mode of modes) {
+      it.each(["input", "output"] as const)(
+        `checks ${mode} %s after membership changes`,
+        async (direction) => {
+          const f = await fixture();
+          const { socket, handlers } = await f.attach(mode);
+          const send = vi.spyOn(socket, "send");
+          const frame = new Uint8Array([1, 2, 3]);
+          await handlers.message(frame.buffer);
+          await vi.waitFor(() => expect(f.channel.write).toHaveBeenCalledWith(frame));
+          f.channel.emit("data", frame);
+          await vi.waitFor(() => expect(send).toHaveBeenCalledWith(frame));
+          send.mockClear();
+          f.channel.write.mockClear();
+          f.revokeMembership();
+          vi.useFakeTimers({ toFake: ["Date"] });
+          vi.setSystemTime(Date.now() + 2000);
+          if (direction === "input") await handlers.message(frame.buffer);
+          else f.channel.emit("data", frame);
+          await vi.waitFor(() => expect(socket.closeReason).toBe("user access revoked"));
+          expect(socket.closeCode).toBe(1008);
+          expect(send).not.toHaveBeenCalled();
+          expect(f.channel.write).not.toHaveBeenCalled();
+          expect(f.client.end).toHaveBeenCalledOnce();
+          expect(f.channel.close).toHaveBeenCalledOnce();
+        },
+      );
+
+      it(`closes idle ${mode} on logout and rejects outstanding tickets`, async () => {
+        const f = await fixture();
+        const outstanding = await f.ticket();
+        const { socket } = await f.attach(mode);
+        expect((await f.logout()).ok).toBe(true);
+        expect(socket.closeReason).toBe("portal session ended");
+        expect(f.client.end).toHaveBeenCalledOnce();
+        expect((await f.consume(outstanding)).status).toBe(401);
+        const reissue = await f.route(
+          request("POST", path + "/connections/native-vnc", {
+            headers: { authorization: `Bearer ${f.token}` },
+          }),
+        );
+        expect(reissue.status).toBe(401);
+      });
+
+      it.each(["grant", "lease"])(
+        `expires the idle ${mode} at the earlier %s deadline`,
+        async (deadline) => {
+          vi.useFakeTimers();
+          const f = await fixture(deadline === "grant" ? 15 : 120, deadline === "lease" ? 15 : 120);
+          const { socket } = await f.attach(mode);
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(socket.closeCode).toBe(1008);
+          expect(socket.closeReason).toBe(
+            deadline === "lease" ? "workspace expired" : "user access expired",
+          );
+          expect(f.client.end).toHaveBeenCalledOnce();
+        },
+      );
+    }
+
+    it.each(modes)("delivers the final %s frame before normal channel close", async (mode) => {
+      const f = await fixture();
+      const { socket } = await f.attach(mode);
+      const sent = vi.spyOn(socket, "send");
+      const last = new Uint8Array([42]);
+      f.channel.emit("data", last);
+      f.channel.emit("close");
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1000));
+      expect(sent).toHaveBeenCalledWith(last);
+      expect(f.client.end).toHaveBeenCalledOnce();
+    });
+
+    it("withholds native VNC readiness if the issuer logs out while SSH reads the password", async () => {
+      const f = await fixture();
+      const password = new EventEmitter();
+      vi.spyOn(f.client, "exec").mockImplementation((_command, done) => done(null, password));
+      expect((await f.consume(await f.ticket())).ok).toBe(true);
+      await vi.waitUntil(() => password.listenerCount("data") > 0);
+      const socket = f.runtime.createdSockets[0]!;
+      expect((await f.logout()).ok).toBe(true);
+      password.emit("data", new TextEncoder().encode("fixture-password"));
+      password.emit("close");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(socket.closeReason).toBe("portal session ended");
+      expect(socket.sentJSON()).toEqual([]);
+    });
+
+    it("checks an idle terminal after membership is removed", async () => {
+      vi.useFakeTimers();
+      const f = await fixture();
+      const { socket } = await f.attach("terminal");
+      f.revokeMembership();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(socket.closeReason).toBe("user access revoked"));
+    });
+
+    it("closes an established terminal after shared credential rotation", async () => {
+      const f = await fixture();
+      const { socket, handlers } = await f.attach("terminal", f.env.CRABBOX_SHARED_TOKEN);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      f.env.CRABBOX_SHARED_TOKEN = "replacement";
+      f.channel.write.mockClear();
+      await handlers.message("after rotation");
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1008));
+      expect(f.channel.write).not.toHaveBeenCalled();
+    });
+
+    it("rechecks an existing admin grant after a new admin version reaches Fleet", async () => {
+      const f = await fixture();
+      const { socket } = await f.attach("terminal", f.env.CRABBOX_ADMIN_TOKEN);
+      f.env.CRABBOX_ADMIN_TOKEN = "replacement";
+      await f.route(request("GET", path, { headers: { authorization: "Bearer replacement" } }));
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      const sent = vi.spyOn(socket, "send");
+      f.channel.emit("data", new Uint8Array([1]));
+      await vi.waitFor(() => expect(socket.closeReason).toBe("admin access revoked"));
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it("binds native VNC service and proxy tickets to the issuing configuration", async () => {
+      const f = await fixture();
+      const proxy = await f.route(
+        request("POST", path + "/connections/native-vnc", {
+          headers: { "x-test-user": testGitHubOwner },
+        }),
+      );
+      expect(proxy.status).toBe(200);
+      const { ticket } = (await proxy.json()) as { ticket: string };
+      f.env.CRABBOX_TRUSTED_USER_HEADER = "replacement-header";
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect((await f.terminal(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN)).status).toBe(401);
+      const { socket } = await f.attach("native-vnc", f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.env.CRABBOX_RUNTIME_ADAPTER_OWNER = "another-owner";
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      const sent = vi.spyOn(socket, "send");
+      f.channel.emit("data", new Uint8Array([1]));
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1008));
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it("consumes a ticket once and rejects a revoked membership or legacy grant", async () => {
+      const f = await fixture();
+      const ticket = await f.ticket();
+      const key = `native-vnc-ticket:${ticket}`;
+      const stored = f.storage.value<Record<string, unknown>>(key)!;
+      expect(stored).toMatchObject({ auth: "github", portalSessionHash: await sha256Hex(f.token) });
+      expect(JSON.stringify(stored)).not.toContain(f.token);
+      f.revokeMembership();
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect(f.storage.value(key)).toBeUndefined();
+      f.storage.seed(key, { ...stored, auth: undefined });
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect(f.runtime.createdSockets).toHaveLength(0);
+    });
+
+    it("rejects a rotated service credential and a restricted lease at handoff", async () => {
+      const f = await fixture();
+      const first = await f.ticket(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN = "replacement";
+      expect((await f.consume(first)).status).toBe(401);
+      const second = await f.ticket(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.storage.seed(`runtime-adapter-requester-lease:v1:${f.lease.id}`, true);
+      expect((await f.consume(second)).status).toBe(401);
+      expect(f.runtime.createdSockets).toHaveLength(0);
+    });
+  });
+
   it("caps concurrent workspace terminal attachments before upgrading", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(
       storage,
       {},
       {
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
         CRABBOX_PUBLIC_URL: "https://crabbox.example.com",
         CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-private-key",
       },
@@ -11115,6 +11474,7 @@ describe("fleet lease identity and idle", () => {
         headers: {
           connection: "upgrade",
           upgrade: "websocket",
+          "x-crabbox-auth": "proxy",
           "x-crabbox-owner": lease.owner,
           "x-crabbox-org": "example-org",
         },

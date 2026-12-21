@@ -86,6 +86,7 @@ import {
   isAdminRequest,
   requestWithAuthContext,
   requestGitHubCredential,
+  scopedAdapterSecretOverlap,
   verifiedPortalTokenExpiresAtForRevocation,
   verifiedUserTokenExpiresAtForRevocation,
   type AdminGrantEnv,
@@ -236,6 +237,7 @@ import {
   legacyAlarmKey,
   setLegacyWake,
   type CoordinatorRuntime,
+  type CoordinatorSocketHandlers,
   type CoordinatorStorage,
   type CoordinatorStorageView,
 } from "./coordinator-runtime";
@@ -736,6 +738,7 @@ const workspaceSSHHostPublicKeyHeader = "x-crabbox-workspace-ssh-host-public-key
 const privateAWSWorkspaceWorkRoot = "/work/crabbox";
 const adminGrantRevalidationIntervalMs = 1_000;
 const userGrantRevalidationIntervalMs = 1_000;
+const workspaceIdleGrantRevalidationIntervalMs = 60_000;
 
 export const imageRouteDeadlineMs = 120_000;
 export const macHostRouteDeadlineMs = 120_000;
@@ -778,12 +781,17 @@ interface WebVNCPortalViewerSessionRecord extends PortalViewerSessionRecord {
   takeControl?: boolean;
 }
 
-interface NativeVNCTicketRecord {
+interface WorkspaceSessionGrant extends CachedBridgeGrant {
+  owner: string;
+  org: string;
+  admin: boolean;
+  issuer?: { kind: "runtime-adapter" | "proxy" | "shared"; version: string };
+}
+
+interface NativeVNCTicketRecord extends WorkspaceSessionGrant {
   ticket: string;
   workspaceID: string;
   leaseID: string;
-  owner: string;
-  org: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -1305,6 +1313,13 @@ export class FleetCoordinator {
   private readonly daytonaSnapshotBootstrapLocks = new KeyedAsyncMutex<string>();
   private readonly controlSockets = new Map<string, WebSocket>();
   private readonly failedControlSockets = new WeakSet<WebSocket>();
+  private readonly workspaceSessionClosers = new WeakMap<
+    WebSocket,
+    {
+      portalSessionHash: string | undefined;
+      close: (code: number, reason: string) => void;
+    }
+  >();
   private readonly workspaceTerminals = new Map<string, Set<WebSocket>>();
   private readonly restoredBridgeSockets = new Set<WebSocket>();
   private readonly adminGrantValidationTimes = new WeakMap<WebSocket, number>();
@@ -7386,7 +7401,7 @@ export class FleetCoordinator {
       );
     }
     if (method === "POST" && action === "connections" && connection === "native-vnc") {
-      return await this.createWorkspaceNativeVNCTicket(key, workspaceID);
+      return await this.createWorkspaceNativeVNCTicket(request, key, workspaceID);
     }
     if (method === "DELETE" && action === undefined) {
       const release = await this.state.runExclusive(async () => {
@@ -7447,7 +7462,101 @@ export class FleetCoordinator {
     return json({ error: "not_found" }, { status: 404 });
   }
 
+  private async workspaceSessionGrantForRequest(
+    request: Request,
+    nativeVNC = false,
+  ): Promise<WorkspaceSessionGrant | Response> {
+    const principal = await this.bridgeTicketPrincipalForRequest(request);
+    if (principal instanceof Response) return principal;
+    if (principal.auth === "github" || principal.admin) return principal;
+
+    const adapterToken = this.env.CRABBOX_RUNTIME_ADAPTER_TOKEN?.trim();
+    const adapter =
+      nativeVNC &&
+      principal.auth === "bearer" &&
+      adapterToken &&
+      timingSafeEqual(adapterToken, bearerToken(request));
+    const kind = adapter ? "runtime-adapter" : principal.auth === "proxy" ? "proxy" : "shared";
+    const version = await this.workspaceIssuerVersion(kind);
+    if (!version) return json({ error: "unauthorized" }, { status: 401 });
+    return { ...principal, issuer: { kind, version } };
+  }
+
+  private async workspaceIssuerVersion(kind: NonNullable<WorkspaceSessionGrant["issuer"]>["kind"]) {
+    const env = this.env;
+    switch (kind) {
+      case "runtime-adapter": {
+        const token = env.CRABBOX_RUNTIME_ADAPTER_TOKEN?.trim();
+        if (!token || scopedAdapterSecretOverlap(token, env)) return undefined;
+        return sha256Hex(
+          JSON.stringify([
+            token,
+            env.CRABBOX_RUNTIME_ADAPTER_OWNER,
+            env.CRABBOX_RUNTIME_ADAPTER_ORG || env.CRABBOX_DEFAULT_ORG,
+          ]),
+        );
+      }
+      case "shared":
+        if (!env.CRABBOX_SHARED_TOKEN || scopedAdapterSecretOverlap(env.CRABBOX_SHARED_TOKEN, env))
+          return undefined;
+        return sha256Hex(JSON.stringify([env.CRABBOX_SHARED_OWNER, env.CRABBOX_DEFAULT_ORG]));
+      case "proxy":
+        if (
+          !env.CRABBOX_TRUSTED_USER_HEADER ||
+          (env.CRABBOX_TRUSTED_PROXY_SECRET &&
+            scopedAdapterSecretOverlap(env.CRABBOX_TRUSTED_PROXY_SECRET, env))
+        )
+          return undefined;
+        return sha256Hex(
+          JSON.stringify([
+            env.CRABBOX_TRUSTED_USER_HEADER,
+            env.CRABBOX_TRUSTED_USER_ORG,
+            env.CRABBOX_TRUSTED_PROXY_CIDRS,
+            env.CRABBOX_TRUSTED_PROXY_SECRET,
+          ]),
+        );
+    }
+  }
+
+  private async workspaceLeaseGrantIsCurrent(grant: WorkspaceSessionGrant, lease: LeaseRecord) {
+    return (
+      grant.owner === lease.owner &&
+      sameOrgIdentityKey(grant.org, lease.org) &&
+      !this.leaseRequesterIsRestricted(lease) &&
+      !(await runtimeAdapterRequesterLeaseIsRestricted(this.state.storage, lease.id)) &&
+      !(grant.portalSessionHash && (await this.portalSessionIsRevoked(grant.portalSessionHash))) &&
+      (!grant.githubGrant || Date.parse(grant.githubGrant.expiresAt) > Date.now())
+    );
+  }
+
+  private async workspaceGrantFailure(grant: WorkspaceSessionGrant): Promise<string | undefined> {
+    if (typeof grant.admin !== "boolean" || !grant.auth) return "workspace authentication expired";
+    if (
+      grant.admin &&
+      !cachedAdminGrantIsCurrent(grant, await this.currentAdminGrantValidation())
+    ) {
+      return "admin access revoked";
+    }
+    if (grant.auth === "github") return this.githubBridgeGrantFailureReason(grant);
+    if (grant.auth === "bearer" && grant.admin) return undefined;
+    if (
+      !grant.issuer ||
+      !grant.issuer.version ||
+      grant.issuer.version !== (await this.workspaceIssuerVersion(grant.issuer.kind))
+    ) {
+      return "workspace credential revoked";
+    }
+    if (grant.auth === "proxy" && !grant.admin && grant.issuer.kind === "proxy") return undefined;
+    if (grant.auth === "bearer" && !grant.admin) {
+      if (grant.issuer.kind === "runtime-adapter") return undefined;
+      if (grant.issuer.kind === "shared" && (await this.sharedBridgeGrantIsCurrent(grant)))
+        return undefined;
+    }
+    return "workspace credential revoked";
+  }
+
   private async createWorkspaceNativeVNCTicket(
+    request: Request,
     key: string,
     workspaceID: string,
   ): Promise<Response> {
@@ -7458,6 +7567,10 @@ export class FleetCoordinator {
         { status: 409 },
       );
     }
+    const grant = await this.workspaceSessionGrantForRequest(request, true);
+    if (grant instanceof Response) return grant;
+    if (await this.workspaceGrantFailure(grant))
+      return json({ error: "unauthorized" }, { status: 401 });
     const result = await this.state.runExclusive(async () => {
       const workspace = await this.state.storage.get<WorkspaceRecord>(key);
       if (!workspace || workspace.prewarm || workspace.id !== workspaceID) return undefined;
@@ -7466,21 +7579,30 @@ export class FleetCoordinator {
       if (unavailable || !lease) {
         return { unavailable: unavailable ?? "workspace lease is unavailable" };
       }
+      if (!(await this.workspaceLeaseGrantIsCurrent(grant, lease))) {
+        return { unauthorized: true };
+      }
       const now = new Date();
       const ticket: NativeVNCTicketRecord = {
+        ...grant,
         ticket: newNativeVNCTicket(),
         workspaceID: workspace.id,
         leaseID: lease.id,
-        owner: workspace.owner,
-        org: workspace.org,
         createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + nativeVNCTicketTTLSeconds * 1000).toISOString(),
+        expiresAt: new Date(
+          Math.min(
+            now.getTime() + nativeVNCTicketTTLSeconds * 1000,
+            Date.parse(lease.expiresAt),
+            grant.githubGrant ? Date.parse(grant.githubGrant.expiresAt) : Infinity,
+          ),
+        ).toISOString(),
       };
       await this.cleanupExpiredNativeVNCTickets(now.getTime());
       await this.state.storage.put(nativeVNCTicketKey(ticket.ticket), ticket);
       return { ticket };
     });
     if (!result) return notFound();
+    if ("unauthorized" in result) return json({ error: "unauthorized" }, { status: 401 });
     if ("unavailable" in result) {
       return json(
         { error: "native_vnc_unavailable", message: result.unavailable },
@@ -7507,89 +7629,54 @@ export class FleetCoordinator {
     if (!validNativeVNCTicket(token)) {
       return json({ error: "native_vnc_ticket_required" }, { status: 401 });
     }
-    const lease = await this.state.runExclusive(async () => {
-      const key = nativeVNCTicketKey(token);
-      const ticket = await this.state.storage.get<NativeVNCTicketRecord>(key);
-      await this.state.storage.delete(key);
-      if (
-        !ticket ||
-        ticket.ticket !== token ||
-        !isCurrentOrgKey(ticket.org) ||
-        Date.parse(ticket.expiresAt) <= Date.now()
-      ) {
-        return undefined;
-      }
-      const workspace = await this.state.storage.get<WorkspaceRecord>(
-        workspaceKey(ticket.owner, ticket.org, ticket.workspaceID),
-      );
-      const current = workspace ? await this.getLease(ticket.leaseID) : undefined;
-      return workspace &&
-        current &&
-        isCurrentOrgKey(workspace.org) &&
-        isCurrentOrgKey(current.org) &&
-        workspaceOwnsLease(workspace, current)
-        ? { workspace, lease: current }
-        : undefined;
-    });
-    if (!lease) return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
-    const unavailable = workspaceNativeVNCError(lease.workspace, lease.lease, this.env);
-    if (unavailable) {
-      return json({ error: "native_vnc_unavailable", message: unavailable }, { status: 409 });
+    const ticket = await this.state.take<NativeVNCTicketRecord>(nativeVNCTicketKey(token));
+    if (
+      !ticket ||
+      ticket.ticket !== token ||
+      !isCurrentOrgKey(ticket.org) ||
+      !(Date.parse(ticket.expiresAt) > Date.now()) ||
+      (await this.workspaceGrantFailure(ticket))
+    ) {
+      return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
     }
-    const key = workspaceKey(lease.workspace.owner, lease.workspace.org, lease.workspace.id);
-    const admission = await this.state.runExclusive(async () => {
-      const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(key);
-      const currentLease = currentWorkspace
-        ? await this.getLease(currentWorkspace.leaseID)
-        : undefined;
-      const currentUnavailable = currentWorkspace
-        ? workspaceNativeVNCError(currentWorkspace, currentLease, this.env)
-        : "workspace is unavailable";
+    const key = workspaceKey(ticket.owner, ticket.org, ticket.workspaceID);
+    return await this.state.runExclusive(async () => {
+      const workspace = await this.state.storage.get<WorkspaceRecord>(key);
+      const lease = await this.getLease(ticket.leaseID);
       if (
-        currentUnavailable ||
-        !currentWorkspace ||
-        !currentLease ||
-        currentLease.id !== lease.lease.id
+        !workspace ||
+        workspace.prewarm ||
+        workspace.id !== ticket.workspaceID ||
+        !lease ||
+        !workspaceOwnsLease(workspace, lease) ||
+        !(await this.workspaceLeaseGrantIsCurrent(ticket, lease)) ||
+        !(Date.parse(ticket.expiresAt) > Date.now())
       ) {
-        return {
-          error: "unavailable" as const,
-          message: currentUnavailable ?? "workspace lease changed",
-        };
+        return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
       }
-      if (this.workspaceConnectionLimitReached(key, lease.workspace.owner, lease.workspace.org)) {
-        return { error: "limit" as const };
+      const unavailable = workspaceNativeVNCError(workspace, lease, this.env);
+      if (unavailable)
+        return json({ error: "native_vnc_unavailable", message: unavailable }, { status: 409 });
+      if (this.workspaceConnectionLimitReached(key, ticket.owner, ticket.org)) {
+        return json(
+          { error: "native_vnc_connection_limit", message: "workspace connection limit reached" },
+          { status: 429, headers: { "retry-after": "5" } },
+        );
       }
       const upgrade = this.state.createWebSocketUpgrade({
         maxPayload: workspaceTerminalMaxBufferedBytes,
       });
       this.trackWorkspaceTerminal(key, upgrade.socket);
-      return { upgrade, workspace: currentWorkspace, lease: currentLease };
-    });
-    if ("error" in admission && admission.error === "unavailable") {
-      return json({ error: "native_vnc_unavailable", message: admission.message }, { status: 409 });
-    }
-    if ("error" in admission) {
-      return json(
-        {
-          error: "native_vnc_connection_limit",
-          message: "workspace connection limit reached",
-        },
-        { status: 429, headers: { "retry-after": "5" } },
+      void this.connectWorkspaceNativeVNC(upgrade.socket, key, workspace, lease, ticket).catch(
+        (error) =>
+          closeSocket(
+            upgrade.socket,
+            1011,
+            boundedSocketReason(coordinatorErrorMessage(this.env, error)),
+          ),
       );
-    }
-    void this.connectWorkspaceNativeVNC(
-      admission.upgrade.socket,
-      key,
-      admission.workspace,
-      admission.lease,
-    ).catch((error) =>
-      closeSocket(
-        admission.upgrade.socket,
-        1011,
-        boundedSocketReason(coordinatorErrorMessage(this.env, error)),
-      ),
-    );
-    return admission.upgrade.response;
+      return upgrade.response;
+    });
   }
 
   private async connectWorkspaceNativeVNC(
@@ -7597,6 +7684,7 @@ export class FleetCoordinator {
     workspaceKeyValue: string,
     workspace: WorkspaceRecord,
     lease: LeaseRecord,
+    grant: WorkspaceSessionGrant,
   ): Promise<void> {
     const privateKey = this.env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?.trim();
     const expectedHostKey = workspace.sshHostKeySha256;
@@ -7609,17 +7697,15 @@ export class FleetCoordinator {
     let channel: ClientChannel | undefined;
     let closed = false;
     let started = false;
-    let resolveStart: (() => void) | undefined;
-    let rejectStart: ((error: Error) => void) | undefined;
+
     let inputQueue = Promise.resolve();
     let queuedInputBytes = 0;
     let queuedInputFrames = 0;
-    const start = new Promise<void>((resolve, reject) => {
-      resolveStart = resolve;
-      rejectStart = reject;
+    let settleStart!: (started: boolean) => void;
+    const start = new Promise<boolean>((resolve) => {
+      settleStart = resolve;
     });
     let startTimer: ReturnType<typeof setTimeout> | undefined;
-    let expiryTimer: ReturnType<typeof setTimeout>;
     const clearStartTimer = () => {
       const timer = startTimer;
       startTimer = undefined;
@@ -7629,26 +7715,23 @@ export class FleetCoordinator {
       if (closed) return;
       closed = true;
       clearStartTimer();
-      clearTimeout(expiryTimer);
+      session.stop();
       this.untrackWorkspaceTerminal(workspaceKeyValue, socket);
-      rejectStart?.(new Error(reason));
+      settleStart(false);
       channel?.close();
       connectingClient?.end();
       client?.end();
       closeSocket(socket, code, boundedSocketReason(reason));
     };
-    expiryTimer = setTimeout(
-      () => close(1008, "workspace expired"),
-      Math.min(Math.max(0, Date.parse(lease.expiresAt) - Date.now()), 2_147_483_647),
-    );
-    this.state.acceptEphemeralWebSocket(socket, {
+    const session = this.watchWorkspaceSession(socket, grant, lease, close);
+    const handlers: CoordinatorSocketHandlers = {
       message: (data) => {
         if (closed) return;
         if (!started) {
           if (data === "start") {
             started = true;
             clearStartTimer();
-            resolveStart?.();
+            settleStart(true);
           } else {
             close(1008, "native VNC start required");
           }
@@ -7668,6 +7751,7 @@ export class FleetCoordinator {
           .then(async () => {
             try {
               const value = await workspaceTerminalMessage(data);
+              if (!(await session.current()) || closed) return;
               if (typeof value === "string") throw new Error("native VNC binary frame required");
               if (channel) await writeWorkspaceTerminalChannel(channel, value);
               return undefined;
@@ -7680,9 +7764,11 @@ export class FleetCoordinator {
       },
       close: () => close(1000, "native VNC closed"),
       error: () => close(1011, "native VNC websocket error"),
-    });
+    };
 
     try {
+      this.state.acceptEphemeralWebSocket(socket, handlers);
+      if (!(await session.current()) || closed) return;
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
         kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
@@ -7691,7 +7777,9 @@ export class FleetCoordinator {
         },
       });
       connectingClient = undefined;
+      if (!(await session.current()) || closed) return;
       const password = await readWorkspaceVNCPassword(client, lease);
+      if (!(await session.current()) || closed) return;
       const username = lease.target === "windows" || lease.target === "macos" ? lease.sshUser : "";
       socket.send(
         JSON.stringify({
@@ -7701,31 +7789,53 @@ export class FleetCoordinator {
           password,
         }),
       );
-      startTimer = setTimeout(
-        () => rejectStart?.(new Error("native VNC viewer did not connect")),
-        30_000,
-      );
-      await start;
-      if (closed) return;
+      startTimer = setTimeout(() => close(1011, "native VNC viewer did not connect"), 30_000);
+      if (!(await start) || !(await session.current()) || closed) return;
+      clearStartTimer();
       const connectedClient = client;
       channel = await new Promise<ClientChannel>((resolve, reject) => {
         connectedClient.forwardOut("127.0.0.1", 0, "127.0.0.1", 5900, (error, opened) =>
           error ? reject(error) : resolve(opened),
         );
       });
+      if (closed) {
+        channel.close();
+        return;
+      }
+      if (!(await session.current()) || closed) return;
+      let queuedOutputBytes = 0;
+      let queuedOutputFrames = 0;
+      let outputQueue = Promise.resolve();
       channel.on("data", (data: Uint8Array) => {
         if (closed || socket.readyState !== WebSocket.OPEN) return;
         if (
-          data.byteLength > workspaceTerminalMaxBufferedBytes ||
-          workspaceTerminalSocketBufferedBytes(socket) + data.byteLength >
+          queuedOutputFrames >= workspaceTerminalMaxBufferedFrames ||
+          workspaceTerminalSocketBufferedBytes(socket) + queuedOutputBytes + data.byteLength >
             workspaceTerminalMaxBufferedBytes
         ) {
           close(1009, "native VNC output buffer exceeded");
           return;
         }
-        socket.send(data.slice());
+        if (queuedOutputFrames === 0 && session.cached()) {
+          socket.send(data.slice());
+          return;
+        }
+        const frame = new Uint8Array(data);
+        queuedOutputBytes += frame.byteLength;
+        queuedOutputFrames++;
+        outputQueue = outputQueue
+          .then(async () => {
+            if ((await session.current()) && !closed) socket.send(frame);
+            queuedOutputBytes -= frame.byteLength;
+            queuedOutputFrames--;
+            return undefined;
+          })
+          .catch((error) => close(1011, coordinatorErrorMessage(this.env, error)));
       });
-      channel.once("close", () => close(1000, "native VNC tunnel closed"));
+      channel.once("close", () => {
+        if (queuedOutputFrames === 0) close(1000, "native VNC tunnel closed");
+        else void outputQueue.then(() => close(1000, "native VNC tunnel closed"));
+      });
       connectedClient.once("close", () => close(1011, "SSH connection closed"));
       connectedClient.once("error", (error) =>
         close(1011, coordinatorErrorMessage(this.env, error)),
@@ -7818,6 +7928,10 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const key = workspaceKey(owner, org, workspaceID);
+    const grant = await this.workspaceSessionGrantForRequest(request);
+    if (grant instanceof Response) return grant;
+    if (await this.workspaceGrantFailure(grant))
+      return json({ error: "unauthorized" }, { status: 401 });
     return await this.state.runExclusive(async () => {
       const workspace = await this.state.storage.get<WorkspaceRecord>(key);
       if (
@@ -7840,6 +7954,8 @@ export class FleetCoordinator {
           { status: 409 },
         );
       }
+      if (!(await this.workspaceLeaseGrantIsCurrent(grant, lease)))
+        return json({ error: "unauthorized" }, { status: 401 });
       if (this.workspaceConnectionLimitReached(key, owner, org)) {
         return json(
           {
@@ -7855,7 +7971,7 @@ export class FleetCoordinator {
       });
       const socket = upgrade.socket;
       this.trackWorkspaceTerminal(key, socket);
-      void this.connectWorkspaceTerminal(socket, key, workspace, lease).catch((error) => {
+      void this.connectWorkspaceTerminal(socket, key, workspace, lease, grant).catch((error) => {
         closeSocket(socket, 1011, boundedSocketReason(coordinatorErrorMessage(this.env, error)));
       });
       return upgrade.response;
@@ -7867,6 +7983,7 @@ export class FleetCoordinator {
     workspaceKeyValue: string,
     workspace: WorkspaceRecord,
     lease: LeaseRecord,
+    grant: WorkspaceSessionGrant,
   ): Promise<void> {
     const privateKey = this.env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?.trim();
     const expectedHostKey = workspace.sshHostKeySha256;
@@ -7891,21 +8008,17 @@ export class FleetCoordinator {
     let inputQueue = Promise.resolve();
     let terminalReady = false;
     let closed = false;
-    const expiresIn = Math.max(0, Date.parse(lease.expiresAt) - Date.now());
-    const expiryTimer = setTimeout(
-      () => close(1008, "workspace expired"),
-      Math.min(expiresIn, 2_147_483_647),
-    );
     const close = (code: number, reason: string) => {
       if (closed) return;
       closed = true;
-      clearTimeout(expiryTimer);
+      session.stop();
       this.untrackWorkspaceTerminal(workspaceKeyValue, socket);
       channel?.close();
       connectingClient?.end();
       client?.end();
       closeSocket(socket, code, boundedSocketReason(reason));
     };
+    const session = this.watchWorkspaceSession(socket, grant, lease, close);
     const writeInput = async (value: string | Uint8Array) => {
       const length = workspaceTerminalDataLength(value);
       if (channel && terminalReady) {
@@ -7919,7 +8032,7 @@ export class FleetCoordinator {
       }
       pending.push(value);
     };
-    this.state.acceptEphemeralWebSocket(socket, {
+    const handlers: CoordinatorSocketHandlers = {
       message: (data) => {
         if (closed) return;
         const length = workspaceTerminalDataLength(data);
@@ -7937,6 +8050,7 @@ export class FleetCoordinator {
           .then(async () => {
             try {
               const value = await workspaceTerminalMessage(data);
+              if (!(await session.current()) || closed) return;
               if (typeof value === "string") {
                 const size = workspaceTerminalResize(value);
                 if (size) {
@@ -7962,9 +8076,11 @@ export class FleetCoordinator {
       },
       close: () => close(1000, "terminal closed"),
       error: () => close(1011, "terminal websocket error"),
-    });
+    };
 
     try {
+      this.state.acceptEphemeralWebSocket(socket, handlers);
+      if (!(await session.current()) || closed) return;
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
         kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
@@ -7973,7 +8089,7 @@ export class FleetCoordinator {
         },
       });
       connectingClient = undefined;
-      if (closed) return;
+      if (!(await session.current()) || closed) return;
       const connectedClient = client;
 
       channel = await new Promise<ClientChannel>((resolve, reject) => {
@@ -7982,8 +8098,14 @@ export class FleetCoordinator {
           (error, opened) => (error ? reject(error) : resolve(opened)),
         );
       });
+      if (closed) {
+        channel.close();
+        return;
+      }
+      if (!(await session.current()) || closed) return;
       const output: Uint8Array[] = [];
       let outputFlushing = false;
+      let processExited = false;
       const updateOutputBackpressure = () => {
         const bufferedBytes = queuedOutputBytes + unacknowledgedOutputBytes;
         if (!outputPaused && bufferedBytes >= workspaceTerminalMaxBufferedBytes / 2) {
@@ -8000,7 +8122,7 @@ export class FleetCoordinator {
         outputFlushing = true;
         try {
           const data = output.shift();
-          if (!closed && socket.readyState === WebSocket.OPEN && data) {
+          if (data && (session.cached() || (await session.current())) && !closed) {
             if (
               workspaceTerminalSocketBufferedBytes(socket) + data.byteLength >
               workspaceTerminalMaxBufferedBytes
@@ -8028,7 +8150,7 @@ export class FleetCoordinator {
             unacknowledgedOutputBytes < workspaceTerminalMaxBufferedBytes
           ) {
             void flushOutput();
-          }
+          } else if (processExited) close(1000, "terminal process exited");
         }
       };
       acknowledgeOutput = (bytes) => {
@@ -8061,7 +8183,10 @@ export class FleetCoordinator {
       };
       channel.on("data", sendOutput);
       channel.stderr.on("data", sendOutput);
-      channel.once("close", () => close(1000, "terminal process exited"));
+      channel.once("close", () => {
+        processExited = true;
+        if (!outputFlushing) close(1000, "terminal process exited");
+      });
       connectedClient.once("close", () => close(1011, "SSH connection closed"));
       connectedClient.once("error", (error) =>
         close(1011, coordinatorErrorMessage(this.env, error)),
@@ -8073,7 +8198,7 @@ export class FleetCoordinator {
       const terminalChannel = channel;
       const flushPending = async (): Promise<void> => {
         const value = pending.shift();
-        if (value === undefined) return;
+        if (value === undefined || !(await session.current()) || closed) return;
         pendingBytes -= workspaceTerminalDataLength(value);
         await writeWorkspaceTerminalChannel(terminalChannel, value);
         await flushPending();
@@ -8084,6 +8209,72 @@ export class FleetCoordinator {
       close(1011, coordinatorErrorMessage(this.env, error));
       throw error;
     }
+  }
+
+  private watchWorkspaceSession(
+    socket: WebSocket,
+    grant: WorkspaceSessionGrant,
+    lease: LeaseRecord,
+    close: (code: number, reason: string) => void,
+  ) {
+    this.workspaceSessionClosers.set(socket, { portalSessionHash: grant.portalSessionHash, close });
+    const leaseExpiry = Date.parse(lease.expiresAt);
+    const grantExpiry = grant.githubGrant ? Date.parse(grant.githubGrant.expiresAt) : Infinity;
+    const deadline = Math.min(leaseExpiry, grantExpiry);
+    const expire = () =>
+      close(1008, leaseExpiry <= grantExpiry ? "workspace expired" : "user access expired");
+    const expiryTimer = setTimeout(
+      expire,
+      Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647),
+    );
+    const open = () =>
+      this.workspaceSessionClosers.has(socket) && socket.readyState === WebSocket.OPEN;
+    let validUntil = 0;
+    let checking: Promise<void> | undefined;
+    const validate = async () => {
+      const currentLease = await this.getLease(lease.id);
+      if (
+        !currentLease ||
+        currentLease.workspaceID !== lease.workspaceID ||
+        currentLease.state !== "active"
+      ) {
+        close(1008, "workspace stopping");
+        return;
+      }
+      if (Date.parse(currentLease.expiresAt) <= Date.now()) {
+        close(1008, "workspace expired");
+        return;
+      }
+      const failure = await this.workspaceGrantFailure(grant);
+      if (failure) close(1008, failure);
+      else if (!(await this.workspaceLeaseGrantIsCurrent(grant, currentLease)))
+        close(1008, "workspace access revoked");
+      else validUntil = Date.now() + userGrantRevalidationIntervalMs;
+    };
+    const current = async () => {
+      if (!open()) return false;
+      if (Date.now() < deadline && Date.now() >= validUntil) {
+        checking ??= validate()
+          .catch(() => close(1008, "workspace authorization unavailable"))
+          .finally(() => {
+            checking = undefined;
+          });
+        await checking;
+      }
+      if (Date.now() >= deadline) expire();
+      return open();
+    };
+    const idleCheck = setInterval(() => void current(), workspaceIdleGrantRevalidationIntervalMs);
+    const cached = () => open() && Date.now() < Math.min(deadline, validUntil);
+    return {
+      current,
+      cached,
+      stop: () => {
+        clearInterval(idleCheck);
+        clearTimeout(expiryTimer);
+        this.workspaceSessionClosers.delete(socket);
+      },
+    };
   }
 
   private trackWorkspaceTerminal(key: string, socket: WebSocket): void {
@@ -8130,7 +8321,9 @@ export class FleetCoordinator {
     if (!sockets) return;
     this.workspaceTerminals.delete(key);
     for (const socket of sockets) {
-      closeSocket(socket, code, boundedSocketReason(reason));
+      const session = this.workspaceSessionClosers.get(socket);
+      if (session) session.close(code, reason);
+      else closeSocket(socket, code, boundedSocketReason(reason));
     }
   }
 
@@ -13528,18 +13721,13 @@ export class FleetCoordinator {
       if (verifiedTokenExpiresAt) {
         const portalSessionHash = await sha256Hex(token);
         const now = new Date();
-        const tokenExpiresAt = Date.parse(verifiedTokenExpiresAt);
-        const revocationExpiresAt = now.getTime() + codeViewerSessionTTLSeconds * 1000;
-        const expiresAt = Number.isFinite(tokenExpiresAt)
-          ? Math.min(revocationExpiresAt, tokenExpiresAt)
-          : revocationExpiresAt;
         await this.bridgeTicketLock.run(async () => {
           await this.state.storage.put<CodeViewerSessionRevocationRecord>(
             codeViewerSessionRevocationKey(portalSessionHash),
             {
               portalSessionHash,
               createdAt: now.toISOString(),
-              expiresAt: new Date(expiresAt).toISOString(),
+              expiresAt: verifiedTokenExpiresAt,
             },
           );
           await this.closeBridgesForPortalSession(portalSessionHash);
@@ -13838,6 +14026,13 @@ export class FleetCoordinator {
   }
 
   private async closeBridgesForPortalSession(portalSessionHash: string): Promise<void> {
+    for (const sockets of this.workspaceTerminals.values()) {
+      for (const socket of sockets) {
+        const session = this.workspaceSessionClosers.get(socket);
+        if (session?.portalSessionHash === portalSessionHash)
+          session.close(1008, "portal session ended");
+      }
+    }
     for (const socket of this.controlSockets.values()) {
       const attachment = this.bridgeAttachment(socket);
       if (attachment?.kind === "control" && attachment.portalSessionHash === portalSessionHash) {
