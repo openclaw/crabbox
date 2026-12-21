@@ -238,7 +238,7 @@ func TestCreateInstanceBuildsLaunchArgsAndCloudInit(t *testing.T) {
 		{Key: "my-app/linux node24 lock", Path: "/var/cache/crabbox/pnpm"},
 	}
 
-	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "cbx_123", "blue-lobster", "ssh-ed25519 AAAA test"); err != nil {
+	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "ssh-ed25519 AAAA test"); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.calls) == 0 {
@@ -303,7 +303,7 @@ func TestCreateInstanceFallsBackToClassicMountsForDarwinVirtualBox(t *testing.T)
 	cfg := b.configForRun()
 	cfg.Cache.Volumes = []core.CacheVolumeConfig{{Key: "gomod", Path: "/var/cache/crabbox/go"}}
 
-	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "cbx_123", "blue-lobster", "PUB"); err != nil {
+	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "PUB"); err != nil {
 		t.Fatal(err)
 	}
 	args := recordedArgsForCommand(t, runner, "launch")
@@ -717,7 +717,7 @@ func TestLaunchTimeoutFlagParsesDuration(t *testing.T) {
 func TestNoPrivateKeyMaterialInLaunchArgs(t *testing.T) {
 	runner := &recordingRunner{responses: map[string]core.LocalCommandResult{"launch": {}}}
 	b := testBackend(runner)
-	if err := b.createInstance(context.Background(), b.configForRun(), "crabbox-blue-1234abcd", "cbx_123", "blue-lobster", "PUBLIC-KEY"); err != nil {
+	if err := b.createInstance(context.Background(), b.configForRun(), "crabbox-blue-1234abcd", "PUBLIC-KEY"); err != nil {
 		t.Fatal(err)
 	}
 	args := recordedArgsForCommand(t, runner, "launch")
@@ -771,7 +771,7 @@ func TestLaunchTimeoutArgumentRoundsUp(t *testing.T) {
 	b := testBackend(runner)
 	cfg := b.configForRun()
 	cfg.Multipass.LaunchTimeout = 1500 * time.Millisecond
-	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "cbx_123", "blue-lobster", "PUB"); err != nil {
+	if err := b.createInstance(context.Background(), cfg, "crabbox-blue-1234abcd", "PUB"); err != nil {
 		t.Fatal(err)
 	}
 	args := recordedArgsForCommand(t, runner, "launch")

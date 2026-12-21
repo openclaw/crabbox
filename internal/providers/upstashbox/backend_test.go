@@ -2401,7 +2401,7 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 				return nil, errors.New("synthetic-transport-stop")
 			})}
 			c := &client{base: base, apiKey: "synthetic-token", http: httpClient}
-			err := c.doJSON(ctx, http.MethodPost, path, nil, tc.body, nil)
+			err := c.doJSON(ctx, http.MethodPost, path, tc.body, nil)
 			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}

@@ -142,7 +142,7 @@ func (c *xapiClient) ListCrabboxServers(ctx context.Context) ([]core.Server, err
 	}
 	servers := make([]core.Server, 0, len(vms))
 	for _, vm := range vms {
-		server := xcpNgVMToServer(vm, vm.Labels, "")
+		server := xcpNgVMToServer(vm, vm.Labels)
 		if isCrabboxLease(server) {
 			servers = append(servers, server)
 		}
@@ -821,7 +821,7 @@ func (c *xapiClient) GetServer(ctx context.Context, id string) (core.Server, err
 	if err != nil {
 		return core.Server{}, err
 	}
-	return xcpNgVMToServer(record, record.Labels, ""), nil
+	return xcpNgVMToServer(record, record.Labels), nil
 }
 
 func (c *xapiClient) vmVIFMACs(ctx context.Context, vmRef string) ([]string, error) {
@@ -1646,7 +1646,7 @@ func (c *xapiClient) vmRecords(ctx context.Context) ([]xapiVM, error) {
 	vms := make([]xapiVM, 0, len(records))
 	for ref, record := range records {
 		labels := parseRenderedLabels(xmlStructStringMap(record, "other_config")["crabbox:labels"])
-		if xmlStructString(record, "is_a_template") == "true" && !isCrabboxLease(xcpNgVMToServer(xapiVM{Ref: ref}, labels, "")) {
+		if xmlStructString(record, "is_a_template") == "true" && !isCrabboxLease(xcpNgVMToServer(xapiVM{Ref: ref}, labels)) {
 			continue
 		}
 		vms = append(vms, xapiVM{
@@ -1785,10 +1785,7 @@ func (c *xapiClient) callRawString(ctx context.Context, method string, params ..
 }
 
 func (c *xapiClient) callRaw(ctx context.Context, method string, params ...any) (xmlRPCValue, error) {
-	body, err := encodeXMLRPCRequest(method, params...)
-	if err != nil {
-		return xmlRPCValue{}, err
-	}
+	body := encodeXMLRPCRequest(method, params...)
 	requestCtx, cancel := context.WithTimeout(ctx, xcpNgRequestTimeoutForMethod(method))
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.endpoint, bytes.NewReader(body))
@@ -2129,7 +2126,7 @@ func parseRenderedLabels(value string) map[string]string {
 	return labels
 }
 
-func encodeXMLRPCRequest(method string, params ...any) ([]byte, error) {
+func encodeXMLRPCRequest(method string, params ...any) []byte {
 	var b bytes.Buffer
 	b.WriteString(`<?xml version="1.0"?>`)
 	b.WriteString("<methodCall><methodName>")
@@ -2141,7 +2138,7 @@ func encodeXMLRPCRequest(method string, params ...any) ([]byte, error) {
 		b.WriteString("</value></param>")
 	}
 	b.WriteString("</params></methodCall>")
-	return b.Bytes(), nil
+	return b.Bytes()
 }
 
 func encodeXMLRPCValue(b *bytes.Buffer, value any) {

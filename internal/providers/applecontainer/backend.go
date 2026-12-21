@@ -80,12 +80,11 @@ func (b *backend) configForRun() core.Config {
 }
 
 // container runs the Apple container CLI with the configured binary path.
-func (b *backend) container(ctx context.Context, args []string, stdout, stderr io.Writer) (core.LocalCommandResult, error) {
+func (b *backend) container(ctx context.Context, args []string, stderr io.Writer) (core.LocalCommandResult, error) {
 	cfg := b.configForRun()
 	return b.rt.Exec.Run(ctx, core.LocalCommandRequest{
 		Name:   cfg.AppleContainer.CLIPath,
 		Args:   args,
-		Stdout: stdout,
 		Stderr: stderr,
 	})
 }
@@ -231,7 +230,7 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 	}
 	// `container system status` reports whether the background API service is
 	// running. We use it as the readiness probe before listing.
-	statusResult, statusErr := b.container(ctx, []string{"system", "status"}, nil, nil)
+	statusResult, statusErr := b.container(ctx, []string{"system", "status"}, nil)
 	if statusErr != nil {
 		return core.DoctorResult{}, core.Exit(2, "%s system status failed (is the container CLI installed and started with `container system start`?): %s", providerName, commandDetail(statusResult, statusErr))
 	}
@@ -541,7 +540,7 @@ func (b *backend) createContainerWithFixedIntentLockState(ctx context.Context, c
 		return b.createPinnedContainer(ctx, cfg, append([]string{"create"}, args[2:]...), name, leaseID, slug, digest)
 	}
 
-	result, err := b.container(ctx, args, nil, b.rt.Stderr)
+	result, err := b.container(ctx, args, b.rt.Stderr)
 	if err != nil {
 		return "", shared.LocalCommandError("container run", result, err)
 	}
@@ -599,7 +598,7 @@ func appleContainerCacheRoot() (string, error) {
 }
 
 func (b *backend) listContainers(ctx context.Context) ([]inspectContainer, error) {
-	result, err := b.container(ctx, []string{"ls", "--all", "--format", "json"}, nil, nil)
+	result, err := b.container(ctx, []string{"ls", "--all", "--format", "json"}, nil)
 	if err != nil {
 		return nil, shared.LocalCommandError("container ls", result, err)
 	}
@@ -618,7 +617,7 @@ func (b *backend) listContainers(ctx context.Context) ([]inspectContainer, error
 }
 
 func (b *backend) inspectContainer(ctx context.Context, id string) (inspectContainer, error) {
-	result, err := b.container(ctx, []string{"inspect", id}, nil, nil)
+	result, err := b.container(ctx, []string{"inspect", id}, nil)
 	if err != nil {
 		return inspectContainer{}, shared.LocalCommandError("container inspect", result, err)
 	}
@@ -757,7 +756,7 @@ func (b *backend) resolveContainer(ctx context.Context, identifier string) (insp
 
 func (b *backend) removeContainer(ctx context.Context, id string) error {
 	// `container delete --force <id>` removes a running or stopped container.
-	result, err := b.container(ctx, []string{"delete", "--force", id}, nil, b.rt.Stderr)
+	result, err := b.container(ctx, []string{"delete", "--force", id}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("container delete", result, err)
 	}
@@ -840,7 +839,7 @@ func (b *backend) exitedDuringBootstrapError(ctx context.Context, id, status str
 }
 
 func (b *backend) containerLogTail(ctx context.Context, id string, limit int) string {
-	result, err := b.container(ctx, []string{"logs", id}, nil, nil)
+	result, err := b.container(ctx, []string{"logs", id}, nil)
 	if err != nil {
 		return ""
 	}
@@ -896,7 +895,7 @@ func (b *backend) serverFromContainer(c inspectContainer, cfg core.Config) core.
 // `run --help`, which has no side effects, so doctor can detect an incompatible
 // CLI before any lease is attempted.
 func (b *backend) checkRunSurface(ctx context.Context) error {
-	result, err := b.container(ctx, []string{"run", "--help"}, nil, nil)
+	result, err := b.container(ctx, []string{"run", "--help"}, nil)
 	if err != nil {
 		return core.Exit(2, "%s `container run` subcommand unavailable (incompatible container CLI?): %s", providerName, commandDetail(result, err))
 	}

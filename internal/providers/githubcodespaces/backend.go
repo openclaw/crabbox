@@ -1345,8 +1345,7 @@ func (b *backend) sshTargetWithConfig(ctx context.Context, gh githubCLI, codespa
 	if err != nil {
 		return core.SSHTarget{}, "", err
 	}
-	cfg := b.cfg
-	cfg = b.repoConfig(repo)
+	cfg := b.repoConfig(repo)
 	target, err := selectSSHTarget(cfg, data, codespaceName)
 	return target, data, err
 }

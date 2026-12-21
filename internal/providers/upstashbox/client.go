@@ -118,7 +118,7 @@ func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, err
 		body["env_vars"] = req.Env
 	}
 	var box boxData
-	if err := c.doJSON(ctx, http.MethodPost, "/v2/box", nil, body, &box); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v2/box", body, &box); err != nil {
 		return boxData{}, err
 	}
 	check := func() (bool, error) {
@@ -189,7 +189,7 @@ func createStatusReady(status string) bool {
 
 func (c *client) GetBox(ctx context.Context, id string) (boxData, error) {
 	var box boxData
-	if err := c.doJSON(ctx, http.MethodGet, "/v2/box/"+url.PathEscape(id), nil, nil, &box); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v2/box/"+url.PathEscape(id), nil, &box); err != nil {
 		return boxData{}, err
 	}
 	return box, nil
@@ -197,14 +197,14 @@ func (c *client) GetBox(ctx context.Context, id string) (boxData, error) {
 
 func (c *client) ListBoxes(ctx context.Context) ([]boxData, error) {
 	var boxes []boxData
-	if err := c.doJSON(ctx, http.MethodGet, "/v2/box", nil, nil, &boxes); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v2/box", nil, &boxes); err != nil {
 		return nil, err
 	}
 	return boxes, nil
 }
 
 func (c *client) DeleteBoxes(ctx context.Context, ids []string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/v2/box", nil, map[string]any{"ids": ids}, nil)
+	return c.doJSON(ctx, http.MethodDelete, "/v2/box", map[string]any{"ids": ids}, nil)
 }
 
 func (c *client) Exec(ctx context.Context, boxID, command, folder string) (execResult, error) {
@@ -213,7 +213,7 @@ func (c *client) Exec(ctx context.Context, boxID, command, folder string) (execR
 	if strings.TrimSpace(folder) != "" {
 		body["folder"] = strings.TrimSpace(folder)
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/v2/box/"+url.PathEscape(boxID)+"/exec", nil, body, &result); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v2/box/"+url.PathEscape(boxID)+"/exec", body, &result); err != nil {
 		return execResult{}, err
 	}
 	return result, nil
@@ -298,12 +298,8 @@ func (c *client) UploadFile(ctx context.Context, boxID, localPath, remotePath st
 	return finishProducer(nil)
 }
 
-func (c *client) doJSON(ctx context.Context, method, path string, query url.Values, body any, out any) error {
-	u := c.base + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
-	req, err := shared.NewCompactJSONRequest(ctx, method, u, body)
+func (c *client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	req, err := shared.NewCompactJSONRequest(ctx, method, c.base+path, body)
 	if err != nil {
 		return err
 	}

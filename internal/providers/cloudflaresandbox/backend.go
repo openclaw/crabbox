@@ -279,7 +279,7 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 	if err != nil {
 		return err
 	}
-	leaseID, sandboxID, _, err := b.resolveLeaseID(req.ID, "", false, 0)
+	leaseID, _, _, err := b.resolveLeaseID(req.ID, "", false, 0)
 	if err != nil {
 		return err
 	}
@@ -288,7 +288,7 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 		return err
 	}
 	defer unlockOperation()
-	leaseID, sandboxID, _, err = b.resolveLeaseID(leaseID, "", false, 0)
+	leaseID, sandboxID, _, err := b.resolveLeaseID(leaseID, "", false, 0)
 	if err != nil {
 		return err
 	}

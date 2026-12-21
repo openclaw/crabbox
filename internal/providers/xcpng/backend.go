@@ -248,11 +248,11 @@ func (b *leaseBackend) createAndBoot(ctx context.Context, client lifecycleClient
 	})
 	if err != nil {
 		if vm.Ref != "" {
-			return xcpNgVMToServer(vm, labels, ""), xcpNgConfigDrive{}, xapiRef(vm.Ref), err
+			return xcpNgVMToServer(vm, labels), xcpNgConfigDrive{}, xapiRef(vm.Ref), err
 		}
 		return core.Server{}, xcpNgConfigDrive{}, "", err
 	}
-	server := xcpNgVMToServer(vm, labels, "")
+	server := xcpNgVMToServer(vm, labels)
 	payload, err := newCloudInitPayload(cfg, leaseID, slug, publicKey)
 	if err != nil {
 		vmRetained, cleanupErr := b.cleanupFailedLease(ctx, client, server.CloudID, xcpNgConfigDrive{})
@@ -749,7 +749,7 @@ func validateXCPNgProvisioningConfig(cfg xcpNgConfig) error {
 	return nil
 }
 
-func xcpNgVMToServer(vm xapiVM, labels map[string]string, ip string) core.Server {
+func xcpNgVMToServer(vm xapiVM, labels map[string]string) core.Server {
 	if labels == nil {
 		labels = vm.Labels
 	}
@@ -763,8 +763,6 @@ func xcpNgVMToServer(vm xapiVM, labels map[string]string, ip string) core.Server
 		Status:   vm.PowerState,
 		Labels:   labels,
 	}
-	server.PublicNet.IPv4.IP = ip
-	server.PrivateNet.IPv4.IP = ip
 	server.ServerType.Name = core.Blank(labels["server_type"], "template")
 	return server
 }
