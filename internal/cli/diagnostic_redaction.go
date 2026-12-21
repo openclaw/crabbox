@@ -27,10 +27,13 @@ var (
 // RedactDiagnosticSecrets removes credentials from untrusted diagnostic text
 // while preserving non-secret routing and failure context.
 func RedactDiagnosticSecrets(value string, secrets ...string) string {
-	exactSecrets := normalizedDiagnosticSecrets(secrets)
+	return redactDiagnosticText(value, normalizedDiagnosticSecrets(secrets), false)
+}
+
+func redactDiagnosticText(value string, exactSecrets []string, runEvidence bool) string {
 	redacted := value
 	for pass := 0; pass < maxDiagnosticRedactionPasses; pass++ {
-		next := redactDiagnosticPass(redacted, exactSecrets)
+		next := redactDiagnosticPass(redacted, exactSecrets, runEvidence)
 		if next == redacted {
 			return next
 		}
@@ -44,7 +47,7 @@ type diagnosticRedactionRange struct {
 	preserve   bool
 }
 
-func redactDiagnosticPass(value string, secrets []string) string {
+func redactDiagnosticPass(value string, secrets []string, runEvidence bool) string {
 	// Collect structural and exact spans from the same source text so one
 	// rewrite cannot hide a still-unredacted part of another credential.
 	markerRanges := diagnosticMarkerRanges(value)
@@ -57,6 +60,14 @@ func redactDiagnosticPass(value string, secrets []string) string {
 		}
 		ranges = append(ranges, diagnosticRedactionRange{start: start, end: end})
 		added = true
+	}
+
+	if runEvidence {
+		scanEvidenceJSONFields(value, addRedaction)
+		for _, header := range evidenceCookieHeader.FindAllStringIndex(value, -1) {
+			separator := strings.IndexByte(value[header[0]:header[1]], ':')
+			addRedaction(diagnosticSkipHorizontalSpace(value, header[0]+separator+1, header[1]), header[1])
+		}
 	}
 
 	for _, indexes := range diagnosticAuthorizationHeaderPattern.FindAllStringSubmatchIndex(value, -1) {
