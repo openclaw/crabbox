@@ -108,7 +108,7 @@ func (Provider) ApplyNativeCheckpointForkConfig(req core.NativeCheckpointForkReq
 		return core.Exit(2, "Hetzner checkpoint source location is missing or mismatched")
 	}
 	req.Config.Location = req.Record.Region
-	req.Config.HetznerCheckpointSourceID = strconv.FormatInt(sourceID, 10)
+	core.SetHetznerCheckpointSource(req.Config, sourceID)
 	return nil
 }
 func (Provider) RegisterFlags(*flag.FlagSet, core.Config) any { return core.NoProviderFlags() }

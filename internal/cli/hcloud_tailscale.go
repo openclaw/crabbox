@@ -1,5 +1,7 @@
 package cli
 
+import "strconv"
+
 const (
 	hetznerInstanceIDPath    = "/sys/class/dmi/id/product_serial"
 	hetznerTailscaleInstance = "/etc/crabbox/hetzner-tailscale-instance"
@@ -7,12 +9,16 @@ const (
 	hetznerTailscaleForkEnv  = "/etc/crabbox/hetzner-tailscale-fork.env"
 )
 
+func SetHetznerCheckpointSource(cfg *Config, serverID int64) {
+	cfg.hetznerCheckpointSourceID = strconv.FormatInt(serverID, 10)
+}
+
 func hetznerCloudInit(cfg Config, publicKey string) string {
-	if !cfg.Tailscale.Enabled && cfg.HetznerCheckpointSourceID == "" {
+	if !cfg.Tailscale.Enabled && cfg.hetznerCheckpointSourceID == "" {
 		return cloudInit(cfg, publicKey)
 	}
 	forkEnv, forkServiceConfig, reset := "", "", ""
-	if cfg.HetznerCheckpointSourceID != "" {
+	if cfg.hetznerCheckpointSourceID != "" {
 		// A later environment file clears FLAGS before systemd expands ExecStart.
 		forkEnv = "printf '%s\\n' 'FLAGS=' > " + hetznerTailscaleForkEnv + "\n"
 		forkServiceConfig = "EnvironmentFile=" + hetznerTailscaleForkEnv + "\n"
@@ -30,7 +36,7 @@ case "$instance_id" in
   ''|0|*[!0-9]*) echo "invalid Hetzner instance ID" >&2; exit 1 ;;
 esac
 instance_file=` + hetznerTailscaleInstance + `
-source_id=` + shellQuote(cfg.HetznerCheckpointSourceID) + `
+source_id=` + shellQuote(cfg.hetznerCheckpointSourceID) + `
 if [ -e "$instance_file" ]; then
   bound_id=$(cat "$instance_file")
   if [ "$bound_id" = "$instance_id" ]; then
