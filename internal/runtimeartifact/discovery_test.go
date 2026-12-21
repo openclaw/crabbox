@@ -3,6 +3,7 @@ package runtimeartifact
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,75 @@ func TestResolveSourcePackagingPolicy(t *testing.T) {
 			}
 			if development.opens != 0 {
 				t.Fatal("selection invoked the development compiler")
+			}
+		})
+	}
+}
+
+type fixedDevelopmentSource struct{ artifact *Artifact }
+
+func (s fixedDevelopmentSource) Open(context.Context, Target) (*Artifact, error) {
+	return s.artifact, nil
+}
+
+func TestResolveSourceChecksDevelopmentIdentity(t *testing.T) {
+	dir := t.TempDir()
+	controller := filepath.Join(dir, "crabbox")
+	writeFile(t, controller, []byte("controller fixture"))
+	helper := filepath.Join(dir, "helper")
+	payload := "helper fixture"
+	writeFile(t, helper, []byte(payload))
+	target := Target{OS: "linux", Arch: "amd64"}
+	buildID := digest([]byte("selected helper source"))
+	required := Requirement{Capability: Filesystem, ProtocolVersion: "1", BuildID: buildID}
+
+	for _, test := range []struct {
+		name              string
+		target            Target
+		capability        Capability
+		protocol, buildID string
+		matches           bool
+	}{
+		{"matching", target, Filesystem, "1", buildID, true},
+		{"other-target", Target{OS: "linux", Arch: "arm64"}, Filesystem, "1", buildID, false},
+		{"other-capability", target, Supervisor, "1", buildID, false},
+		{"other-protocol", target, Filesystem, "2", buildID, false},
+		{"other-build", target, Filesystem, "1", digest([]byte("other helper source")), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			file, err := os.Open(helper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			identity := Identity{
+				Target: test.target, Capability: test.capability, ProtocolVersion: test.protocol,
+				BuildID: test.buildID, Size: int64(len(payload)), SHA256: digest([]byte(payload)),
+			}
+			development := fixedDevelopmentSource{&Artifact{stream: file, identity: identity}}
+			selected, err := resolveSource(t.Context(), controller, "", "development", required, development)
+			if err != nil || selected == nil {
+				t.Fatalf("select development source: %T, %v", selected, err)
+			}
+			artifact, err := selected.Open(t.Context(), target)
+			if !test.matches {
+				if err == nil || artifact != nil {
+					t.Fatalf("unexpected artifact for mismatched identity: %v, %v", artifact, err)
+				}
+				if _, readErr := io.ReadAll(file); !errors.Is(readErr, os.ErrClosed) {
+					t.Fatalf("rejected source file: read error = %v, want closed", readErr)
+				}
+				return
+			}
+			if err != nil || artifact == nil {
+				t.Fatalf("open matching artifact: %v, %v", artifact, err)
+			}
+			data, err := io.ReadAll(artifact)
+			if err != nil || string(data) != payload {
+				t.Fatalf("read matching artifact: %q, %v", data, err)
+			}
+			if err := artifact.Close(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
