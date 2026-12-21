@@ -298,6 +298,11 @@ Allowed operations are exactly:
 - `POST /v1/workspaces/{id}/connections/desktop`
 - `POST /v1/workspaces/{id}/connections/native-vnc`
 
+Native VNC handoff tickets last up to 60 seconds. During an upgrade from
+v0.85.1, the new coordinator rejects outstanding tickets that lack the issuing
+grant. If handoff returns HTTP 401, request a fresh ticket for the same
+workspace and reconnect. The workspace and its lease stay available.
+
 There is no arbitrary URL, shell, argv, environment, file, or provider-command
 surface. Request and response bodies are UTF-8 strings bounded to 64 KiB.
 Only workspace creation accepts a non-empty request body. Ordinary local

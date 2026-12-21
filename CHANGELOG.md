@@ -35,6 +35,8 @@
 
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
 
+- Coordinator: end managed workspace terminal and native VNC sessions when their authorization expires or is revoked.
+
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 
 - Provider and coordinator clients now report HTTP transport failures without printing request URLs or private redirect details.

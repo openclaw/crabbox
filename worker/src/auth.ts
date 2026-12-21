@@ -600,7 +600,7 @@ export function userTokenSigningConfigurationError(env: SessionAuthEnv): string 
   return undefined;
 }
 
-function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): boolean {
+export function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): boolean {
   return [
     env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
     env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN,
