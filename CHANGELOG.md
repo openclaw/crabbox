@@ -47,6 +47,7 @@
 - Deployment: identify which Cloudflare API read failed when verifying coordinator lease policy. [PR 3394](https://github.com/openclaw/crabbox/pull/3394).
 - AWS: keep interrupted instance recovery pending when SSH key cleanup is queued. [PR 3390](https://github.com/openclaw/crabbox/pull/3390).
 - Sync: skip redundant rsync work after seeding a Git checkout with matching private file and directory modes. [PR 3387](https://github.com/openclaw/crabbox/pull/3387).
+- Actions: fail local hydration when the resulting workspace cannot be adopted because its Git root or origin cannot be verified. [PR 3428](https://github.com/openclaw/crabbox/pull/3428). Thanks @vyctorbrzezowski.
 - Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
 - Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
 - Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).
