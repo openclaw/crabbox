@@ -151,7 +151,7 @@ func (c *httpSuperserveClient) doJSONMaybeEmpty(ctx context.Context, method, api
 	}
 	req, err := http.NewRequestWithContext(requestCtx, method, c.baseURL+apiPath, reader)
 	if err != nil {
-		return false, fmt.Errorf("superserve request %s: %w", apiPath, err)
+		return false, core.HTTPRequestError("superserve", err)
 	}
 	req.Header.Set("X-API-Key", c.apiKey)
 	if body != nil {
@@ -159,7 +159,7 @@ func (c *httpSuperserveClient) doJSONMaybeEmpty(ctx context.Context, method, api
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("superserve %s %s: %w", method, apiPath, err)
+		return false, core.HTTPRequestError("superserve", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -278,7 +278,7 @@ func (c *httpSuperserveClient) UploadFile(ctx context.Context, access *sandboxAc
 		defer cancel()
 		req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, target.baseURL+apiPath, content)
 		if err != nil {
-			return fmt.Errorf("superserve file upload request: %w", err)
+			return core.HTTPRequestError("superserve", err)
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("X-Access-Token", token)
@@ -287,7 +287,7 @@ func (c *httpSuperserveClient) UploadFile(ctx context.Context, access *sandboxAc
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return fmt.Errorf("superserve file upload %s: %w", remotePath, err)
+			return core.HTTPRequestError("superserve file upload", err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -381,7 +381,7 @@ type dataPlaneTarget struct {
 func (c *httpSuperserveClient) dataPlaneTarget(sandboxID string) (dataPlaneTarget, error) {
 	parsed, err := url.Parse(c.baseURL)
 	if err != nil {
-		return dataPlaneTarget{}, err
+		return dataPlaneTarget{}, core.HTTPRequestError("superserve", err)
 	}
 	if shared.IsLoopbackHost(parsed.Hostname()) {
 		return dataPlaneTarget{
@@ -445,7 +445,7 @@ func (c *httpSuperserveClient) execStream(ctx context.Context, sandboxID, token 
 	reader = bytes.NewReader(buf)
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, target.baseURL+"/exec/stream", reader)
 	if err != nil {
-		return execResult{}, fmt.Errorf("superserve request /exec/stream: %w", err)
+		return execResult{}, core.HTTPRequestError("superserve", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
@@ -455,7 +455,7 @@ func (c *httpSuperserveClient) execStream(ctx context.Context, sandboxID, token 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return execResult{}, fmt.Errorf("superserve POST /exec/stream: %w", err)
+		return execResult{}, core.HTTPRequestError("superserve exec stream", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
@@ -478,7 +478,7 @@ func (c *httpSuperserveClient) doDataPlaneJSON(ctx context.Context, method strin
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.baseURL+apiPath, reader)
 	if err != nil {
-		return fmt.Errorf("superserve request %s: %w", apiPath, err)
+		return core.HTTPRequestError("superserve", err)
 	}
 	req.Header.Set("X-Access-Token", token)
 	if body != nil {
@@ -489,7 +489,7 @@ func (c *httpSuperserveClient) doDataPlaneJSON(ctx context.Context, method strin
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("superserve %s %s: %w", method, apiPath, err)
+		return core.HTTPRequestError("superserve", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

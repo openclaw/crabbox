@@ -142,7 +142,7 @@ func (c *e2bClient) doJSONWithHeaders(ctx context.Context, method, path string, 
 	}
 	req, err := shared.NewJSONRequest(ctx, method, endpoint, body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("e2b", err)
 	}
 	req.Header.Set("X-API-Key", c.apiKey)
 	req.Header.Set("Accept", "application/json")
@@ -151,7 +151,7 @@ func (c *e2bClient) doJSONWithHeaders(ctx context.Context, method, path string, 
 	}
 	resp, err := shared.SecureHTTPClient(c.httpClient, req.URL, e2bRedirectError).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("e2b", err)
 	}
 	defer resp.Body.Close()
 	if err := shared.DecodeUnboundedJSONResponse(resp, out, func(statusCode int, status string, data []byte) error {

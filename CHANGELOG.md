@@ -38,6 +38,8 @@
 
 - Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
 
+- Provider and coordinator clients now report HTTP transport failures without printing request URLs or private redirect details.
+
 - Run: reduce peak memory when uploading large scripts and retrying an upload by reusing the script bytes already loaded. [PR 3421](https://github.com/openclaw/crabbox/pull/3421).
 
 - Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
