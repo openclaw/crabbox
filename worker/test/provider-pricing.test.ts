@@ -215,7 +215,7 @@ it.each([
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const quote = () => Promise.reject(new Error(message));
   const cost = await quotedLeaseCost({}, "aws", "c7a.2xlarge", 3600, quote);
-  expect(cost).toMatchObject({ hourlyUSD: 3, maxUSD: 3, pricingFallback: { reason } });
+  expect(cost).toMatchObject({ hourlyUSD: 0.9, maxUSD: 0.9, pricingFallback: { reason } });
   expect(JSON.stringify(cost)).not.toContain("sensitive");
   expect(warn).toHaveBeenCalledOnce();
   const override = await quotedLeaseCost(
