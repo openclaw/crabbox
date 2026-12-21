@@ -102,10 +102,6 @@ func claimLabels(leaseID, slug string) map[string]string {
 	}
 }
 
-func claimAnnotations(cfg core.Config) map[string]string {
-	return claimAnnotationsWithRecoveryNonce(cfg, "")
-}
-
 func claimAnnotationsWithRecoveryNonce(cfg core.Config, recoveryNonce string) map[string]string {
 	container := strings.TrimSpace(cfg.AgentSandbox.Container)
 	if container == "" {

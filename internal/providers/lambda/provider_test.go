@@ -8,6 +8,8 @@ import (
 	core "github.com/openclaw/crabbox/internal/cli"
 )
 
+const defaultType = "gpu_1x_a10"
+
 func TestProviderSpecAndDefaults(t *testing.T) {
 	spec := (Provider{}).Spec()
 	if spec.Name != providerName || spec.Family != providerName || spec.Kind != core.ProviderKindSSHLease || spec.Coordinator != core.CoordinatorNever {
@@ -79,7 +81,9 @@ func TestLambdaBindingRuntime(t *testing.T) {
 		t.Fatal("explicit type/image precedence")
 	}
 	for _, class := range []string{"standard", " FAST ", "custom"} {
-		if serverTypeForClass(class) != "gpu_1x_a10" {
+		classCfg := core.BaseConfig()
+		classCfg.Class = class
+		if (Provider{}).ServerTypeForConfig(classCfg) != "gpu_1x_a10" {
 			t.Fatal("class default")
 		}
 	}

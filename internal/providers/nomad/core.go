@@ -49,16 +49,8 @@ func resolveLeaseClaimForProvider(identifier, provider string) (LeaseClaim, bool
 	return core.ResolveLeaseClaimForProvider(identifier, provider)
 }
 
-func listLeaseClaimsWithPrefix(prefix string) ([]LeaseClaim, error) {
-	return core.ListLeaseClaimsWithPrefix(prefix)
-}
-
 func updateLeaseClaimLabelsIfUnchanged(leaseID string, expected LeaseClaim, labels map[string]string) (LeaseClaim, error) {
 	return core.UpdateLeaseClaimLabelsIfUnchanged(leaseID, expected, labels)
-}
-
-func delegatedSyncOptionsError(spec ProviderSpec, req RunRequest) error {
-	return core.RejectDelegatedSyncOptionsForSpec(spec, req)
 }
 
 func printEnvForwardingSummary(w io.Writer, provider, behavior string, allow []string, env map[string]string) {

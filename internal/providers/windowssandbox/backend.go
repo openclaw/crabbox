@@ -151,7 +151,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 		SyncDelegated: true,
 		Provider:      providerName,
 		Slug:          filepath.Base(run.root),
-		CommandText:   windowsSandboxCommandText(req),
+		CommandText:   strings.Join(req.Command, " "),
 	}
 	result = core.FinalizeRunResult(result, execErr)
 	if req.NoSync {
@@ -887,10 +887,6 @@ func psBool(value bool) string {
 		return "$true"
 	}
 	return "$false"
-}
-
-func windowsSandboxCommandText(req core.RunRequest) string {
-	return strings.Join(req.Command, " ")
 }
 
 func keepPolicy(req core.RunRequest, exitCode int) string {

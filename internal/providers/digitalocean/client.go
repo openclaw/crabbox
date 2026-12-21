@@ -166,7 +166,7 @@ func (c *digitalOceanClient) do(ctx context.Context, method, path string, body a
 }
 
 func (c *digitalOceanClient) ListCrabboxDroplets(ctx context.Context) ([]droplet, error) {
-	droplets, err := c.listDroplets(ctx)
+	droplets, err := c.listDropletsWithTag(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -177,14 +177,6 @@ func (c *digitalOceanClient) ListCrabboxDroplets(ctx context.Context) ([]droplet
 		}
 	}
 	return out, nil
-}
-
-func (c *digitalOceanClient) listDroplets(ctx context.Context) ([]droplet, error) {
-	return c.listDropletsWithTag(ctx, "")
-}
-
-func (c *digitalOceanClient) listDropletsByTag(ctx context.Context, tag string) ([]droplet, error) {
-	return c.listDropletsWithTag(ctx, tag)
 }
 
 func (c *digitalOceanClient) listDropletsWithTag(ctx context.Context, tag string) ([]droplet, error) {
@@ -481,7 +473,7 @@ func (c *digitalOceanClient) reconcileDropletCreate(leaseTag string, leaseTagRes
 	}
 	return pollReconciliation(ctx, interval,
 		func(observeCtx context.Context) ([]droplet, error) {
-			droplets, err := c.listDropletsByTag(observeCtx, leaseTag)
+			droplets, err := c.listDropletsWithTag(observeCtx, leaseTag)
 			if err != nil {
 				return nil, err
 			}

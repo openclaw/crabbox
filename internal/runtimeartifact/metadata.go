@@ -73,10 +73,6 @@ func validateELF(f *elf.File, target Target) error {
 	return nil
 }
 
-func validateBuildInfo(info *debug.BuildInfo, target Target) error {
-	return validatePackageBuildInfo(info, target, runtimePackage)
-}
-
 func validatePackageBuildInfo(info *debug.BuildInfo, target Target, packagePath string) error {
 	if info.Path != packagePath {
 		return fmt.Errorf("Go package mismatch: got %q, want %q", info.Path, packagePath)

@@ -180,7 +180,7 @@ func (r *Root) resultCandidates(ctx context.Context, after time.Time, excluded [
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || !junitFilename(entry.Name()) {
+		if !entry.Type().IsRegular() || !junitFilenameForOS(runtime.GOOS, entry.Name()) {
 			return nil
 		}
 		file, err := r.openRegular(filepath.FromSlash(name))
@@ -257,10 +257,6 @@ func retainResultCandidate(values []resultCandidate, next resultCandidate) []res
 	copy(values[index+1:], values[index:])
 	values[index] = next
 	return values[:min(len(values), AutoMaxFiles)]
-}
-
-func junitFilename(name string) bool {
-	return junitFilenameForOS(runtime.GOOS, name)
 }
 
 func junitFilenameForOS(goos, name string) bool {
