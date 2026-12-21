@@ -48948,8 +48948,12 @@ describe("fleet lease identity and idle", () => {
         expect.soft(Date.parse(fresh.image.promotedAt)).toBe(Date.now() + 2);
         const next = await promote("ami-next", { expectedCurrent: { state: "capture" } });
         expect((await restore(next)).image).toEqual(fresh.image);
+        // Capture the old revisionless aliases again so the receipt belongs to this promotion.
+        storage.seed(portableKey, revisionless);
+        storage.seed(regionalKey, revisionless);
         const latest = await promote("ami-latest", { expectedCurrent: { state: "capture" } });
-        expect((await restore({ ...latest, previous: displaced.previous })).image).toMatchObject({
+        expect(latest.previous).toEqual(displaced.previous);
+        expect((await restore(latest)).image).toMatchObject({
           id: "none",
           state: "absent",
         });
