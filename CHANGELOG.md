@@ -4,6 +4,8 @@
 
 ### Added
 
+- History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`.
+
 - Coordinator: preview run log counts by completion time and log disposition with `crabbox admin run-log-inventory --before <UTC-instant>`. [PR 3466](https://github.com/openclaw/crabbox/pull/3466). Thanks @vincentkoc.
 - Coordinator: let admins preserve an individual terminal run log through age and storage-pressure cleanup and check its hold without opening the log. [PR 3465](https://github.com/openclaw/crabbox/pull/3465). Thanks @vincentkoc.
 

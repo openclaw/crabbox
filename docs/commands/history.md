@@ -49,6 +49,39 @@ classification fields (`blockedStage`, `retryLikely`) when present.
 Use a run ID from this list with [`logs`](logs.md), [`events`](events.md), or
 [`attach`](attach.md) to inspect a specific run.
 
+## Count log retention for known runs
+
+Sign in with `crabbox login`, then supply up to 16 exact coordinator run IDs and
+a UTC completion cutoff. The command returns aggregate counts for runs attributed
+to your GitHub account and organization. GitHub admins see the same personal
+scope.
+
+```sh
+crabbox history run-log-inventory --before 2026-06-01T00:00:00Z run_a1b2c3d4e5f6
+crabbox history run-log-inventory --local --before 2026-06-01T00:00:00Z --json
+```
+
+`--local` selects all distinct runs from confirmed
+local recording metadata for the configured coordinator. It reads private
+`record.json` manifests and sends only the selected coordinator IDs and cutoff.
+The local scan accepts up to 128 entries. If the history directory is larger,
+supply exact IDs. The coordinator checks up to 16 IDs per snapshot. Different
+batches may reflect changes during the command. The CLI prints the combined
+counts only after all batches succeed. Local recording is opt-in, so this selection can be empty.
+
+Each run contributes to one [age group and log disposition](admin.md#run-log-inventory).
+`githubVerifiedAtAdmission` counts runs the coordinator recorded as newly created
+by a verified GitHub session. `attributionOnly` counts matching records without
+that admission fact, including older runs. Neither category identifies who later
+uploaded or finished the run.
+
+Counts cover supplied or locally recorded IDs only. Missing runs, other owners
+or organizations, shared-only access, and requester-restricted leases contribute
+nothing. On restricted fleets, records also require complete native lease binding
+metadata and identifiable backing leases. Runs referencing more than eight leases
+are omitted. A zero count can therefore include IDs whose status could not be
+established. These metadata counts do not establish deletion eligibility.
+
 ## Related docs
 
 Local records are created by `run --record-local`, not by reading history.

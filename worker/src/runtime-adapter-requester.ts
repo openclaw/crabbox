@@ -71,7 +71,9 @@ function ownBinding(bindings: RequesterBindings, id: string): RequesterBinding |
   return Object.hasOwn(bindings, id) ? bindings[id] : undefined;
 }
 
-async function readBindings(storage: CoordinatorStorageView): Promise<RequesterBindings> {
+export async function readRuntimeAdapterRequesterBindings(
+  storage: CoordinatorStorageView,
+): Promise<RequesterBindings> {
   const stored = await storage.get<RequesterBindings>(requesterBindingsKey, { noCache: true });
   if (stored === undefined) return {};
   if (
@@ -97,7 +99,7 @@ async function readBindings(storage: CoordinatorStorageView): Promise<RequesterB
 export async function hasStoredRuntimeAdapterRequesterBindings(
   storage: CoordinatorStorageView,
 ): Promise<boolean> {
-  return Object.keys(await readBindings(storage)).length > 0;
+  return Object.keys(await readRuntimeAdapterRequesterBindings(storage)).length > 0;
 }
 
 /**
@@ -110,11 +112,11 @@ export async function loadRuntimeAdapterRequesterBindings(
   policy: RuntimeAdapterRequesterPolicy,
   readOnly = false,
 ): Promise<RequesterBindings> {
-  const existing = await readBindings(storage);
+  const existing = await readRuntimeAdapterRequesterBindings(storage);
   if (policy.state !== "bound" || ownBinding(existing, policy.adapterID)) return existing;
   if (readOnly) throw new Error("Requester binding has not been initialized");
   return storage.transaction(async (transaction) => {
-    const latest = await readBindings(transaction);
+    const latest = await readRuntimeAdapterRequesterBindings(transaction);
     if (ownBinding(latest, policy.adapterID)) return latest;
     const next = {
       ...latest,
@@ -132,7 +134,7 @@ export async function confirmRuntimeAdapterRequesterBinding(
 ): Promise<void> {
   if (policy.state !== "bound" || policy.adapterID !== adapterID) return;
   await storage.transaction(async (transaction) => {
-    const bindings = await readBindings(transaction);
+    const bindings = await readRuntimeAdapterRequesterBindings(transaction);
     const stored = ownBinding(bindings, adapterID);
     if (!stored || stored.owner !== policy.owner || stored.orgKey !== policy.orgKey) return;
     if (stored.confirmed) return;

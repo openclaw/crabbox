@@ -1206,6 +1206,7 @@ export interface RunSource {
 }
 
 export interface RunRecord {
+  githubVerifiedAtAdmission?: true;
   leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;

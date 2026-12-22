@@ -430,7 +430,9 @@ a trailing `Z`. Fractional seconds are optional, up to nine digits. Use an
 admin credential. The report covers all organizations in that fleet. It is
 unavailable on coordinators with configured or persisted runtime adapter
 requester restrictions, where older runs can require inspecting event history
-to establish visibility.
+to establish visibility. For a personal report on supplied or locally recorded run
+IDs, sign in with `crabbox login` and use
+[`crabbox history run-log-inventory`](history.md#count-log-retention-for-known-runs).
 
 The CLI prints totals after it finishes scanning. Each run contributes once
 to its observed age group and log disposition.
