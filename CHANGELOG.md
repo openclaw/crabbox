@@ -34,6 +34,8 @@
 
 ### Fixed
 
+- Coordinator: hide console output from ordinary event readers after run log eviction. Thanks @vincentkoc.
+
 - Build Crabbox CLI releases with Go 1.27.5 for the latest standard-library security fixes.
 
 - Use CodeQL Action 4.39.7 for the upstream fix to token redaction in debug artifacts.

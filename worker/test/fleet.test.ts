@@ -68538,6 +68538,297 @@ describe("bounded run log storage", () => {
     }
   });
 
+  it.each(["retention", "storage_pressure"] as const)(
+    "expires ordinary console events on %s eviction while preserving evidence",
+    async (reason) => {
+      const storage = new MemoryStorage();
+      const id = "run_000000000001";
+      const owner = headers["x-crabbox-owner"];
+      const org = headers["x-crabbox-org"];
+      const leaseOwner = "lessor@example.com";
+      const run = testRun({
+        id,
+        owner,
+        org,
+        startedAt: new Date().toISOString(),
+        leaseIDs: [],
+        leaseOwners: [{ owner: leaseOwner, org }],
+      });
+      storage.seed(`run:${id}`, run);
+      const env = {
+        CRABBOX_DEFAULT_ORG: org,
+        CRABBOX_SHARED_OWNER: owner,
+        CRABBOX_SHARED_TOKEN: "fixture-user",
+        CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      } as Env;
+      const fleet = testCoordinator(storage, {}, env);
+      const api = `/v1/runs/${id}`,
+        portal = `/portal/runs/${id}`;
+      const call = (method: string, path: string, body?: unknown, token = "fixture-user") =>
+        routeCoordinatorRequest(
+          request(method, path, {
+            headers: { authorization: `Bearer ${token}`, "x-crabbox-admin": "true" },
+            body,
+          }),
+          env,
+          (req) => fleet.fetch(req),
+        );
+      const output = {
+        id: "a".repeat(32),
+        type: "stdout",
+        phase: "command",
+        data: "synthetic event data",
+        message: "synthetic event message",
+      };
+      const original = await (
+        await call("PUT", api + "/events", output)
+      ).json<{ event: RunEventRecord }>();
+      expect(original.event).toMatchObject({ seq: 1, data: output.data, message: output.message });
+      const identityKey = `runevent-id:${id}:${output.id}`;
+      const identity = structuredClone(storage.value(identityKey));
+      expect(identity).toMatchObject({ seq: 1, fingerprint: expect.any(String) });
+      const finish = { exitCode: 0, commandMs: 1, syncMs: 0, log: "synthetic retained log" };
+      const receipt = await testTerminalReceipt({ run, ...finish });
+      expect((await call("POST", api + "/finish", { ...finish, receipt })).status).toBe(200);
+      const logs = new RunLogStorage(storage, 100, () => false);
+      expect(await logs.evict(id, reason, Number.MAX_SAFE_INTEGER)).toBe(true);
+      const { data: _data, ...metadata } = original.event;
+      const expired = { ...metadata, message: "[output expired]\n" };
+      const first = "?limit=1";
+      for (const path of [api, portal]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- compare the API and portal event views.
+        const response = await call("GET", path + "/events" + first);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- compare complete records including absent output fields.
+        expect(await response.json()).toEqual({ events: [expired] });
+      }
+      const html = await (await call("GET", portal)).text();
+      expect(html).toContain("[output expired]");
+      expect(html).not.toContain(output.data);
+      expect(html).not.toContain(output.message);
+      expect(
+        await (await call("GET", api + "/events" + first, undefined, "fixture-admin")).json(),
+      ).toEqual({ events: [original.event] });
+      const leaseRead = await fleet.fetch(
+        request("GET", api + "/events" + first, {
+          headers: { ...headers, "x-crabbox-owner": leaseOwner },
+        }),
+      );
+      expect(await leaseRead.json()).toEqual({ events: [expired] });
+      const denied = await fleet.fetch(
+        request("GET", api + "/events", {
+          headers: { ...headers, "x-crabbox-owner": "unrelated@example.com" },
+        }),
+      );
+      expect(denied.status).toBe(404);
+      const duplicate = await call("PUT", api + "/events", output);
+      expect(duplicate.status).toBe(200);
+      expect(await duplicate.json()).toEqual({ event: expired });
+      const adminReplay = await call("PUT", api + "/events", output, "fixture-admin");
+      expect(adminReplay.status).toBe(200);
+      expect(await adminReplay.json()).toEqual(original);
+      expect((await call("PUT", api + "/events", { ...output, data: "different" })).status).toBe(
+        409,
+      );
+      expect(storage.value(`runevent:${id}:000000000001`)).toEqual(original.event);
+      expect(storage.value(identityKey)).toEqual(identity);
+      expect(await (await call("GET", api + "/receipt")).json()).toEqual({ receipt });
+
+      const socket = new FakeWebSocket({
+        kind: "control",
+        clientID: "lease-auditor",
+        auth: "proxy",
+        owner: leaseOwner,
+        org,
+        subscriptions: {},
+      });
+      const reader = socket as unknown as WebSocket;
+      (fleet as unknown as { controlSockets: Map<string, WebSocket> }).controlSockets.set(
+        "lease-auditor",
+        reader,
+      );
+      await fleet.webSocketMessage(reader, JSON.stringify({ type: "subscribe_run", runID: id }));
+      expect(socket.sentJSON()).toEqual([
+        {
+          type: "run_events",
+          runID: id,
+          nextSeq: 2,
+          events: [expired, expect.objectContaining({ type: "command.finished" })],
+        },
+      ]);
+      const late = await call("POST", api + "/events", {
+        type: "chunk",
+        stream: "stderr",
+        message: "synthetic late text",
+      });
+      expect(late.status).toBe(201);
+      const { event } = await late.json<{ event: RunEventRecord }>();
+      expect(event).toMatchObject({
+        seq: 3,
+        type: "chunk",
+        stream: "stderr",
+        message: expired.message,
+      });
+      expect(socket.sentJSON().at(-1)).toEqual({
+        type: "run_events",
+        runID: id,
+        nextSeq: 3,
+        events: [event],
+      });
+      const diagnostic = { type: "output.truncated", message: "capture limit reached" };
+      expect(await (await call("POST", api + "/events", diagnostic)).json()).toMatchObject({
+        event: diagnostic,
+      });
+    },
+  );
+
+  it("observes eviction during an ordinary event page read", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const path = `/v1/runs/${id}/events`;
+    await fleet.fetch(
+      request("POST", path, { headers, body: { type: "stderr", data: "synthetic event" } }),
+    );
+    const logs = new RunLogStorage(storage, 100, () => false);
+    let evicted = false;
+    vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.prefix === `runevent:${id}:` && options.startAfter)
+        evicted = await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER);
+    });
+    const page = await fleet.fetch(request("GET", path, { headers }));
+    const { events } = await page.json<{ events: RunEventRecord[] }>();
+    expect(evicted).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "stderr", message: "[output expired]\n" });
+    expect(events[0]).not.toHaveProperty("data");
+  });
+
+  it("rechecks a live event after grant validation when eviction races publication", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const control = fleet as unknown as {
+      controlSockets: Map<string, WebSocket>;
+      activeBridgeGrantIsCurrent(socket: WebSocket, attachment: unknown): Promise<boolean>;
+    };
+    const subscribe = (clientID: string) => {
+      const socket = new FakeWebSocket({
+        kind: "control",
+        clientID,
+        auth: "proxy",
+        owner: headers["x-crabbox-owner"],
+        org: headers["x-crabbox-org"],
+        subscriptions: { [id]: 0 },
+      });
+      control.controlSockets.set(clientID, socket as unknown as WebSocket);
+      return socket;
+    };
+    const before = subscribe("before"),
+      after = subscribe("after");
+    const logs = new RunLogStorage(storage, 100, () => false);
+    const validate = control.activeBridgeGrantIsCurrent.bind(fleet);
+    let evicted = false;
+    vi.spyOn(control, "activeBridgeGrantIsCurrent").mockImplementation(
+      async (socket, attachment) => {
+        if (socket === (after as unknown as WebSocket))
+          evicted = await logs.evict(id, "storage_pressure");
+        return validate(socket, attachment);
+      },
+    );
+    const output = { type: "stdout", stream: "stdout", data: "mid-broadcast fixture" };
+    const response = await fleet.fetch(
+      request("POST", `/v1/runs/${id}/events`, { headers, body: output }),
+    );
+    expect(evicted).toBe(true);
+    expect(before.sentJSON()).toMatchObject([{ events: [output] }]);
+    const { event } = await response.json<{ event: RunEventRecord }>();
+    expect(event.message).toBe("[output expired]\n");
+    expect(event).not.toHaveProperty("data");
+    expect(after.sentJSON()).toMatchObject([{ events: [event] }]);
+  });
+
+  it("acknowledges a committed legacy event when its retention read fails", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const key = `runevent:${id}:000000000001`;
+    storage.afterCommit = async (writes) => {
+      if (writes.has(key))
+        storage.beforeGet = async (read) => {
+          if (read === `run:${id}`) throw new Error("fixture read failure");
+        };
+    };
+    const body = { type: "stdout", data: "synthetic event" };
+    const response = await fleet.fetch(request("POST", `/v1/runs/${id}/events`, { headers, body }));
+    expect(response.status).toBe(201);
+    const { event } = await response.json<{ event: RunEventRecord }>();
+    expect(event).toMatchObject({ seq: 1, type: body.type, message: "[output unavailable]\n" });
+    expect(event).not.toHaveProperty("data");
+    expect(storage.value(key)).toMatchObject(body);
+  });
+
+  it("conceals restricted historical output even from an authenticated admin", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001",
+      leaseID = "cbx_000000000000";
+    seedLog(storage, id, "restricted tail", 1);
+    const fleet = testCoordinator(storage);
+    const path = `/v1/runs/${id}/events`;
+    const output = { type: "stderr", stream: "stderr", data: "restricted fixture" };
+    expect((await fleet.fetch(request("POST", path, { headers, body: output }))).status).toBe(201);
+    const logs = new RunLogStorage(storage, 100, () => false);
+    expect(await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER)).toBe(true);
+    storage.seed(`runtime-adapter-requester-lease:v1:${leaseID}`, true);
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "fixture",
+      CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: JSON.stringify({
+        adapterID: "fixture",
+        githubAccountID: 123,
+        githubOrg: "example-org",
+      }),
+    } as Env;
+    const restricted = testCoordinator(storage, {}, env);
+    const denied = await routeCoordinatorRequest(
+      request("GET", path, { headers: { authorization: "Bearer fixture-admin" } }),
+      env,
+      (req) => restricted.fetch(req),
+    );
+    expect(denied.status).toBe(404);
+    expect(await denied.text()).not.toContain(output.data);
+  });
+
+  it("discards the portal tail if eviction completes while the event table loads", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "previous log tail", 1);
+    const fleet = testCoordinator(storage);
+    const output = { type: "stdout", stream: "stdout", data: "previous event text" };
+    await fleet.fetch(request("POST", `/v1/runs/${id}/events`, { headers, body: output }));
+    const tail = fleet as unknown as { readRunLogTail(id: string, limit: number): Promise<string> };
+    const read = tail.readRunLogTail.bind(tail);
+    const logs = new RunLogStorage(storage, 100, () => false);
+    vi.spyOn(tail, "readRunLogTail").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      expect(result).toBe("previous log tail");
+      expect(await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER)).toBe(true);
+      const current = storage.value<RunRecord>(`run:${id}`)!;
+      storage.seed(`run:${id}`, { ...current, phase: "subsequent-snapshot" });
+      return result;
+    });
+    const html = await (
+      await fleet.fetch(request("GET", `/portal/runs/${id}`, { headers }))
+    ).text();
+    expect(html).toContain("[output expired]");
+    expect(html).toContain("log expired under retention policy");
+    expect(html).not.toContain(output.data);
+    expect(html).not.toContain("previous log tail");
+    expect(html).not.toContain("subsequent-snapshot");
+  });
+
   it("protects indexed logs during real finish admission and scheduled age cleanup", async () => {
     const storage = new MemoryStorage();
     const held = "run_000000000001",
