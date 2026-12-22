@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,7 +263,18 @@ func mustJSON(t *testing.T, value any) []byte {
 }
 
 func TestAttachCommandDrainsHTTPBacklogWithoutIdleWait(t *testing.T) {
+	t.Run("with event count", func(t *testing.T) { testAttachHTTPBacklog(t, true) })
+	t.Run("without event count", func(t *testing.T) { testAttachHTTPBacklog(t, false) })
+}
+
+func testAttachHTTPBacklog(t *testing.T, includeEventCount bool) {
+	t.Helper()
 	const last = coordinatorControlRunEventLimit + 1
+	runResponse := `{"run":{"state":"succeeded"}}`
+	if includeEventCount {
+		runResponse = fmt.Sprintf(`{"run":{"state":"succeeded","eventCount":%d}}`, last)
+	}
+	var sampled atomic.Bool
 	var want strings.Builder
 	for seq := 1; seq <= last; seq++ {
 		fmt.Fprintln(&want, seq)
@@ -272,8 +284,12 @@ func TestAttachCommandDrainsHTTPBacklogWithoutIdleWait(t *testing.T) {
 		case "/v1/control":
 			http.NotFound(w, r)
 		case "/v1/runs/run_123":
-			fmt.Fprintf(w, `{"run":{"state":"succeeded","eventCount":%d}}`, last)
+			sampled.Store(true)
+			_, _ = io.WriteString(w, runResponse)
 		case "/v1/runs/run_123/events":
+			if !sampled.Load() {
+				t.Error("events requested before the run was sampled")
+			}
 			after := 0
 			if value := r.URL.Query().Get("after"); value != "" {
 				after, _ = strconv.Atoi(value)
