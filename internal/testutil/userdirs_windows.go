@@ -21,7 +21,5 @@ func createIsolatedStateHome(path string) error {
 	}
 	attributes := &windows.SecurityAttributes{SecurityDescriptor: descriptor}
 	attributes.Length = uint32(unsafe.Sizeof(*attributes))
-	// Elevated TempDir fixtures can inherit Administrators ownership. Set the
-	// synthetic state directory's user owner and private DACL at creation.
 	return windows.CreateDirectory(name, attributes)
 }
