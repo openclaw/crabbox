@@ -2,12 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -219,4 +224,46 @@ func TestHistoryInventoryTokenHelper(t *testing.T) {
 	}
 	fmt.Fprintln(os.Stdout, token)
 	os.Exit(0)
+}
+
+func TestHistoryInventoryReadError(t *testing.T) {
+	const private = "fixture-private-run-data"
+	dns := &net.DNSError{Err: private, Name: private}
+	certificate := &tls.CertificateVerificationError{Err: errors.New(private)}
+	for _, test := range []struct {
+		name  string
+		err   error
+		want  string
+		cause error
+	}{
+		{"dns", HTTPRequestError("coordinator", &url.Error{Op: "Get", URL: "https://example.test/?id=" + private, Err: dns}), "DNS lookup failed", dns},
+		{"certificate", HTTPRequestError("coordinator", &url.Error{Op: "Get", URL: private, Err: certificate}), "TLS certificate verification failed", certificate},
+		{"cancel", errors.Join(context.Canceled, errors.New(private)), "canceled", context.Canceled},
+		{"timeout", errors.Join(context.DeadlineExceeded, errors.New(private)), "timed out", context.DeadlineExceeded},
+		{"http", CoordinatorHTTPError{Method: "GET", Path: private, StatusCode: 403, Message: private}, "run crabbox login", nil},
+		{"response", errors.New(private), "check the coordinator version", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := inventoryReadError(test.err)
+			if strings.Contains(got.Error(), private) || !strings.Contains(got.Error(), test.want) || !errors.Is(got, test.err) || test.cause != nil && !errors.Is(got, test.cause) {
+				t.Fatalf("unexpected diagnostic: %q", got)
+			}
+		})
+	}
+}
+
+func TestHistoryInventoryTLSFailureFromCLI(t *testing.T) {
+	clearConfigEnv(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("untrusted connection reached handler") }))
+	defer server.Close()
+	t.Setenv("CRABBOX_COORDINATOR", server.URL)
+	t.Setenv("CRABBOX_COORDINATOR_TOKEN", "fixture-private-token")
+	const id = "run_123456789abc"
+	var out bytes.Buffer
+	app := App{Stdout: &out, Stderr: io.Discard}
+	err := app.Run(t.Context(), []string{"history", "run-log-inventory", "--before", "2099-01-01T00:00:00Z", id})
+	var certificate *tls.CertificateVerificationError
+	if !errors.As(err, &certificate) || !strings.Contains(err.Error(), "TLS certificate verification failed") || strings.Contains(err.Error(), server.URL) || strings.Contains(err.Error(), id) || strings.Contains(err.Error(), "fixture-private-token") || out.Len() != 0 {
+		t.Fatalf("unexpected CLI diagnostic or output: %v", err)
+	}
 }

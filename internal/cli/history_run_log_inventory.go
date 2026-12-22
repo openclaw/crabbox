@@ -51,7 +51,10 @@ func (a App) ownRunLogInventory(ctx context.Context, args []string) error {
 	// Pin the normal requester headers across every page and retry, including token-command credentials.
 	headers := make(http.Header)
 	if err := coord.resolveRequestHeaders(ctx, headers); err != nil {
-		return fmt.Errorf("could not resolve the configured inventory credential")
+		if ctx.Err() != nil {
+			return inventoryReadError(ctx.Err())
+		}
+		return &httpDiagnosticError{message: "could not resolve the inventory credential; check the configured sign-in or token command", cause: err}
 	}
 	coord.admissionAuth = &coordinatorAdmissionAuth{captured: true, headers: headers}
 	coord.readRetryWriter = a.Stderr
@@ -79,14 +82,7 @@ func (a App) ownRunLogInventory(ctx context.Context, args []string) error {
 			Counts        map[string]map[string]map[string]*int64 `json:"counts"`
 		}
 		if err := coord.doRead(ctx, "/v1/history/run-log-inventory?"+query.Encode(), &page); err != nil {
-			var response CoordinatorHTTPError
-			if errors.As(err, &response) {
-				if response.StatusCode == 401 || response.StatusCode == 403 {
-					return fmt.Errorf("requester run log inventory requires a signed-in GitHub account; run crabbox login (HTTP %d)", response.StatusCode)
-				}
-				return fmt.Errorf("requester run log inventory failed (HTTP %d)", response.StatusCode)
-			}
-			return fmt.Errorf("requester run log inventory could not be read")
+			return inventoryReadError(err)
 		}
 		if page.SchemaVersion != 1 || page.Cutoff != *before || page.Scope != "supplied IDs only" || len(page.Counts) != len(sources) {
 			return fmt.Errorf("unexpected requester run log inventory")
@@ -117,6 +113,27 @@ func (a App) ownRunLogInventory(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+func inventoryReadError(err error) error {
+	message := "invalid or unreadable inventory response; check the coordinator version and retry"
+	var response CoordinatorHTTPError
+	var transport *httpDiagnosticError
+	switch {
+	case errors.Is(err, context.Canceled):
+		message = "requester run log inventory canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		message = "requester run log inventory timed out; check the coordinator connection and retry"
+	case errors.As(err, &response):
+		if response.StatusCode == 401 || response.StatusCode == 403 {
+			message = fmt.Sprintf("requester run log inventory requires a signed-in GitHub account; run crabbox login (HTTP %d)", response.StatusCode)
+		} else {
+			message = fmt.Sprintf("requester run log inventory failed (HTTP %d)", response.StatusCode)
+		}
+	case errors.As(err, &transport):
+		message = transport.DiagnosticMessage() + "; check the configured coordinator address, network and TLS settings"
+	}
+	return &httpDiagnosticError{message: message, cause: err}
 }
 
 func localInventoryRunIDs(baseURL string) ([]string, error) {
