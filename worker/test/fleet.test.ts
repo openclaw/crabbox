@@ -54879,6 +54879,13 @@ describe("fleet run history", () => {
     );
     expect(finish.status).toBe(200);
 
+    const hold = await fleet.fetch(
+      request("PUT", `/v1/admin/runs/${run.id}/log-hold`, {
+        headers: { "x-crabbox-admin": "true" },
+      }),
+    );
+    expect(hold.status).toBe(200);
+
     const recovered = await fleet.fetch(
       request("GET", `/v1/runs/${run.id}/receipt`, { headers: ownerHeaders }),
     );
@@ -68439,6 +68446,197 @@ describe("bounded run log storage", () => {
     },
   );
 
+  it.each([testFleet, testCoordinator])(
+    "checks admin authority before observing or placing a log hold",
+    async (makeFleet) => {
+      const storage = new ObservedMemoryStorage();
+      const id = "run_000000000001";
+      seedLog(storage, id, "retained tail", 1);
+      const env = {
+        CRABBOX_ADMIN_TOKEN: "fixture-admin",
+        CRABBOX_SHARED_TOKEN: "fixture-user",
+      } as Env;
+      const fleet = makeFleet(storage, {}, env);
+      const call = (method: string, token: string, runID = id) =>
+        routeCoordinatorRequest(
+          request(method, `/v1/admin/runs/${runID}/log-hold`, {
+            headers: { authorization: `Bearer ${token}`, "x-crabbox-admin": "true" },
+          }),
+          env,
+          (req) => fleet.fetch(req),
+        );
+      for (const method of ["GET", "PUT"]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- exercise both authorization gates before placing the hold.
+        expect((await call(method, "fixture-user")).status).toBe(403);
+      }
+      expect((await call("PUT", "fixture-admin", "run_0000")).status).toBe(404);
+      expect((await call("GET", "fixture-admin", `run_${"b".repeat(32)}`)).status).toBe(404);
+      storage.beforeGet = async (key) => {
+        if (key.startsWith("runlog:") || key.startsWith("runevent:"))
+          throw new Error("payload read");
+      };
+      const report = { runID: id, status: "retained", held: false };
+      const bridges = vi
+        .spyOn(
+          fleet as unknown as { restoredBridgesReady(): Promise<boolean> },
+          "restoredBridgesReady",
+        )
+        .mockResolvedValue(false);
+      expect(await (await call("GET", "fixture-admin")).json()).toEqual(report);
+      expect(bridges).not.toHaveBeenCalled();
+      bridges.mockRestore();
+      expect(await (await call("PUT", "fixture-admin")).json()).toEqual({ ...report, held: true });
+      expect(await (await call("PUT", "fixture-admin")).json()).toEqual({ ...report, held: true });
+      expect(
+        storage.listOptions.some(({ prefix }) => /^(runlog|runevent):/.test(prefix ?? "")),
+      ).toBe(false);
+      const publicRun = await fleet.fetch(request("GET", `/v1/runs/${id}`, { headers }));
+      expect((await publicRun.json<{ run: RunRecord }>()).run).not.toHaveProperty(
+        "logIncidentHold",
+      );
+    },
+  );
+
+  it("preserves legacy holds across migration, eviction, and process restart", async () => {
+    const storage = new MemoryStorage();
+    const held = `run_${"a".repeat(32)}`;
+    const other = "run_000000000002";
+    const path = (id: string) => `/v1/admin/runs/${id}/log-hold`;
+    const admin = { headers: { "x-crabbox-admin": "true" } };
+    seedLog(storage, held, "held", 1);
+    seedLog(storage, other, "next", 2);
+    const fleet = testFleet(storage);
+    expect((await fleet.fetch(request("PUT", path(held), admin))).status).toBe(200);
+    const logs = new RunLogStorage(storage, 3, () => false);
+    expect(await logs.maintain()).toBe(false);
+    expect((await logs.capacity()).storedBytes).toBe(4);
+    expect(await logs.reserve("fixture", 1)).toBe(false);
+    expect(storage.value(`runlog:${other}`)).toBeUndefined();
+    expect((await storage.list({ prefix: "run-log-storage:terminal:" })).size).toBe(0);
+    expect(await logs.evict(held, "storage_pressure")).toBe(false);
+    expect(await logs.evict(held, "retention", Number.MAX_SAFE_INTEGER)).toBe(false);
+    const restarted = testFleet(storage);
+    await restarted.alarm();
+    expect(storage.value(`runlog:${held}`)).toBe("held");
+    expect(await (await restarted.fetch(request("GET", path(held), admin))).json()).toEqual({
+      runID: held,
+      held: true,
+      status: "retained",
+    });
+    for (const [day, status] of ["storage_pressure", "running", "empty", "retention"].entries()) {
+      const id =
+        status === "storage_pressure" ? other : `run_${String(day + 10).padStart(12, "0")}`;
+      if (id !== other)
+        seedLog(storage, id, status === "empty" ? "" : "x", 2, status === "running");
+      // oxlint-disable-next-line eslint/no-await-in-loop -- prepare the retention case before attempting its hold.
+      if (status === "retention") await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each placement is checked against its own recorded state.
+      const response = await restarted.fetch(request("PUT", path(id), admin));
+      expect(response.status).toBe(409);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- compare only the status and identity returned to the admin.
+      expect(await response.json()).toEqual({ runID: id, held: false, status });
+    }
+  });
+
+  it("protects indexed logs during real finish admission and scheduled age cleanup", async () => {
+    const storage = new MemoryStorage();
+    const held = "run_000000000001",
+      oldestEligible = "run_000000000002",
+      incoming = "run_000000000003";
+    const admin = { headers: { "x-crabbox-admin": "true" } };
+    const fleet = testFleet(storage, {}, { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" });
+    for (const id of [held, oldestEligible]) {
+      storage.seed(
+        `run:${id}`,
+        testRun({ id, state: "succeeded", logBytes: 4, endedAt: "2000-01-01T00:00:00Z" }),
+      );
+      storage.seed(`runlog:${id}`, "tail");
+    }
+    const logs = new RunLogStorage(storage, 8, () => false);
+    await logs.maintain();
+    expect((await storage.list({ prefix: "run-log-storage:terminal:" })).size).toBe(2);
+    expect(
+      (await fleet.fetch(request("PUT", `/v1/admin/runs/${held}/log-hold`, admin))).status,
+    ).toBe(200);
+    storage.seed(
+      `run:${incoming}`,
+      testRun({ id: incoming, owner: "alice@example.com", org: "example-org" }),
+    );
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", `/v1/runs/${incoming}/finish`, {
+            headers,
+            body: { exitCode: 0, log: "next" },
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(storage.value<RunRecord>(`run:${oldestEligible}`)?.logEvicted).toBe("storage_pressure");
+    expect(storage.value<RunRecord>(`run:${incoming}`)?.logEvicted).toBeUndefined();
+    const ageNeighbor = "run_000000000004";
+    storage.seed(
+      `run:${ageNeighbor}`,
+      testRun({
+        id: ageNeighbor,
+        state: "succeeded",
+        endedAt: "2000-01-01T00:00:00Z",
+        logBytes: 1,
+      }),
+    );
+    storage.seed(`runlog:${ageNeighbor}`, "x");
+    await testFleet(storage).alarm();
+    expect(storage.value<RunRecord>(`run:${ageNeighbor}`)?.logEvicted).toBe("retention");
+    expect(storage.value(`runlog:${held}`)).toBe("tail");
+  });
+
+  it("hides restricted leases and unclassified legacy runs from hold requests", async () => {
+    const storage = new ObservedMemoryStorage();
+    const leaseID = "cbx_000000000001";
+    storage.seed(`runtime-adapter-requester-lease:v1:${leaseID}`, true);
+    const fleet = testCoordinator(
+      storage,
+      {},
+      {
+        CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "fixture",
+        CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: JSON.stringify({
+          adapterID: "fixture",
+          githubAccountID: 123,
+          githubOrg: "example-org",
+        }),
+      },
+    );
+    const denied = await fleet.fetch(request("PUT", "/v1/admin/runs/run_000000000001/log-hold"));
+    expect(denied.status).toBe(403);
+    const coldRead = await fleet.fetch(
+      request("GET", "/v1/admin/runs/run_000000000001/log-hold", {
+        headers: { "x-crabbox-admin": "true" },
+      }),
+    );
+    expect(coldRead.status).toBe(503);
+    expect(storage.value("runtime-adapter-requester-bindings:v1")).toBeUndefined();
+    for (const attributed of [false, true]) {
+      const id = attributed ? "run_000000000001" : "run_000000000002";
+      storage.seed(
+        `run:${id}`,
+        testRun({
+          id,
+          state: "succeeded",
+          leaseID,
+          logBytes: 4,
+          ...(attributed ? { leaseIDs: [leaseID] } : {}),
+        }),
+      );
+      // oxlint-disable-next-line eslint/no-await-in-loop -- check both authorization paths against the same restrictions.
+      const response = await fleet.fetch(
+        request("PUT", `/v1/admin/runs/${id}/log-hold`, { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(response.status).toBe(404);
+      expect(storage.value<RunRecord>(`run:${id}`)?.logIncidentHold).toBeUndefined();
+    }
+    expect(storage.listOptions.some(({ prefix }) => prefix?.startsWith("runevent:"))).toBe(false);
+  });
+
   it("converges legacy accounting in bounded pages while finishes continue", async () => {
     const storage = new ObservedMemoryStorage();
     for (let i = 0; i < 260; i++) seedLog(storage, `run_${String(i).padStart(3, "0")}`, "old", 1);
@@ -68499,7 +68697,7 @@ describe("bounded run log storage", () => {
     const storage = new MemoryStorage();
     seedLog(storage, "run_running", "running output", 1, true);
     const logs = new RunLogStorage(storage, 1, () => false);
-    expect(await logs.maintain()).toBe(true);
+    expect(await logs.maintain()).toBe(false);
     expect(await logs.reserve("runlog:run_new:finish:attempt:", 1)).toBe(false);
     expect(storage.value("runlog:run_running")).toBe("running output");
     expect(storage.value<RunRecord>("run:run_running")?.logEvicted).toBeUndefined();

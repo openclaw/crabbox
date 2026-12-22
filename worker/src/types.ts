@@ -1233,6 +1233,7 @@ export interface RunRecord {
   logTruncated: boolean;
   logEvicted?: "storage_pressure" | "retention";
   storedLogBytes?: number;
+  logIncidentHold?: true;
   commandStatus?: number;
   cleanupFailure?: string;
   blockedStage?: string;

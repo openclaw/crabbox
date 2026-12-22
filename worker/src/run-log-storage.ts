@@ -112,9 +112,22 @@ export class RunLogStorage {
   }
 
   async index(storage: CoordinatorStorageView, run: RunRecord): Promise<void> {
-    if (run.state !== "running" && (run.storedLogBytes ?? 0) > 0) {
+    if (!run.logIncidentHold && run.state !== "running" && (run.storedLogBytes ?? 0) > 0) {
       await storage.put(terminalKey(run), run.id);
     }
+  }
+
+  async incidentHold(storage: CoordinatorStorageView, run: RunRecord, place: boolean) {
+    const status =
+      run.state === "running"
+        ? "running"
+        : (run.logEvicted ?? ((run.storedLogBytes ?? run.logBytes) > 0 ? "retained" : "empty"));
+    if (place && status === "retained" && !run.logIncidentHold) {
+      run.logIncidentHold = true;
+      await storage.put(`run:${run.id}`, run);
+      await storage.delete(terminalKey(run));
+    }
+    return { runID: run.id, held: run.logIncidentHold === true, status };
   }
 
   async commit(storage: CoordinatorStorageView, run: RunRecord, prefix: string, retained: boolean) {
@@ -128,7 +141,7 @@ export class RunLogStorage {
       run.logEvicted = "storage_pressure";
       run.storedLogBytes ??= 0;
     }
-    if (run.storedLogBytes > 0) await storage.put(terminalKey(run), run.id);
+    await this.index(storage, run);
   }
 
   release(prefix: string): void {
@@ -171,7 +184,7 @@ export class RunLogStorage {
         if (indexKey) await storage.delete(indexKey);
         return false;
       }
-      if (run.state === "running" || this.reading(id)) return false;
+      if (run.logIncidentHold || run.state === "running" || this.reading(id)) return false;
       const ended = Date.parse(run.endedAt ?? run.lastEventAt ?? run.startedAt);
       if (cutoff !== undefined && (!Number.isFinite(ended) || ended > cutoff)) return false;
       if (run.logEvicted && !run.storedLogBytes) {
@@ -226,10 +239,8 @@ export class RunLogStorage {
         state.bytes += run.storedLogBytes;
         // oxlint-disable-next-line eslint/no-await-in-loop -- bounded metadata-only migration transaction.
         await storage.put(key, run);
-        if (run.state !== "running" && run.storedLogBytes > 0) {
-          // oxlint-disable-next-line eslint/no-await-in-loop -- durable oldest-first index, published with accounting.
-          await storage.put(terminalKey(run), run.id);
-        }
+        // oxlint-disable-next-line eslint/no-await-in-loop -- publish the eviction index with accounting.
+        await this.index(storage, run);
       }
       state.cursor = [...page.keys()].at(-1) ?? state.cursor;
       state.ready = page.size < pageSize;
@@ -251,6 +262,8 @@ export class RunLogStorage {
     await this.warn();
     await this.evictToFit(0);
     const state = await this.state(this.storage);
-    return !state.ready || state.bytes > this.budget;
+    if (!state.ready || state.bytes <= this.budget) return !state.ready;
+    // Held or running payloads can exceed a reduced budget indefinitely.
+    return (await this.storage.list({ prefix: terminalPrefix, limit: 1 })).size > 0;
   }
 }

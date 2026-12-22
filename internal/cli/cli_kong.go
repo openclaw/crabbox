@@ -460,6 +460,7 @@ type imageDeleteKongCmd struct {
 }
 
 type adminKongCmd struct {
+	RunLogHold        adminRunLogHoldCmd            `cmd:"" name:"run-log-hold" help:"Inspect or place an incident hold on one terminal console log."`
 	RetireCreate      adminRetireCreateKongCmd      `cmd:"" name:"retire-create" passthrough:"" help:"Preview or retire an exact create request after its cancellation token was lost."`
 	ExtendLifetime    adminExtendLifetimeKongCmd    `cmd:"" name:"extend-lifetime" passthrough:"" help:"Extend an enrolled lease deadline before stopping starts."`
 	RetainedReconcile adminRetainedReconcileKongCmd `cmd:"" name:"retained-reconcile" passthrough:"" help:"Inspect retained lease reconciliation progress."`
