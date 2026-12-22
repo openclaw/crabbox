@@ -100,14 +100,19 @@ test("go module discovery failure aborts before reporting success", (t) => {
   const fixture = moduleFixture(
     t,
     `printf '%s\\0' "$1/go.mod"
+test -s "$TMPDIR"/crabbox-go-modules.*
 printf 'find: partial traversal failure\\n' >&2
 exit 7
 `,
   );
-  const result = fixture.run();
+  const tempDir = path.join(fixture.root, "caller temp");
+  fs.mkdirSync(tempDir);
+  const result = fixture.run(0, [], { TMPDIR: tempDir });
 
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stderr, /failed to discover go\.mod files/);
+  assert.match(result.stderr, /find: partial traversal failure/);
+  assert.deepEqual(fs.readdirSync(tempDir), []);
   assert.deepEqual(fixture.calls(), [], "go test should not run after incomplete discovery");
 });
 
