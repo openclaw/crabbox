@@ -1531,15 +1531,22 @@ export class FleetCoordinator {
       )
     )
       return;
+    const parts = pathParts(request);
+    const holdRoute = isRunLogHoldRoute(request.method, parts);
+    if (holdRoute) {
+      const denied = adminRouteError(request, request.method, parts);
+      if (denied) return denied;
+    }
+    const readHold = holdRoute && request.method === "GET";
     try {
-      await this.initializeRuntimeAdapterRequesterBindings();
+      await this.initializeRuntimeAdapterRequesterBindings(readHold);
     } catch {
       return json(
         { error: "runtime_adapter_policy_unavailable" },
         { status: 503, headers: { "retry-after": "1" } },
       );
     }
-    if (isCreateRetirementPreview(request)) return;
+    if (isCreateRetirementPreview(request) || readHold) return;
     await this.reconcileAdminGrantVersion(request);
     if (await this.restoredBridgesReady()) return;
     return json(
@@ -1739,6 +1746,9 @@ export class FleetCoordinator {
       }
       if (method === "GET" && parts.join("/") === "v1/admin/leases") {
         return await this.adminLeases(request);
+      }
+      if (isRunLogHoldRoute(method, parts)) {
+        return await this.adminRunLogHold(parts[3]!, method === "PUT");
       }
       if (method === "GET" && parts.join("/") === "v1/admin/retained-reconcile") {
         return json(await retainedReconcileStatus(this.state.storage, this.env));
@@ -11933,17 +11943,18 @@ export class FleetCoordinator {
     });
   }
 
-  initializeRuntimeAdapterRequesterBindings(): Promise<void> {
-    return this.runtimeAdapterRequesterLoad ?? this.reloadRuntimeAdapterRequesterBindings();
+  initializeRuntimeAdapterRequesterBindings(readOnly = false): Promise<void> {
+    return this.runtimeAdapterRequesterLoad ?? this.reloadRuntimeAdapterRequesterBindings(readOnly);
   }
 
-  private reloadRuntimeAdapterRequesterBindings(): Promise<void> {
+  private reloadRuntimeAdapterRequesterBindings(readOnly = false): Promise<void> {
     // A Fleet owns one live snapshot. Only startup and governed connector
     // confirmation load durable state, so ordinary requests do not reread it.
     const loading = (async () => {
       this.runtimeAdapterRequesterBindings = await loadRuntimeAdapterRequesterBindings(
         this.state.storage,
         this.runtimeAdapterRequesterPolicy,
+        readOnly,
       );
     })();
     this.runtimeAdapterRequesterLoad = loading;
@@ -22376,7 +22387,12 @@ export class FleetCoordinator {
     for (const [key, run] of page) {
       lastScanned = key;
       const terminalAt = terminalRunTimestamp(run);
-      if (key === runKey(run.id) && terminalAt !== undefined && terminalAt <= cutoff) {
+      if (
+        !run.logIncidentHold &&
+        key === runKey(run.id) &&
+        terminalAt !== undefined &&
+        terminalAt <= cutoff
+      ) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each run and its artifacts are removed before advancing the maintenance cursor.
         await this.deleteTerminalRun(run.id, cutoff);
         deleted += 1;
@@ -22392,6 +22408,23 @@ export class FleetCoordinator {
     } else {
       await this.state.storage.delete(runPruneCursorKey);
     }
+  }
+
+  private async adminRunLogHold(id: string, place: boolean): Promise<Response> {
+    if (!/^run_(?:[0-9a-f]{12}|[0-9a-f]{32})$/.test(id)) return notFound();
+    const hold = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(id));
+      if (
+        !run ||
+        run.id !== id ||
+        // Legacy attribution can require scanning event bodies. Keep this route metadata-only.
+        (this.hasRuntimeAdapterRequesterRestrictions() && !run.leaseIDs) ||
+        (await this.runRequesterIsRestricted(run, storage))
+      )
+        return undefined;
+      return this.runLogStorage().incidentHold(storage, run, place);
+    });
+    return hold ? json(hold, { status: place && !hold.held ? 409 : 200 }) : notFound();
   }
 
   private async deleteTerminalRun(runID: string, cutoff: number): Promise<void> {
@@ -28200,7 +28233,17 @@ function isCreateRetirementPreview(request: Request): boolean {
   );
 }
 
+function isRunLogHoldRoute(method: string, parts: string[]): boolean {
+  return (
+    (method === "GET" || method === "PUT") &&
+    parts.length === 5 &&
+    parts.slice(0, 3).join("/") === "v1/admin/runs" &&
+    parts[4] === "log-hold"
+  );
+}
+
 function isAdminRoute(method: string, parts: string[]): boolean {
+  if (isRunLogHoldRoute(method, parts)) return true;
   if (method === "GET" && parts.join("/") === "v1/admin/retained-reconcile") return true;
   if (method === "GET" && parts.join("/") === "v1/pool") {
     return true;

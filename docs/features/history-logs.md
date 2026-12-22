@@ -233,6 +233,30 @@ These caps are independent of the per-run **64 KiB** streamed-event budget
 described above; events are for live tailing, `logs` is for the full retained
 output.
 
+### Incident holds on retained console logs
+
+With existing coordinator admin authorization, send `PUT /v1/admin/runs/<run-id>/log-hold`
+to preserve a terminal run's retained console log. Use the exact run ID.
+The request has no body. A successful response contains only `runID`,
+`held: true`, and `status: "retained"`. Repeating the request returns the
+same result. Use `GET` on the same path to check the recorded status.
+The coordinator reports retention from stored byte accounting and eviction metadata.
+Neither request reads chunks or verifies their integrity against a receipt.
+
+A hold is durable and has no automatic expiry. Age cleanup and storage-pressure
+eviction skip held logs. Their bytes continue to count toward the coordinator's
+budget, so new runs can lose log retention when held logs occupy the available
+space. The hold covers the already-retained tail only. Receipt verification and
+log read permissions continue to apply.
+
+A placement request returns HTTP 409 with `held: false` for a running run,
+an empty log, or an evicted log. The corresponding status is `running`, `empty`,
+`retention`, or `storage_pressure`. An unknown or restricted ID returns HTTP 404.
+With requester restrictions active, legacy runs missing lease attribution also
+return HTTP 404 because their authorization would require reading historical events.
+On a newly configured requester restriction, status checks return HTTP 503 until
+the coordinator initializes the binding through its normal startup or request path.
+
 ## Local debug artifacts
 
 For uncapped, local-only output, mirror the streams to files:
