@@ -61,8 +61,6 @@ func currentCoordinatorLeases(leases []CoordinatorLease, provider string) []Coor
 	return redactCoordinatorLeaseListSecrets(current)
 }
 
-// The admin pool is a provider resource view, not a lease history view. Match
-// live lease pages to that inventory as they arrive, then emit the remainder.
 func (b *coordinatorLeaseBackend) streamMachines(ctx context.Context, req ListRequest, emit func(ListPage) error) error {
 	coord, err := b.adminListClient()
 	if err != nil {

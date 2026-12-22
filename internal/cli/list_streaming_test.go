@@ -406,8 +406,8 @@ func TestListStreamingAllIncludesUnmatchedInventory(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/pool" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"machines": []CoordinatorMachine{
-				{ID: "live-machine", Labels: map[string]string{"lease": "live"}},
 				{ID: "other-machine", Labels: map[string]string{"lease": "old"}},
+				{ID: "live-machine", Labels: map[string]string{"lease": "live"}},
 				{ID: "another-machine", Labels: map[string]string{"lease": "old"}},
 			}})
 			return
