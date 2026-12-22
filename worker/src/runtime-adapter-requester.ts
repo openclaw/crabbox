@@ -94,6 +94,12 @@ async function readBindings(storage: CoordinatorStorageView): Promise<RequesterB
   return stored;
 }
 
+export async function hasStoredRuntimeAdapterRequesterBindings(
+  storage: CoordinatorStorageView,
+): Promise<boolean> {
+  return Object.keys(await readBindings(storage)).length > 0;
+}
+
 /**
  * Save the restriction before letting the coordinator grant any human access.
  * An omitted or conflicting configuration cannot reinterpret previously bound
