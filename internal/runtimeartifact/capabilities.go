@@ -10,12 +10,16 @@ import (
 	"strings"
 )
 
+// Requirement is the handshake identity required by the consumer. Static
+// inspection validates bytes and packaging, not implementation of the claim.
 type Requirement struct {
 	Capability      Capability
 	ProtocolVersion string
 	BuildID         string
 }
 
+// CapabilityClaim is an explicit producer assertion, verified again by the
+// consumer's authenticated runtime handshake.
 type CapabilityClaim struct {
 	Name            Capability `json:"name"`
 	ProtocolVersion string     `json:"protocolVersion"`
@@ -150,6 +154,10 @@ func parseCapabilityManifest(data []byte) (*capabilityManifest, error) {
 	return &m, nil
 }
 
+// OpenCapabilitySet snapshots a v2 local pack, binding it to this controller and
+// selecting only explicit matching claims. It performs no executable invocation.
+// Legacy v1 packs are admitted only for supervisor requests, under the same
+// strict contract as OpenLocalSet.
 func OpenCapabilitySet(ctx context.Context, manifestPath, controllerPath string, required Requirement) (*LocalSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -202,12 +210,17 @@ func OpenCapabilitySet(ctx context.Context, manifestPath, controllerPath string,
 	return bindLocalSet(ctx, absolute, controllerPath, normalized, required)
 }
 
+// CapabilityInput describes a finalized fixed-package runtime and its trusted
+// producer claims. Partial operator packs are supported; official inventory
+// completeness is enforced separately by the installation producer.
 type CapabilityInput struct {
 	Target       Target
 	Path         string
 	Capabilities []CapabilityClaim
 }
 
+// MarshalCapabilities prepares deterministic v2 local manifest bytes without
+// executing files. Claims are not inferred from executable metadata or OS.
 func MarshalCapabilities(ctx context.Context, manifestDir, controllerPath string, inputs []CapabilityInput) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
