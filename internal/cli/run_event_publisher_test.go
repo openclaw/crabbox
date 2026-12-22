@@ -195,7 +195,7 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 	var once sync.Once
 	var bindings []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", Phase: "starting", EventCount: 1, LeaseBinding: true, EventAppendIdempotent: true}
+		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"}), State: "running", Phase: "starting", EventCount: 1, LeaseBinding: true, EventAppendIdempotent: true}
 		switch req.URL.Path {
 		case "/v1/runs/" + admissionTestRunID:
 			var body map[string]any
@@ -206,7 +206,7 @@ func TestRunRecorderBindsReplacementWhileEventEndpointIsUnavailable(t *testing.T
 		case "/v1/runs/" + admissionTestRunID + "/lease":
 			q := req.URL.Query()
 			bindings = append(bindings, q.Get("previousLeaseID")+":"+q.Get("leaseID"))
-			run.LeaseID, run.Provider, run.Slug = q.Get("leaseID"), "aws", q.Get("leaseID")
+			run.LeaseID, run.Provider, run.Slug = q.Get("leaseID"), "aws", runEvidenceLeaseSlug(q.Get("leaseID"), q.Get("leaseID"))
 			run.LeaseIDs = []string{run.LeaseID}
 		case "/v1/runs/" + admissionTestRunID + "/events":
 			if req.Method != http.MethodPut {
@@ -255,7 +255,7 @@ func TestRunRecorderWaitsForLeaseRetryAfter(t *testing.T) {
 func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duration, wantOverload bool, renewal ...bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
-		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true}
+		run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"}), State: "running", LeaseBinding: true}
 		var retryAt time.Time
 		expires := time.Now().Add(ttl)
 		current := expires
@@ -287,12 +287,12 @@ func testLeaseRetryAfter(t *testing.T, overloads, timeouts int, ttl time.Duratio
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			} else {
-				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, "first", "aws"
+				run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, runEvidenceLeaseSlug(id, "first"), "aws"
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
 			}
 			return w.Result(), nil
 		})}}
-		rec := &runRecorder{coord: client, command: run.Command, stderr: io.Discard}
+		rec := &runRecorder{coord: client, command: []string{"true"}, stderr: io.Discard}
 		rec.attachRun(run)
 		defer rec.Failed(nil)
 		var refresh func(context.Context) (time.Time, error)
@@ -464,7 +464,7 @@ func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const id = "cbx_000000000001"
 				expires := time.Now().Add(tc.ttl)
-				run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+				run := CoordinatorRun{ID: admissionTestRunID, Command: []string{"command"}, CommandSHA256: commandSHA256(nil), State: "running", LeaseBinding: true}
 				lease := CoordinatorLease{ID: id, Slug: "first", Provider: "aws", State: "active", ExpiresAt: expires.Format(time.RFC3339Nano)}
 				server, _, _ := leaseToServerTarget(lease, Config{Provider: "aws"})
 				var recoverAt time.Time
@@ -491,7 +491,7 @@ func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 						res.Header.Set("Retry-After", "5")
 						return res, err
 					}
-					run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, lease.Slug, lease.Provider
+					run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = id, []string{id}, runEvidenceLeaseSlug(id, lease.Slug), lease.Provider
 					return coordinatorAsyncResponse(200, CoordinatorRunResponse{Run: run})
 				})}}
 				rec := &runRecorder{coord: client, stderr: io.Discard}
@@ -515,7 +515,7 @@ func TestRunRecorderRecoversFromSharedLeaseOverload(t *testing.T) {
 func TestRunRecorderRejectsLateLeaseConfirmation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "cbx_000000000001"
-		run := CoordinatorRun{ID: admissionTestRunID, State: "running", LeaseBinding: true}
+		run := CoordinatorRun{ID: admissionTestRunID, Command: []string{"command"}, CommandSHA256: commandSHA256(nil), State: "running", LeaseBinding: true}
 		expires := time.Now().Add(time.Second)
 		client := &CoordinatorClient{BaseURL: "https://example.test", Client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			<-req.Context().Done()
@@ -562,7 +562,7 @@ func TestRunRecorderRejectsInvalidBindingWithoutLegacyFallback(t *testing.T) {
 					http.NotFound(w, req)
 					return
 				}
-				run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"true"}, State: "running", LeaseBinding: true, LeaseID: id, LeaseIDs: []string{id}, Slug: "first", Provider: "aws"}
+				run := CoordinatorRun{ID: admissionTestRunID, Owner: "alice", Org: "example", Command: []string{"command"}, CommandSHA256: commandSHA256([]string{"true"}), State: "running", LeaseBinding: true, LeaseID: id, LeaseIDs: []string{id}, Slug: runEvidenceLeaseSlug(id, "first"), Provider: "aws"}
 				invalidate(&run)
 				json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: run})
 			}))
@@ -584,7 +584,7 @@ func TestRunRecorderExistingLeaseCreateDoesNotWaitForDiagnostic(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/v1/runs/"+admissionTestRunID {
-			io.WriteString(w, `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_existing","slug":"existing","provider":"aws","state":"running","phase":"starting","command":["true"]}}`)
+			io.WriteString(w, `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_existing","slug":"existing","provider":"aws","state":"running","phase":"starting","command":["command"],"commandSHA256":"`+commandSHA256([]string{"true"})+`"}}`)
 			return
 		}
 		close(started)

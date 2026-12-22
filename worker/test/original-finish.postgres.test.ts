@@ -72,7 +72,7 @@ it("recovers exact original bytes through the CLI, real auth and PostgreSQL", as
       if (
         revokeAfterRunInspect &&
         request.method === "GET" &&
-        /^\/v1\/runs\/run_[a-f0-9]+$/.test(incoming.url!)
+        /^\/v1\/runs\/run_[a-f0-9]+$/.test(new URL(request.url).pathname)
       ) {
         env.CRABBOX_SHARED_TOKEN = randomBytes(32).toString("hex");
         revokeAfterRunInspect = false;
@@ -251,7 +251,10 @@ it("recovers exact original bytes through the CLI, real auth and PostgreSQL", as
     });
     const committed = await snapshot(original.runID);
     const stored = await runtime.storage.get<RunRecord>("run:" + original.runID);
-    expect(stored?.terminalReceipt).toEqual(original.receipt);
+    const signatureSHA256 = digest(Buffer.from(original.receipt.signature));
+    expect(stored?.legacyReceiptSignatureSHA256).toBe(signatureSHA256);
+    expect(stored?.terminalReceipt).toBeUndefined();
+    expect(JSON.stringify(committed)).not.toContain(original.receipt.command);
     expect(stored?.eventCount).toBe(2);
     expect(stored?.state).toBe("succeeded");
     cases.push({
@@ -260,7 +263,7 @@ it("recovers exact original bytes through the CLI, real auth and PostgreSQL", as
       runID: original.runID,
       exactBodySHA256: digest(original.body),
       signer: original.receipt.signer,
-      storedSignature: stored?.terminalReceipt?.signature,
+      storedSignatureSHA256: stored?.legacyReceiptSignatureSHA256,
       eventCount: stored?.eventCount,
       requests: first.requests,
     });
@@ -277,8 +280,8 @@ it("recovers exact original bytes through the CLI, real auth and PostgreSQL", as
     expect(await snapshot(original.runID)).toEqual(committed);
     expect(await runtime.storage.get("proof:legacy")).toEqual(legacy);
     expect(
-      (await runtime.storage.get<RunRecord>("run:" + original.runID))?.terminalReceipt,
-    ).toEqual(original.receipt);
+      (await runtime.storage.get<RunRecord>("run:" + original.runID))?.legacyReceiptSignatureSHA256,
+    ).toBe(signatureSHA256);
     const duplicate = await cli("exact-byte-idempotent-replay", original);
     expect(duplicate.code).toBe(0);
     expect(JSON.parse(duplicate.stdout)).toEqual(original.receipt);

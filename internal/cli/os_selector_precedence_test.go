@@ -91,7 +91,7 @@ func TestOSSelectorMintBuiltBinary(t *testing.T) {
 						_ = json.NewEncoder(w).Encode(map[string]any{"event": body})
 					} else {
 						_ = json.NewEncoder(w).Encode(map[string]any{"run": map[string]any{
-							"id": strings.TrimPrefix(r.URL.Path, "/v1/runs/"), "command": body["command"], "state": "running", "phase": "starting",
+							"id": strings.TrimPrefix(r.URL.Path, "/v1/runs/"), "command": body["command"], "commandSHA256": body["commandSHA256"], "state": "running", "phase": "starting",
 						}})
 					}
 					return

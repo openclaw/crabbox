@@ -92,8 +92,8 @@ These failures stop acquisition before a lease or container is created.
 Docker and Podman runs record the configured creation reference separately from
 the actual container's full runtime image ID. The optional `imageEvidence`
 object appears in timing JSON and retained `inspect --json` output; the context
-block, emitted Markdown proof, and opt-in local history expose the same snapshot.
-Saved timing, proof, and local-history records remain readable after cleanup.
+block and emitted Markdown proof expose the same snapshot. Saved timing and
+proof remain readable after cleanup. Local history omits the image snapshot.
 `machineType` and `serverType` keep their existing display-image meanings.
 
 `configuredReference` is the creation reference, not a later invocation's image

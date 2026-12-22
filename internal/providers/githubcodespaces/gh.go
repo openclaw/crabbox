@@ -11,7 +11,7 @@ import (
 	core "github.com/openclaw/crabbox/internal/cli"
 )
 
-var githubTokenPattern = regexp.MustCompile(`(?i)(?:github_pat_[a-z0-9_]{12,}|gh[opur]_[a-z0-9_]{12,}|ghs_[a-z0-9._-]{36,})`)
+var githubTokenPattern = regexp.MustCompile(core.GitHubTokenPattern)
 
 type ghRunner struct {
 	cfg core.GitHubCodespacesConfig

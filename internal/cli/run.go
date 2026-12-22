@@ -1137,7 +1137,15 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		// The borrowed pool owns its proven endpoint, including before Resolve.
 		cfg.explicitSSHPort = ""
 	}
-	observation, err = beginRunObservation(cfg, executionRunID, runScriptRecordCommand(script, command), a.Stderr, runEnvironmentSecrets(envSelection.Effective)...)
+	observationCommand := command
+	if runReq.ScriptRequested {
+		source := *scriptPath
+		if *scriptStdin {
+			source = "stdin"
+		}
+		observationCommand = runScriptRecordCommand(&RunScriptSpec{Source: source}, command)
+	}
+	observation, err = beginRunObservation(cfg, executionRunID, observationCommand, a.Stderr, runEnvironmentSecrets(envSelection.Effective)...)
 	if err != nil {
 		return err
 	}
@@ -1443,7 +1451,8 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 			}
 			runReq.Script = script
 		}
-		timingRecordCommand = runScriptRecordCommand(script, command)
+		timingArgs := runScriptRecordCommand(script, command)
+		timingRecordCommand = []string{workloadCategory(timingArgs), commandSHA256(timingArgs)}
 		if runReq.Preflight {
 			printDelegatedPreflightUnsupported(a.Stderr, backend.Spec().Name)
 		}
@@ -1699,9 +1708,11 @@ func (a App) runCommandWithBenchmarkRecord(ctx context.Context, args []string, b
 		return recordRunFailure(&runFailure, failure)
 	}
 	recordCommand := runScriptRecordCommand(script, command)
-	timingRecordCommand = recordCommand
+	timingRecordCommand = []string{workloadCategory(recordCommand), commandSHA256(recordCommand)}
 	timeline.advance("history.admit")
-	recorder = newRunRecorder(ctx, coord, cfg, recordCommand, runLabelValue, a.Stderr, strings.TrimSpace(*leaseIDFlag) != "", executionRunID, coordinatorRunSource(repo, freshPR, *noSync))
+	sourceSecrets := append(configuredDiagnosticSecrets(cfg), runEnvironmentSecrets(envSelection.Effective)...)
+	runSource := coordinatorRunSource(repo, freshPR, *noSync, sourceSecrets)
+	recorder = newRunRecorder(ctx, coord, cfg, recordCommand, runLabelValue, a.Stderr, strings.TrimSpace(*leaseIDFlag) != "", executionRunID, runSource)
 	if recorder.createErr != nil && !recorder.createPending && !*syncOnly {
 		return recordFailure(recorder.requireHandle())
 	}
@@ -3403,6 +3414,7 @@ afterSync:
 		maybePrintEnvForwardingSummary(a.Stderr, cfg.Provider, "forwarded", cfg.EnvAllow, envSelection.Effective)
 	}
 	recorder.diagnosticSecrets = append(recorder.diagnosticSecrets, runEnvironmentSecrets(envSelection.Effective, capabilityEnv)...)
+	commandDisplay = recorder.redactDiagnostic(commandDisplay)
 	runEnv := mergeEnv(envSelection.Inline, capabilityEnv)
 	removeEnvironmentKeys(runEnv, reservedRunEnvNames...)
 	commandEnv, err := stageSSHCommandEnv(ctx, target, workdir, runEnv, a.Stderr)
@@ -3446,7 +3458,13 @@ afterSync:
 	}
 	stdoutTail := newStreamTailBuffer(failureTailLines)
 	stderrTail := newStreamTailBuffer(failureTailLines)
-	streamCaptures, err := openFailureStreamCaptures(*captureStdout, *captureStderr)
+	historySource := ""
+	if recorder.runID != "" {
+		historySource = "coordinator"
+	} else if observation != nil {
+		historySource = "local"
+	}
+	streamCaptures, err := openFailureStreamCaptures(*captureStdout, *captureStderr, historySource != "")
 	if err != nil {
 		return recordFailure(err)
 	}
@@ -3545,7 +3563,7 @@ afterSync:
 	}
 	announceStarted := sync.OnceFunc(func() {
 		fmt.Fprintf(a.Stderr, "running on %s %s\n", target.Host, commandDisplay)
-		recorder.Event("command.started", "command", commandDisplay)
+		recorder.Event("command.started", "command", workloadCategory(recordCommand))
 		observation.Phase(RunPhaseCommand)
 		timeline.advance("command")
 	})
@@ -3634,7 +3652,7 @@ afterSync:
 		return buildTerminalRunReceiptWithKey(terminalReceiptKey, terminalRunReceiptInput{
 			Provider:          cfg.Provider,
 			LeaseID:           leaseID,
-			Slug:              ServerSlug(server),
+			Slug:              runEvidenceLeaseSlug(leaseID, ServerSlug(server)),
 			RunID:             executionRunID,
 			Command:           recordCommand,
 			CommandDisplay:    commandDisplay,
@@ -3917,6 +3935,7 @@ afterSync:
 	if strings.TrimSpace(*emitProof) != "" && code == 0 {
 		template := cfg.ProofTemplates[strings.TrimSpace(*proofTemplate)]
 		proof, err := writeRunProof(strings.TrimSpace(*emitProof), strings.TrimSpace(*proofTemplate), proofRenderInput{
+			HistorySource: historySource,
 			Template:      template,
 			ImageEvidence: CloneImageEvidence(server.ImageEvidence),
 			Provider:      cfg.Provider,
@@ -3986,6 +4005,7 @@ afterSync:
 			printFailureTail(a.Stderr, "stderr", stderrTail, *captureStderr)
 		}
 		capture := FailureCaptureMetadata{
+			HistorySource:  historySource,
 			Provider:       cfg.Provider,
 			LeaseID:        leaseID,
 			Slug:           ServerSlug(server),
@@ -4178,6 +4198,9 @@ func populateRunTimingMetadata(report *timingReport, cfg Config, repo Repo, serv
 
 func writeDelegatedRunProof(path, templateName string, cfg Config, result RunResult, req RunRequest) (runArtifact, error) {
 	template := cfg.ProofTemplates[strings.TrimSpace(templateName)]
+	if req.Observation != nil {
+		return writeRunProof(path, templateName, proofRenderInput{HistorySource: "local", RunID: req.RunID})
+	}
 	provider := firstNonBlank(result.Provider, cfg.Provider)
 	leaseID := result.LeaseID
 	slug := result.Slug
@@ -4207,27 +4230,28 @@ func writeDelegatedRunProof(path, templateName string, cfg Config, result RunRes
 }
 
 func prepareDelegatedRunReceipt(path string, key ed25519.PrivateKey, cfg Config, result RunResult, req RunRequest) (preparedRunReceipt, error) {
-	command := strings.TrimSpace(result.CommandText)
-	if command == "" {
-		command = runCommandDisplay(req.Command, req.ShellMode)
-	}
-	receipt := runReceiptInput{
-		Provider:   result.Provider,
-		LeaseID:    result.LeaseID,
-		Slug:       result.Slug,
-		RunID:      delegatedRunID(req, result),
-		Command:    command,
-		ExitCode:   result.ExitCode,
-		CommandMs:  result.Command.Milliseconds(),
-		ActionsURL: result.ActionsURL,
-	}
+	provider, leaseID := result.Provider, result.LeaseID
 	if session := result.Session; session != nil {
-		receipt.Provider = firstNonBlank(receipt.Provider, session.Provider)
-		receipt.LeaseID = firstNonBlank(receipt.LeaseID, session.LeaseID)
-		receipt.Slug = firstNonBlank(receipt.Slug, session.Slug)
-		receipt.ActionsURL = firstNonBlank(receipt.ActionsURL, session.ActionsURL)
+		provider = firstNonBlank(provider, session.Provider)
+		leaseID = firstNonBlank(leaseID, session.LeaseID)
 	}
-	receipt.Provider = firstNonBlank(receipt.Provider, cfg.Provider)
+	provider = firstNonBlank(provider, cfg.Provider)
+	if known, err := ProviderFor(provider); err == nil {
+		provider = known.Spec().Name
+	} else {
+		provider = "unknown"
+	}
+	argv := runScriptRecordCommand(req.Script, req.Command)
+	receipt := runReceiptInput{
+		Provider: provider, Command: workloadCategory(argv), CommandSHA256: commandSHA256(argv),
+		ExitCode: result.ExitCode, CommandMs: result.Command.Milliseconds(),
+	}
+	if IsCanonicalLeaseID(leaseID) {
+		receipt.LeaseID = leaseID
+	}
+	if id := delegatedRunID(req, result); validArtifactEvidenceRunID(id) {
+		receipt.RunID = id
+	}
 	return prepareRunReceipt(path, key, receipt)
 }
 

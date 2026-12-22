@@ -13,13 +13,6 @@ durable, queryable record. Direct-provider runs and delegated runs do not produc
 central history — there you have only the live terminal output and any local
 captures you ask for, unless you explicitly enable private local history.
 
-Brokered run JSON includes `source.repository` when the CLI can identify a
-GitHub repository, and `source.head` for a known local checkout commit. A local
-commit can have uncommitted changes. Fresh PR runs record the target repository.
-Runs made with `--no-sync` and older records omit these fields. Use
-`--label` or a named job's `label` to distinguish workloads in a repository.
-These fields are reported by the caller and visible to authorized run readers.
-
 ## Private local history
 
 `crabbox run --record-local -- <command>` retains a bounded local record keyed
@@ -43,39 +36,32 @@ separate from lease claims. Files and directories are private to their owner.
 An explicit `XDG_STATE_HOME` places it at `$XDG_STATE_HOME/crabbox/history`, beside
 the separate claim and generated lease-key namespaces; the unset default remains
 unchanged. Root switching does not migrate records or credentials.
-It retains up to 100 inactive records, 256 MiB overall, and 30 days; abandoned
-incomplete records are included. Active writers hold a lock and reserve bounded
+The local store has a 256 MiB budget and a 100-inactive-record limit. New logs and results expire after 30 days. Operational metadata expires after 12 months and may be evicted earlier under pressure. Existing v1 records remain available as limited metadata and can be removed by exact ID. Active writers hold a lock and reserve bounded
 space. Admission fails before acquisition if private storage cannot be reserved.
 An unavailable final write warns without changing the command's existing exit,
 timing, or receipt. An interrupted or uncommitted record is marked incomplete,
 not successful; its output may be unavailable.
 
-When a provider supplies initial image evidence, the local record includes its
-`imageEvidence` snapshot, including after the lease is removed. Local history
-text and JSON expose it without querying a runtime. See
-[local-container image evidence](../providers/local-container.md#initial-image-evidence)
-for the image ID, digest availability, and unsigned-observation contract.
+New summaries record the workload category, command digest, outcome and timing.
+Older records expose only known operational fields. Their unverified logs and
+results are unavailable.
 
 The log uses the same 8 MiB UTF-8 tail and capture-omission policy described
 below. Metadata is capped at 256 KiB and serialized parsed results at 1 MiB.
 Result totals remain intact when detailed entries are omitted or clipped; local
 readback exposes those limits. Raw JUnit XML and arbitrary remote files are not
-retained. Caller output is not automatically secret-redacted: opt in only when
-private retention is appropriate. Command/display diagnostics use the existing
-diagnostic redactor.
+retained. Retained output and result fields are scrubbed for configured credentials, selected environment values and recognizable credential syntax. An unrecognized secret in arbitrary output can still require manual review.
 
 Workload writers are observed separately from Crabbox's own diagnostic output.
 Direct SSH transports and some delegated native CLIs mix command and provider
 messages; those retained streams are labelled `provider-run`, not a pure workload
-transcript. Streams a
-provider does not expose and streams directed exclusively to captures remain
-explicitly unavailable or omitted. Unsupported delegated JUnit collection is
+transcript. The history view marks streams unavailable when a provider omits them or routes
+them exclusively to a capture. Unsupported delegated JUnit collection is
 not fabricated into a passing result.
 
 `history`, `logs`, and `results` accept `--source local|coordinator|all`.
-With a coordinator configured, the existing default broker route and JSON stay
-unchanged. Without one, existing local history is readable, including after
-retention is disabled. Explicit local reads stay offline. Source-qualified
+With a coordinator configured, reads default to the broker. Without one,
+existing local history remains readable, including after retention is disabled. Explicit local reads stay offline. Source-qualified
 output distinguishes local-only data, acknowledged coordinator records, and
 both; correlation includes a noncredential endpoint reference, not just an ID.
 A local self-record is never coordinator-attested evidence. `events`, `attach`,
@@ -109,15 +95,9 @@ coordinator before using the current client's admission route.
 
 Admission recovery is limited to the original live CLI invocation before command
 execution. A terminal or already-progressed record is a historical result, not
-permission to execute again. Record retention is unchanged; clients must never
-reuse an ID for a new invocation.
+permission to execute again. Use a fresh ID for each invocation.
 
-Crabbox-generated event messages are redacted before they enter coordinator
-storage. The recorder removes configured and provider-discovered runtime
-credentials, authorization headers, credential-bearing URLs, and other known
-secret encodings while preserving useful diagnostic context. Raw `stdout` and
-`stderr` event data and retained command logs remain caller-owned output and are
-not automatically redacted.
+The coordinator records allowlisted event metadata. Current clients scrub workload streams before retaining or forwarding output. Live output that cannot be safely redacted at a record boundary is withheld. Interactive stdout and stderr can still carry original bytes.
 
 Phase and stream diagnostics publish through one bounded queue while the workload
 continues. Run creation binds an existing lease. When client and coordinator
@@ -133,7 +113,7 @@ and retries transport failures, HTTP 429, and HTTP 5xx up to three times within
 the same event payload and stay ahead of later events in the bounded FIFO.
 The coordinator atomically commits the event, its sequence counter, and a small
 ID-to-sequence record. Matching retries return the original event; changed
-content conflicts. These IDs remain with the run record after log-payload retention cleanup.
+content conflicts. These IDs expire with the workload events.
 
 Before terminal recording, the CLI drains diagnostics for up to 30 seconds on
 these coordinators, then cancels remaining publication and joins the publisher.
@@ -155,13 +135,13 @@ When the command exits, the CLI finishes the run with:
 - sync duration, command duration, and total duration;
 - initiating actor owner and org;
 - backing lease IDs and owner/org identities for lease-backed runs;
-- provider, target, class, and server type;
+- provider, target and recognized capacity class;
 - the retained command log (capped — see below);
 - a parsed test-result summary when JUnit results are available;
 - a failure classification (`blockedStage`, `retryLikely`) on non-zero exits;
 - optional Linux telemetry: a start sample, bounded mid-run samples (every 15s,
   up to 60 retained), and an end sample covering load, memory, disk, and uptime.
-- a signed schema v2 terminal receipt from current clients, atomically committed
+- a signed schema v3 terminal receipt from current clients, atomically committed
   with the terminal run record. Current clients verify the exact stored receipt
   before reporting the finish as recorded; legacy clients may finish without
   one.
@@ -201,11 +181,7 @@ expires. That failure does not establish the remote command's exit status; use
 the committed receipt to resolve an ambiguous result.
 
 Run records keep the initiating actor in `owner`/`org` and retain every backing
-lease identity used by a replacement flow. Each backing lease owner has
-read-only access to history, details, logs, events, telemetry, live event
-subscriptions, and portal pages for auditing work on their lease. Only the
-initiating actor or an admin can append events or telemetry and finish the run.
-Lease shares do not grant access to runs created by other actors.
+lease identity used by a replacement flow. The initiating actor can write the run and grant workload access. Backing lease owners need an explicit run grant to read workload evidence. Same-organization admins can read operational metadata and request audited diagnostics during their retention window.
 
 Once a finish is committed, later events remain in the ordered audit trail but
 do not change the run's terminal state, phase, end time, or backing lease
@@ -223,7 +199,7 @@ cannot exhaust storage:
   malformed output byte with U+FFFD and truncates only at codepoint boundaries,
   so a retained tail can be a few bytes smaller than the cap.
 - `logTruncated` (the receipt's `log_truncated`) means the retained text is not
-  byte-complete: output exceeded the cap, malformed UTF-8 was normalized, or
+  byte-complete: output was redacted, exceeded the cap, had malformed UTF-8, or
   output went exclusively to local captures. An exact-cap valid UTF-8 stream
   with no omitted output is not truncated.
 - The broker stores the same **8 MiB** cap, chunked at **64 KiB** per storage
@@ -241,23 +217,18 @@ For uncapped, local-only output, mirror the streams to files:
 crabbox run --capture-stdout out.log --capture-stderr err.log -- ./test.sh
 ```
 
-These captures preserve raw bytes on the operator's machine and bypass
-coordinator run-log storage entirely. The signed full-stream hash also remains
+Explicit local captures keep the original stream bytes and bypass coordinator log storage. The signed full-stream hash also remains
 raw; only the retained-text hash uses the normalized representation. Nonempty
 captured streams therefore make the retained log byte-incomplete even when its
 text is below the cap. Use distinct paths for stdout, stderr, and any
 `--download remote=local` artifacts — Crabbox rejects path collisions before the
 command runs.
 
-On a non-zero exit, SSH-backed and Blacksmith delegated runs also write a local
-failure bundle under `.crabbox/captures/` by default (the bundled streams are
-capped at 16 MiB each). `--capture-on-fail` is accepted as a no-op compatibility
-alias; bundles save automatically on failure. An unwritable project capture
-destination falls back to the Crabbox user state directory's `captures/`
-subdirectory; the `failure-bundle local=...` line reports the actual path. See
-[local capture storage](../observability.md#capturing-run-output-locally) for
-fallback boundaries and retention. Treat captured logs and bundles as
-secret-bearing files unless you redact them before sharing.
+For runs with history, the automatic local failure bundle contains a
+`crabbox-artifacts/history.json` reference. Open the run in the indicated
+source to retrieve its evidence. Explicit capture files and downloads belong
+to their recipient. Runs without history use the usual
+[local capture storage](../observability.md#capturing-run-output-locally).
 
 ## Phase timings
 
@@ -270,11 +241,79 @@ same text.
 ## Portal view
 
 In the authenticated browser portal, `/portal/runs/<run-id>` renders the same
-run as a human page: command metadata, result summary, searchable and paginated
-recent events, compact resource deltas, short telemetry trend lines, and a
-copyable retained log tail. `/portal/runs/<run-id>/logs` stays a plain-text log
-endpoint and `/portal/runs/<run-id>/events` stays JSON, both for easy copying or
-browser-side inspection.
+operational summary as the API. Workload readers can also inspect results,
+recent events and the retained log tail. The portal log and event links check
+the current grant on each request. Administrators obtain resource telemetry
+through the audited diagnostic route below.
+
+## Command binding and upgrades
+
+Install the coordinator before activating the new CLI. The new CLI submits a
+workload category and the SHA-256 digest of the exact argv. It checks the
+returned digest before dispatch. Receipt v3 signs that digest and category.
+
+A legacy client can still submit argv. Its authenticated admission response
+echoes the arguments from that request, including an identical retry or an
+admission failure. The coordinator binds the echo to the initiating identity
+and admission fingerprint, sends it with `Cache-Control: private, no-store`,
+and stores the category and digest. A pre-upgrade admission without a recorded
+authentication binding receives the safe projection on replay.
+
+For v2 finishes the coordinator verifies the original signature, argv digest
+and original retained log. Older clients cannot identify caller-only secrets
+to the coordinator. It withholds their free-form output and test details,
+retains outcome, timings and test counts, and records a digest of the verified
+signature. Replaying the identical finish returns the committed outcome.
+Clients such as v0.84.0 require a second read of the complete v2 receipt.
+They can report terminal confirmation failure even when the finish committed.
+Roll out by coordinator and client cohort.
+
+1. Inventory client versions and outstanding signed jobs. Stage the new CLI alongside the active binary. Keep old signed clients on their existing coordinator until they have drained. If clients share one coordinator, schedule a coordinated cutover after the last legacy signed finish has been confirmed.
+2. Exercise admission, terminal POST and receipt GET with a synthetic v3 run on an isolated upgraded coordinator. Then switch the drained cohort's coordinator and activate its staged CLI together. Resume signed jobs only after a successful v3 confirmation.
+3. Repeat for the remaining cohorts. A reader upgrade can be staged ahead of cutover. Do not direct old signed writers at a coordinator enforcing zero v2 retention. Unsigned legacy finishes can still commit. If an old signed job crosses the cutover, preserve its original pending finish and both pins. Use the upgraded `crabbox receipt --recover` to confirm it without rerunning the job. Standalone caller-held receipts can be checked with `crabbox verify`.
+
+### Run evidence access
+
+The initiating owner and an administrator in the same organization can read the
+operational summary and version 3 receipt for up to 12 calendar months.
+Shared readers see only the
+workload view while their grant and the workload retention window are active.
+To grant workload access, the initiating owner can send
+`PUT /v1/runs/<id>/readers` with a JSON body such as
+`{"readers":["alice@example.com"]}`. The list replaces the current grants.
+Readers must authenticate in the same organization. Removing a reader takes
+effect on subsequent requests. A lease grant alone does not grant run access.
+
+Scrubbed logs and results are readable for up to 30 days after completion. A shorter `CRABBOX_RUN_RETENTION_DAYS` applies to both reads and expiry. For an
+active run, the window starts at admission. Live events omit incomplete output
+that cannot be safely interpreted on its own. Historical logs without evidence
+of scrubbing are unavailable. An organization administrator can request a
+diagnostic view with `POST /v1/runs/<id>/diagnostics` and a JSON `reason` of
+`support`, `failure-analysis`, or `incident-response`. The coordinator commits
+the access record before returning telemetry and caller-reported source. When available,
+`source.repository` identifies the GitHub repository (the target for a fresh PR)
+and `source.head` identifies the local checkout commit, which may have uncommitted
+changes. Runs with `--no-sync` omit source. These diagnostics expire after
+24 hours on success and seven days on failure.
+
+## Rehearsing retention
+
+New admissions carry a policy version. Scheduled expiry processes only that version. Pre-policy rows remain physically intact until reviewed, even if reads have expired. Protected log bytes still count against the storage budget. Rehearse against synthetic data or an isolated restored store first.
+
+With the fleet administrator bearer credential, request `GET /v1/admin/legacy-evidence`. It scans at most 16 run records and returns terminal legacy IDs, the evidence classes due for expiry, and a review digest. Follow a non-null `next` with `?after=<next>`, including after an empty result page. Inventory does not modify the store. Check diagnostics, workload, and operational metadata separately. Operational metadata expires at the 12-month UTC anniversary.
+
+After reviewing one row, send its exact `{"id":"run_…","review":"…"}` to `POST /v1/admin/legacy-evidence`. This applies only the listed classes to that run, in one bounded transaction. A changed row or deadline returns 409. On 409 or `complete: false`, inventory again before submitting another page. There is no bulk apply or automatic adoption of legacy rows. Verify the other run IDs and accounting on the rehearsal copy before scheduling any production operation.
+
+### Publishing collected evidence
+
+Collecting with `artifacts collect --run` requires the run's bound lease and a
+current workload read grant. For that bundle, `artifacts publish --storage broker`
+checks the collected digests against fresh coordinator exports and emits a private
+local manifest containing authenticated export links. The links use the run's
+existing storage, share list, and expiry. No artifact-store upload or presigned
+read URL is required. The other collected files stay local. A reader can pull
+the manifest with their own login to the same coordinator. A recipient who
+already downloaded a file owns that local copy.
 
 ## Related docs
 

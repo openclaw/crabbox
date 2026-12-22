@@ -101,7 +101,7 @@ func writeArtifactManifest(root *os.Root, opts artifactPublishOptions, files []a
 	data = append(data, '\n')
 	private := false
 	for _, file := range manifest.Files {
-		if file.AccessPolicy == "signed-url" {
+		if file.AccessPolicy == "signed-url" || file.AccessPolicy == "run-readers" {
 			private = true
 			break
 		}
@@ -342,7 +342,15 @@ func downloadArtifactURL(ctx context.Context, file artifactManifestFile, outPath
 	if err != nil {
 		return "", 0, "", Exit(2, "create artifact download request for %s: %v", file.Name, artifactRequestError(err))
 	}
-	resp, err := artifactHTTPClient(req.URL).Do(req)
+	client := artifactHTTPClient(req.URL)
+	if file.AccessPolicy == "run-readers" {
+		var authErr error
+		client, authErr = runEvidenceDownloadClient(ctx, req)
+		if authErr != nil {
+			return "", 0, "", authErr
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, "", Exit(2, "download artifact %s: %v", file.Name, artifactRequestError(err))
 	}
@@ -496,6 +504,9 @@ func artifactFilesContainSignedURL(files []artifactFile) bool {
 }
 
 func artifactAccessPolicy(rawURL, storage string) string {
+	if storage == "run-readers" {
+		return "run-readers"
+	}
 	if strings.TrimSpace(rawURL) == "" {
 		return "local"
 	}

@@ -211,7 +211,7 @@ func TestArtifactCollectNeedsDesktop(t *testing.T) {
 	}
 }
 
-func TestWriteArtifactRunLogsUsesRoutedCoordinatorAndScrubsDesktopCredentials(t *testing.T) {
+func TestCollectArtifactRunReferenceUsesRoutedCoordinatorAndScrubsDesktopCredentials(t *testing.T) {
 	t.Setenv("CRABBOX_ARTIFACT_RUN_TOKEN_HELPER", "1")
 	t.Setenv("ARTIFACT_CURRENT_DESKTOP_PASSWORD", "current-secret")
 	t.Setenv("ARTIFACT_ROUTED_DESKTOP_PASSWORD", "routed-secret")
@@ -224,11 +224,11 @@ func TestWriteArtifactRunLogsUsesRoutedCoordinatorAndScrubsDesktopCredentials(t 
 			t.Errorf("Authorization=%q", got)
 		}
 		switch r.URL.Path {
-		case "/v1/runs/run_routed/logs":
+		case "/v1/runs/run_000000000123/export.log":
 			_, _ = io.WriteString(w, "routed logs")
-		case "/v1/runs/run_routed":
+		case "/v1/runs/run_000000000123/export.json":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"run":{"id":"run_routed","state":"passed"}}`)
+			_, _ = io.WriteString(w, `{"id":"run_000000000123","leaseID":"cbx_000000000123","evidenceExport":1}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -246,11 +246,11 @@ func TestWriteArtifactRunLogsUsesRoutedCoordinatorAndScrubsDesktopCredentials(t 
 	t.Setenv("CRABBOX_COORDINATOR", "http://127.0.0.1:1")
 
 	dir := t.TempDir()
-	logPath, runPath, err := writeArtifactRunLogs(
+	bindingPath, err := collectArtifactRunReference(
 		context.Background(),
 		cfg,
 		[]string{"ARTIFACT_CURRENT_DESKTOP_PASSWORD"},
-		"run_routed",
+		"run_000000000123", "cbx_000000000123",
 		dir,
 	)
 	if err != nil {
@@ -259,15 +259,60 @@ func TestWriteArtifactRunLogsUsesRoutedCoordinatorAndScrubsDesktopCredentials(t 
 	if got := atomic.LoadInt32(&requests); got != 2 {
 		t.Fatalf("requests=%d", got)
 	}
-	if data, err := os.ReadFile(logPath); err != nil || string(data) != "routed logs" {
-		t.Fatalf("logs=%q err=%v", data, err)
-	}
-	var run CoordinatorRun
-	if data, err := os.ReadFile(runPath); err != nil {
+	var binding runArtifactBinding
+	data, err := os.ReadFile(bindingPath)
+	if err != nil {
 		t.Fatal(err)
-	} else if err := json.Unmarshal(data, &run); err != nil || run.ID != "run_routed" {
-		t.Fatalf("run=%#v err=%v", run, err)
 	}
+	if err = json.Unmarshal(data, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if binding.LogSHA256 != sha256Digest([]byte("routed logs")) || !validSHA256Digest(binding.RunSHA256) {
+		t.Fatal("invalid digest binding")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected managed copies: %v %v", entries, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "screenshot.png"), []byte("synthetic opaque"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	files, err := listArtifactBundleRoot(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, ok, err := artifactRunBinding(root, files)
+	if err != nil || !ok || bound != binding {
+		t.Fatalf("binding: %+v %v", bound, err)
+	}
+	client, _, err := newCoordinatorClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.ChildEnvDenylist = append(client.ChildEnvDenylist, "ARTIFACT_CURRENT_DESKTOP_PASSWORD")
+	opts := artifactPublishOptions{Directory: dir, Storage: "broker"}
+	published, _, manifest, err := publishRunEvidenceReferences(t.Context(), root, client, opts, binding)
+	if err != nil || len(published) != 2 {
+		t.Fatalf("publish returned %d files, %v", len(published), err)
+	}
+	m, _, err := readArtifactManifestRef(t.Context(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range m.Files {
+		if file.AccessPolicy != "run-readers" || strings.Contains(file.URL, "?") {
+			t.Fatalf("unexpected export entry %+v", file)
+		}
+	}
+	binding.LogSHA256 = sha256Digest([]byte("changed"))
+	if _, _, _, err = publishRunEvidenceReferences(t.Context(), root, client, opts, binding); err == nil {
+		t.Fatal("published changed evidence")
+	}
+
 }
 
 func TestArtifactRunLogCoordinatorTokenHelper(t *testing.T) {
@@ -3170,4 +3215,15 @@ func mustArtifactRootInfo(t *testing.T, root *os.Root) os.FileInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestLegacyArtifactMetadataScope(t *testing.T) {
+	for _, data := range []string{`{"runId":"run_0123456789ab"}`, `{"runID":""}`, `{"runId":null}`, `not-json`} {
+		if validateUnboundArtifactMetadata([]byte(data)) == nil {
+			t.Fatal("accepted unbound metadata without proof")
+		}
+	}
+	if err := validateUnboundArtifactMetadata([]byte(`{"leaseId":"cbx_0123456789ab"}`)); err != nil {
+		t.Fatal(err)
+	}
 }

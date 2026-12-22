@@ -38,6 +38,7 @@
 - Run logs: scrub selected environment values and recognizable credentials from retained output, streamed events and JUnit results while preserving live output and explicit local captures. [PR 3452](https://github.com/openclaw/crabbox/pull/3452)
 
 - AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
+- Run history: scrub retained logs and test results, share workload output per run, and restrict repository and commit details to time-limited, audited administrator reads. Signed receipts remain verifiable after log expiry, and upgraded clients can recover a signed v2 finish using its original pending file and pins. [PR 3451](https://github.com/openclaw/crabbox/pull/3451)
 
 - Coordinator: end managed workspace terminal and native VNC sessions when their authorization expires or is revoked.
 

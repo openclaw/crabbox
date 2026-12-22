@@ -7,6 +7,7 @@ import { WebSocket as NodeWebSocket, WebSocketServer, type RawData } from "ws";
 
 import { coordinatorFailureMetadata } from "../src/coordinator-failure";
 import {
+  earliestEvidenceWake,
   earliestProvisioningWake,
   legacyAlarmKey,
   mergedCoordinatorWake,
@@ -346,8 +347,11 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     if (this.shuttingDown || this.provisioningRun || !this.provisioningTick) return;
     const run = async () => {
       try {
-        const wake = await earliestProvisioningWake(this.storage);
-        if (wake !== undefined && wake <= Date.now()) await this.provisioningTick!();
+        const wake = Math.min(
+          (await earliestProvisioningWake(this.storage)) ?? Infinity,
+          (await earliestEvidenceWake(this.storage)) ?? Infinity,
+        );
+        if (wake <= Date.now()) await this.provisioningTick!();
       } catch {
         console.error("coordinator provisioning scan failed; retrying on next scan");
       }

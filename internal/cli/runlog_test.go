@@ -462,6 +462,14 @@ func TestTerminalLogFinishRunWireGolden(t *testing.T) {
 	if err := json.Unmarshal(data, &fixtures); err != nil {
 		t.Fatal(err)
 	}
+	data, err = os.ReadFile("testdata/terminal-log-wire-v3-receipts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipts map[string]any
+	if err = json.Unmarshal(data, &receipts); err != nil {
+		t.Fatal(err)
+	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.Name, func(t *testing.T) {
 			var raw []byte
@@ -472,6 +480,18 @@ func TestTerminalLogFinishRunWireGolden(t *testing.T) {
 				}
 				raw = append(raw, bytes.Repeat(b, part.Count)...)
 			}
+			original, err := json.Marshal(fixture.Finish["receipt"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy, err := decodeTerminalRunReceipt(original)
+			if err != nil || legacy.SchemaVersion != 2 {
+				t.Fatalf("legacy receipt: %v", err)
+			}
+			if err = verifyTerminalRunReceiptSignature(legacy); err != nil {
+				t.Fatal(err)
+			}
+			fixture.Finish["receipt"] = receipts[fixture.Name]
 			actual := captureTerminalLogWire(t, raw)
 			encoded, err := json.Marshal(actual)
 			if err != nil {

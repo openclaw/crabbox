@@ -26,15 +26,13 @@ values and recognizable credentials before writing a bounded copy to the
 coordinator. The retained log is the combined command output, capped at 8 MiB
 per run; the coordinator stores it in 64 KiB chunks so a noisy parallel run
 stays within per-value storage limits. Aggregate storage is separately bounded
-by `CRABBOX_RUN_LOG_BUDGET_BYTES` (512 MiB by default). The configured
-`CRABBOX_RUN_RETENTION_DAYS` (30 by default) is a maximum: older terminal logs
-can be evicted sooner under storage pressure. Running logs and run records are
-preserved. Evicted reads return `log evicted under storage pressure` in the
-CLI, portal, and API, with `run.logEvicted: "storage_pressure"` in JSON.
-Age-expired logs return `log expired under retention policy` and
-`run.logEvicted: "retention"`.
+by `CRABBOX_RUN_LOG_BUDGET_BYTES` (512 MiB by default). The run owner and explicitly granted readers can retrieve workload logs
+for up to 30 days. Operators can shorten that period with
+`CRABBOX_RUN_RETENTION_DAYS`. Capacity pressure can evict the payload sooner.
+Expired workload endpoints deny access. The operational summary and current
+signed receipt can remain available for up to 12 calendar months.
 
-The signed v2 receipt continues to bind the full original stream. When scrubbing
+The signed receipt continues to bind the full original stream. When scrubbing
 changes bytes, its retained hash covers the scrubbed output and its truncation
 flag marks the difference. Unrecognized secrets in arbitrary output can still
 require manual review.

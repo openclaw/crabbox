@@ -20,6 +20,7 @@ type localHistoryRecord struct {
 	LeaseID                 string             `json:"leaseId,omitempty"`
 	Slug                    string             `json:"slug,omitempty"`
 	Target                  string             `json:"target,omitempty"`
+	CommandSHA256           string             `json:"commandSHA256,omitempty"`
 	CommandDisplay          string             `json:"commandDisplay"`
 	CommandDisplayTruncated bool               `json:"commandDisplayTruncated,omitempty"`
 	Phase                   string             `json:"phase"`

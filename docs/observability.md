@@ -170,8 +170,7 @@ and writing, so a concurrent replacement of its parent path cannot redirect the
 capture. Failed archive writes remove the incomplete bundle through that same
 directory.
 
-Crabbox does **not** redact captured files. Treat every bundle and capture file
-as secret-bearing until you have reviewed it. On Unix-like hosts, Crabbox
+SSH workload captures receive the scrubbed stdout and stderr streams. Provider-specific captures, downloaded files, and other bundle contents can still contain secrets. Review the files before sharing them. On Unix-like hosts, Crabbox
 creates local captures, downloads, proofs, and failure bundles with owner-only
 file permissions (`0600`); new output directories use `0700`.
 

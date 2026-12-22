@@ -261,7 +261,7 @@ func beginLocalHistory(record localHistoryRecord) (*localHistoryWriter, error) {
 		return nil, err
 	}
 	writer := &localHistoryWriter{root: dir, lock: held}
-	record.Version = 1
+	record.Version = 2
 	record.RecordingState = "active"
 	record.Phase = "admitted"
 	if record.StartedAt == "" {
@@ -291,7 +291,7 @@ func (w *localHistoryWriter) Checkpoint(record localHistoryRecord) error {
 	if w.record.ID != "" && record.ID != w.record.ID {
 		return fmt.Errorf("local history run ID changed")
 	}
-	record.Version = 1
+	record.Version = 2
 	record.RecordingState = "active"
 	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	record.LogSHA256 = ""
@@ -331,7 +331,7 @@ func (w *localHistoryWriter) Commit(record localHistoryRecord, log runLogSnapsho
 	if len(log.Log) > maxRunLogBytes || !utf8.ValidString(log.Log) {
 		return fmt.Errorf("local history log exceeds bounded UTF-8 snapshot")
 	}
-	record.Version = 1
+	record.Version = 2
 	record.RecordingState = "terminal"
 	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if record.EndedAt == "" {
@@ -454,13 +454,11 @@ func localHistoryReadRecord(dir *os.Root, id string) (localHistoryRecord, error)
 	if err := json.Unmarshal(data, &record); err != nil {
 		return record, err
 	}
-	if record.ID != id || record.Version != 1 {
+	if record.ID != id || (record.Version != 1 && record.Version != 2) {
 		return record, fmt.Errorf("invalid local history metadata identity/version")
 	}
-	if _, _, err := localHistoryRecordBytes(record); err != nil {
-		return record, err
-	}
-	return record, nil
+	bounded, _, err := localHistoryRecordBytes(record)
+	return bounded, err
 }
 
 // A process may stop after creating its directory but before publishing its
@@ -481,7 +479,7 @@ func localHistoryReadInitialRecord(dir *os.Root, id string, missingLock bool) (l
 		return record, err
 	}
 	return localHistoryRecord{
-		Version: 1, ID: id, RecordingState: "incomplete", Source: "local",
+		Version: 2, ID: id, RecordingState: "incomplete", Source: "local",
 		CoordinatorState: "unknown", Phase: "initialization-incomplete",
 		UpdatedAt:    info.ModTime().UTC().Format(time.RFC3339Nano),
 		CaptureScope: "unavailable", ResultsState: "unavailable",
@@ -516,7 +514,7 @@ func localHistoryRecordBytes(r localHistoryRecord) (localHistoryRecord, []byte, 
 	fail := func() (localHistoryRecord, []byte, error) {
 		return r, nil, fmt.Errorf("invalid local history metadata")
 	}
-	if !localHistoryID(r.ID) || r.Version != 1 {
+	if !localHistoryID(r.ID) || (r.Version != 1 && r.Version != 2) {
 		return fail()
 	}
 	if r.LeaseID != "" && (!validLeaseClaimPathID(r.LeaseID) || len(r.LeaseID) > 1024) {
@@ -573,6 +571,32 @@ func localHistoryRecordBytes(r localHistoryRecord) (localHistoryRecord, []byte, 
 			return fail()
 		}
 		stream.Reason, _ = localHistoryClip(stream.Reason, 4096)
+	}
+	if r.Version == 2 {
+		r.ImageEvidence, r.Diagnostic, r.Slug = nil, "", ""
+		if !validSHA256Digest(r.CommandSHA256) {
+			r.CommandSHA256 = ""
+		}
+		switch r.CommandDisplay {
+		case "test", "build", "lint", "script", "command":
+		default:
+			r.CommandDisplay = "command"
+		}
+		if r.LeaseID != "" && !IsCanonicalLeaseID(r.LeaseID) {
+			r.LeaseID = ""
+		}
+		if r.Provider != "" {
+			if provider, err := ProviderFor(r.Provider); err == nil {
+				r.Provider = provider.Spec().Name
+			} else {
+				r.Provider = "unknown"
+			}
+		}
+		switch r.Target {
+		case "linux", "macos", "windows":
+		default:
+			r.Target = ""
+		}
 	}
 	var clipped bool
 	r.CommandDisplay, clipped = localHistoryClip(r.CommandDisplay, 16<<10)
@@ -694,11 +718,38 @@ func localHistoryResultBytes(summary *TestResultSummary, record *localHistoryRec
 	return data, nil
 }
 
+func localRecordStamp(r localHistoryRecord) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, firstNonBlank(r.EndedAt, r.UpdatedAt))
+	return t.UTC()
+}
+
+func localRecordDeadline(t time.Time) time.Time {
+	end := t.AddDate(1, 0, 0)
+	if end.Month() != t.Month() {
+		end = end.AddDate(0, 0, -1)
+	}
+	return end
+}
+
+func localHistoryProjection(r localHistoryRecord) localHistoryRecord {
+	if r.Version == 1 {
+		// The v1 schema accepted free-form strings throughout. Only return
+		// validated identity, timestamps, numeric measurements and digests.
+		r = localHistoryRecord{Version: r.Version, ID: r.ID, Source: "local", CoordinatorState: "unknown", RecordingState: r.RecordingState, CommandDisplay: "command", StartedAt: r.StartedAt, UpdatedAt: r.UpdatedAt, EndedAt: r.EndedAt, ExitCode: r.ExitCode, SyncMs: r.SyncMs, CommandMs: r.CommandMs, TotalMs: r.TotalMs, LogFullSHA256: r.LogFullSHA256, LogSHA256: r.LogSHA256}
+	}
+	if r.Version == 1 || !time.Now().Before(localRecordStamp(r).Add(localHistoryMaxAge)) {
+		r.Stdout, r.Stderr = localHistoryStream{Availability: "unavailable"}, localHistoryStream{Availability: "unavailable"}
+		r.ResultsState = "unavailable"
+	}
+	return r
+}
+
 type localHistoryEntry struct {
-	id     string
-	size   int64
-	stamp  time.Time
-	active bool
+	version int
+	id      string
+	size    int64
+	stamp   time.Time
+	active  bool
 }
 
 // Called only with the namespace lock. Never wait on a record lock here: a
@@ -790,7 +841,7 @@ func localHistoryScan(root *os.Root) ([]localHistoryEntry, int64, error) {
 		if err == nil && !item.active {
 			record, e := localHistoryReadRecord(dir, id)
 			if e == nil {
-				item.stamp, _ = time.Parse(time.RFC3339Nano, record.UpdatedAt)
+				item.stamp, item.version = localRecordStamp(record), record.Version
 			} else if !errors.Is(e, os.ErrNotExist) {
 				err = fmt.Errorf("corrupt local history %s: %w", id, e)
 			}
@@ -832,12 +883,15 @@ func localHistoryPruneLocked(root *os.Root, reserve int64) (int, error) {
 	defer runs.Close()
 	removed := 0
 	for _, entry := range entries {
-		if entry.active {
+		if entry.active || entry.version == 1 {
 			continue
 		}
-		if inactive <= localHistoryInactiveLimit && total+reserve <= localHistoryCapacity && time.Since(entry.stamp) <= localHistoryMaxAge {
+		keep := inactive <= localHistoryInactiveLimit && total+reserve <= localHistoryCapacity
+		now := time.Now()
+		if keep && now.Before(entry.stamp.Add(localHistoryMaxAge)) {
 			continue
 		}
+		metadataOnly := keep && entry.version == 2 && now.Before(localRecordDeadline(entry.stamp))
 		dir, err := localHistoryChild(runs, entry.id)
 		if err != nil {
 			return removed, err
@@ -853,6 +907,24 @@ func localHistoryPruneLocked(root *os.Root, reserve int64) (int, error) {
 		}
 		// All readers acquire under the namespace lock, so no new lock waiter can
 		// retain a deleted inode and later write through a recreated directory.
+		if metadataOnly {
+			// Under both locks. Repeating after a crash removes the rest.
+			for _, name := range []string{"log.txt", "results.json", ".log.txt.tmp", ".results.json.tmp", ".record.json.tmp"} {
+				if err = dir.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+					break
+				}
+				err = nil
+			}
+			if err == nil {
+				err = localHistorySync(dir)
+			}
+			localHistoryUnlock(held)
+			dir.Close()
+			if err != nil {
+				return removed, err
+			}
+			continue
+		}
 		err = localHistoryRemoveRecord(dir)
 		localHistoryUnlock(held)
 		dir.Close()
@@ -997,6 +1069,10 @@ func listLocalHistory(filter localHistoryFilter) ([]localHistoryRecord, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !time.Now().Before(localRecordDeadline(localRecordStamp(record))) {
+			continue
+		}
+		record = localHistoryProjection(record)
 		if filter.LeaseID != "" && filter.LeaseID != record.LeaseID {
 			continue
 		}
@@ -1051,6 +1127,13 @@ func readLocalHistory(id string) (localHistoryRecord, string, *TestResultSummary
 	record, err = localHistoryReadInitialRecord(dir, id, errors.Is(lockErr, os.ErrNotExist))
 	if err != nil {
 		return record, "", nil, err
+	}
+	if !time.Now().Before(localRecordDeadline(localRecordStamp(record))) {
+		return localHistoryRecord{}, "", nil, os.ErrNotExist
+	}
+	record = localHistoryProjection(record)
+	if record.Version == 1 || !time.Now().Before(localRecordStamp(record).Add(localHistoryMaxAge)) {
+		return record, "", nil, nil
 	}
 	if record.RecordingState != "terminal" {
 		if lockErr == nil {

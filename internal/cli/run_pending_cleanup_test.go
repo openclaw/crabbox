@@ -52,6 +52,11 @@ func TestRunCommandPendingFinishCleanupDiagnostic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			timingJSON, failCleanup := tc.timingJSON, tc.cleanupFault != ""
 			dir := t.TempDir()
+			if tc.cleanupFault == "sync" {
+				originalSync := syncPendingFinishRemoval
+				syncPendingFinishRemoval = func(*os.Root) error { return errors.New("fixture sync failure after removal") }
+				t.Cleanup(func() { syncPendingFinishRemoval = originalSync })
+			}
 			isolateRunTestUserDirs(t, dir)
 			sshPort := startTCPReadinessFixture(t)
 			installWorkspaceOwnerAwareSSH(t, filepath.Join(dir, "ssh"), "#!/bin/sh\nexit 0\n")
@@ -76,15 +81,13 @@ func TestRunCommandPendingFinishCleanupDiagnostic(t *testing.T) {
 					r.Method == http.MethodPost && r.URL.Path == "/v1/leases/"+leaseID+"/heartbeat":
 					_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
 				case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+runID:
-					var body struct {
-						Command []string `json:"command"`
-					}
+					var body CoordinatorRun
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Error(err)
 						http.Error(w, "decode", 400)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{ID: runID, LeaseID: leaseID, Owner: lease.Owner, Org: lease.Org, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{ID: runID, LeaseID: leaseID, Owner: lease.Owner, Org: lease.Org, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
 					_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{RunID: runID, Seq: 1, Type: "run.event"}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/finish":
@@ -131,12 +134,8 @@ func TestRunCommandPendingFinishCleanupDiagnostic(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
-					if failCleanup {
-						mode := os.FileMode(0o500) // Removal fails, preserving the original file.
-						if tc.cleanupFault == "sync" {
-							mode = 0o300
-						} // Removal succeeds; opening the directory for fsync fails.
-						if err := os.Chmod(filepath.Dir(pendingPath), mode); err != nil {
+					if tc.cleanupFault == "remove" {
+						if err := os.Chmod(filepath.Dir(pendingPath), 0o500); err != nil {
 							t.Error(err)
 							http.Error(w, "chmod", 500)
 							return
