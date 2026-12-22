@@ -1,3 +1,7 @@
+// Package runtimeartifact validates operator-provided local runtime artifact sets.
+// A set binds exact controller and runtime bytes; its trusted producer, not this
+// manifest, is responsible for building both from the same frozen inputs. Keep
+// the local files unchanged while a returned artifact is in use.
 package runtimeartifact
 
 import (
@@ -21,20 +25,28 @@ const (
 	runtimePackage  = "github.com/openclaw/crabbox/cmd/crabbox-runtime"
 )
 
+// Target identifies a supported runtime platform.
 type Target struct {
 	OS   string `json:"os"`
 	Arch string `json:"arch"`
 }
 
+// Identity describes the validated bytes. ProtocolVersion is the producer's
+// claim; the caller must also verify the installed runtime's protocol handshake.
 type Identity struct {
 	Target          Target
 	ProtocolVersion string
 	Size            int64
 	SHA256          string
 	Capability      Capability
-	BuildID         string
+	// BuildID is an expected filesystem handshake value, not static proof that
+	// the executable implements it or shares the controller's complete source.
+	BuildID string
 }
 
+// Artifact is the already-open validated executable, initially positioned at
+// byte zero. Upload from this stream instead of reopening its manifest path.
+// The caller must Close it. Metadata is inspected without executing the file.
 type Artifact struct {
 	stream   io.ReadSeekCloser
 	identity Identity
@@ -62,12 +74,19 @@ type entry struct {
 	SHA256 string `json:"sha256"`
 }
 
+// LocalSet is an immutable manifest and controller-binding snapshot for one
+// operation. It holds no open files. Each Open verifies companion bytes against
+// the frozen manifest; it neither rereads the manifest nor rehashes the controller.
+// The trusted producer still owns common-source pairing and pack immutability.
 type LocalSet struct {
 	directory string
 	manifest  *manifest
 	required  Requirement
 }
 
+// OpenLocalSet snapshots an explicitly trusted manifest and verifies its binding
+// to the actual controller executable, normally resolved by os.Executable. It
+// records an absolute pack directory so later opens are independent of cwd.
 func OpenLocalSet(ctx context.Context, manifestPath, controllerPath, expectedProtocol string) (*LocalSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -105,6 +124,9 @@ func bindLocalSet(ctx context.Context, manifestPath, controllerPath string, m *m
 	return &LocalSet{directory: filepath.Dir(manifestPath), manifest: m, required: required}, nil
 }
 
+// Open verifies the current companion file's size, hash, and executable metadata
+// against this snapshot and returns a new stream positioned at zero. Manifest
+// edits cannot change the selection. The caller must Close every returned stream.
 func (s *LocalSet) Open(ctx context.Context, target Target) (*Artifact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
