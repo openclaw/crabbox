@@ -66,7 +66,8 @@ local recording metadata for the configured coordinator. It reads private
 `record.json` manifests and sends only the selected coordinator IDs and cutoff.
 The local scan accepts up to 128 entries. If the history directory is larger,
 supply exact IDs. The coordinator checks up to 16 IDs per snapshot. Different
-batches may reflect changes during the command. The CLI prints the combined
+batches may reflect changes during the command. Every batch and retry uses
+the same signed-in credential. The CLI prints the combined
 counts only after all batches succeed. Local recording is opt-in, so this selection can be empty.
 
 Each run contributes to one [age group and log disposition](admin.md#run-log-inventory).

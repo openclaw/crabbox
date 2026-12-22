@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -47,6 +48,13 @@ func (a App) ownRunLogInventory(ctx context.Context, args []string) error {
 		}
 		scope = "locally recorded IDs only"
 	}
+	// Pin the normal requester headers across every page and retry, including token-command credentials.
+	headers := make(http.Header)
+	if err := coord.resolveRequestHeaders(ctx, headers); err != nil {
+		return fmt.Errorf("could not resolve the configured inventory credential")
+	}
+	coord.admissionAuth = &coordinatorAdmissionAuth{captured: true, headers: headers}
+	coord.readRetryWriter = a.Stderr
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	sources := []string{"githubVerifiedAtAdmission", "attributionOnly"}

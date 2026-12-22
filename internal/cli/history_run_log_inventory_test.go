@@ -111,12 +111,19 @@ func TestHistoryRunLogInventoryLocalBatches(t *testing.T) {
 			const cutoff = "2099-01-01T00:00:00Z"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
+				if r.Header.Get("Authorization") != "Bearer fixture-first" {
+					t.Error("requester changed across inventory requests")
+				}
+				if requests == 1 {
+					http.Error(w, "busy", http.StatusServiceUnavailable)
+					return
+				}
 				ids := r.URL.Query()["id"]
 				seen = append(seen, ids...)
-				if requests == 1 && len(ids) != 16 || requests == 2 && len(ids) != 1 {
+				if requests == 2 && len(ids) != 16 || requests == 3 && len(ids) != 1 {
 					t.Errorf("batch size %d", len(ids))
 				}
-				if requests == 2 && fail {
+				if requests == 3 && fail {
 					http.Error(w, "unavailable", http.StatusConflict)
 					return
 				}
@@ -130,7 +137,13 @@ func TestHistoryRunLogInventoryLocalBatches(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Setenv("CRABBOX_COORDINATOR", server.URL)
-			t.Setenv("CRABBOX_COORDINATOR_TOKEN", "fixture-user")
+			helperLog := filepath.Join(t.TempDir(), "helper-calls")
+			t.Setenv("CRABBOX_TEST_INVENTORY_HELPER", helperLog)
+			command, err := json.Marshal(synchronousTestHelperCommand("TestHistoryInventoryTokenHelper"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CRABBOX_COORDINATOR_TOKEN_COMMAND", string(command))
 			readerLocalRecord(t)
 			state, err := CrabboxStateDir()
 			if err != nil {
@@ -161,7 +174,11 @@ func TestHistoryRunLogInventoryLocalBatches(t *testing.T) {
 			}
 			var out bytes.Buffer
 			err = (App{Stdout: &out, Stderr: io.Discard}).Run(t.Context(), []string{"history", "run-log-inventory", "--before", cutoff, "--local"})
-			if requests != 2 || !slices.Equal(seen, want) {
+			calls, readErr := os.ReadFile(helperLog)
+			if readErr != nil || string(calls) != "1" {
+				t.Fatal("expected one credential resolution")
+			}
+			if requests != 3 || !slices.Equal(seen, want) {
 				t.Fatalf("wrong ID batches (%d requests); error=%v", requests, err)
 			}
 			if fail {
@@ -175,4 +192,31 @@ func TestHistoryRunLogInventoryLocalBatches(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHistoryInventoryTokenHelper(t *testing.T) {
+	path := os.Getenv("CRABBOX_TEST_INVENTORY_HELPER")
+	if path == "" {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(90)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		os.Exit(91)
+	}
+	if _, err := file.WriteString("1"); err != nil {
+		os.Exit(92)
+	}
+	if err := file.Close(); err != nil {
+		os.Exit(93)
+	}
+	token := "fixture-first"
+	if info.Size() > 0 {
+		token = "fixture-second"
+	}
+	fmt.Fprintln(os.Stdout, token)
+	os.Exit(0)
 }
