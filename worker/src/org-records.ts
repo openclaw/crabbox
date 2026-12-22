@@ -116,6 +116,7 @@ export function publicRunRecord(record: RunRecord): RunRecord {
     eventAppendIdempotent: true,
     org: orgLabelForDisplay(record.org),
   };
+  delete publicRecord.githubVerifiedAtAdmission;
   delete publicRecord.terminalReceipt;
   delete publicRecord.terminalFinishSHA256;
   delete publicRecord.terminalLogPrefix;

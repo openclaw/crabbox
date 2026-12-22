@@ -65,7 +65,12 @@ import {
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
 import { runCandidatePages, type RunHint } from "./run-history";
-import { runLogInventory, runLogInventoryPath } from "./run-log-inventory";
+import {
+  ownRunLogInventory,
+  ownRunLogInventoryPath,
+  runLogInventory,
+  runLogInventoryPath,
+} from "./run-log-inventory";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
@@ -86,6 +91,7 @@ import {
   githubUserIsAdmin,
   isAdminRequest,
   requestWithAuthContext,
+  verifiedGitHubRunPrincipal,
   requestGitHubCredential,
   scopedAdapterSecretOverlap,
   verifiedPortalTokenExpiresAtForRevocation,
@@ -1519,7 +1525,8 @@ export class FleetCoordinator {
   }
 
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
-    if (new URL(request.url).pathname === runLogInventoryPath) return;
+    if ([runLogInventoryPath, ownRunLogInventoryPath].includes(new URL(request.url).pathname))
+      return;
     if (
       request.method === "POST" &&
       request.url === "https://crabbox.internal/v1/internal/pool-metrics"
@@ -1633,8 +1640,11 @@ export class FleetCoordinator {
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity/run-logs") {
         return json(await this.runLogStorage().capacity());
       }
-      if (new URL(request.url).pathname === runLogInventoryPath) {
-        return runLogInventory(request, this.state, this.env).catch(() =>
+      const inventoryPath = new URL(request.url).pathname;
+      if (inventoryPath === runLogInventoryPath || inventoryPath === ownRunLogInventoryPath) {
+        const inventory =
+          inventoryPath === runLogInventoryPath ? runLogInventory : ownRunLogInventory;
+        return inventory(request, this.state, this.env).catch(() =>
           Response.json(
             { error: "inventory_unavailable" },
             { status: 503, headers: { "cache-control": "no-store" } },
@@ -17230,6 +17240,7 @@ export class FleetCoordinator {
         return { kind: "missing" as const };
       }
       const run = this.initialRunRecord(id, owner, org, input, now, lease);
+      if (verifiedGitHubRunPrincipal(request)) run.githubVerifiedAtAdmission = true;
       if (createRequestSHA256) run.createRequestSHA256 = createRequestSHA256;
       const event = boundedRunEvent(id, 1, now, { type: "run.started", phase: "starting" });
       await storage.put(runKey(id), run);

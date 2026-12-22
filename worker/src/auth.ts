@@ -269,6 +269,24 @@ export function requestWithAuthContext(request: Request, auth: AuthContext): Req
   return new Request(request, { headers });
 }
 
+export function verifiedGitHubRunPrincipal(
+  request: Request,
+): { owner: string; org: string } | undefined {
+  const owner = request.headers.get("x-crabbox-owner") ?? "";
+  const accountID = githubAccountID(owner);
+  const org = request.headers.get("x-crabbox-org");
+  if (
+    request.headers.get("x-crabbox-auth") !== "github" ||
+    accountID === undefined ||
+    owner !== `github:${accountID}` ||
+    !org ||
+    !request.headers.get("x-crabbox-github-token-id") ||
+    !request.headers.get("x-crabbox-github-sealed-credential")?.trim()
+  )
+    return undefined;
+  return { owner, org };
+}
+
 // Reader-first migration: old Workers may forward an untrusted new-name header.
 // Prefer their authoritative legacy value until all writers use the redacted name.
 export function requestGitHubCredential(request: Request): string | undefined {

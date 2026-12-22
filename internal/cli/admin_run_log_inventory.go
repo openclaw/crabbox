@@ -30,35 +30,50 @@ func (p runLogInventoryPage) accumulate(cutoff string, totals map[string]map[str
 	if len(p.NextCursor) == 0 || (string(p.NextCursor) != "null" && (json.Unmarshal(p.NextCursor, &next) != nil || next == "" || len(next) > 512)) {
 		return "", fmt.Errorf("invalid run log inventory continuation")
 	}
-	if p.Cutoff != cutoff || len(p.Counts) != len(inventoryGroups) {
-		return "", fmt.Errorf("unexpected run log inventory page")
+	if p.Cutoff != cutoff {
+		return "", fmt.Errorf("unexpected run log inventory cutoff")
 	}
-	var rows int64
-	for _, group := range inventoryGroups {
-		counts := p.Counts[group]
-		if len(counts) != len(inventoryDispositions) {
-			return "", fmt.Errorf("incomplete run log inventory group %s", group)
-		}
-		for _, disposition := range inventoryDispositions {
-			count := counts[disposition]
-			if count == nil || *count < 0 || *count > pageSize {
-				return "", fmt.Errorf("invalid run log disposition count")
-			}
-			rows += *count
-		}
+	rows, err := validateInventoryCounts(p.Counts, pageSize)
+	if err != nil {
+		return "", err
 	}
 	if rows > pageSize || (next != "" && rows != pageSize) {
 		return "", fmt.Errorf("invalid run log inventory page size")
 	}
+	addInventoryCounts(totals, p.Counts)
+	return next, nil
+}
+
+func addInventoryCounts(totals map[string]map[string]int64, counts map[string]map[string]*int64) {
 	for _, group := range inventoryGroups {
 		if totals[group] == nil {
 			totals[group] = make(map[string]int64, len(inventoryDispositions))
 		}
 		for _, disposition := range inventoryDispositions {
-			totals[group][disposition] += *p.Counts[group][disposition]
+			totals[group][disposition] += *counts[group][disposition]
 		}
 	}
-	return next, nil
+}
+
+func validateInventoryCounts(counts map[string]map[string]*int64, limit int64) (int64, error) {
+	if len(counts) != len(inventoryGroups) {
+		return 0, fmt.Errorf("unexpected run log inventory page")
+	}
+	var rows int64
+	for _, group := range inventoryGroups {
+		counts := counts[group]
+		if len(counts) != len(inventoryDispositions) {
+			return 0, fmt.Errorf("incomplete run log inventory group %s", group)
+		}
+		for _, disposition := range inventoryDispositions {
+			count := counts[disposition]
+			if count == nil || *count < 0 || *count > limit {
+				return 0, fmt.Errorf("invalid run log disposition count")
+			}
+			rows += *count
+		}
+	}
+	return rows, nil
 }
 
 func (c *adminRunLogInventoryKongCmd) Run(ctx context.Context, app App) error {

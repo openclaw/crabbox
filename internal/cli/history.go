@@ -11,6 +11,9 @@ import (
 )
 
 func (a App) history(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "run-log-inventory" {
+		return a.ownRunLogInventory(ctx, args[1:])
+	}
 	if len(args) > 0 && (args[0] == "prune" || args[0] == "delete") {
 		return a.localHistoryMaintenance(args)
 	}
