@@ -4,7 +4,8 @@
 
 ### Added
 
-- Coordinator: let admins preserve an individual terminal run log through age and storage-pressure cleanup and check its hold without opening the log.
+- Coordinator: preview run log counts by completion time and log disposition with `crabbox admin run-log-inventory --before <UTC-instant>`. [PR 3466](https://github.com/openclaw/crabbox/pull/3466). Thanks @vincentkoc.
+- Coordinator: let admins preserve an individual terminal run log through age and storage-pressure cleanup and check its hold without opening the log. [PR 3465](https://github.com/openclaw/crabbox/pull/3465). Thanks @vincentkoc.
 
 - Run history: record the GitHub repository and local checkout commit when available for coordinator-backed source sync. [PR 3445](https://github.com/openclaw/crabbox/pull/3445)
 

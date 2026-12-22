@@ -65,6 +65,7 @@ import {
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
 import { runCandidatePages, type RunHint } from "./run-history";
+import { runLogInventory, runLogInventoryPath } from "./run-log-inventory";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
@@ -1518,6 +1519,7 @@ export class FleetCoordinator {
   }
 
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
+    if (new URL(request.url).pathname === runLogInventoryPath) return;
     if (
       request.method === "POST" &&
       request.url === "https://crabbox.internal/v1/internal/pool-metrics"
@@ -1630,6 +1632,14 @@ export class FleetCoordinator {
       }
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity/run-logs") {
         return json(await this.runLogStorage().capacity());
+      }
+      if (new URL(request.url).pathname === runLogInventoryPath) {
+        return runLogInventory(request, this.state, this.env).catch(() =>
+          Response.json(
+            { error: "inventory_unavailable" },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          ),
+        );
       }
       const bridgeFailure = await this.prepareBridgeRequest(request);
       if (bridgeFailure) return bridgeFailure;
