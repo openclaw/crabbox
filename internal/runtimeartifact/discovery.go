@@ -8,6 +8,9 @@ import (
 
 var distribution = "development"
 
+// Discover resolves the real controller and its offline companion manifest.
+// An explicit manifest takes precedence. An empty manifest with no error means
+// a CLI-only installation; an existing incomplete pack is an error.
 func Discover(controllerPath, explicitManifest string) (controller, manifestPath string, err error) {
 	return discover(controllerPath, explicitManifest, distribution)
 }
