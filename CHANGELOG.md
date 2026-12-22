@@ -34,7 +34,7 @@
 
 ### Fixed
 
-- Coordinator: hide console output from ordinary event readers after run log eviction. Thanks @vincentkoc.
+- Coordinator: hide console output from ordinary event readers after run log eviction. [PR 3469](https://github.com/openclaw/crabbox/pull/3469). Thanks @vincentkoc.
 
 - Build Crabbox CLI releases with Go 1.27.5 for the latest standard-library security fixes.
 
