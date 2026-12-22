@@ -52,9 +52,13 @@ func TestRequestedPondNameValidates(t *testing.T) {
 	if _, err := requestedPondName("!!"); err == nil {
 		t.Fatalf("expected error for pond with no alnum")
 	}
-	tooLong := strings.Repeat("a", maxRequestedPondNameLength+1)
-	if _, err := requestedPondName(tooLong); err == nil {
-		t.Fatalf("expected error for pond %d chars", maxRequestedPondNameLength+1)
+	prefix := strings.Repeat("a", 39)
+	atLimit := prefix + "___B"
+	if got, err := requestedPondName(atLimit); err != nil || got != prefix+"-b" {
+		t.Fatalf("41-character normalized pond = %q, err = %v", got, err)
+	}
+	if _, err := requestedPondName(atLimit + "c"); err == nil {
+		t.Fatal("expected error for a 42-character normalized pond")
 	}
 }
 
