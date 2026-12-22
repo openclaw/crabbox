@@ -7,6 +7,9 @@ import (
 	"github.com/openclaw/crabbox/internal/privatefile"
 )
 
+// WritePrivate stages a complete private file beside path, syncs and closes it,
+// then publishes it with replace. A successful replace must consume the staged
+// path. Callers retain path admission, parent creation, and directory-sync policy.
 func WritePrivate(path, pattern string, data []byte, replace func(string, string) error) error {
 	tmp, err := privatefile.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
