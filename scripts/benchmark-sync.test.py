@@ -255,6 +255,17 @@ class Scenarios(unittest.TestCase):
                 self.assertNotEqual(actual, content)
                 self.assertEqual(self.git(root, "diff", "--name-only"), b"docs/file0.md\n")
 
+    def test_next_scenario_resets_previous_edits(self):
+        root = self.fixture([b"one\n"])
+        path = root / "docs/file0.md"
+        first = self.scenario(root, 1)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotEqual(path.read_bytes(), b"one\n")
+
+        second = self.scenario(root, 0)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(path.read_bytes(), b"one\n")
+
     def test_rejects_empty_file_edit(self):
         root = self.fixture([b""])
         self.assertNotEqual(self.scenario(root, 1).returncode, 0)
