@@ -3272,7 +3272,7 @@ export class FleetCoordinator {
     const runID = typeof input.runID === "string" ? input.runID : "";
     const after = finiteControlNumber(input.after) ?? 0;
     const limit = Math.min(finiteControlNumber(input.limit) ?? 100, 500);
-    const events = await this.state.runExclusive(async () => {
+    const stored = await this.state.runExclusive(async () => {
       const run = runID ? await this.getRun(runID) : undefined;
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
       if (
@@ -3282,13 +3282,14 @@ export class FleetCoordinator {
       ) {
         return undefined;
       }
-      return this.runEvents(runID, after, limit);
+      return this.storedRunEvents(runID, after, limit);
     });
-    if (!events) {
+    if (!stored) {
       sendControl(socket, { type: "error", code: "not_found", message: "run not found" });
       return;
     }
     if (!(await this.activeBridgeGrantIsCurrent(socket, attachment))) return;
+    const events = await this.visibleRunEvents(runID, stored, attachment.admin === true);
     if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
       return;
     const nextSeq = events.at(-1)?.seq ?? after;
@@ -11601,14 +11602,21 @@ export class FleetCoordinator {
       const url = new URL(request.url);
       const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
       const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      const events = await this.storedRunEvents(runID, after, limit);
+      return json({ events: await this.visibleRunEvents(runID, events, isAdminRequest(request)) });
     }
     if (action === undefined) {
       const [events, log] = await Promise.all([
-        this.runEvents(runID, 0, 100),
+        this.storedRunEvents(runID, 0, 100),
         this.readRunLogTail(runID, 12 * 1024),
       ]);
-      return portalRunDetail(publicRunRecord(run), events, log);
+      const current = await this.getRun(runID);
+      if (!current) return notFound();
+      return portalRunDetail(
+        publicRunRecord(current.logEvicted ? { ...run, logEvicted: current.logEvicted } : run),
+        current.logEvicted && !isAdminRequest(request) ? expiredConsoleEvents(events) : events,
+        current.logEvicted ? runLogEvictionMessage(current.logEvicted) : log,
+      );
     }
     return json({ error: "not_found" }, { status: 404 });
   }
@@ -17356,7 +17364,8 @@ export class FleetCoordinator {
       const url = new URL(request.url);
       const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
       const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      const events = await this.storedRunEvents(runID, after, limit);
+      return json({ events: await this.visibleRunEvents(runID, events, isAdminRequest(request)) });
     }
     if ((method === "POST" || method === "PUT") && action === "events") {
       return this.appendRunEvent(request, runID);
@@ -17712,9 +17721,7 @@ export class FleetCoordinator {
   private async *runLogChunks(runID: string, reverse = false): AsyncGenerator<string> {
     const run = await this.getRun(runID);
     if (run?.logEvicted) {
-      yield run.logEvicted === "storage_pressure"
-        ? "log evicted under storage pressure\n"
-        : "log expired under retention policy\n";
+      yield runLogEvictionMessage(run.logEvicted);
       return;
     }
     const terminalPrefix = run?.terminalLogPrefix?.startsWith(runTerminalLogRoot(runID))
@@ -22542,7 +22549,7 @@ export class FleetCoordinator {
     return { runners: candidates.map(({ runner }) => runner), truncated };
   }
 
-  private async runEvents(runID: string, after = 0, limit = 500): Promise<RunEventRecord[]> {
+  private async storedRunEvents(runID: string, after = 0, limit = 500): Promise<RunEventRecord[]> {
     if (limit <= 0 || after >= Number.MAX_SAFE_INTEGER) return [];
     const events = await this.state.storage.list<RunEventRecord>({
       prefix: runEventPrefix(runID),
@@ -22551,6 +22558,34 @@ export class FleetCoordinator {
       noCache: true,
     });
     return [...events.values()];
+  }
+
+  private async visibleRunEvents(
+    runID: string,
+    events: RunEventRecord[],
+    admin: boolean,
+  ): Promise<RunEventRecord[]> {
+    if (admin || !events.some(isConsoleOutputEvent)) return events;
+    // Grant validation, replay, or a post-commit broadcast can outlast the log payload.
+    return (await this.runOutputRetained(runID)) ? events : expiredConsoleEvents(events);
+  }
+
+  private async runOutputRetained(id: string): Promise<boolean> {
+    const current = await this.getRun(id);
+    return Boolean(current && !current.logEvicted);
+  }
+
+  private async visibleCommittedEvent(run: RunRecord, event: RunEventRecord, admin: boolean) {
+    if (admin || !isConsoleOutputEvent(event)) return event;
+    if (run.logEvicted) return withoutConsoleOutput(event, "expired");
+    try {
+      return (await this.runOutputRetained(run.id))
+        ? event
+        : withoutConsoleOutput(event, "expired");
+    } catch {
+      // A failed projection must not invite a duplicate legacy POST after the event committed.
+      return withoutConsoleOutput(event, "unavailable");
+    }
   }
 
   private leaseVisibleToRequest(lease: LeaseRecord, request: Request, admin: boolean): boolean {
@@ -23222,7 +23257,12 @@ export class FleetCoordinator {
       return json({ error: "run_event_id_conflict" }, { status: 409 });
     if (committed.kind === "committed")
       await this.broadcastRunEvent(committed.run, committed.event);
-    return json({ event: committed.event }, { status: committed.kind === "committed" ? 201 : 200 });
+    const event = await this.visibleCommittedEvent(
+      committed.run,
+      committed.event,
+      isAdminRequest(request),
+    );
+    return json({ event }, { status: committed.kind === "committed" ? 201 : 200 });
   }
 
   private async listProviderMachinesSafe(provider: Provider): Promise<ProviderMachine[]> {
@@ -23261,6 +23301,8 @@ export class FleetCoordinator {
       if (!(await this.activeBridgeGrantIsCurrent(socket, attachment))) {
         continue;
       }
+      // oxlint-disable-next-line eslint/no-await-in-loop -- retention can change during each grant check.
+      const visible = await this.visibleCommittedEvent(run, event, attachment.admin === true);
       if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
         continue;
       try {
@@ -23273,7 +23315,7 @@ export class FleetCoordinator {
       sendControl(socket, {
         type: "run_events",
         runID: run.id,
-        events: [event],
+        events: [visible],
         nextSeq: event.seq,
       });
     }
@@ -29272,6 +29314,36 @@ const MAX_RESULT_FILES = 50;
 const MAX_RESULT_FAILURES = 100;
 const MAX_RESULT_STRING_BYTES = 4096;
 const MAX_EVENT_STRING_BYTES = 16 * 1024;
+
+function runLogEvictionMessage(reason: NonNullable<RunRecord["logEvicted"]>): string {
+  return reason === "storage_pressure"
+    ? "log evicted under storage pressure\n"
+    : "log expired under retention policy\n";
+}
+
+function expiredConsoleEvents(events: RunEventRecord[]): RunEventRecord[] {
+  return events.map((event) =>
+    isConsoleOutputEvent(event) ? withoutConsoleOutput(event, "expired") : event,
+  );
+}
+
+function withoutConsoleOutput(
+  event: RunEventRecord,
+  reason: "expired" | "unavailable",
+): RunEventRecord {
+  const visible = { ...event, message: `[output ${reason}]\n` };
+  delete visible.data;
+  return visible;
+}
+
+function isConsoleOutputEvent(event: RunEventRecord): boolean {
+  return (
+    event.stream === "stdout" ||
+    event.stream === "stderr" ||
+    event.type === "stdout" ||
+    event.type === "stderr"
+  );
+}
 
 function boundedRunEvent(
   runID: string,

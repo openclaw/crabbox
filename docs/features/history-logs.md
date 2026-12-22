@@ -132,7 +132,7 @@ and retries transport failures, HTTP 429, and HTTP 5xx up to three times within
 30 seconds, with ten seconds per attempt and 250/500 ms backoff. Retries retain
 the same event payload and stay ahead of later events in the bounded FIFO.
 The coordinator atomically commits the event, its sequence counter, and a small
-ID-to-sequence record. Matching retries return the original event; changed
+ID-to-sequence record. Matching retries return the same event sequence subject to log retention. Changed
 content conflicts. These IDs remain with the run record after log-payload retention cleanup.
 
 Before terminal recording, the CLI drains diagnostics for up to 30 seconds on
@@ -147,7 +147,14 @@ verified terminal receipts remain the completion record.
 Each event carries a sequence number, type, phase, and stream. Streamed output
 events are capped at **64 KiB total per run**; once the cap is hit the CLI emits
 a single `output.truncated` marker pointing you at `crabbox logs` for the full
-retained output.
+retained output. When age or storage pressure evicts the run log, ordinary
+readers see `[output expired]` in place of console text in the event history,
+portal, and live or replayed subscriptions. Event sequence, timestamp, type,
+phase, and stream remain visible. Authorized admins can still inspect original
+event text on runs they may read. Signed terminal receipts remain available.
+If a console event commits but the coordinator cannot verify log retention for its
+acknowledgement or live notification, the event shows `[output unavailable]`.
+Readers can request the event again by sequence.
 
 When the command exits, the CLI finishes the run with:
 
