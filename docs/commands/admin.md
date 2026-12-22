@@ -33,6 +33,15 @@ crabbox admin delete cbx_... --force
 
 `release` and `delete` accept either a canonical `cbx_...` lease ID or an active slug, given positionally or via `--id`. Prefer the canonical ID when a slug lookup could be ambiguous. Add `--json` to any subcommand to print the structured record instead of the human-readable line.
 
+## Run log hold
+
+`crabbox admin run-log-hold <run-id> --json` checks the recorded console log
+status and hold for one exact run. Add `--apply` to place a durable hold.
+A successful placement reports `held: true`. Repeating it is safe. Status
+comes from coordinator metadata. Chunk retrieval and receipt verification are separate operations.
+See [incident holds](../features/history-logs.md#incident-holds-on-retained-console-logs)
+for storage limits and unavailable-log statuses.
+
 ## Exact lease lookup
 
 Use `admin leases --id` with a canonical lease ID to read the recorded

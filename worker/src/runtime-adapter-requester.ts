@@ -108,9 +108,11 @@ export async function hasStoredRuntimeAdapterRequesterBindings(
 export async function loadRuntimeAdapterRequesterBindings(
   storage: CoordinatorStorage,
   policy: RuntimeAdapterRequesterPolicy,
+  readOnly = false,
 ): Promise<RequesterBindings> {
   const existing = await readBindings(storage);
   if (policy.state !== "bound" || ownBinding(existing, policy.adapterID)) return existing;
+  if (readOnly) throw new Error("Requester binding has not been initialized");
   return storage.transaction(async (transaction) => {
     const latest = await readBindings(transaction);
     if (ownBinding(latest, policy.adapterID)) return latest;

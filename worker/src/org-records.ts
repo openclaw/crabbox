@@ -120,6 +120,7 @@ export function publicRunRecord(record: RunRecord): RunRecord {
   delete publicRecord.terminalFinishSHA256;
   delete publicRecord.terminalLogPrefix;
   delete publicRecord.storedLogBytes;
+  delete publicRecord.logIncidentHold;
   delete publicRecord.createRequestSHA256;
   if (!record.leaseOwners) {
     return publicRecord;
