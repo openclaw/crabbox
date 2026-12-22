@@ -1,0 +1,252 @@
+# Platinum Provider
+
+Read this when:
+- choosing `provider: platinum`;
+- configuring the Platinum API endpoint, template, region, sandbox size, or
+  workdir;
+- changing `internal/providers/platinum`.
+
+[Platinum](https://www.platinum.dev/docs/sandboxes) provides hosted Linux
+sandboxes through a REST API. Each sandbox is a Cloud Hypervisor microVM on KVM
+([comparison](https://www.platinum.dev/docs/compare/agent-sandboxes)). It is a
+**delegated-run** provider: Crabbox calls the Platinum API for sandbox
+lifecycle, uploads a portable archive through the file API, and runs the command
+as a Platinum managed process whose output streams back over Server-Sent Events.
+There is no Crabbox SSH target and no local rsync.
+
+Crabbox owns local config, repo claims, slug allocation, archive sync
+guardrails, ownership metadata, run timing summaries, and normalized
+`list`/`status` output. Platinum owns sandbox state, file upload, process
+execution, output buffering, and sandbox deletion.
+
+## When To Use
+
+Use Platinum when commands should run in a hosted Linux microVM and you do not
+need a full Crabbox SSH lease. It fits isolated test runs, remote proofs, and
+agent-style command execution where archive sync plus delegated execution is
+enough. Commands run as managed processes, so they are not bound by the
+roughly 85-second limit of Platinum's one-shot `exec` call.
+
+Use an SSH-lease provider such as AWS, Hetzner, Azure, Google Cloud, Static SSH,
+or Local Container when you need `crabbox ssh`, VNC, code-server, Actions
+hydration, direct rsync behavior, or desktop/browser/code capability flags.
+Platinum can install SSH keys, but only templates that run `openssh-server`
+behind a public raw TCP port accept SSH; the default `pt-base` template ships
+no SSH server, so Crabbox does not advertise SSH for Platinum.
+
+Platinum is Linux-only. Desktop, browser, code, VNC, SSH, Tailscale, and
+Actions runner hydration are not available.
+
+## Auth
+
+Create an API key in the **API Keys** tab of the Platinum dashboard
+([API keys](https://www.platinum.dev/docs/api-keys)), then export it through the
+environment. A key scoped to `sandboxes:write` is enough. Crabbox never accepts
+the key as a command-line flag and does not persist it in `crabbox.yaml`,
+`.crabbox.yaml`, trusted user config, or lease claims.
+
+```sh
+export PLATINUM_API_KEY=pt_live_...
+# or
+export CRABBOX_PLATINUM_API_KEY=pt_live_...
+```
+
+`CRABBOX_PLATINUM_API_KEY` takes precedence when both variables are present.
+The key is sent only in the `Authorization: Bearer` header to the configured
+Platinum API. Requests refuse cross-origin redirects. Crabbox strips both
+variables from forwarded command environments.
+
+Rotate the key if it was ever pasted into a chat, shell history, issue, PR,
+log, or persistent artifact.
+
+## Commands
+
+```sh
+crabbox doctor --provider platinum
+crabbox warmup --provider platinum --platinum-template pt-base
+crabbox run --provider platinum -- pnpm test
+crabbox run --provider platinum --id quiet-river --no-sync -- echo reused
+crabbox run --provider platinum --id quiet-river --sync-only
+crabbox status --provider platinum --id quiet-river --wait
+crabbox list --provider platinum --json
+crabbox stop --provider platinum quiet-river
+crabbox cleanup --provider platinum --dry-run
+```
+
+`warmup` keeps the sandbox until an explicit `stop` or the end of its lifetime.
+A `run` without `--id` creates a sandbox and deletes it after the command unless
+`--keep` or `--keep-on-failure` asks Crabbox to retain it.
+
+## Config
+
+```yaml
+provider: platinum
+target: linux
+platinum:
+  template: pt-base
+  region: eu-west      # empty: the template's region, else the API's
+  cpu: 2               # 0: the template's size
+  ramMb: 2048
+  diskGb: 10
+  workdir: /workspace/crabbox
+```
+
+Trusted user config may also set `platinum.baseUrl`. Repository config cannot
+set the base URL, because redirecting API-key traffic from a checked-in file is
+not trusted.
+
+Provider flags, each overriding the matching config key:
+
+```text
+--platinum-base-url
+--platinum-template
+--platinum-region
+--platinum-cpu
+--platinum-ram-mb
+--platinum-disk-gb
+--platinum-workdir
+```
+
+Environment overrides:
+
+```text
+CRABBOX_PLATINUM_API_KEY
+PLATINUM_API_KEY
+CRABBOX_PLATINUM_BASE_URL
+PLATINUM_BASE_URL
+CRABBOX_PLATINUM_TEMPLATE
+CRABBOX_PLATINUM_REGION
+CRABBOX_PLATINUM_CPU
+CRABBOX_PLATINUM_RAM_MB
+CRABBOX_PLATINUM_DISK_GB
+CRABBOX_PLATINUM_WORKDIR
+```
+
+Defaults: API URL `https://api.platinum.dev`, template `pt-base`, the
+template's own size and region, and workdir `/workspace/crabbox`. The base URL
+must be absolute, must not include userinfo, query parameters, or a fragment,
+and must use HTTPS except for loopback development endpoints.
+
+`--class` and `--type` are rejected; size a sandbox with `--platinum-cpu`,
+`--platinum-ram-mb`, and `--platinum-disk-gb`, or pick a template with
+`--platinum-template`. Platinum enforces its own per-sandbox and per-tier
+limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
+([limits](https://www.platinum.dev/docs/sandboxes#limits)).
+
+## Lifecycle
+
+1. `warmup` or `run` without `--id` reads the key's organization from
+   `GET /v1/auth/me`, then creates one sandbox from the configured template with
+   `ttl_seconds` set from Crabbox's TTL. Platinum deletes the sandbox at the end
+   of that hard lifetime, whatever its state
+   ([auto-stop and cleanup](https://www.platinum.dev/docs/sandboxes-auto-stop)).
+   The lifetime must be 24 hours or less; shorter values are raised to 60
+   seconds.
+2. The create request carries Crabbox ownership metadata: provider, API
+   endpoint scope, a random ownership token, repo marker, and pond. Platinum
+   cannot change metadata after create, so the lease ID derives from the sandbox
+   ID (`pt_sbx_...`) and the local claim records the endpoint, organization, and
+   ownership token.
+3. Crabbox waits until the sandbox is `running`, verifies the metadata against
+   the claim, and allocates the slug. Any failure before the claim is written
+   deletes the new sandbox.
+4. Unless `--no-sync` is set, Crabbox builds a portable archive, uploads it with
+   `PUT /v1/sandboxes/{id}/files`, and extracts it with a managed process. With
+   `sync.delete: true`, Crabbox extracts into a staging directory and replaces
+   the workdir.
+5. The command runs as a [managed process](https://www.platinum.dev/docs/processes)
+   in the workdir, with `bash -c` when the template has bash and `sh -c`
+   otherwise. Its stdout and stderr stream back separately and keep their exit
+   code. When the stream connection ends early, Crabbox reconnects at the last
+   byte offset, so output is neither repeated nor skipped. If Platinum's
+   256 KiB output buffer overflowed before Crabbox read it, Crabbox prints how
+   many bytes were dropped. Cancelling the run stops the remote process.
+6. One-shot sandboxes are deleted after `run` unless `--keep` is set. Retained
+   sandboxes can be reused with `--id` and later removed with `stop`. Process
+   and file calls pass `resume=true`, so a sandbox that was stopped in the
+   dashboard starts again for the next run.
+
+`stop` and `cleanup` treat a `sandbox_not_found` response as absence only when
+the current key belongs to the organization recorded in the claim; a key from
+another organization fails closed instead of forgetting the claim. A bare 404
+from a wrong base URL path never counts as absence. `cleanup` deletes claimed
+sandboxes whose idle timeout has passed, removes claims for sandboxes that are
+already gone, skips claims from other organizations, and honors `--dry-run`.
+
+`list` reads the organization's sandbox inventory page by page and shows only
+sandboxes with matching Crabbox metadata and a local claim.
+
+## Capabilities
+
+- SSH: no.
+- Crabbox sync: yes, delegated archive upload and remote extraction.
+- Provider sync: no separate provider-native sync step.
+- Desktop / browser / code / VNC: no.
+- Actions hydration: no.
+- Preview URLs: not exposed through Crabbox; use the Platinum API or dashboard.
+- Coordinator broker: no, Platinum always runs direct from the CLI.
+- Pause/resume, checkpoints, and forks: not advertised.
+- Claim expiry bound: 24 hours, Platinum's maximum `ttl_seconds`.
+
+## Live Smoke
+
+Run the guarded hosted lifecycle smoke only when you intend to create a real
+short-lived Platinum sandbox:
+
+```sh
+CRABBOX_LIVE=1 \
+CRABBOX_LIVE_PROVIDERS=platinum \
+PLATINUM_API_KEY=pt_live_... \
+scripts/live-smoke.sh
+```
+
+The top-level smoke dispatches to the provider-specific script, which can also
+run directly:
+
+```sh
+CRABBOX_LIVE=1 \
+CRABBOX_LIVE_PROVIDERS=platinum \
+PLATINUM_API_KEY=pt_live_... \
+scripts/live-platinum-smoke.sh
+```
+
+Set `CRABBOX_PLATINUM_BASE_URL` to target another Platinum API, and
+`CRABBOX_PLATINUM_SMOKE_TEMPLATE` to use a template other than `pt-base`.
+
+The smoke builds `bin/crabbox` unless `CRABBOX_BIN` points at an existing
+binary, creates one uniquely named Crabbox-owned sandbox, verifies initial
+archive sync, environment forwarding, and separate stdout and stderr, checks
+`doctor`, `status --wait`, `list`, and `cleanup --dry-run`, reuses the same
+sandbox for a second sync that adds, updates, and deletes files, proves nonzero
+exit-code propagation, then stops the sandbox and confirms that no matching
+Crabbox-owned inventory remains. Each completed stage prints
+`step=<name> status=pass`.
+
+The script exits with `classification=environment_blocked` when live mode,
+provider selection, or an API key is missing. Authentication, DNS, TLS, and
+connectivity failures are also classified as environment blocked. Quota,
+capacity, admission, and rate-limit failures are classified separately. A
+successful live proof prints `classification=live_platinum_smoke_passed`.
+
+If the smoke is interrupted, remove the sandbox with
+`crabbox stop --provider platinum <slug>`. Every sandbox it creates also carries
+the 30-minute default TTL, after which Platinum deletes it.
+
+## Limitations
+
+- One file upload is limited by Platinum's per-upload cap, reported as
+  `413 payload_too_large`; normal Crabbox large-sync guardrails still apply.
+- `--checksum` and SSH/rsync-specific sync options are not supported.
+- Delegated run options that require an SSH target or local proof surface are
+  rejected, including script injection, fresh PR hydration, full rsync, env
+  helpers, output capture artifacts, downloads, artifact globs, emitted proof
+  bundles, and `--stop-after`.
+- Sandbox lifetimes above 24 hours are rejected; lower `--ttl`.
+- IDs must be a Crabbox slug, a `pt_sbx_...` lease ID, or a raw Platinum
+  sandbox ID that has a matching local claim.
+
+## Related Docs
+
+- [Provider backends](../provider-backends.md)
+- [Provider live smoke](../features/provider-live-smoke.md)
+- [Provider Reference](README.md)

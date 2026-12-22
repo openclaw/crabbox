@@ -1,0 +1,464 @@
+package platinum
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	core "github.com/openclaw/crabbox/internal/cli"
+)
+
+func TestLifecycleWarmupStatusRunListStop(t *testing.T) {
+	fake := newFakePlatinum(t)
+	fake.createState = "provisioning"
+	b := newTestBackend(t, fake)
+	var stdout, stderr bytes.Buffer
+	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
+	repo := tempGitRepo(t)
+
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "my-app", Root: repo}, Keep: true, RequestedSlug: "blue-crab"}); err != nil {
+		t.Fatalf("Warmup: %v", err)
+	}
+	if len(fake.created) != 1 {
+		t.Fatalf("created=%#v", fake.created)
+	}
+	created := fake.created[0]
+	if created.Template != "pt-base" || created.TTLSeconds != 1800 || !strings.HasPrefix(created.Name, "crabbox-my-app-") {
+		t.Fatalf("create request=%#v", created)
+	}
+	if created.Metadata[metadataProviderKey] != providerName || created.Metadata[metadataEndpointKey] != platinumEndpointScope(fake.server.URL) || created.Metadata[metadataNameKey] != created.Name {
+		t.Fatalf("create metadata=%#v", created.Metadata)
+	}
+	if fake.provisionGets != 1 {
+		t.Fatalf("warmup did not wait for running: provisionGets=%d", fake.provisionGets)
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	leaseID := leasePrefix + sandboxID
+	if !strings.Contains(stdout.String(), "leased "+leaseID+" slug=blue-crab provider=platinum sandbox="+sandboxID) {
+		t.Fatalf("warmup stdout=%q", stdout.String())
+	}
+	claim, err := core.ReadLeaseClaim(leaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.Provider != providerName || claim.Slug != "blue-crab" || claimOrganization(claim) != testOrgID || created.Metadata[metadataScopeKey] != claim.ProviderScope {
+		t.Fatalf("claim=%#v metadata=%#v", claim, created.Metadata)
+	}
+	if strings.Contains(mustReadClaimJSON(t, leaseID), testAPIKey) || strings.Contains(stdout.String()+stderr.String(), testAPIKey) {
+		t.Fatal("API key leaked into claim or output")
+	}
+
+	view, err := b.Status(context.Background(), core.StatusRequest{ID: "blue-crab", Wait: true, WaitTimeout: time.Minute})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !view.Ready || view.State != "running" || view.ID != leaseID || view.ServerID != sandboxID || view.Labels["region"] != "eu-west" {
+		t.Fatalf("status=%#v", view)
+	}
+
+	fake.onCommand = func(source string, req processRequest) fakeCommandResult {
+		if source == "exec 'go' 'test' './...'" {
+			return fakeCommandResult{stdout: "ok  example.test/my-app\n", stderr: "warn\n"}
+		}
+		return fakeCommandResult{}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	result, err := b.Run(context.Background(), core.RunRequest{
+		Repo:    core.Repo{Name: "my-app", Root: repo},
+		ID:      "blue-crab",
+		Command: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v stderr=%s", err, stderr.String())
+	}
+	if result.ExitCode != 0 || result.LeaseID != leaseID || result.Session == nil || !result.Session.Reused || !result.Session.Kept || !result.SyncDelegated {
+		t.Fatalf("result=%#v session=%#v", result, result.Session)
+	}
+	if stdout.String() != "ok  example.test/my-app\n" || !strings.Contains(stderr.String(), "warn\n") {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if len(fake.uploads) != 1 || !strings.HasPrefix(fake.uploads[0].path, "/tmp/crabbox-sync-") || fake.uploads[0].size == 0 || fake.uploads[0].contentLength != int64(fake.uploads[0].size) {
+		t.Fatalf("uploads=%#v", fake.uploads)
+	}
+	sources := processSources(fake.processRequests())
+	if !containsAll(sources, "mkdir -p", defaultWorkdir) || !containsAll(sources, "tar -xzf", fake.uploads[0].path) || !containsAll(sources, "rm -f", fake.uploads[0].path) {
+		t.Fatalf("workspace commands=%#v", sources)
+	}
+	last := fake.processRequests()[len(fake.processRequests())-1]
+	if last.Cwd != defaultWorkdir {
+		t.Fatalf("command cwd=%q", last.Cwd)
+	}
+	if len(fake.deleted) != 0 {
+		t.Fatalf("reused sandbox was deleted: %#v", fake.deleted)
+	}
+
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'false'" {
+			return fakeCommandResult{stdout: "failing\n", exitCode: 23}
+		}
+		return fakeCommandResult{}
+	}
+	stdout.Reset()
+	result, err = b.Run(context.Background(), core.RunRequest{Repo: core.Repo{Name: "my-app", Root: repo}, ID: leaseID, NoSync: true, Command: []string{"false"}})
+	var exitErr core.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 23 || result.ExitCode != 23 || stdout.String() != "failing\n" {
+		t.Fatalf("nonzero run err=%v result=%#v stdout=%q", err, result, stdout.String())
+	}
+
+	views, err := b.List(context.Background(), core.ListRequest{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 || views[0].CloudID != sandboxID || views[0].Labels["slug"] != "blue-crab" || views[0].Labels["lease"] != leaseID || views[0].Status != "running" {
+		t.Fatalf("views=%#v", views)
+	}
+
+	stderr.Reset()
+	if err := b.Stop(context.Background(), core.StopRequest{ID: "blue-crab"}); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if len(fake.deleted) != 1 || fake.deleted[0] != sandboxID || !strings.Contains(stderr.String(), "released lease="+leaseID) {
+		t.Fatalf("deleted=%#v stderr=%q", fake.deleted, stderr.String())
+	}
+	if claim, err := core.ReadLeaseClaim(leaseID); err != nil || claim.LeaseID != "" {
+		t.Fatalf("claim retained after stop: %#v err=%v", claim, err)
+	}
+	if views, err := b.List(context.Background(), core.ListRequest{}); err != nil || len(views) != 0 {
+		t.Fatalf("inventory after stop=%#v err=%v", views, err)
+	}
+}
+
+func TestRunOneShotDeletesSandboxAndStripsProviderKey(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	var stdout, stderr bytes.Buffer
+	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
+	fake.onCommand = func(string, processRequest) fakeCommandResult { return fakeCommandResult{stdout: "hi\n"} }
+
+	result, err := b.Run(context.Background(), core.RunRequest{
+		Repo:      core.Repo{Name: "my-app", Root: t.TempDir()},
+		NoSync:    true,
+		ShellMode: true,
+		Command:   []string{"echo hi && pwd"},
+		Env:       map[string]string{"PLATINUM_API_KEY": "secret-value", "CRABBOX_PLATINUM_API_KEY": "secret-value", "CI": "1"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Session == nil || result.Session.Kept || result.Session.Reused {
+		t.Fatalf("session=%#v", result.Session)
+	}
+	if len(fake.deleted) != 1 || stdout.String() != "hi\n" {
+		t.Fatalf("deleted=%#v stdout=%q", fake.deleted, stdout.String())
+	}
+	if claim, err := core.ReadLeaseClaim(result.LeaseID); err != nil || claim.LeaseID != "" {
+		t.Fatalf("one-shot claim retained: %#v err=%v", claim, err)
+	}
+	requests := fake.processRequests()
+	command := requests[len(requests)-1]
+	if command.Cmd[4] != "echo hi && pwd" || command.Env["CI"] != "1" || command.Env["PLATINUM_API_KEY"] != "" || command.Env["CRABBOX_PLATINUM_API_KEY"] != "" {
+		t.Fatalf("command=%#v", command)
+	}
+	if !strings.Contains(stderr.String(), "did not forward provider authentication variables: CRABBOX_PLATINUM_API_KEY,PLATINUM_API_KEY") || strings.Contains(stderr.String(), "secret-value") {
+		t.Fatalf("stderr=%q", stderr.String())
+	}
+}
+
+func TestRunStreamReconnectResumesAtOffsets(t *testing.T) {
+	fake := newFakePlatinum(t)
+	fake.dropStreams = 1
+	b := newTestBackend(t, fake)
+	var stdout bytes.Buffer
+	b.rt.Stdout = &stdout
+	fake.onCommand = func(string, processRequest) fakeCommandResult {
+		return fakeCommandResult{stdout: "first half|second half\n", exitCode: 0}
+	}
+	if _, err := b.Run(context.Background(), core.RunRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, Command: []string{"true"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if stdout.String() != "first half|second half\n" {
+		t.Fatalf("stdout=%q, want each byte once", stdout.String())
+	}
+	if fake.streams < 3 {
+		t.Fatalf("streams=%d, want reconnect after the dropped stream", fake.streams)
+	}
+}
+
+func TestRunCancellationStopsRemoteProcess(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.HasPrefix(source, "exec ") {
+			fake.mu.Lock()
+			fake.hangStreams = true
+			fake.streamStarted = make(chan string, 1)
+			started := fake.streamStarted
+			fake.mu.Unlock()
+			go func() {
+				<-started
+				cancel()
+			}()
+		}
+		return fakeCommandResult{}
+	}
+	_, err := b.Run(ctx, core.RunRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, Command: []string{"sleep", "600"}})
+	if err == nil {
+		t.Fatal("cancelled run succeeded")
+	}
+	fake.mu.Lock()
+	killed := append([]string(nil), fake.killed...)
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(killed) != 1 || len(deleted) != 1 {
+		t.Fatalf("killed=%v deleted=%v", killed, deleted)
+	}
+}
+
+func TestCreateFailureRollsBackSandbox(t *testing.T) {
+	fake := newFakePlatinum(t)
+	fake.createState = "provisioning"
+	fake.readyState = "failed-provision"
+	b := newTestBackend(t, fake)
+	err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true})
+	if err == nil || !strings.Contains(err.Error(), `entered state "failed-provision"`) {
+		t.Fatalf("err=%v", err)
+	}
+	if len(fake.deleted) != 1 {
+		t.Fatalf("failed create not rolled back: %#v", fake.deleted)
+	}
+	claims, err := listPlatinumLeaseClaims()
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("claims=%#v err=%v", claims, err)
+	}
+}
+
+func TestStopForgetsMissingSandboxOnlyForSameOrganization(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true, RequestedSlug: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	for id := range fake.sandboxes {
+		delete(fake.sandboxes, id)
+	}
+	fake.orgID = "org_other"
+	fake.mu.Unlock()
+	if err := b.Stop(context.Background(), core.StopRequest{ID: "gone"}); err == nil || !strings.Contains(err.Error(), "different organization") {
+		t.Fatalf("stop with another organization's key err=%v", err)
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 1 {
+		t.Fatalf("claim removed under the wrong organization: %#v", claims)
+	}
+	fake.mu.Lock()
+	fake.orgID = testOrgID
+	fake.mu.Unlock()
+	if err := b.Stop(context.Background(), core.StopRequest{ID: "gone"}); err != nil {
+		t.Fatalf("stop of absent sandbox: %v", err)
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+		t.Fatalf("claim retained: %#v", claims)
+	}
+	if len(fake.deleted) != 0 {
+		t.Fatalf("absent sandbox deleted: %#v", fake.deleted)
+	}
+}
+
+func TestStopRefusesSandboxWithForeignOwnership(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true, RequestedSlug: "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	for _, sb := range fake.sandboxes {
+		sb.Metadata[metadataScopeKey] = "someone-else"
+	}
+	fake.mu.Unlock()
+	if err := b.Stop(context.Background(), core.StopRequest{ID: "mine"}); err == nil || !strings.Contains(err.Error(), "ownership metadata does not match") {
+		t.Fatalf("err=%v", err)
+	}
+	if len(fake.deleted) != 0 {
+		t.Fatalf("deleted=%#v", fake.deleted)
+	}
+}
+
+func TestCleanupHonorsDryRunExpiryAndOrganization(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	for _, slug := range []string{"stale", "fresh", "missing"} {
+		if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true, RequestedSlug: slug}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claims, err := listPlatinumLeaseClaims()
+	if err != nil || len(claims) != 3 {
+		t.Fatalf("claims=%#v err=%v", claims, err)
+	}
+	bySlug := map[string]core.LeaseClaim{}
+	for _, claim := range claims {
+		bySlug[claim.Slug] = claim
+	}
+	for _, slug := range []string{"stale", "missing"} {
+		claim := bySlug[slug]
+		claim.LastUsedAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		claim.IdleTimeoutSeconds = 60
+		writeClaimFixture(t, claim)
+	}
+	foreign := bySlug["fresh"]
+	foreign.LeaseID = leasePrefix + "sbx_FOREIGN"
+	foreign.Slug = "foreign"
+	foreign.ProviderScope = platinumEndpointScope(fake.server.URL) + scopeOrgMarker + "org_other" + scopeOwnershipMarker + "00"
+	foreign.LastUsedAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	writeClaimFixture(t, foreign)
+	fake.mu.Lock()
+	delete(fake.sandboxes, sandboxIDForLease(bySlug["missing"].LeaseID))
+	fake.mu.Unlock()
+
+	var stdout, stderr bytes.Buffer
+	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
+	if err := b.Cleanup(context.Background(), core.CleanupRequest{DryRun: true}); err != nil {
+		t.Fatalf("dry-run: %v", err)
+	}
+	staleID := sandboxIDForLease(bySlug["stale"].LeaseID)
+	if !strings.Contains(stdout.String(), "would delete sandbox="+staleID) || !strings.Contains(stdout.String(), "would remove claim lease="+bySlug["missing"].LeaseID) {
+		t.Fatalf("dry-run stdout=%q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "skip lease="+foreign.LeaseID+" reason=different-organization") {
+		t.Fatalf("dry-run stderr=%q", stderr.String())
+	}
+	if len(fake.deleted) != 0 {
+		t.Fatalf("dry-run deleted %#v", fake.deleted)
+	}
+	if left, _ := listPlatinumLeaseClaims(); len(left) != 4 {
+		t.Fatalf("dry-run changed claims: %#v", left)
+	}
+
+	stdout.Reset()
+	if err := b.Cleanup(context.Background(), core.CleanupRequest{}); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if len(fake.deleted) != 1 || fake.deleted[0] != staleID {
+		t.Fatalf("deleted=%#v", fake.deleted)
+	}
+	left, _ := listPlatinumLeaseClaims()
+	slugs := map[string]bool{}
+	for _, claim := range left {
+		slugs[claim.Slug] = true
+	}
+	if len(left) != 2 || !slugs["fresh"] || !slugs["foreign"] {
+		t.Fatalf("claims after cleanup=%#v", left)
+	}
+	if !strings.Contains(stdout.String(), "platinum cleanup removed=1 claims_removed=1 checked=3") {
+		t.Fatalf("summary=%q", stdout.String())
+	}
+}
+
+func TestListSkipsForeignInventoryAndPagesThroughResults(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true, RequestedSlug: "ours"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	for i := 0; i < platinumListPageSize+5; i++ {
+		id := "sbx_OTHER" + strings.Repeat("0", 3) + string(rune('a'+i%26)) + strings.Repeat("x", i/26)
+		fake.sandboxes[id] = &fakeSandbox{ID: id, State: "running", OrgID: testOrgID, Metadata: map[string]any{"res": map[string]any{"cpuPct": 1.5}}}
+	}
+	fake.sandboxes["sbx_ZZOTHERENDPOINT"] = &fakeSandbox{ID: "sbx_ZZOTHERENDPOINT", State: "running", OrgID: testOrgID, Metadata: map[string]any{metadataProviderKey: providerName, metadataEndpointKey: "endpoint-sha256:other"}}
+	fake.mu.Unlock()
+	views, err := b.List(context.Background(), core.ListRequest{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 || views[0].Labels["slug"] != "ours" {
+		t.Fatalf("views=%#v", views)
+	}
+}
+
+func TestDoctorChecksIdentityAndInventoryWithoutMutation(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if fake.identities != 1 || len(fake.created) != 0 || len(fake.deleted) != 0 {
+		t.Fatalf("identities=%d created=%d deleted=%d", fake.identities, len(fake.created), len(fake.deleted))
+	}
+	t.Setenv("PLATINUM_API_KEY", "")
+	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err == nil || !strings.Contains(err.Error(), "needs an API key") {
+		t.Fatalf("missing key err=%v", err)
+	}
+}
+
+func processSources(reqs []processRequest) []string {
+	out := make([]string, 0, len(reqs))
+	for _, req := range reqs {
+		if len(req.Cmd) == 5 {
+			out = append(out, req.Cmd[4])
+		}
+	}
+	return out
+}
+
+func containsAll(sources []string, needles ...string) bool {
+	for _, source := range sources {
+		matched := true
+		for _, needle := range needles {
+			if !strings.Contains(source, needle) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func tempGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.test/my-app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func mustReadClaimJSON(t *testing.T, leaseID string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crabbox", "claims", leaseID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func writeClaimFixture(t *testing.T, claim core.LeaseClaim) {
+	t.Helper()
+	data, err := json.MarshalIndent(claim, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crabbox", "claims", claim.LeaseID+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

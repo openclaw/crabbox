@@ -891,6 +891,21 @@
     "auth": "Phala CLI auth or PHALA_CLOUD_API_KEY; direct remote confidential VM provider",
     "docs": "phala.md"
   },
+  "platinum": {
+    "status": "built-in",
+    "category": "delegated-sandbox",
+    "substrate": "Platinum Cloud Hypervisor microVM",
+    "location": "provider-managed",
+    "ssh": "no",
+    "sync": "archive-sync",
+    "gpu": "no",
+    "lifecycle": "Platinum sandbox with a hard TTL",
+    "cleanup": "sandbox delete or TTL expiry",
+    "bestFit": "Hosted delegated Linux microVM execution with streamed managed processes",
+    "caveat": "No SSH lease or preview URLs through Crabbox; sandbox lifetime is capped at 24 hours",
+    "auth": "API key via CRABBOX_PLATINUM_API_KEY or PLATINUM_API_KEY; delegated remote sandbox auth",
+    "docs": "platinum.md"
+  },
   "proxmox": {
     "status": "built-in",
     "category": "self-hosted-virtualization",

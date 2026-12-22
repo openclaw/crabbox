@@ -175,7 +175,7 @@ hermetic lifecycle tests, `scripts/live-smoke.sh`, dedicated live runners, and
 `//go:build smoke` tests. Regenerate it with
 `node scripts/generate-provider-matrix.mjs`; docs CI rejects drift.
 
-Current coverage: 87 providers; 11 with convention-named hermetic lifecycle tests, 62 with a live runner, 8 with tagged Go smoke tests, and 23 with none of those lifecycle surfaces.
+Current coverage: 88 providers; 12 with convention-named hermetic lifecycle tests, 63 with a live runner, 8 with tagged Go smoke tests, and 23 with none of those lifecycle surfaces.
 
 | Provider | Hermetic lifecycle | Live runner | Tagged Go smoke |
 | --- | --- | --- | --- |
@@ -240,6 +240,7 @@ Current coverage: 87 providers; 11 with convention-named hermetic lifecycle test
 | [ovh](../providers/ovh.md) | — | dedicated + matrix | — |
 | [parallels](../providers/parallels.md) | — | — | — |
 | [phala](../providers/phala.md) | — | dedicated + matrix | — |
+| [platinum](../providers/platinum.md) | yes (`platinum`) | dedicated + matrix | — |
 | [proxmox](../providers/proxmox.md) | — | dedicated + matrix | — |
 | [railway](../providers/railway.md) | — | — | — |
 | [runpod](../providers/runpod.md) | — | dedicated + matrix | — |

@@ -4170,6 +4170,12 @@ func TestSuperserveGeneratedConfigIsCurrent(t *testing.T) {
 	}
 }
 
+func TestPlatinumGeneratedConfigIsCurrent(t *testing.T) {
+	if err := run("../../internal/cli/config_platinum.go", "../../internal/cli/config_platinum_generated.go", "PlatinumConfig", "platinum", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMXCGeneratedConfigIsCurrent(t *testing.T) {
 	if err := run("../../internal/cli/config_mxc.go", "../../internal/cli/config_mxc_generated.go", "MXCConfig", "mxc", true); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,198 @@
+package platinum
+
+import (
+	"flag"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	core "github.com/openclaw/crabbox/internal/cli"
+)
+
+func TestProviderSpecIsDelegatedLinuxWithoutAliases(t *testing.T) {
+	spec := (Provider{}).Spec()
+	if spec.Name != providerName || spec.Family != providerName || len(spec.Aliases) != 0 {
+		t.Fatalf("identity=%#v", spec)
+	}
+	if spec.Kind != core.ProviderKindDelegatedRun || spec.Coordinator != core.CoordinatorNever {
+		t.Fatalf("kind=%q coordinator=%q", spec.Kind, spec.Coordinator)
+	}
+	if !slices.Equal(spec.Targets, []core.TargetSpec{{OS: core.TargetLinux}}) {
+		t.Fatalf("targets=%#v", spec.Targets)
+	}
+	for _, feature := range []core.Feature{core.FeatureArchiveSync, core.FeatureCleanup, core.FeatureRunSession} {
+		if !spec.Features.Has(feature) {
+			t.Fatalf("features=%v missing %s", spec.Features, feature)
+		}
+	}
+	for _, feature := range []core.Feature{core.FeatureSSH, core.FeatureCrabboxSync, core.FeatureDesktop, core.FeatureTailscale, core.FeatureURLBridge, core.FeatureRunDownloads, core.FeatureRunArtifacts} {
+		if spec.Features.Has(feature) {
+			t.Fatalf("features=%v must not advertise %s", spec.Features, feature)
+		}
+	}
+	if spec.ClaimExpiryBound != 24*time.Hour {
+		t.Fatalf("claim expiry bound=%s, want Platinum's 24h ttl_seconds cap", spec.ClaimExpiryBound)
+	}
+	if core.BaseConfig().Provider == providerName {
+		t.Fatal("platinum must be opt-in")
+	}
+}
+
+func TestProviderForResolvesCanonicalNameOnly(t *testing.T) {
+	got, err := core.ProviderFor("platinum")
+	if err != nil || got.Spec().Name != providerName {
+		t.Fatalf("ProviderFor(platinum)=%v err=%v", got, err)
+	}
+	for _, alias := range []string{"pt", "platinum-dev", "platinum.dev"} {
+		if got, err := core.ProviderFor(alias); err == nil && got.Spec().Name == providerName {
+			t.Fatalf("%q unexpectedly resolves to platinum", alias)
+		}
+	}
+}
+
+func TestApplyFlagsUpdatesConfigOnlyWhenVisited(t *testing.T) {
+	cfg := testConfig()
+	cfg.Platinum.Region = "us-east"
+	fs := newContractFlagSet()
+	values := (Provider{}).RegisterFlags(fs, cfg)
+	if err := fs.Parse([]string{
+		"--platinum-base-url", "https://api-dev.example.test/",
+		"--platinum-template", "py313",
+		"--platinum-cpu", "2",
+		"--platinum-ram-mb", "2048",
+		"--platinum-disk-gb", "8",
+		"--platinum-workdir", "/srv/app/checkout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Provider{}).ApplyFlags(&cfg, fs, values); err != nil {
+		t.Fatalf("ApplyFlags: %v", err)
+	}
+	p := cfg.Platinum
+	if p.BaseURL != "https://api-dev.example.test/" || p.Template != "py313" || p.CPU != 2 || p.RAMMB != 2048 || p.DiskGB != 8 || p.Workdir != "/srv/app/checkout" {
+		t.Fatalf("cfg=%#v", p)
+	}
+	if p.Region != "us-east" {
+		t.Fatalf("unvisited region flag overwrote config: %#v", p)
+	}
+}
+
+func TestApplyFlagsRejectsGenericSizingOnlyWhenSelected(t *testing.T) {
+	for _, flagName := range []string{"class", "type"} {
+		cfg := testConfig()
+		fs := newContractFlagSet()
+		values := (Provider{}).RegisterFlags(fs, cfg)
+		if err := fs.Parse([]string{"--" + flagName, "large"}); err != nil {
+			t.Fatal(err)
+		}
+		err := (Provider{}).ApplyFlags(&cfg, fs, values)
+		if err == nil || !strings.Contains(err.Error(), "--"+flagName+" is not supported for provider=platinum") {
+			t.Fatalf("%s err=%v", flagName, err)
+		}
+		cfg.Provider = "aws"
+		if err := (Provider{}).ApplyFlags(&cfg, fs, values); err != nil {
+			t.Fatalf("unselected provider rejected --%s: %v", flagName, err)
+		}
+	}
+}
+
+func TestValidatePlatinumConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*core.Config)
+		want   string
+	}{
+		{"defaults", func(*core.Config) {}, ""},
+		{"loopback http", func(c *core.Config) { c.Platinum.BaseURL = "http://127.0.0.1:8080" }, ""},
+		{"plain http", func(c *core.Config) { c.Platinum.BaseURL = "http://api.example.test" }, "must use HTTPS"},
+		{"query", func(c *core.Config) { c.Platinum.BaseURL = "https://api.example.test/?token=x" }, "must not contain userinfo"},
+		{"relative workdir", func(c *core.Config) { c.Platinum.Workdir = "work" }, "must be absolute"},
+		{"broad workdir", func(c *core.Config) { c.Platinum.Workdir = "/workspace/" }, "too broad"},
+		{"region", func(c *core.Config) { c.Platinum.Region = "EU West" }, "lowercase letters"},
+		{"negative size", func(c *core.Config) { c.Platinum.RAMMB = -1 }, "non-negative"},
+		{"ttl above cap", func(c *core.Config) { c.TTL = 25 * time.Hour }, "must not exceed 86400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			tc.mutate(&cfg)
+			err := validatePlatinumConfig(cfg)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err=%v want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSandboxTTLSecondsFollowsCrabboxTTLWithinPlatinumBounds(t *testing.T) {
+	for _, tc := range []struct {
+		ttl  time.Duration
+		want int
+	}{
+		{0, 5400},
+		{10 * time.Second, 60},
+		{30*time.Minute + 500*time.Millisecond, 1801},
+		{24 * time.Hour, 86400},
+	} {
+		cfg := testConfig()
+		cfg.TTL = tc.ttl
+		got, err := platinumSandboxTTLSeconds(cfg)
+		if err != nil || got != tc.want {
+			t.Fatalf("ttl=%s got=%d err=%v want %d", tc.ttl, got, err, tc.want)
+		}
+	}
+}
+
+func TestConfigShowSectionAndDiagnosticSecrets(t *testing.T) {
+	t.Setenv("CRABBOX_PLATINUM_API_KEY", "primary-secret")
+	t.Setenv("PLATINUM_API_KEY", "fallback-secret")
+	cfg := testConfig()
+	cfg.Platinum.Region = "eu-west"
+	section := (Provider{}).ConfigShowSection(cfg)
+	if section.JSONKey != "platinum" || section.TextLabel != "platinum" || !slices.Equal(section.Providers, []string{providerName}) {
+		t.Fatalf("section=%#v", section)
+	}
+	for _, field := range section.Fields {
+		if strings.Contains(field.TextValue, "secret") {
+			t.Fatalf("config show exposed a secret: %#v", field)
+		}
+	}
+	if got := (Provider{}).DiagnosticSecrets(cfg); !slices.Equal(got, []string{"primary-secret", "fallback-secret"}) {
+		t.Fatalf("secrets=%v", got)
+	}
+	if got := (Provider{}).ServerTypeForConfig(cfg); got != "pt-base" {
+		t.Fatalf("server type=%q", got)
+	}
+}
+
+func TestConfigureRejectsInvalidConfigBeforeClient(t *testing.T) {
+	cfg := testConfig()
+	cfg.Platinum.Workdir = "/"
+	if _, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}); err == nil {
+		t.Fatal("Configure accepted a root workdir")
+	}
+}
+
+func TestCreationOnlyFlagsAreRegistered(t *testing.T) {
+	fs := newContractFlagSet()
+	(Provider{}).RegisterFlags(fs, testConfig())
+	for _, name := range (Provider{}).CreationOnlyFlagNames() {
+		if fs.Lookup(name) == nil {
+			t.Fatalf("creation-only flag %q is not registered", name)
+		}
+	}
+	for _, name := range []string{"platinum-base-url", "platinum-workdir"} {
+		if slices.Contains((Provider{}).CreationOnlyFlagNames(), name) {
+			t.Fatalf("%q also applies to reused sandboxes", name)
+		}
+	}
+}
+
+func newContractFlagSet() *flag.FlagSet {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.String("class", "", "")
+	fs.String("type", "", "")
+	return fs
+}
