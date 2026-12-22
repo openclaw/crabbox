@@ -5,7 +5,6 @@ const timestamp = (value) =>
   present(value) && /(Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
 
 function measurements(lease) {
-  // The current snapshot is usually also the newest history entry.
   const byTime = new Map();
   const start = timestamp(lease.createdAt);
   const end = timestamp(lease.cleanupCompletedAt);
@@ -70,8 +69,6 @@ function summarize({ rows, ...dimensions }) {
       loads.push(peakLoad);
       memory.push(peakMemory);
 
-      // Require coverage at both edges of the bounded ring. Leave 25% headroom
-      // against half the current capacity on both dimensions of the same lease.
       if (
         complete &&
         cpus >= 2 &&
@@ -111,8 +108,6 @@ function report(rows, byOutcome) {
       row.provider !== "aws" ||
       row.target !== "linux" ||
       (row.lifecycle !== undefined && row.lifecycle !== "managed") ||
-      // Admission already assigns serverType. Require an allocation ID in
-      // the same form the AWS provider accepts for exact instance lookups.
       !present(row.cloudID) ||
       !/^i-[a-f0-9]{8,17}$/.test(row.cloudID) ||
       !Number.isFinite(timestamp(row.createdAt)) ||
@@ -126,7 +121,6 @@ function report(rows, byOutcome) {
     const dimensions = { serverType: row.serverType };
     if (byOutcome) {
       dimensions.state = row.state;
-      // Older listings may omit keep. Never count unknown values as explicit false.
       dimensions.keep = typeof row.keep === "boolean" ? row.keep : null;
     }
     const key = JSON.stringify(dimensions);
@@ -149,7 +143,6 @@ try {
   const rows = JSON.parse(readFileSync(0, "utf8"));
   console.log(JSON.stringify(report(rows, option === "--by-outcome"), null, 2));
 } catch {
-  // Parser exceptions may quote private lease data.
   console.error("Expected one crabbox admin leases --json array with unique lease IDs.");
   process.exitCode = 1;
 }

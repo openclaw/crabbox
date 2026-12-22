@@ -152,7 +152,7 @@ test("filters unsupported rows and keeps parse failures private", () => {
     { serverType: "private-data" },
   ].map((patch, i) => lease(i, patch));
   assert.deepEqual(report(rows), { inputLeases: 5, groups: [] });
-  for (const input of ['{"private-data":', [lease(0), lease(0)], {}]) {
+  for (const input of ['{"private-data":', "private-sample", [lease(0), lease(0)], {}]) {
     const result = run(input);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
