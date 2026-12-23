@@ -11,6 +11,9 @@ smoke_repo=""
 slug="pt-live-$(date -u +%Y%m%d)-$(printf '%06x%06x' "$$" "$RANDOM")"
 cleanup_needed=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
+api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
+api_base="${api_base%/}"
+sandbox_ids=()
 
 step_passed() {
   printf 'step=%s status=pass\n' "$1"
@@ -91,6 +94,53 @@ inventory_has_slug() {
   return 2
 }
 
+record_sandboxes() {
+  local id
+  while read -r id; do
+    [[ -n "$id" ]] || continue
+    case " ${sandbox_ids[*]-} " in
+      *" $id "*) ;;
+      *) sandbox_ids+=("$id") ;;
+    esac
+  done < <(grep -Eo 'sandbox=sbx_[A-Za-z0-9]+' <<<"$1" | cut -d= -f2 || true)
+}
+
+provider_sandbox_absent() {
+  local id="$1"
+  local response
+  local http_status
+  if ! response="$(printf 'header = "Authorization: Bearer %s"\n' "${CRABBOX_PLATINUM_API_KEY:-${PLATINUM_API_KEY:-}}" |
+    curl -sS --max-time 30 -A crabbox-live-smoke --config - -w '\n%{http_code}' "$api_base/v1/sandboxes/$id" 2>/dev/null)"; then
+    return 2
+  fi
+  http_status="${response##*$'\n'}"
+  if [[ "$http_status" == "404" ]] && grep -q '"code":"sandbox_not_found"' <<<"$response"; then
+    return 0
+  fi
+  if [[ "$http_status" == "200" ]] && grep -q '"state":"deleted"' <<<"$response"; then
+    return 0
+  fi
+  return 1
+}
+
+provider_confirms_absence() {
+  local id
+  local attempt
+  for id in "${sandbox_ids[@]+"${sandbox_ids[@]}"}"; do
+    for attempt in $(seq 1 15); do
+      if provider_sandbox_absent "$id"; then
+        printf 'provider_check sandbox=%s result=absent\n' "$id"
+        continue 2
+      fi
+      if [[ $attempt -lt 15 ]]; then
+        sleep "$cleanup_retry_delay"
+      fi
+    done
+    printf 'provider_check sandbox=%s result=present_or_unknown\n' "$id" >&2
+    return 1
+  done
+}
+
 stop_and_confirm() {
   local attempt
   local inventory_status
@@ -101,7 +151,8 @@ stop_and_confirm() {
       inventory_status=$?
     fi
     if [[ $inventory_status -eq 1 ]]; then
-      return 0
+      provider_confirms_absence
+      return
     fi
     "$bin" stop --provider platinum "$slug" >/dev/null 2>&1 || true
     if [[ $attempt -lt 3 ]]; then
@@ -113,7 +164,7 @@ stop_and_confirm() {
   else
     inventory_status=$?
   fi
-  [[ $inventory_status -eq 1 ]]
+  [[ $inventory_status -eq 1 ]] && provider_confirms_absence
 }
 
 cleanup() {
@@ -151,6 +202,7 @@ fi
 
 need_tool git
 need_tool jq
+need_tool curl
 
 bin="${CRABBOX_BIN:-$repo_root/bin/crabbox}"
 if [[ "$bin" != /* ]]; then
@@ -205,6 +257,7 @@ if run_output="$("$bin" run --provider platinum --keep --slug "$slug" --timing-j
 else
   run_status=$?
 fi
+record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
   classify_failure "$run_output" "initial_run_failed"
@@ -214,6 +267,9 @@ if ! grep -q 'PLATINUM_SMOKE_V1_OK' <<<"$run_output" || ! grep -q 'PLATINUM_SMOK
 fi
 if ! grep -q '"provider":"platinum"' <<<"$run_output"; then
   classify_and_exit diagnostic_only "initial_timing_provider_missing"
+fi
+if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
+  classify_and_exit diagnostic_only "sandbox_identity_missing"
 fi
 step_passed create_sync_run
 
@@ -238,6 +294,7 @@ if reuse_output="$("$bin" run --provider platinum --id "$slug" --timing-json -- 
 else
   reuse_status=$?
 fi
+record_sandboxes "$reuse_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $reuse_status -ne 0 ]]; then
   classify_failure "$reuse_output" "reuse_run_failed"
@@ -265,6 +322,7 @@ if ! stop_and_confirm; then
 fi
 cleanup_needed=0
 step_passed stop_confirmed
+step_passed provider_absence_confirmed
 printf 'cleanup=confirmed provider=platinum slug=%s\n' "$slug"
 
 trap - EXIT

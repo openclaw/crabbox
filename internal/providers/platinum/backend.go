@@ -32,7 +32,7 @@ const (
 	scopeOrgMarker       = "/org:"
 	scopeOwnershipMarker = "/ownership:"
 
-	shellLauncher = `if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; fi; exec sh -c "$1"`
+	shellLauncher = `if command -v bash >/dev/null 2>&1; then exec bash -c "$1" </dev/null; fi; exec sh -c "$1" </dev/null`
 )
 
 func NewPlatinumBackend(spec core.ProviderSpec, cfg core.Config, rt core.Runtime) core.Backend {
@@ -383,7 +383,7 @@ func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo c
 	template := core.Blank(strings.TrimSpace(b.cfg.Platinum.Template), core.PlatinumConfigDefaultTemplate)
 	name := newSandboxName(repo)
 	fmt.Fprintf(b.rt.Stderr, "provisioning provider=%s template=%s ttl=%ds\n", providerName, template, ttlSeconds)
-	created, err := api.CreateSandbox(ctx, createSandboxRequest{
+	created, err := api.CreateSandbox(context.WithoutCancel(ctx), createSandboxRequest{
 		Template:   template,
 		Name:       name,
 		Region:     strings.TrimSpace(b.cfg.Platinum.Region),
@@ -398,6 +398,10 @@ func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo c
 	}
 	sandboxID := created.ID
 	leaseID := leasePrefix + sandboxID
+	fmt.Fprintf(b.rt.Stderr, "created provider=%s sandbox=%s lease=%s\n", providerName, sandboxID, leaseID)
+	if err := ctx.Err(); err != nil {
+		return leaseID, sandboxID, "", nil, b.cleanupCreateFailure(ctx, api, sandboxID, err)
+	}
 	unlockOperation, err := lockPlatinumLeaseOperation(ctx, leaseID)
 	if err != nil {
 		return leaseID, sandboxID, "", nil, b.cleanupCreateFailure(ctx, api, sandboxID, err)

@@ -147,17 +147,20 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    cannot change metadata after create, so the lease ID derives from the sandbox
    ID (`pt_sbx_...`) and the local claim records the endpoint, organization, and
    ownership token.
-3. Crabbox waits until the sandbox is `running`, verifies the metadata against
-   the claim, and allocates the slug. Any failure before the claim is written
-   deletes the new sandbox.
+3. Crabbox prints the new sandbox ID, waits until the sandbox is `running`,
+   verifies the metadata against the claim, and allocates the slug. Any failure
+   before the claim is written deletes the new sandbox. An interrupt does not
+   abandon the create request: Crabbox waits for the sandbox ID, then deletes
+   the sandbox instead of leaving an unclaimed one behind.
 4. Unless `--no-sync` is set, Crabbox builds a portable archive, uploads it with
    `PUT /v1/sandboxes/{id}/files`, and extracts it with a managed process. With
    `sync.delete: true`, Crabbox extracts into a staging directory and replaces
    the workdir.
 5. The command runs as a [managed process](https://www.platinum.dev/docs/processes)
    in the workdir, with `bash -c` when the template has bash and `sh -c`
-   otherwise. Its stdout and stderr stream back separately and keep their exit
-   code. When the stream connection ends early, Crabbox reconnects at the last
+   otherwise. Its stdin is `/dev/null`, so commands that read until end of
+   input, such as `cat`, finish. Its stdout and stderr stream back separately
+   and keep their exit code. When the stream connection ends early, Crabbox reconnects at the last
    byte offset, so output is neither repeated nor skipped. If Platinum's
    256 KiB output buffer overflowed before Crabbox read it, Crabbox prints how
    many bytes were dropped. Cancelling the run stops the remote process.
@@ -218,9 +221,11 @@ binary, creates one uniquely named Crabbox-owned sandbox, verifies initial
 archive sync, environment forwarding, and separate stdout and stderr, checks
 `doctor`, `status --wait`, `list`, and `cleanup --dry-run`, reuses the same
 sandbox for a second sync that adds, updates, and deletes files, proves nonzero
-exit-code propagation, then stops the sandbox and confirms that no matching
-Crabbox-owned inventory remains. Each completed stage prints
-`step=<name> status=pass`.
+exit-code propagation, then stops the sandbox. It confirms that no matching
+Crabbox-owned inventory remains and asks the Platinum API directly for every
+sandbox the run created, passing only when each one answers
+`404 sandbox_not_found`. The key reaches `curl` through standard input, never
+its arguments. Each completed stage prints `step=<name> status=pass`.
 
 The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. Authentication, DNS, TLS, and

@@ -73,6 +73,8 @@ type fakePlatinum struct {
 	hangStreams   bool
 	streamStarted chan string
 	onCommand     func(source string, req processRequest) fakeCommandResult
+	onCreate      func()
+	failGets      int
 }
 
 func newFakePlatinum(t *testing.T) *fakePlatinum {
@@ -141,6 +143,9 @@ func (f *fakePlatinum) create(w http.ResponseWriter, r *http.Request) {
 		writeFakeError(w, http.StatusBadRequest, err.Error(), "invalid_body")
 		return
 	}
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nextID++
@@ -186,6 +191,11 @@ func (f *fakePlatinum) sandboxRoute(w http.ResponseWriter, r *http.Request, id s
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if f.failGets > 0 {
+			f.failGets--
+			writeFakeError(w, http.StatusServiceUnavailable, "temporarily unavailable", "unavailable")
+			return
+		}
 		sb.reads++
 		if sb.State == "provisioning" {
 			f.provisionGets++

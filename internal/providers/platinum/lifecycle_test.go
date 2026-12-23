@@ -242,6 +242,50 @@ func TestCreateFailureRollsBackSandbox(t *testing.T) {
 	}
 }
 
+func TestReadinessFailureAfterAllocationRollsBackSandbox(t *testing.T) {
+	fake := newFakePlatinum(t)
+	fake.failGets = 1
+	b := newTestBackend(t, fake)
+	var stderr bytes.Buffer
+	b.rt.Stderr = &stderr
+	err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true})
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("err=%v", err)
+	}
+	if len(fake.created) != 1 || len(fake.deleted) != 1 || len(fake.sandboxes) != 0 {
+		t.Fatalf("created=%d deleted=%v remaining=%d", len(fake.created), fake.deleted, len(fake.sandboxes))
+	}
+	if !strings.Contains(stderr.String(), "created provider=platinum sandbox="+fake.deleted[0]) {
+		t.Fatalf("stderr=%q", stderr.String())
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+		t.Fatalf("claims=%#v", claims)
+	}
+}
+
+func TestCancellationDuringCreateStillRollsBackAllocatedSandbox(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake.onCreate = func() {
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+	}
+	_, err := b.Run(ctx, core.RunRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, Command: []string{"true"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.created) != 1 || len(fake.deleted) != 1 || len(fake.sandboxes) != 0 || len(fake.processes) != 0 {
+		t.Fatalf("created=%d deleted=%v remaining=%d processes=%d", len(fake.created), fake.deleted, len(fake.sandboxes), len(fake.processes))
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+		t.Fatalf("claims=%#v", claims)
+	}
+}
+
 func TestStopForgetsMissingSandboxOnlyForSameOrganization(t *testing.T) {
 	fake := newFakePlatinum(t)
 	b := newTestBackend(t, fake)

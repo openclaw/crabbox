@@ -45,6 +45,7 @@ case "$1" in
         esac
       done
       printf '%s\\n' "$requested_slug" >"${state}"
+      printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL:-0}" == "1" ]]; then
         printf 'unexpected create failure\\n' >&2
         exit 1
@@ -98,7 +99,25 @@ case "$1" in
 esac
 `,
 	);
-	return { dir, calls, state, fakeCrabbox };
+	const curlCalls = path.join(dir, "curl.log");
+	writeExecutable(
+		path.join(dir, "curl"),
+		`#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"${curlCalls}"
+config="$(cat)"
+case "$config" in
+  *"Authorization: Bearer "*) ;;
+  *) printf 'missing authorization config\\n' >&2; exit 7 ;;
+esac
+if [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
+  printf '{"id":"sbx_test","state":"running"}\\n200'
+else
+  printf '{"error":"sandbox not found","code":"sandbox_not_found"}\\n404'
+fi
+`,
+	);
+	return { dir, calls, curlCalls, state, fakeCrabbox };
 }
 
 test("requires explicit live opt-in before mutation", () => {
@@ -107,6 +126,7 @@ test("requires explicit live opt-in before mutation", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE_PROVIDERS: "platinum",
 			PLATINUM_API_KEY: "pt_live_test",
@@ -125,6 +145,7 @@ test("requires platinum provider filter before mutation", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "smolvm",
@@ -144,6 +165,7 @@ test("classifies missing key as environment blocked before mutation", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -164,6 +186,7 @@ test("classifies doctor auth failure before creating a sandbox", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -186,6 +209,7 @@ test("runs retained reuse lifecycle and verifies cleanup", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: path.relative(repoRoot, fake.fakeCrabbox),
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -198,7 +222,7 @@ test("runs retained reuse lifecycle and verifies cleanup", () => {
 	assert.equal(result.status, 0, result.stderr || result.stdout);
 	assert.match(result.stdout, /classification=live_platinum_smoke_passed/);
 	assert.match(result.stdout, /cleanup=confirmed provider=platinum slug=pt-live-/);
-	for (const step of ["doctor", "create_sync_run", "status_wait", "list", "cleanup_dry_run", "reuse_sync_run", "exit_propagation", "stop_confirmed"]) {
+	for (const step of ["doctor", "create_sync_run", "status_wait", "list", "cleanup_dry_run", "reuse_sync_run", "exit_propagation", "stop_confirmed", "provider_absence_confirmed"]) {
 		assert.match(result.stdout, new RegExp(`^step=${step} status=pass$`, "m"));
 	}
 	assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
@@ -210,6 +234,55 @@ test("runs retained reuse lifecycle and verifies cleanup", () => {
 	assert.match(calls, /^run --provider platinum --id pt-live-.* --no-sync -- /m);
 	assert.match(calls, /^stop --provider platinum pt-live-/m);
 	assert.match(calls, /^cleanup --provider platinum --dry-run$/m);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	const curlCalls = fs.readFileSync(fake.curlCalls, "utf8");
+	assert.match(curlCalls, /\/v1\/sandboxes\/sbx_test$/m);
+	assert.doesNotMatch(curlCalls, new RegExp(secret));
+});
+
+test("does not pass while the provider still reports the sandbox", () => {
+	const fake = setupFakeCrabbox();
+	const result = spawnSync("bash", ["scripts/live-platinum-smoke.sh"], {
+		cwd: repoRoot,
+		env: {
+			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
+			CRABBOX_BIN: fake.fakeCrabbox,
+			CRABBOX_LIVE: "1",
+			CRABBOX_LIVE_PROVIDERS: "platinum",
+			PLATINUM_API_KEY: "pt_live_test",
+			CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS: "0",
+			FAKE_CURL_SANDBOX_PRESENT: "1",
+		},
+		encoding: "utf8",
+	});
+
+	assert.equal(result.status, 1);
+	assert.doesNotMatch(result.stdout, /classification=live_platinum_smoke_passed/);
+	assert.match(result.stdout, /classification=diagnostic_only reason=lease_cleanup_unconfirmed/);
+	assert.match(result.stderr, /provider_check sandbox=sbx_test result=present_or_unknown/);
+});
+
+test("checks the provider for a sandbox left by a failed initial run", () => {
+	const fake = setupFakeCrabbox();
+	const result = spawnSync("bash", ["scripts/live-platinum-smoke.sh"], {
+		cwd: repoRoot,
+		env: {
+			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
+			CRABBOX_BIN: fake.fakeCrabbox,
+			CRABBOX_LIVE: "1",
+			CRABBOX_LIVE_PROVIDERS: "platinum",
+			PLATINUM_API_KEY: "pt_live_test",
+			CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS: "0",
+			FAKE_CRABBOX_FAIL_INITIAL: "1",
+		},
+		encoding: "utf8",
+	});
+
+	assert.equal(result.status, 1);
+	assert.match(result.stdout, /classification=diagnostic_only reason=initial_run_failed/);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
 
 test("cleans up a lease left by a failed initial run", () => {
@@ -218,6 +291,7 @@ test("cleans up a lease left by a failed initial run", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -240,6 +314,7 @@ test("preserves an auth blocker when no lease was created", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -262,6 +337,7 @@ test("fails after three targeted cleanup attempts", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
@@ -288,6 +364,7 @@ test("does not pass when post-stop inventory cannot be confirmed", () => {
 		cwd: repoRoot,
 		env: {
 			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
 			CRABBOX_BIN: fake.fakeCrabbox,
 			CRABBOX_LIVE: "1",
 			CRABBOX_LIVE_PROVIDERS: "platinum",
