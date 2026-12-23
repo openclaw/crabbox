@@ -24,7 +24,7 @@ const (
 )
 
 var tenkiFixedKind = core.FixedLeaseKind{
-	ClaimProvider: tenkiProvider, IntentVersion: 1, Label: "Tenki",
+	ClaimProvider: tenkiProvider, IntentVersion: 1, Label: "Luxor",
 	TerminalIdentityLabels: []string{"tenki_session_id", tenkiFixedIntentLabel, tenkiFixedRouteLabel, "project_id"},
 }
 
@@ -52,8 +52,8 @@ type tenkiCreateAttempt struct {
 
 func tenkiFixedRoutes(cfg core.Config) []string {
 	clis := []string{tenkiCLIPath(cfg)}
-	if clis[0] == core.TenkiConfigDefaultCLIPath || clis[0] == tenkiLuxorCLIPath {
-		clis = []string{core.TenkiConfigDefaultCLIPath, tenkiLuxorCLIPath}
+	if clis[0] == core.TenkiConfigDefaultCLIPath || clis[0] == tenkiLegacyCLIPath {
+		clis = []string{tenkiLegacyCLIPath, core.TenkiConfigDefaultCLIPath}
 	}
 	var routes []string
 	for _, scope := range tenkiClaimScopes(cfg) {
@@ -120,10 +120,10 @@ func tenkiFixedFingerprint(cfg core.Config, req core.AcquireRequest, route strin
 func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest) (core.LeaseTarget, error) {
 	leaseID := strings.TrimSpace(req.RequestedLeaseID)
 	if !core.IsCanonicalLeaseID(leaseID) {
-		return core.LeaseTarget{}, core.Exit(2, "invalid fixed Tenki lease ID %q", leaseID)
+		return core.LeaseTarget{}, core.Exit(2, "invalid fixed Luxor lease ID %q", leaseID)
 	}
 	if req.RequestedCheckpointID != "" {
-		return core.LeaseTarget{}, core.Exit(2, "provider=tenki does not support fixed checkpoint IDs")
+		return core.LeaseTarget{}, core.Exit(2, "provider=luxor does not support fixed checkpoint IDs")
 	}
 	cfg := b.configForRun()
 	lease, err := core.AcquireFixedResource(ctx, core.FixedAcquireOptions{
@@ -135,7 +135,7 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 			return core.FixedLeaseBinding{}, err
 		}
 		if exists && (claim.Provider != tenkiProvider || claim.FixedCreateIntent == nil || !core.ClaimRepositoryMatches(claim.RepoRoot, req.Repo.Root, req.Repo.LegacyRoot)) {
-			return core.FixedLeaseBinding{}, core.Exit(4, "lease_id_conflict: fixed Tenki lease %s belongs to another provider, repository, or create mode", leaseID)
+			return core.FixedLeaseBinding{}, core.Exit(4, "lease_id_conflict: fixed Luxor lease %s belongs to another provider, repository, or create mode", leaseID)
 		}
 		var intent *core.FixedCreateIntent
 		if exists {
@@ -234,18 +234,18 @@ func (b *tenkiBackend) validateFixedSession(claim core.LeaseClaim, session tenki
 		return err
 	}
 	if attempt == nil {
-		return core.Exit(4, "lease_id_conflict: Tenki session %s has no durable local attempt", session.ID)
+		return core.Exit(4, "lease_id_conflict: Luxor session %s has no durable local attempt", session.ID)
 	}
 	if strings.TrimSpace(session.ID) == "" || session.ID != strings.TrimSpace(session.ID) ||
 		(attempt.SessionID != "" && session.ID != attempt.SessionID) || (claim.CloudID != "" && session.ID != claim.CloudID) ||
 		session.Name != attempt.Name || !tenkiHasExactOwnership(session, claim.LeaseID, claim.Slug) ||
 		session.Metadata[tenkiMetadataAttempt] != attempt.Token || session.Metadata[tenkiMetadataIntent] != claim.FixedCreateIntent.Fingerprint {
-		return core.Exit(4, "lease_id_conflict: fixed Tenki lease %s session identity or ownership metadata does not match its durable attempt", claim.LeaseID)
+		return core.Exit(4, "lease_id_conflict: fixed Luxor lease %s session identity or ownership metadata does not match its durable attempt", claim.LeaseID)
 	}
 	if (claim.Labels["project_id"] != "" && session.ProjectID != claim.Labels["project_id"]) || session.Sticky != attempt.Keep ||
 		(attempt.Image != "" && session.SourceImageRef != attempt.Image) || (attempt.Snapshot != "" && session.SourceSnapshotID != attempt.Snapshot) ||
 		(attempt.CPUs > 0 && session.CPUCores != attempt.CPUs) || (attempt.MemoryMB > 0 && session.MemoryMB != attempt.MemoryMB) || (attempt.DiskGB > 0 && session.DiskSizeGB != attempt.DiskGB) {
-		return core.Exit(4, "lease_id_conflict: fixed Tenki lease %s session configuration differs from its durable attempt", claim.LeaseID)
+		return core.Exit(4, "lease_id_conflict: fixed Luxor lease %s session configuration differs from its durable attempt", claim.LeaseID)
 	}
 	return nil
 }
@@ -257,7 +257,7 @@ func tenkiHasFixedMetadata(session tenkiSession) bool {
 func rejectTerminalTenkiSession(session tenkiSession) error {
 	switch tenkiNormalizedState(session.State) {
 	case "terminating", "terminated":
-		return core.Exit(4, "lease_id_conflict: fixed Tenki session %s is terminal (%s)", session.ID, session.State)
+		return core.Exit(4, "lease_id_conflict: fixed Luxor session %s is terminal (%s)", session.ID, session.State)
 	}
 	return nil
 }
@@ -308,19 +308,19 @@ func (b *tenkiBackend) observeFixedSession(ctx context.Context, tx *core.FixedTr
 
 	if attempt == nil {
 		if candidate != nil {
-			return result, core.Exit(4, "lease_id_conflict: Tenki session matches %s without a durable local attempt", claim.LeaseID)
+			return result, core.Exit(4, "lease_id_conflict: Luxor session matches %s without a durable local attempt", claim.LeaseID)
 		}
 		return result, nil
 	}
 	id := attempt.SessionID
 	if candidate != nil {
 		if candidate.ID == "" || (id != "" && candidate.ID != id) {
-			return result, core.Exit(4, "lease_id_conflict: Tenki inventory identity differs for %s", claim.LeaseID)
+			return result, core.Exit(4, "lease_id_conflict: Luxor inventory identity differs for %s", claim.LeaseID)
 		}
 		id = candidate.ID
 	}
 	if id == "" {
-		return result, core.Exit(4, "lease_id_conflict: fixed Tenki lease %s has an unresolved create attempt; retain its claim", claim.LeaseID)
+		return result, core.Exit(4, "lease_id_conflict: fixed Luxor lease %s has an unresolved create attempt; retain its claim", claim.LeaseID)
 	}
 	detail, err := b.getSession(ctx, id)
 	if cause := ctx.Err(); cause != nil {
@@ -330,10 +330,10 @@ func (b *tenkiBackend) observeFixedSession(ctx context.Context, tx *core.FixedTr
 		return result, err
 	}
 	if detail.ID != id {
-		return result, core.Exit(4, "lease_id_conflict: Tenki detail session identity differs from requested ID %s", id)
+		return result, core.Exit(4, "lease_id_conflict: Luxor detail session identity differs from requested ID %s", id)
 	}
 	if candidate != nil && (candidate.Name != detail.Name || !maps.Equal(candidate.Metadata, detail.Metadata)) {
-		return result, core.Exit(4, "lease_id_conflict: Tenki detail ownership differs from inventory for %s", claim.LeaseID)
+		return result, core.Exit(4, "lease_id_conflict: Luxor detail ownership differs from inventory for %s", claim.LeaseID)
 	}
 	if err := b.validateFixedSession(claim, detail); err != nil {
 		return result, err
@@ -404,7 +404,7 @@ func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseCl
 	if err != nil {
 		return core.LeaseTarget{}, err
 	}
-	if err := waitForSSHReadyFunc(ctx, &target, b.rt.Stderr, "tenki sandbox ssh", core.BootstrapWaitTimeout(cfg)); err != nil {
+	if err := waitForSSHReadyFunc(ctx, &target, b.rt.Stderr, "luxor sandbox ssh", core.BootstrapWaitTimeout(cfg)); err != nil {
 		return core.LeaseTarget{}, err
 	}
 	session, err = b.getSession(ctx, session.ID)
@@ -415,7 +415,7 @@ func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseCl
 		return core.LeaseTarget{}, err
 	}
 	if !tenkiSessionReady(session) {
-		return core.LeaseTarget{}, core.Exit(4, "fixed Tenki session %s is no longer ready", session.ID)
+		return core.LeaseTarget{}, core.Exit(4, "fixed Luxor session %s is no longer ready", session.ID)
 	}
 	return core.LeaseTarget{LeaseID: claim.LeaseID, Server: b.fixedServer(claim, session), SSH: target}, nil
 }
@@ -479,7 +479,7 @@ func (b *tenkiBackend) resolveFixed(ctx context.Context, req core.ResolveRequest
 				return core.LeaseTarget{}, err
 			}
 			if observed.ID != session.ID {
-				return core.LeaseTarget{}, core.Exit(4, "lease_id_conflict: Tenki inspection session identity changed")
+				return core.LeaseTarget{}, core.Exit(4, "lease_id_conflict: Luxor inspection session identity changed")
 			}
 			if err := b.validateFixedSession(claim, observed); err != nil {
 				return core.LeaseTarget{}, err
@@ -503,7 +503,7 @@ func (b *tenkiBackend) touchFixed(ctx context.Context, req core.TouchRequest) (c
 				return err
 			}
 			if claim.LeaseID != lease.LeaseID || claim.CloudID == "" || lease.Server.CloudID != claim.CloudID || lease.Server.ImmutableID != claim.CloudImmutableID {
-				return core.Exit(4, "lease_id_conflict: fixed Tenki heartbeat has no exact bound identity")
+				return core.Exit(4, "lease_id_conflict: fixed Luxor heartbeat has no exact bound identity")
 			}
 			session, err := b.resolveFixedSession(ctx, claim)
 			if err != nil {
@@ -546,7 +546,7 @@ func (b *tenkiBackend) ReleaseLeaseWithOutcome(ctx context.Context, req core.Rel
 	}
 	if !exists || !fixedTenkiClaimEvidence(expected) {
 		if req.Lease.Server.Labels[tenkiFixedIntentLabel] != "" {
-			return outcome, core.Exit(4, "lease_id_conflict: fixed Tenki release has no durable claim")
+			return outcome, core.Exit(4, "lease_id_conflict: fixed Luxor release has no durable claim")
 		}
 		err := b.releaseOrdinaryLease(ctx, req)
 		outcome.Terminal = err == nil
@@ -554,7 +554,7 @@ func (b *tenkiBackend) ReleaseLeaseWithOutcome(ctx context.Context, req core.Rel
 	}
 	snapshot, snapshotExists, snapshotSet := core.ServerLeaseClaimSnapshot(req.Lease.Server)
 	if !snapshotSet || !snapshotExists || !reflect.DeepEqual(snapshot, expected) {
-		return outcome, core.Exit(4, "lease_id_conflict: fixed Tenki claim changed after resolution; resolve again before release")
+		return outcome, core.Exit(4, "lease_id_conflict: fixed Luxor claim changed after resolution; resolve again before release")
 	}
 	err = core.DeleteFixedResource(ctx, tenkiFixedKind, expected, core.FixedLeaseOperations[tenkiSession]{
 		Release: &core.FixedReleasePolicy{CheckpointID: &req.CheckpointID, Outcome: &outcome},
@@ -573,10 +573,10 @@ func (b *tenkiBackend) ReleaseLeaseWithOutcome(ctx context.Context, req core.Rel
 				return result, err
 			}
 			if session.ID == "" {
-				return result, core.Exit(4, "lease_id_conflict: fixed Tenki session absence is unverified; retain its claim")
+				return result, core.Exit(4, "lease_id_conflict: fixed Luxor session absence is unverified; retain its claim")
 			}
 			if req.Lease.Server.CloudID != session.ID || req.Lease.Server.ImmutableID != session.ID || req.Lease.Server.Labels["slug"] != claim.Slug {
-				return result, core.Exit(4, "lease_id_conflict: fixed Tenki release target changed")
+				return result, core.Exit(4, "lease_id_conflict: fixed Luxor release target changed")
 			}
 			binding, err := b.fixedSessionBinding(*claim, session)
 			return core.FixedObservation[tenkiSession]{Candidates: []tenkiSession{session}, Binding: &binding}, err

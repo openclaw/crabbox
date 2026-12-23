@@ -349,8 +349,8 @@ func TestTenkiCredentialContextFollowsExecutedCLI(t *testing.T) {
 		wantKey, wantAPI   string
 	}{
 		{name: "explicit pre-rebrand tenki", cli: "tenki", version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
-		{name: "default keeps pre-rebrand tenki beside luxor", version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
-		{name: "default falls back to luxor", missing: "tenki", version: "luxor version v2.29.0", wantKey: luxorKey, wantAPI: "https://luxor.example.test"},
+		{name: "default falls back to pre-rebrand tenki", missing: "luxor", version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
+		{name: "default uses luxor", version: "luxor version v2.29.0", wantKey: luxorKey, wantAPI: "https://luxor.example.test"},
 		{name: "wrapper reports its version on stderr", cli: "/opt/wrapper", version: "tenki version v2.9.0", versionOnStderr: true, wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
 		{name: "pre-rebrand tenki ignores Luxor environment", cli: "tenki", version: "tenki version v2.9.0", env: map[string]string{"LUXOR_API_KEY": "lx_test_env", "LUXORAI_API_KEY": "lx_test_env", "LUXOR_API_ENDPOINT": "https://wrong.example.test"}, wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
 		{name: "pre-rebrand empty endpoint selects its production", cli: "tenki", version: "tenki version v2.9.0", env: map[string]string{"TENKI_API_ENDPOINT": ""}, wantKey: legacyKey, wantAPI: tenkiLegacyProductionAPI},

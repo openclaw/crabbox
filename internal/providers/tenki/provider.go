@@ -52,10 +52,13 @@ func tenkiRecordedScope(cfg core.Config, recorded string) string {
 
 func (Provider) Spec() core.ProviderSpec {
 	auth := core.DirectProviderAuthentication(core.ProviderAuthenticationCLI)
-	auth[0].Description = "Tenki SSH credentials currently expire after about 10 minutes (server policy; the signed validity window includes clock tolerance). Crabbox refreshes them before new connections; established commands can continue beyond expiry."
+	auth[0].Description = "Luxor SSH credentials currently expire after about 10 minutes (server policy; the signed validity window includes clock tolerance). Crabbox refreshes them before new connections; established commands can continue beyond expiry."
 	return core.ProviderSpec{
-		Authentication:   auth,
+		Authentication: auth,
+		// Tenki rebranded to Luxor. The canonical name stays, because leases and
+		// claims persist it.
 		Name:             tenkiProvider,
+		Aliases:          []string{"luxor"},
 		Family:           tenkiProvider,
 		Kind:             core.ProviderKindSSHLease,
 		Targets:          []core.TargetSpec{{OS: core.TargetLinux}},

@@ -1070,16 +1070,16 @@
   "tenki": {
     "status": "built-in",
     "category": "direct-cloud",
-    "substrate": "Tenki sandbox VM",
+    "substrate": "Luxor (formerly Tenki) sandbox VM",
     "location": "provider-managed",
     "ssh": "crabbox-managed",
     "sync": "crabbox-sync",
     "gpu": "unknown",
-    "lifecycle": "Tenki",
+    "lifecycle": "Luxor",
     "cleanup": "sandbox release",
-    "bestFit": "Managed Linux sandbox with SSH proxy",
-    "caveat": "Gateway auth uses Tenki-managed key and certificate files",
-    "auth": "Tenki CLI browser auth and Tenki-managed SSH key/cert files; managed remote sandbox provider",
+    "bestFit": "Managed Linux sandbox with SSH proxy, selectable as luxor",
+    "caveat": "Gateway auth uses Luxor-managed key and certificate files",
+    "auth": "Luxor CLI browser auth and Luxor-managed SSH key/cert files; managed remote sandbox provider",
     "docs": "tenki.md"
   },
   "tensorlake": {

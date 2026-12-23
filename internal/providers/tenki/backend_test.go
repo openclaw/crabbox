@@ -439,7 +439,7 @@ func TestTenkiCreateRequiresJSONSessionID(t *testing.T) {
 	}
 	if _, err := backend.createSession(context.Background(), backend.configForRun(), "crabbox-blue", "cbx_123", "blue", true); err == nil {
 		t.Fatal("expected createSession to reject invalid create output")
-	} else if !strings.Contains(err.Error(), "parse tenki sandbox create JSON") {
+	} else if !strings.Contains(err.Error(), "parse luxor sandbox create JSON") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -853,7 +853,7 @@ func TestTenkiSessionObserverProgress(t *testing.T) {
 	if _, err := backend.waitForSessionReady(context.Background(), "session-1", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if got := stderr.String(); got != "waiting for tenki session=session-1 state=RESUMING remaining=10s\n" {
+	if got := stderr.String(); got != "waiting for luxor session=session-1 state=RESUMING remaining=10s\n" {
 		t.Fatalf("progress=%q", got)
 	}
 }
@@ -1238,9 +1238,9 @@ func TestTenkiBindingGuardsPrecedeForeignValues(t *testing.T) {
 		target string
 		want   string
 	}{
-		{args: []string{"--class=small", "--type=machine"}, want: "--class is not supported for provider=tenki; use --tenki-cpus/--tenki-memory-mb/--tenki-disk-gb"},
-		{args: []string{"--type=machine"}, want: "--type is not supported for provider=tenki; use --tenki-image or --tenki-snapshot"},
-		{target: "windows", want: "provider=tenki supports target=linux only"},
+		{args: []string{"--class=small", "--type=machine"}, want: "--class is not supported for provider=luxor; use --tenki-cpus/--tenki-memory-mb/--tenki-disk-gb"},
+		{args: []string{"--type=machine"}, want: "--type is not supported for provider=luxor; use --tenki-image or --tenki-snapshot"},
+		{target: "windows", want: "provider=luxor supports target=linux only"},
 		{},
 	} {
 		cfg := core.Config{Provider: "tenki", TargetOS: tc.target, Tenki: core.TenkiConfig{Image: " raw "}}
@@ -1267,8 +1267,8 @@ func TestTenkiBindingGuardsPrecedeForeignValues(t *testing.T) {
 
 func TestTenkiScalarFallbackValues(t *testing.T) {
 	for _, tc := range []struct{ cli, root, wantCLI, wantRoot string }{
-		{"", "", "tenki", "/home/tenki/crabbox"},
-		{"  ", "  ", "tenki", "/home/tenki/crabbox"},
+		{"", "", "luxor", "/home/tenki/crabbox"},
+		{"  ", "  ", "luxor", "/home/tenki/crabbox"},
 		{" custom-cli ", " /custom/root ", "custom-cli", "/custom/root"},
 	} {
 		cfg := core.Config{Tenki: core.TenkiConfig{CLIPath: tc.cli, WorkRoot: tc.root}}
@@ -1283,8 +1283,8 @@ func TestTenkiScalarFallbackValues(t *testing.T) {
 
 func TestTenkiConfigShowReportsEffectiveCLI(t *testing.T) {
 	for _, tc := range []struct{ cli, endpoint, want string }{
-		{"", "", "tenki cli=tenki endpoint=-"},
-		{"\n luxor ", "https://api.luxor.ai", "tenki cli=luxor endpoint=https://api.luxor.ai"},
+		{"", "", "tenki cli=luxor endpoint=-"},
+		{"\n tenki ", "https://api.luxor.ai", "tenki cli=tenki endpoint=https://api.luxor.ai"},
 		{"/opt/luxor", "https://user:secret@api.example.test/v1?token=secret", "tenki cli=/opt/luxor endpoint=https://<redacted>@api.example.test/v1"},
 	} {
 		section := (Provider{}).ConfigShowSection(core.Config{Tenki: core.TenkiConfig{CLIPath: tc.cli, Endpoint: tc.endpoint}})
@@ -1298,21 +1298,29 @@ func TestTenkiConfigShowReportsEffectiveCLI(t *testing.T) {
 	}
 }
 
+func TestLuxorSelectsTenkiProvider(t *testing.T) {
+	for _, name := range []string{"luxor", "Luxor", "tenki"} {
+		if provider, err := core.ProviderFor(name); err != nil || provider.Spec().Name != tenkiProvider {
+			t.Fatalf("provider %q = %v err=%v", name, provider, err)
+		}
+	}
+}
+
 func TestTenkiCLISelection(t *testing.T) {
-	missing := map[string]error{"tenki": exec.ErrNotFound}
+	missing := map[string]error{"luxor": exec.ErrNotFound}
 	for _, tc := range []struct {
 		name, cli string
 		lookup    map[string]error
 		want      []string
 		wantErr   string
 	}{
-		{name: "both installed keeps tenki", want: []string{"tenki"}},
-		{name: "only luxor installed", lookup: missing, want: []string{"tenki", "luxor"}},
-		{name: "tenki relative to cwd", lookup: map[string]error{"tenki": exec.ErrDot}, want: []string{"tenki", "luxor"}},
-		{name: "neither installed", lookup: map[string]error{"tenki": exec.ErrNotFound, "luxor": exec.ErrNotFound}, want: []string{"tenki", "luxor"}, wantErr: `"tenki"`},
-		{name: "explicit luxor", cli: "luxor", want: []string{"luxor"}},
-		{name: "explicit luxor missing", cli: "luxor", lookup: map[string]error{"luxor": exec.ErrNotFound}, want: []string{"luxor"}, wantErr: `"luxor"`},
-		{name: "explicit path missing", cli: "/opt/tenki", lookup: map[string]error{"/opt/tenki": exec.ErrNotFound}, want: []string{"/opt/tenki"}, wantErr: `"/opt/tenki"`},
+		{name: "both installed uses luxor", want: []string{"luxor"}},
+		{name: "only legacy tenki installed", lookup: missing, want: []string{"luxor", "tenki"}},
+		{name: "luxor relative to cwd", lookup: map[string]error{"luxor": exec.ErrDot}, want: []string{"luxor", "tenki"}},
+		{name: "neither installed", lookup: map[string]error{"tenki": exec.ErrNotFound, "luxor": exec.ErrNotFound}, want: []string{"luxor", "tenki"}, wantErr: `"luxor"`},
+		{name: "explicit tenki", cli: "tenki", want: []string{"tenki"}},
+		{name: "explicit tenki missing", cli: "tenki", lookup: map[string]error{"tenki": exec.ErrNotFound}, want: []string{"tenki"}, wantErr: `"tenki"`},
+		{name: "explicit path missing", cli: "/opt/luxor", lookup: map[string]error{"/opt/luxor": exec.ErrNotFound}, want: []string{"/opt/luxor"}, wantErr: `"/opt/luxor"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var names []string

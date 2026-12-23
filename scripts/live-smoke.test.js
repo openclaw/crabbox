@@ -1312,7 +1312,7 @@ esac
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(
     result.stderr,
-    new RegExp(`tenki smoke requires an authenticated CLI; run ${fakeTenki} login`),
+    new RegExp(`luxor smoke requires an authenticated CLI; run ${fakeTenki} login`),
   );
   const crabboxCalls = fs.readFileSync(crabboxLog, "utf8");
   assert.match(crabboxCalls, /^config path$/m);
@@ -1331,16 +1331,16 @@ esac
 
 test("Tenki live smoke selects the same CLI as the adapter", () => {
   for (const tc of [
-    { installed: ["luxor", "tenki"], cli: "tenki", ran: "tenki" },
-    { installed: ["luxor"], cli: "tenki", ran: "luxor" },
-    { installed: ["luxor"], relative: ["tenki"], cli: "tenki", ran: "luxor" },
     { installed: ["luxor", "tenki"], cli: "luxor", ran: "luxor" },
+    { installed: ["tenki"], cli: "luxor", ran: "tenki" },
+    { installed: ["tenki"], relative: ["luxor"], cli: "luxor", ran: "tenki" },
+    { installed: ["luxor", "tenki"], cli: "tenki", ran: "tenki" },
     { installed: [], relative: ["custom"], cli: "relbin/custom", ran: "custom" },
-    { installed: [], cli: "tenki", missing: "missing required tool: luxor" },
-    { installed: [], relative: ["tenki", "luxor"], cli: "tenki", missing: "missing required tool: luxor" },
-    { installed: ["tenki"], cli: "luxor", missing: "missing required tool: luxor" },
+    { installed: [], cli: "luxor", missing: "missing required tool: luxor" },
+    { installed: [], relative: ["tenki", "luxor"], cli: "luxor", missing: "missing required tool: luxor" },
+    { installed: ["luxor"], cli: "tenki", missing: "missing required tool: tenki" },
     { installed: ["tenki"], cli: "/opt/luxor/bin/luxor", missing: "missing required tool: /opt/luxor/bin/luxor" },
-    { installed: ["luxor", "tenki"], missing: "tenki smoke requires a crabbox build whose config show reports tenki.cliPath" },
+    { installed: ["luxor", "tenki"], missing: "luxor smoke requires a crabbox build whose config show reports tenki.cliPath" },
   ]) {
     const name = JSON.stringify(tc);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-live-tenki-cli-"));
@@ -1420,7 +1420,7 @@ printf '%s\\n' "$*" >>"\${CRABBOX_FAKE_LOG:?}"
 case "$1" in
   config)
     if [[ "$2" == show ]]; then
-      printf '{"tenki":{"cliPath":"%s","endpoint":"https://sandbox.tenki.test"}}\\n' "\${TENKI_FAKE_CLI:?}"
+      printf '{"tenki":{"cliPath":"%s","endpoint":"https://redacted.tenki.test"}}\\n' "\${TENKI_FAKE_CLI:?}"
     fi
     ;;
   doctor)
@@ -1509,6 +1509,7 @@ esac
       CRABBOX_LIVE_COORDINATOR: "0",
       CRABBOX_LIVE_PROVIDERS: "tenki",
       CRABBOX_LIVE_REPO: repoRoot,
+      CRABBOX_TENKI_ENDPOINT: "https://sandbox.tenki.test",
       TENKI_FAKE_CLI: fakeTenki,
       TENKI_FAKE_LOG: tenkiLog,
       TENKI_FAKE_STATE: stateFile,

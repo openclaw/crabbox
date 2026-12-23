@@ -29,7 +29,7 @@ func readTenkiSSHCertificate(name string) (*ssh.Certificate, error) {
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
 	if err != nil || len(data) > 1<<20 {
-		return nil, errors.New("cannot read Tenki SSH certificate")
+		return nil, errors.New("cannot read Luxor SSH certificate")
 	}
 	return parseTenkiSSHCertificate(data)
 }
@@ -38,7 +38,7 @@ func parseTenkiSSHCertificate(data []byte) (*ssh.Certificate, error) {
 	key, _, options, rest, err := ssh.ParseAuthorizedKey(data)
 	cert, ok := key.(*ssh.Certificate)
 	if err != nil || !ok || cert.CertType != ssh.UserCert || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("Tenki did not supply a single SSH user certificate")
+		return nil, errors.New("Luxor did not supply a single SSH user certificate")
 	}
 	return cert, nil
 }
@@ -46,7 +46,7 @@ func parseTenkiSSHCertificate(data []byte) (*ssh.Certificate, error) {
 func validTenkiSSHCertificate(cert *ssh.Certificate, key ssh.PublicKey, session string, now time.Time) error {
 	// The SSH parser has already decoded the extension's string value.
 	if !bytes.Equal(cert.Key.Marshal(), key.Marshal()) || session == "" || cert.Extensions["tenki-session-id@tenki.cloud"] != session {
-		return errors.New("Tenki SSH certificate does not match the session and native key")
+		return errors.New("Luxor SSH certificate does not match the session and native key")
 	}
 	principal := ""
 	if len(cert.ValidPrincipals) > 0 {
@@ -54,10 +54,10 @@ func validTenkiSSHCertificate(cert *ssh.Certificate, key ssh.PublicKey, session 
 	}
 	checker := ssh.CertChecker{Clock: func() time.Time { return now }}
 	if err := checker.CheckCert(principal, cert); err != nil {
-		return errors.New("Tenki SSH certificate is expired, not yet valid, or invalid")
+		return errors.New("Luxor SSH certificate is expired, not yet valid, or invalid")
 	}
 	if cert.ValidBefore != ssh.CertTimeInfinity && cert.ValidBefore <= uint64(now.Add(tenkiSSHRefreshAhead).Unix()) {
-		return errors.New("Tenki SSH certificate expires within 30 seconds")
+		return errors.New("Luxor SSH certificate expires within 30 seconds")
 	}
 	return nil
 }
@@ -71,14 +71,14 @@ func (b *tenkiBackend) refreshSSHCertificate(ctx context.Context, output tenkiSS
 		return err
 	}
 	name := output.CertificateFile + ".crabbox.pub"
-	unlock, err := shared.LockOperationFile(ctx, name+".lock", "Tenki SSH credential refresh")
+	unlock, err := shared.LockOperationFile(ctx, name+".lock", "Luxor SSH credential refresh")
 	if err != nil {
-		return fmt.Errorf("refresh Tenki SSH credentials: %w", err)
+		return fmt.Errorf("refresh Luxor SSH credentials: %w", err)
 	}
 	defer unlock()
 	native, err := readTenkiSSHCertificate(output.CertificateFile)
 	if err != nil {
-		return fmt.Errorf("read native Tenki SSH credentials: %w", err)
+		return fmt.Errorf("read native Luxor SSH credentials: %w", err)
 	}
 	now := time.Now
 	if b.rt.Clock != nil {
@@ -86,10 +86,10 @@ func (b *tenkiBackend) refreshSSHCertificate(ctx context.Context, output tenkiSS
 	}
 	if info, err := os.Lstat(name); err == nil {
 		if !info.Mode().IsRegular() {
-			return errors.New("Tenki SSH credential cache is not a regular file")
+			return errors.New("Luxor SSH credential cache is not a regular file")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect Tenki SSH credential cache: %w", err)
+		return fmt.Errorf("inspect Luxor SSH credential cache: %w", err)
 	}
 	cached, err := readTenkiSSHCertificate(name)
 	if err == nil && validTenkiSSHCertificate(cached, native.Key, output.SessionID, now()) == nil {
@@ -108,9 +108,9 @@ func (b *tenkiBackend) refreshSSHCertificate(ctx context.Context, output tenkiSS
 			}
 			if previous.ValidBefore != ssh.CertTimeInfinity && previous.ValidBefore <= uint64(now().Unix()) {
 				window := (float64(previous.ValidBefore) - float64(previous.ValidAfter)) / 60
-				return fmt.Errorf("Tenki SSH credentials expired (signed validity window %.1f minutes); the command outlived them and credential refresh failed: %w", window, err)
+				return fmt.Errorf("Luxor SSH credentials expired (signed validity window %.1f minutes); the command outlived them and credential refresh failed: %w", window, err)
 			}
-			return fmt.Errorf("refresh Tenki SSH credentials before connecting: %w", err)
+			return fmt.Errorf("refresh Luxor SSH credentials before connecting: %w", err)
 		}
 	}
 	file, err := os.CreateTemp(filepath.Dir(name), ".crabbox-tenki-cert-*")
@@ -135,7 +135,7 @@ func (b *tenkiBackend) issueSSHCertificate(ctx context.Context, output tenkiSSHC
 		client = &http.Client{}
 	}
 	client = shared.SecureHTTPClient(client, credential.endpoint, func(*url.URL) error {
-		return errors.New("Tenki SSH authority redirect left its credential origin")
+		return errors.New("Luxor SSH authority redirect left its credential origin")
 	})
 	endpoint := strings.TrimRight(credential.endpoint.String(), "/") + tenkiSSHAuthorityService + "IssueSandboxSSHCert"
 	issuer := connect.NewClient[tenkiproto.IssueSandboxSSHCertRequest, tenkiproto.IssueSandboxSSHCertResponse](client, endpoint, connect.WithGRPC(), connect.WithReadMaxBytes(1<<20))
@@ -151,7 +151,7 @@ func (b *tenkiBackend) issueSSHCertificate(ctx context.Context, output tenkiSSHC
 	}
 	ca, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(issued.Msg.GetCaPub()))
 	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 || !bytes.Equal(ca.Marshal(), cert.SignatureKey.Marshal()) {
-		return nil, errors.New("Tenki SSH credential refresh returned an invalid certificate authority")
+		return nil, errors.New("Luxor SSH credential refresh returned an invalid certificate authority")
 	}
 	return cert, nil
 }

@@ -25,13 +25,13 @@ func RegisterTenkiProviderFlags(fs *flag.FlagSet, defaults core.Config) any {
 func ApplyTenkiProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) error {
 	if cfg.Provider == tenkiProvider {
 		if core.FlagWasSet(fs, "class") {
-			return core.Exit(2, "--class is not supported for provider=tenki; use --tenki-cpus/--tenki-memory-mb/--tenki-disk-gb")
+			return core.Exit(2, "--class is not supported for provider=luxor; use --tenki-cpus/--tenki-memory-mb/--tenki-disk-gb")
 		}
 		if core.FlagWasSet(fs, "type") {
-			return core.Exit(2, "--type is not supported for provider=tenki; use --tenki-image or --tenki-snapshot")
+			return core.Exit(2, "--type is not supported for provider=luxor; use --tenki-image or --tenki-snapshot")
 		}
 		if cfg.TargetOS != "" && cfg.TargetOS != targetLinux {
-			return core.Exit(2, "provider=tenki supports target=linux only")
+			return core.Exit(2, "provider=luxor supports target=linux only")
 		}
 	}
 	if matched, err := core.ApplyProviderConfigFlags[core.TenkiConfigFlagValues](cfg, fs, values, &cfg.Tenki, "tenki"); !matched || err != nil {
@@ -72,10 +72,10 @@ func validateTenkiOptions(cfg core.Config) error {
 	cfg.Tenki.Image = strings.TrimSpace(cfg.Tenki.Image)
 	cfg.Tenki.Snapshot = strings.TrimSpace(cfg.Tenki.Snapshot)
 	if cfg.Tailscale.Enabled {
-		return core.Exit(2, "--tailscale is not supported for provider=tenki; Tenki owns sandbox networking")
+		return core.Exit(2, "--tailscale is not supported for provider=luxor; Luxor owns sandbox networking")
 	}
 	if cfg.Tenki.Image != "" && cfg.Tenki.Snapshot != "" {
-		return core.Exit(2, "provider=tenki accepts only one of tenki.image or tenki.snapshot")
+		return core.Exit(2, "provider=luxor accepts only one of tenki.image or tenki.snapshot")
 	}
 	if cfg.Tenki.CPUs < 0 {
 		return core.Exit(2, "tenki.cpus must be zero or greater")
@@ -103,7 +103,7 @@ func validateTenkiAcquireScope(cfg core.Config) error {
 	if len(legacy) == 0 {
 		return nil
 	}
-	return core.Exit(2, "provider=tenki cannot use %s for a new lease: the current Tenki CLI selects its workspace from the authenticated API key; remove the legacy setting and run the CLI's `login` command for the intended workspace (legacy values remain accepted only to resolve or release existing leases)", strings.Join(legacy, " and "))
+	return core.Exit(2, "provider=luxor cannot use %s for a new lease: the current Luxor CLI selects its workspace from the authenticated API key; remove the legacy setting and run the CLI's `login` command for the intended workspace (legacy values remain accepted only to resolve or release existing leases)", strings.Join(legacy, " and "))
 }
 
 func normalizeTenkiProviderConfig(cfg *core.Config) {
@@ -215,7 +215,7 @@ func (b *tenkiBackend) Resolve(ctx context.Context, req core.ResolveRequest) (co
 		}
 		return b.resolveFixed(ctx, req, claim)
 	} else if tenkiHasFixedMetadata(session) {
-		return core.LeaseTarget{}, core.Exit(4, "lease_id_conflict: fixed Tenki session %s has no durable local attempt", session.ID)
+		return core.LeaseTarget{}, core.Exit(4, "lease_id_conflict: fixed Luxor session %s has no durable local attempt", session.ID)
 	}
 	if req.ReleaseOnly || req.StatusOnly {
 		lease := core.LeaseTarget{Server: b.sessionToServer(cfg, session, leaseID, slug, session.Sticky), LeaseID: leaseID}
@@ -242,7 +242,7 @@ func (b *tenkiBackend) Resolve(ctx context.Context, req core.ResolveRequest) (co
 				adopted = true
 			}
 			if !adopted {
-				return core.LeaseTarget{}, core.Exit(4, "Tenki session %q has incomplete Crabbox ownership metadata; use --reclaim to adopt it", session.ID)
+				return core.LeaseTarget{}, core.Exit(4, "Luxor session %q has incomplete Crabbox ownership metadata; use --reclaim to adopt it", session.ID)
 			}
 			lease.Server.Labels["tenki_ownership"] = "adopted"
 		}
@@ -309,7 +309,7 @@ func (b *tenkiBackend) ListJSON(ctx context.Context, req core.ListRequest) (any,
 
 func (b *tenkiBackend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.DoctorResult, error) {
 	if _, err := b.runTenki(ctx, []string{"--version"}, nil, nil); err != nil {
-		return core.DoctorResult{}, core.Exit(2, "provider=tenki requires the luxor or tenki CLI on PATH and authenticated: %v", err)
+		return core.DoctorResult{}, core.Exit(2, "provider=luxor requires the luxor or tenki CLI on PATH and authenticated: %v", err)
 	}
 	servers, err := b.List(ctx, core.ListRequest{})
 	if err != nil {
@@ -341,17 +341,17 @@ func (b *tenkiBackend) releaseOrdinaryLease(ctx context.Context, req core.Releas
 			return err
 		}
 		if session.ID != sessionID {
-			return core.Exit(4, "refusing to terminate Tenki session %q: live session identity is %q", sessionID, session.ID)
+			return core.Exit(4, "refusing to terminate Luxor session %q: live session identity is %q", sessionID, session.ID)
 		}
 		liveLeaseID, _ := tenkiLeaseMetadata(session)
 		if liveLeaseID != "" && liveLeaseID != req.Lease.LeaseID {
-			return core.Exit(4, "refusing to terminate Tenki session %q: live lease %q does not match %q", sessionID, liveLeaseID, req.Lease.LeaseID)
+			return core.Exit(4, "refusing to terminate Luxor session %q: live lease %q does not match %q", sessionID, liveLeaseID, req.Lease.LeaseID)
 		}
 		if !tenkiHasExactOwnership(session, req.Lease.LeaseID, claim.Slug) && claim.Labels["tenki_ownership"] != "adopted" {
-			return core.Exit(4, "refusing to terminate Tenki session %q without exact Crabbox ownership metadata or explicit adoption", sessionID)
+			return core.Exit(4, "refusing to terminate Luxor session %q without exact Crabbox ownership metadata or explicit adoption", sessionID)
 		}
 		if project := claim.Labels["project_id"]; project != "" && session.ProjectID != project {
-			return core.Exit(4, "refusing to terminate Tenki session %q: project does not match its ownership claim", sessionID)
+			return core.Exit(4, "refusing to terminate Luxor session %q: project does not match its ownership claim", sessionID)
 		}
 		return b.terminateSessionAcknowledged(ctx, sessionID)
 	}); err != nil {
@@ -476,13 +476,13 @@ func (b *tenkiBackend) submitCreateSession(ctx context.Context, cfg core.Config,
 		if ctx.Err() != nil {
 			return created, ctx.Err()
 		}
-		return created, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox create failed: %v%s", err, tenkiCommandOutputDetail(result))}
+		return created, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox create failed: %v%s", err, tenkiCommandOutputDetail(result))}
 	}
 	if decodeErr != nil {
 		return tenkiSession{}, decodeErr
 	}
 	if strings.TrimSpace(created.ID) == "" {
-		return tenkiSession{}, core.Exit(5, "tenki sandbox create JSON did not include a session id")
+		return tenkiSession{}, core.Exit(5, "luxor sandbox create JSON did not include a session id")
 	}
 	return created, nil
 }
@@ -498,7 +498,7 @@ func (b *tenkiBackend) prepareLease(ctx context.Context, cfg core.Config, sessio
 	}
 	server := b.sessionToServer(cfg, session, leaseID, slug, keep)
 	if waitSSH {
-		if err := waitForSSHReadyFunc(ctx, &target, b.rt.Stderr, "tenki sandbox ssh", core.BootstrapWaitTimeout(cfg)); err != nil {
+		if err := waitForSSHReadyFunc(ctx, &target, b.rt.Stderr, "luxor sandbox ssh", core.BootstrapWaitTimeout(cfg)); err != nil {
 			return core.LeaseTarget{}, err
 		}
 	}
@@ -529,7 +529,7 @@ func (b *tenkiBackend) getSession(ctx context.Context, sessionID string) (tenkiS
 		if isTenkiCLIContractError(err) {
 			return tenkiSession{}, err
 		}
-		return tenkiSession{}, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox get failed: %v%s", err, tenkiCommandOutputDetail(result))}
+		return tenkiSession{}, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox get failed: %v%s", err, tenkiCommandOutputDetail(result))}
 	}
 	var session tenkiSession
 	if err := decodeTenkiJSON("get", result, &session); err != nil {
@@ -568,7 +568,7 @@ func (b *tenkiBackend) ensureSessionReadyForSSH(ctx context.Context, cfg core.Co
 	case "resuming":
 		return b.waitForSessionReady(ctx, session.ID, core.BootstrapWaitTimeout(cfg), validators...)
 	case "terminating", "terminated":
-		return tenkiSession{}, core.Exit(4, "tenki session %s is %s", session.ID, state)
+		return tenkiSession{}, core.Exit(4, "luxor session %s is %s", session.ID, state)
 	default:
 		return session, nil
 	}
@@ -582,7 +582,7 @@ func (b *tenkiBackend) resumeSession(ctx context.Context, sessionID string) erro
 		if isTenkiCLIContractError(err) {
 			return err
 		}
-		return core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox resume failed: %v%s", err, tenkiCommandOutputDetail(result))}
+		return core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox resume failed: %v%s", err, tenkiCommandOutputDetail(result))}
 	}
 	return nil
 }
@@ -593,7 +593,7 @@ func (b *tenkiBackend) waitForSessionPausedOrReady(ctx context.Context, sessionI
 		case "ready", "running", "paused":
 			return true, nil
 		case "terminating", "terminated":
-			return false, core.Exit(4, "tenki session %s is %s while waiting to resume", sessionID, tenkiNormalizedState(session.State))
+			return false, core.Exit(4, "luxor session %s is %s while waiting to resume", sessionID, tenkiNormalizedState(session.State))
 		default:
 			return false, nil
 		}
@@ -607,10 +607,10 @@ func (b *tenkiBackend) waitForSessionReady(ctx context.Context, sessionID string
 			return true, nil
 		case "paused":
 			if msg := strings.TrimSpace(session.LastResumeError); msg != "" {
-				return false, core.Exit(5, "tenki session %s failed to resume: %s", sessionID, msg)
+				return false, core.Exit(5, "luxor session %s failed to resume: %s", sessionID, msg)
 			}
 		case "terminating", "terminated":
-			return false, core.Exit(4, "tenki session %s is %s while waiting for resume", sessionID, tenkiNormalizedState(session.State))
+			return false, core.Exit(4, "luxor session %s is %s while waiting for resume", sessionID, tenkiNormalizedState(session.State))
 		}
 		return false, nil
 	}, validators...)
@@ -636,7 +636,7 @@ func (b *tenkiBackend) waitForSessionState(ctx context.Context, sessionID string
 			return false, nil
 		},
 		func(result shared.PollResult[tenkiSession]) {
-			fmt.Fprintf(b.rt.Stderr, "waiting for tenki session=%s state=%s remaining=%s\n", sessionID, core.Blank(result.Value.State, "unknown"), result.Remaining.Round(time.Second))
+			fmt.Fprintf(b.rt.Stderr, "waiting for luxor session=%s state=%s remaining=%s\n", sessionID, core.Blank(result.Value.State, "unknown"), result.Remaining.Round(time.Second))
 		})
 	if err == nil {
 		return result.Value, nil
@@ -648,9 +648,9 @@ func (b *tenkiBackend) waitForSessionState(ctx context.Context, sessionID string
 		return tenkiSession{}, err
 	}
 	if result.Err != nil {
-		return tenkiSession{}, core.Exit(5, "timed out waiting for Tenki session %s to become ready: %v", sessionID, result.Err)
+		return tenkiSession{}, core.Exit(5, "timed out waiting for Luxor session %s to become ready: %v", sessionID, result.Err)
 	}
-	return tenkiSession{}, core.Exit(5, "timed out waiting for Tenki session %s to become ready; last state=%s", sessionID, result.Value.State)
+	return tenkiSession{}, core.Exit(5, "timed out waiting for Luxor session %s to become ready; last state=%s", sessionID, result.Value.State)
 }
 
 func (b *tenkiBackend) listSessions(ctx context.Context, all bool) ([]tenkiSession, error) {
@@ -663,7 +663,7 @@ func (b *tenkiBackend) listSessions(ctx context.Context, all bool) ([]tenkiSessi
 		if isTenkiCLIContractError(err) {
 			return nil, err
 		}
-		return nil, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox list failed: %v%s", err, tenkiCommandOutputDetail(result))}
+		return nil, core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox list failed: %v%s", err, tenkiCommandOutputDetail(result))}
 	}
 	var sessions []tenkiSession
 	if err := decodeTenkiJSON("list", result, &sessions); err != nil {
@@ -674,13 +674,13 @@ func (b *tenkiBackend) listSessions(ctx context.Context, all bool) ([]tenkiSessi
 
 func (b *tenkiBackend) resolveSession(ctx context.Context, identifier string, reclaim bool) (tenkiSession, string, string, error) {
 	if strings.TrimSpace(identifier) == "" {
-		return tenkiSession{}, "", "", core.Exit(2, "provider=tenki requires a Crabbox lease id, slug, or Tenki sandbox session id")
+		return tenkiSession{}, "", "", core.Exit(2, "provider=luxor requires a Crabbox lease id, slug, or Luxor sandbox session id")
 	}
 	if claim, ok, err := core.ResolveLeaseClaim(identifier); err != nil {
 		return tenkiSession{}, "", "", err
 	} else if ok {
 		if claim.Provider != "" && claim.Provider != tenkiProvider {
-			return tenkiSession{}, "", "", core.Exit(4, "lease %q is claimed for provider=%s, not tenki", identifier, claim.Provider)
+			return tenkiSession{}, "", "", core.Exit(4, "lease %q is claimed for provider=%s, not luxor", identifier, claim.Provider)
 		}
 		session, err := b.findSessionForClaim(ctx, claim)
 		if err != nil {
@@ -698,7 +698,7 @@ func (b *tenkiBackend) resolveSession(ctx context.Context, identifier string, re
 	}
 	if session, err := b.getSession(ctx, identifier); err == nil {
 		if !isCrabboxTenkiSession(session) && !reclaim {
-			return tenkiSession{}, "", "", core.Exit(4, "tenki session %q is not Crabbox-managed; use --reclaim to adopt it", identifier)
+			return tenkiSession{}, "", "", core.Exit(4, "luxor session %q is not Crabbox-managed; use --reclaim to adopt it", identifier)
 		}
 		leaseID, slug := tenkiLeaseMetadata(session)
 		if leaseID == "" {
@@ -721,7 +721,7 @@ func (b *tenkiBackend) resolveSession(ctx context.Context, identifier string, re
 			return session, leaseID, slug, nil
 		}
 	}
-	return tenkiSession{}, "", "", core.Exit(4, "tenki lease or session %q was not found", identifier)
+	return tenkiSession{}, "", "", core.Exit(4, "luxor lease or session %q was not found", identifier)
 }
 
 func (b *tenkiBackend) findSessionForClaim(ctx context.Context, claim core.LeaseClaim) (tenkiSession, error) {
@@ -747,7 +747,7 @@ func (b *tenkiBackend) findSessionByLease(ctx context.Context, leaseID string) (
 			return session, nil
 		}
 	}
-	return tenkiSession{}, core.Exit(4, "tenki lease %q was not found", leaseID)
+	return tenkiSession{}, core.Exit(4, "luxor lease %q was not found", leaseID)
 }
 
 func (b *tenkiBackend) terminateSession(ctx context.Context, sessionID string) error {
@@ -757,7 +757,7 @@ func (b *tenkiBackend) terminateSession(ctx context.Context, sessionID string) e
 		if isTenkiCLIContractError(err) {
 			return err
 		}
-		return core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox terminate failed: %v%s", err, tenkiCommandOutputDetail(result))}
+		return core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox terminate failed: %v%s", err, tenkiCommandOutputDetail(result))}
 	}
 	return nil
 }
@@ -796,7 +796,7 @@ func (b *tenkiBackend) waitForTerminationAcknowledged(ctx context.Context, sessi
 				return false, nil
 			}
 			if session.ID == "" || session.ID != sessionID {
-				return false, core.Exit(4, "refusing Tenki termination acknowledgement for session %q: live session identity is %q", sessionID, session.ID)
+				return false, core.Exit(4, "refusing Luxor termination acknowledgement for session %q: live session identity is %q", sessionID, session.ID)
 			}
 			for _, validate := range validators {
 				if err := validate(session); err != nil {
@@ -820,9 +820,9 @@ func (b *tenkiBackend) waitForTerminationAcknowledged(ctx context.Context, sessi
 		return err
 	}
 	if result.Err != nil {
-		return core.Exit(5, "could not confirm Tenki session %s termination: %v", sessionID, result.Err)
+		return core.Exit(5, "could not confirm Luxor session %s termination: %v", sessionID, result.Err)
 	}
-	return core.Exit(5, "Tenki session %s did not acknowledge termination; last state=%s", sessionID, core.Blank(result.Value.State, "unknown"))
+	return core.Exit(5, "Luxor session %s did not acknowledge termination; last state=%s", sessionID, core.Blank(result.Value.State, "unknown"))
 }
 
 func (b *tenkiBackend) waitForTenkiSSHCommand(ctx context.Context, sessionID string, timeout time.Duration) (tenkiSSHCommandOutput, error) {
@@ -858,16 +858,16 @@ func (b *tenkiBackend) waitForTenkiSSHCommand(ctx context.Context, sessionID str
 			if isTenkiCLIContractError(err) {
 				return tenkiSSHCommandOutput{}, err
 			}
-			lastErr = core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("tenki sandbox ssh-command failed: %v%s", err, tenkiCommandOutputDetail(result))}
+			lastErr = core.ExitError{Code: result.ExitCode, Message: fmt.Sprintf("luxor sandbox ssh-command failed: %v%s", err, tenkiCommandOutputDetail(result))}
 		}
 
 		if ctx.Err() != nil {
-			return tenkiSSHCommandOutput{}, core.Exit(5, "timed out waiting for Tenki SSH command for session %s: %v", sessionID, lastErr)
+			return tenkiSSHCommandOutput{}, core.Exit(5, "timed out waiting for Luxor SSH command for session %s: %v", sessionID, lastErr)
 		}
-		fmt.Fprintf(b.rt.Stderr, "waiting for tenki ssh command session=%s remaining=%s last=%v\n", sessionID, time.Until(deadline).Round(time.Second), lastErr)
+		fmt.Fprintf(b.rt.Stderr, "waiting for luxor ssh command session=%s remaining=%s last=%v\n", sessionID, time.Until(deadline).Round(time.Second), lastErr)
 		select {
 		case <-ctx.Done():
-			return tenkiSSHCommandOutput{}, core.Exit(5, "timed out waiting for Tenki SSH command for session %s: %v", sessionID, lastErr)
+			return tenkiSSHCommandOutput{}, core.Exit(5, "timed out waiting for Luxor SSH command for session %s: %v", sessionID, lastErr)
 		case <-time.After(5 * time.Second):
 		}
 	}
@@ -875,7 +875,7 @@ func (b *tenkiBackend) waitForTenkiSSHCommand(ctx context.Context, sessionID str
 
 func decodeTenkiJSON(command string, result core.LocalCommandResult, target any) error {
 	if err := json.Unmarshal([]byte(result.Stdout), target); err != nil {
-		return fmt.Errorf("parse tenki sandbox %s JSON: %w%s", command, err, tenkiCommandOutputDetail(result))
+		return fmt.Errorf("parse luxor sandbox %s JSON: %w%s", command, err, tenkiCommandOutputDetail(result))
 	}
 	return nil
 }
@@ -913,22 +913,22 @@ type tenkiSSHCommandOutput struct {
 
 func (o tenkiSSHCommandOutput) validate(sessionID string) error {
 	if strings.TrimSpace(o.SessionID) != strings.TrimSpace(sessionID) {
-		return fmt.Errorf("tenki ssh-command session mismatch got=%q want=%q", o.SessionID, sessionID)
+		return fmt.Errorf("luxor ssh-command session mismatch got=%q want=%q", o.SessionID, sessionID)
 	}
 	if strings.TrimSpace(o.IdentityFile) == "" {
-		return fmt.Errorf("tenki ssh-command did not return identity_file")
+		return fmt.Errorf("luxor ssh-command did not return identity_file")
 	}
 	if strings.TrimSpace(o.CertificateFile) == "" {
-		return fmt.Errorf("tenki ssh-command did not return certificate_file")
+		return fmt.Errorf("luxor ssh-command did not return certificate_file")
 	}
 	if strings.TrimSpace(o.ProxyCommand) == "" {
-		return fmt.Errorf("tenki ssh-command did not return proxy_command")
+		return fmt.Errorf("luxor ssh-command did not return proxy_command")
 	}
 	if !fileExists(o.IdentityFile) {
-		return fmt.Errorf("tenki ssh-command identity_file missing: %s", o.IdentityFile)
+		return fmt.Errorf("luxor ssh-command identity_file missing: %s", o.IdentityFile)
 	}
 	if !fileExists(o.CertificateFile) {
-		return fmt.Errorf("tenki ssh-command certificate_file missing: %s", o.CertificateFile)
+		return fmt.Errorf("luxor ssh-command certificate_file missing: %s", o.CertificateFile)
 	}
 	return nil
 }
@@ -1107,16 +1107,16 @@ func (b *tenkiBackend) runTenki(ctx context.Context, args []string, stdout, stde
 	cli := tenkiCLIPath(b.cfg)
 	result, err := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: cli, Args: args, Stdout: stdout, Stderr: stderr})
 	if cli == core.TenkiConfigDefaultCLIPath && tenkiCLIMissing(err) {
-		luxor, luxorErr := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: tenkiLuxorCLIPath, Args: args, Stdout: stdout, Stderr: stderr})
-		if !tenkiCLIMissing(luxorErr) {
-			result, err = luxor, luxorErr
+		legacy, legacyErr := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: tenkiLegacyCLIPath, Args: args, Stdout: stdout, Stderr: stderr})
+		if !tenkiCLIMissing(legacyErr) {
+			result, err = legacy, legacyErr
 		}
 	}
 	if diagnostic := tenkiCLIContractDiagnostic(result); diagnostic != "" {
 		if result.ExitCode == 0 {
 			result.ExitCode = 2
 		}
-		message := "Tenki CLI command contract mismatch: " + diagnostic
+		message := "Luxor CLI command contract mismatch: " + diagnostic
 		return result, &tenkiCLIContractError{exitError: core.Exit(result.ExitCode, "%s", message)}
 	}
 	return result, err
@@ -1263,9 +1263,7 @@ func tenkiWorkRoot(cfg core.Config) string {
 	return core.Blank(strings.TrimSpace(cfg.Tenki.WorkRoot), core.TenkiConfigDefaultWorkRoot)
 }
 
-// An installed tenki command wins over luxor: the two can be logged in to
-// different workspaces, and existing leases belong to the tenki one.
-const tenkiLuxorCLIPath = "luxor"
+const tenkiLegacyCLIPath = "tenki"
 
 func tenkiCLIMissing(err error) bool {
 	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, exec.ErrDot)

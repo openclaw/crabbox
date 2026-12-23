@@ -1,30 +1,35 @@
-# Tenki Provider
+# Luxor Provider (formerly Tenki)
 
 Read when:
 
-- choosing `provider: tenki`;
-- running Crabbox on Tenki sandbox VMs;
+- choosing `provider: luxor` (preferred) or the legacy `provider: tenki`;
+- running Crabbox on Luxor sandbox VMs;
 - changing `internal/providers/tenki`.
 
-Tenki is now Luxor Agent Cloud (Luxor Sandbox); the provider keeps the `tenki`
-name so existing config, flags, and leases continue to work. The CLI command is
-now `luxor`. Crabbox runs `tenki` when that command is installed and `luxor`
-otherwise, so an existing `tenki` login keeps its workspace and leases after you
-install `luxor` beside it. To switch, set `tenki.cliPath: luxor`; fixed leases
-stay valid when both commands use the same workspace. Pre-rebrand `tenki`
-installs (before 2.10) do not accept `lx_` keys or `LUXOR_*` settings.
+> **Rename note:** Tenki is now Luxor Agent Cloud (Luxor Sandbox). Use
+> `provider: luxor`. The old `tenki` provider name still works.
+>
+> The canonical provider id stays `tenki`, so existing leases and claims keep
+> resolving. That id still appears in command output, `--tenki-*` flags, the
+> `tenki:` config section, and `CRABBOX_TENKI_*` variables.
 
-Tenki is an SSH-lease provider. Crabbox asks the Luxor CLI to create and delete
+Crabbox runs the `luxor` CLI, and falls back to `tenki` when `luxor` is not on
+`PATH`. From CLI 2.10, both commands share one login. An older `tenki` has its own
+login and does not accept `lx_` keys or `LUXOR_*` settings. If you have both and
+still need leases from that older login, set `tenki.cliPath: tenki` until you
+stop them. Fixed leases stay valid when both commands use the same workspace.
+
+Luxor is an SSH-lease provider. Crabbox asks the Luxor CLI to create and delete
 sandbox sessions, then runs normal Crabbox sync/commands over SSH through
-Tenki's sandbox SSH WebSocket proxy using the Tenki-managed SSH key and
+Luxor's sandbox SSH WebSocket proxy using the Luxor-managed SSH key and
 per-session cert.
 
-Crabbox verifies gateway host certificates against Tenki's certificate authority.
-If the Tenki CLI reports a `known_hosts_file`, that file is authoritative. When
+Crabbox verifies gateway host certificates against Luxor's certificate authority.
+If the Luxor CLI reports a `known_hosts_file`, that file is authoritative. When
 the CLI omits it, Crabbox uses the same workspace key and API endpoint as the CLI
 to retrieve the CA and discover the session's gateway identity. It writes a
 separate authority file alongside the native session certificate, without
-changing Tenki's private keys or certificates. Authority discovery and client
+changing Luxor's private keys or certificates. Authority discovery and client
 certificate refresh require a workspace
 API key (`lx_` or legacy `tk_`) from `luxor onboard` or `LUXOR_API_KEY`.
 
@@ -36,22 +41,22 @@ a multiplexed connection. Existing connections are not retroactively revoked.
 
 ## When To Use
 
-Use Tenki when the remote Linux machine should be a Tenki sandbox session but
+Use Luxor when the remote Linux machine should be a Luxor sandbox session but
 Crabbox should still own repo sync, command execution, `ssh`, and artifact
 collection.
 
-Tenki is Linux-only. Desktop, browser, code, and Tailscale features are not
+Luxor is Linux-only. Desktop, browser, code, and Tailscale features are not
 enabled by this provider.
 
 ## Commands
 
 ```sh
-crabbox warmup --provider tenki
-crabbox run --provider tenki -- pnpm test
-crabbox run --provider tenki --id swift-crab -- pnpm test
-crabbox ssh --provider tenki --id swift-crab
-crabbox stop --provider tenki swift-crab
-crabbox list --provider tenki --json
+crabbox warmup --provider luxor
+crabbox run --provider luxor -- pnpm test
+crabbox run --provider luxor --id swift-crab -- pnpm test
+crabbox ssh --provider luxor --id swift-crab
+crabbox stop --provider luxor swift-crab
+crabbox list --provider luxor --json
 ```
 
 ## Fixed Lease IDs For Orchestration
@@ -63,21 +68,21 @@ for every retry:
 
 ```sh
 lease="cbx_$(openssl rand -hex 6)"
-crabbox warmup --provider tenki --network public --tailscale=false \
+crabbox warmup --provider luxor --network public --tailscale=false \
   --lease-id "$lease" --slug worker-job --keep=true \
   --ttl 1h --idle-timeout 10m
 
 # Repeat the same warmup command after an interrupted dispatch.
-crabbox inspect --provider tenki --network public --id "$lease" --json
-crabbox run --provider tenki --network public --tailscale=false \
+crabbox inspect --provider luxor --network public --id "$lease" --json
+crabbox run --provider luxor --network public --tailscale=false \
   --id "$lease" --keep=true --no-sync --script-stdin <<'SH'
 printf 'worker-ready\n'
 SH
-crabbox heartbeat --provider tenki --id "$lease" --idle-timeout 10m --json
-crabbox stop --provider tenki --id "$lease"
+crabbox heartbeat --provider luxor --id "$lease" --idle-timeout 10m --json
+crabbox stop --provider luxor --id "$lease"
 ```
 
-Crabbox saves a durable create attempt before it calls Tenki. A retry verifies
+Crabbox saves a durable create attempt before it calls Luxor. A retry verifies
 that attempt against the exact session and reuses the session; it does not
 allocate another sandbox when a create reply or readiness check is lost.
 Changed allocation settings, conflicting ownership, and multiple matching
@@ -87,17 +92,17 @@ the provider can confirm the session.
 
 Keep the controller's Crabbox state directory on persistent storage. Do not
 delete claims to force a retry, move the operation to another state directory,
-or switch the authenticated Tenki workspace during an operation. A successful
+or switch the authenticated Luxor workspace during an operation. A successful
 stop keeps a terminal receipt for a fixed ID. Repeated stop is safe, but that
 ID cannot allocate another session; use a new ID for the next operation.
 
-For Linux worker clients, omit `class` and use Tenki-specific sizing in Crabbox
+For Linux worker clients, omit `class` and use Luxor-specific sizing in Crabbox
 config. Disable native warm-image/checkpoint reuse (for clients with a
 `warmImage` setting, use `false`). Desktop, browser, and native checkpoint
 features are not part of this integration. `inspect --json` checks SSH
 readiness without resuming a paused sandbox.
 
-`--keep=true` selects a sticky Tenki session with no maximum duration, so the
+`--keep=true` selects a sticky Luxor session with no maximum duration, so the
 controller must call `stop` when it is done. Heartbeat refreshes the local
 Crabbox lease record; it does not add a provider-side expiry to the session.
 
@@ -142,10 +147,10 @@ pass Luxor auth tokens as command-line arguments.
 ## Config
 
 ```yaml
-provider: tenki
+provider: luxor
 target: linux
 tenki:
-  cliPath: luxor # default: tenki if installed, otherwise luxor
+  cliPath: luxor
   endpoint: https://api.example.test
   gateway: wss://sandbox-gateway.example.test
   image: ubuntu:tenki
@@ -187,23 +192,23 @@ CRABBOX_TENKI_MEMORY_MB
 CRABBOX_TENKI_DISK_GB
 ```
 
-`crabbox config show --provider tenki` reports the configured CLI and endpoint.
+`crabbox config show --provider luxor` reports the configured CLI and endpoint.
 
 `tenki.image` and `tenki.snapshot` are mutually exclusive.
 
 Workspace and project settings are retained only to match claims created by
-older Crabbox versions. Current Tenki authentication selects the workspace from
+older Crabbox versions. Current Luxor authentication selects the workspace from
 the API key, and Crabbox rejects these settings for new leases. Keep them only
 while stopping an older scoped lease, then remove them and run `luxor login` for
 the intended workspace.
 
 ## Sizing
 
-Set sandbox size per run with Tenki-specific flags:
+Set sandbox size per run with Luxor-specific flags:
 
 ```sh
 crabbox run \
-  --provider tenki \
+  --provider luxor \
   --tenki-cpus 4 \
   --tenki-memory-mb 8192 \
   --tenki-disk-gb 40 \
@@ -214,14 +219,14 @@ For reusable leases, pass the same flags to `warmup`:
 
 ```sh
 crabbox warmup \
-  --provider tenki \
+  --provider luxor \
   --slug big-tenki-box \
   --tenki-cpus 8 \
   --tenki-memory-mb 16384 \
   --tenki-disk-gb 80
 ```
 
-These map to Tenki create flags as `--cpu`, `--memory-mb`, and
+These map to Luxor create flags as `--cpu`, `--memory-mb`, and
 `--disk-size-gb`.
 
 ## Lifecycle
@@ -244,13 +249,13 @@ These map to Tenki create flags as `--cpu`, `--memory-mb`, and
 Session IDs and inventory metadata only discover sandboxes; they never
 authorize termination. Explicit `--reclaim` can adopt a session through a normal
 reuse command before stop. `stop --force` is unsupported because arbitrary
-Tenki sessions cannot independently prove lost-claim ownership.
+Luxor sessions cannot independently prove lost-claim ownership.
 
-The provider does not expose Tenki's internal node-agent, mesh IPs, or guest IPs.
-All SSH traffic goes through Tenki's supported cert-backed `ssh-proxy` path.
+The provider does not expose Luxor's internal node-agent, mesh IPs, or guest IPs.
+All SSH traffic goes through Luxor's supported cert-backed `ssh-proxy` path.
 Server authentication uses the gateway certificate authority described above;
 the SSH client certificate authenticates the client. All connections retain
-host-key verification and use the Tenki-managed key and session certificate.
+host-key verification and use the Luxor-managed key and session certificate.
 
 The cert-backed gateway selects the sandbox from the signed SSH certificate.
 Changing the proxy's session URL alone does not grant access to another sandbox:
@@ -277,38 +282,38 @@ workspace-owner renewal, collection, cleanup, and fixed-lease retries. Within
 native public key. Refresh is bounded to 30 seconds, serialized across local
 processes, and cached per session beside the native certificate as
 `<certificate_file>.crabbox.pub`. Atomic replacement leaves established SSH
-connections and the Tenki-managed files untouched. The workspace API key must
+connections and the Luxor-managed files untouched. The workspace API key must
 remain available for refresh even when the CLI supplies its own host trust file.
 
-If an expired credential cannot be refreshed, the error names Tenki SSH
+If an expired credential cannot be refreshed, the error names Luxor SSH
 credential expiry and the observed signed validity window. Workspace ownership
 still fails closed when renewed access cannot be established. Crabbox does not
 extend the gateway's certificate policy or restart the running command.
 
 ## Capabilities
 
-- SSH: yes, through Tenki `ssh-proxy`.
+- SSH: yes, through Luxor `ssh-proxy`.
 - Crabbox sync: yes, normal SSH/rsync sync.
 - Fixed lease IDs: yes, with durable local attempt recovery and single-use IDs.
 - Desktop / browser / code: no.
 - Native checkpoints / warm images: no.
 - Actions hydration: yes, as a normal Linux SSH lease.
 - Cleanup: no. Explicit `stop` terminates known Crabbox leases; paused sessions
-  still require cleanup according to Tenki's retention policy.
+  still require cleanup according to Luxor's retention policy.
 - Coordinator (broker): no — always direct from the CLI.
 
 ## Lifetime
 
-Current Tenki sandboxes do not auto-pause or stop on inactivity. Crabbox retains
+Current Luxor sandboxes do not auto-pause or stop on inactivity. Crabbox retains
 idle-timeout and timing metadata for claim compatibility, but these values are
 bookkeeping and do not enforce native idle expiry. A touch does not extend
-Tenki's maximum duration.
+Luxor's maximum duration.
 
-Kept leases use Tenki's `--sticky` mode and have no maximum duration. In
+Kept leases use Luxor's `--sticky` mode and have no maximum duration. In
 particular, `warmup` defaults to `--keep=true`, so its TTL does not bound a sticky
 sandbox. Use `--keep=false --ttl 15m` for a bounded test. For non-kept leases,
 Crabbox passes TTL as `--max-duration`; reaching that limit pauses the sandbox,
-not destroys it. Always finish with `crabbox stop --provider tenki <lease>`.
+not destroys it. Always finish with `crabbox stop --provider luxor <lease>`.
 
 ## Live Smoke
 
@@ -316,13 +321,13 @@ not destroys it. Always finish with `crabbox stop --provider tenki <lease>`.
 luxor login
 go build -trimpath -o bin/crabbox ./cmd/crabbox
 
-bin/crabbox warmup --provider tenki --keep=false --ttl 15m --timing-json
+bin/crabbox warmup --provider luxor --keep=false --ttl 15m --timing-json
 lease=<slug-or-cbx_id-from-warmup-output>
 
-bin/crabbox status --provider tenki --id "$lease" --wait
-bin/crabbox run --provider tenki --id "$lease" --no-sync -- echo crabbox-tenki-ok
-bin/crabbox stop --provider tenki "$lease"
-bin/crabbox list --provider tenki --json
+bin/crabbox status --provider luxor --id "$lease" --wait
+bin/crabbox run --provider luxor --id "$lease" --no-sync -- echo crabbox-tenki-ok
+bin/crabbox stop --provider luxor "$lease"
+bin/crabbox list --provider luxor --json
 ```
 
 The repository live-smoke harness also checks full inventory, claim cleanup,
@@ -338,12 +343,12 @@ scripts/live-smoke.sh
 The smoke exits before any Crabbox `doctor`, `warmup`, `status`, `run`, `list`,
 or `stop` call when `luxor status --json` does not report a logged-in CLI. With
 an authenticated CLI, it creates one sandbox session, waits for status, runs one
-no-sync command, pauses the Tenki session directly, verifies a Crabbox
+no-sync command, pauses the Luxor session directly, verifies a Crabbox
 `status --wait` timeout does not resume it, then stops the lease.
 
 Expected results:
 
-- `warmup` prints `provider=tenki`, the Crabbox lease ID, slug, and Tenki session
+- `warmup` prints `provider=tenki`, the Crabbox lease ID, slug, and Luxor session
   ID.
 - `status --wait` reports the session as ready.
 - `run --no-sync` prints `crabbox-tenki-ok`.

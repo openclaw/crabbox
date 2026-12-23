@@ -147,7 +147,7 @@ func TestTenkiSSHCredentialRefresh(t *testing.T) {
 			clock.unix.Add(11 * 60)
 			err := target.PrepareConnection(context.Background())
 			if failure != "" {
-				if err == nil || !strings.Contains(err.Error(), "Tenki SSH credentials expired") || !strings.Contains(err.Error(), "10.5 minutes") || strings.Contains(err.Error(), "secret must not appear") {
+				if err == nil || !strings.Contains(err.Error(), "Luxor SSH credentials expired") || !strings.Contains(err.Error(), "10.5 minutes") || strings.Contains(err.Error(), "secret must not appear") {
 					t.Fatalf("cause lost: %v", err)
 				}
 				return

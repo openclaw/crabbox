@@ -50,7 +50,7 @@ func tenkiCLIGenerationFor(result core.LocalCommandResult) (tenkiCLIGeneration, 
 		match = tenkiCLIVersion.FindStringSubmatch(result.Stderr)
 	}
 	if match == nil {
-		return tenkiCLIGeneration{}, core.Exit(5, "cannot tell which credentials the Luxor CLI uses: its --version output has no recognized version")
+		return tenkiCLIGeneration{}, core.Exit(5, "cannot tell which credentials the Luxor CLI uses: its --version output has no recognized version; update the CLI, or have a custom wrapper forward the native --version output")
 	}
 	major, majorErr := strconv.Atoi(match[1])
 	minor, minorErr := strconv.Atoi(match[2])
@@ -220,7 +220,7 @@ func tenkiPathExists(path string) bool {
 func tenkiCommandGateway(output tenkiSSHCommandOutput) (*url.URL, error) {
 	words, err := splitTenkiShellWords(output.ProxyCommand)
 	if err != nil {
-		return nil, core.Exit(5, "cannot parse Tenki SSH gateway command")
+		return nil, core.Exit(5, "cannot parse Luxor SSH gateway command")
 	}
 	var gateway, session string
 	seen := map[string]bool{}
@@ -230,13 +230,13 @@ func tenkiCommandGateway(output tenkiSSHCommandOutput) (*url.URL, error) {
 			continue
 		}
 		if seen[name] {
-			return nil, core.Exit(5, "Tenki SSH gateway command repeats an identity option")
+			return nil, core.Exit(5, "Luxor SSH gateway command repeats an identity option")
 		}
 		seen[name] = true
 		if !equal {
 			i++
 			if i == len(words) {
-				return nil, core.Exit(5, "Tenki SSH gateway command is missing an identity value")
+				return nil, core.Exit(5, "Luxor SSH gateway command is missing an identity value")
 			}
 			value = words[i]
 		}
@@ -248,7 +248,7 @@ func tenkiCommandGateway(output tenkiSSHCommandOutput) (*url.URL, error) {
 	}
 	parsed, err := url.Parse(gateway)
 	if session != output.SessionID || err != nil || parsed.Scheme != "wss" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, core.Exit(5, "Tenki CLI must expose the exact session and a secure SSH gateway; update the Tenki CLI")
+		return nil, core.Exit(5, "Luxor CLI must expose the exact session and a secure SSH gateway; update the Luxor CLI")
 	}
 	return parsed, nil
 }
@@ -262,7 +262,7 @@ func tenkiGatewayAuthority(gateway *url.URL, sessionID string, records []*tenkip
 		}
 		id := record.GetGatewayId()
 		if !tenkiGatewayIdentity.MatchString(id) {
-			return "", nil, core.Exit(5, "Tenki returned an invalid SSH gateway identity")
+			return "", nil, core.Exit(5, "Luxor returned an invalid SSH gateway identity")
 		}
 		endpoint, err := url.Parse(record.GetWsBridgeEndpoint())
 		if err != nil {
@@ -283,12 +283,12 @@ func tenkiGatewayAuthority(gateway *url.URL, sessionID string, records []*tenkip
 			continue
 		}
 		if selected != "" {
-			return "", nil, core.Exit(5, "Tenki SSH gateway identity is ambiguous")
+			return "", nil, core.Exit(5, "Luxor SSH gateway identity is ambiguous")
 		}
 		selected = id
 	}
 	if selected == "" {
-		return "", nil, core.Exit(5, "Tenki SSH gateway is not bound by authenticated discovery")
+		return "", nil, core.Exit(5, "Luxor SSH gateway is not bound by authenticated discovery")
 	}
 	hosts := make([]string, 0, len(identities))
 	for id := range identities {
@@ -315,24 +315,24 @@ func (b *tenkiBackend) prepareSSHAuthority(ctx context.Context, cfg core.Config,
 	}
 	certFile, err := os.Open(output.CertificateFile)
 	if err != nil {
-		return "", "", core.Exit(5, "cannot read the Tenki-issued client certificate")
+		return "", "", core.Exit(5, "cannot read the Luxor-issued client certificate")
 	}
 	certData, readErr := io.ReadAll(io.LimitReader(certFile, 1<<20+1))
 	closeErr := certFile.Close()
 	if readErr != nil || closeErr != nil || len(certData) > 1<<20 {
-		return "", "", core.Exit(5, "cannot read the Tenki-issued client certificate")
+		return "", "", core.Exit(5, "cannot read the Luxor-issued client certificate")
 	}
 	key, _, _, rest, err := ssh.ParseAuthorizedKey(certData)
 	cert, ok := key.(*ssh.Certificate)
 	if err != nil || !ok || cert.CertType != ssh.UserCert || len(strings.TrimSpace(string(rest))) != 0 {
-		return "", "", core.Exit(5, "Tenki CLI did not supply a single SSH user certificate")
+		return "", "", core.Exit(5, "Luxor CLI did not supply a single SSH user certificate")
 	}
 	client := b.rt.HTTP
 	if client == nil {
 		client = &http.Client{}
 	}
 	client = shared.SecureHTTPClient(client, credential.endpoint, func(*url.URL) error {
-		return errors.New("Tenki SSH authority redirect left its credential origin")
+		return errors.New("Luxor SSH authority redirect left its credential origin")
 	})
 	base := strings.TrimRight(credential.endpoint.String(), "/") + tenkiSSHAuthorityService
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -347,7 +347,7 @@ func (b *tenkiBackend) prepareSSHAuthority(ctx context.Context, cfg core.Config,
 	ca, _, options, trailing, err := ssh.ParseAuthorizedKey([]byte(issued.Msg.GetCaPub()))
 	_, certificateCA := ca.(*ssh.Certificate)
 	if err != nil || certificateCA || len(options) != 0 || len(strings.TrimSpace(string(trailing))) != 0 {
-		return "", "", core.Exit(5, "Tenki returned an invalid SSH certificate authority")
+		return "", "", core.Exit(5, "Luxor returned an invalid SSH certificate authority")
 	}
 	discovery := connect.NewClient[tenkiproto.ListActiveSSHGatewaysRequest, tenkiproto.ListActiveSSHGatewaysResponse](client, base+"ListActiveSSHGateways", connect.WithGRPC(), connect.WithReadMaxBytes(1<<20))
 	query := connect.NewRequest(&tenkiproto.ListActiveSSHGatewaysRequest{SessionId: output.SessionID})
@@ -370,48 +370,48 @@ func tenkiAuthorityRequestError(ctx context.Context, operation string, err error
 	}
 	// Remote error messages may echo credentials; retain the actionable status
 	// without rendering arbitrary server-provided details.
-	return shared.ExitErrorWithCause(5, fmt.Sprintf("Tenki SSH %s request failed (%s)", operation, connect.CodeOf(err)), err)
+	return shared.ExitErrorWithCause(5, fmt.Sprintf("Luxor SSH %s request failed (%s)", operation, connect.CodeOf(err)), err)
 }
 
 func writeTenkiSSHAuthority(output tenkiSSHCommandOutput, identities []string, ca ssh.PublicKey) (string, error) {
 	if strings.ContainsAny(output.SessionID, "\r\n\x00") {
-		return "", core.Exit(5, "Tenki session identity contains a control character")
+		return "", core.Exit(5, "Luxor session identity contains a control character")
 	}
 	session := core.NormalizeLeaseSlug(output.SessionID)
 	if session == "" {
-		return "", core.Exit(5, "Tenki session identity is empty")
+		return "", core.Exit(5, "Luxor session identity is empty")
 	}
 	dir := filepath.Dir(output.CertificateFile)
 	name := filepath.Join(dir, "crabbox_known_hosts_"+session)
 	marker := "# Crabbox Tenki SSH authority for " + output.SessionID + "\n"
 	if info, err := os.Lstat(name); err == nil {
 		if !info.Mode().IsRegular() {
-			return "", core.Exit(5, "Tenki SSH authority destination is not a regular file")
+			return "", core.Exit(5, "Luxor SSH authority destination is not a regular file")
 		}
 		previous, err := os.Open(name)
 		if err != nil {
-			return "", core.Exit(5, "cannot read Tenki SSH authority destination")
+			return "", core.Exit(5, "cannot read Luxor SSH authority destination")
 		}
 		prefix, readErr := io.ReadAll(io.LimitReader(previous, int64(len(marker))))
 		closeErr := previous.Close()
 		if readErr != nil || closeErr != nil || string(prefix) != marker {
-			return "", core.Exit(5, "refusing to replace an unowned Tenki SSH authority file")
+			return "", core.Exit(5, "refusing to replace an unowned Luxor SSH authority file")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", core.Exit(5, "cannot inspect Tenki SSH authority destination")
+		return "", core.Exit(5, "cannot inspect Luxor SSH authority destination")
 	}
 	file, err := os.CreateTemp(dir, ".crabbox-tenki-authority-*")
 	if err != nil {
-		return "", fmt.Errorf("create Tenki SSH authority file: %w", err)
+		return "", fmt.Errorf("create Luxor SSH authority file: %w", err)
 	}
 	defer os.Remove(file.Name())
 	data := marker + "@cert-authority " + strings.Join(identities, ",") + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ca))) + "\n"
 	_, writeErr := io.WriteString(file, data)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return "", fmt.Errorf("write Tenki SSH authority file: %w", err)
+		return "", fmt.Errorf("write Luxor SSH authority file: %w", err)
 	}
 	if err := os.Rename(file.Name(), name); err != nil {
-		return "", fmt.Errorf("replace Tenki SSH authority file: %w", err)
+		return "", fmt.Errorf("replace Luxor SSH authority file: %w", err)
 	}
 	return name, nil
 }
