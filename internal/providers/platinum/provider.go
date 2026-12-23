@@ -65,10 +65,16 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 
 func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSection {
 	c := cfg.Platinum
+	// Show the endpoint the client will actually call (validated and normalized, e.g. without trailing slashes), so
+	// tools that read config show reach the same URLs; an invalid value keeps the redacted display form.
+	baseURL := core.ConfigShowURL(c.BaseURL)
+	if normalized, err := validatePlatinumBaseURL(c.BaseURL); err == nil {
+		baseURL = normalized
+	}
 	return core.ProviderConfigShowSection{
 		JSONKey: "platinum", TextLabel: "platinum", Providers: []string{providerName},
 		Fields: []core.ProviderConfigShowField{
-			{JSONName: "baseUrl", JSONValue: core.ConfigShowURL(c.BaseURL), TextName: "base_url", TextValue: core.ConfigShowURL(c.BaseURL)},
+			{JSONName: "baseUrl", JSONValue: baseURL, TextName: "base_url", TextValue: baseURL},
 			{JSONName: "template", JSONValue: c.Template, TextName: "template", TextValue: c.Template},
 			{JSONName: "region", JSONValue: c.Region, TextName: "region", TextValue: c.Region},
 			{JSONName: "cpu", JSONValue: c.CPU, TextName: "cpu", TextValue: strconv.Itoa(c.CPU)},

@@ -461,6 +461,22 @@ test("fails after three targeted cleanup attempts", () => {
 		.split("\n")
 		.filter((line) => line.startsWith("stop --provider platinum pt-live-"));
 	assert.equal(stopCalls.length, 3);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd (\S+) && XDG_STATE_HOME=(\S+) CRABBOX_PLATINUM_BASE_URL=\S+ \S+ stop --provider platinum pt-live-\S+\)$/m);
+	assert.ok(recover, result.stderr);
+	assert.ok(fs.existsSync(recover[2]), "the smoke repository was deleted");
+	assert.equal(recover[3], path.join(recover[1], "state"));
+	fs.rmSync(recover[1], { recursive: true, force: true });
+});
+
+test("strips every trailing slash from the resolved endpoint", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_BASE_URL: "https://platinum.example.test/gateway///" });
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /^endpoint=https:\/\/platinum\.example\.test\/gateway$/m);
+	const curlCalls = fs.readFileSync(fake.curlCalls, "utf8");
+	assert.match(curlCalls, /https:\/\/platinum\.example\.test\/gateway\/v1\/sandboxes\/sbx_test$/m);
+	assert.doesNotMatch(curlCalls, /gateway\/\//);
 });
 
 test("does not pass when post-stop inventory cannot be confirmed", () => {

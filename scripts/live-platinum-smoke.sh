@@ -187,14 +187,19 @@ stop_and_confirm() {
 
 cleanup() {
   local status=$?
+  local keep_state=0
   trap - EXIT
   if [[ $cleanup_needed -eq 1 && -n "$bin" && -x "$bin" ]]; then
     if ! stop_and_confirm; then
+      keep_state=1
       printf 'cleanup=failed provider=platinum slug=%s attempts=3\n' "$slug" >&2
+      # Keep the isolated lease claim, or crabbox stop could no longer resolve the slug.
+      printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q CRABBOX_PLATINUM_BASE_URL=%q %q stop --provider platinum %q)\n' \
+        "$smoke_root" "$smoke_repo" "$smoke_root/state" "$api_base" "$bin" "$slug" >&2
       status=1
     fi
   fi
-  if [[ -n "$smoke_root" ]]; then
+  if [[ -n "$smoke_root" && $keep_state -eq 0 ]]; then
     rm -rf -- "$smoke_root"
   fi
   exit "$status"
@@ -259,7 +264,10 @@ git commit -qm "test: seed Platinum smoke fixture"
 if ! resolved_base="$("$bin" config show --provider platinum --json 2>/dev/null | jq -er '.platinum.baseUrl | select(type == "string" and length > 0)')"; then
   classify_and_exit diagnostic_only "endpoint_unresolved"
 fi
-api_base="${resolved_base%/}"
+api_base="$resolved_base"
+while [[ "$api_base" == */ ]]; do
+  api_base="${api_base%/}"
+done
 export CRABBOX_PLATINUM_BASE_URL="$api_base"
 printf 'endpoint=%s\n' "$api_base"
 

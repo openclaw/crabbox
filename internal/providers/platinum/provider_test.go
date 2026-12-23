@@ -196,3 +196,26 @@ func newContractFlagSet() *flag.FlagSet {
 	fs.String("type", "", "")
 	return fs
 }
+
+func TestConfigShowReportsTheNormalizedEndpoint(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://platinum.example.test/gateway///": "https://platinum.example.test/gateway",
+		"HTTPS://Platinum.Example.Test:443/":       "https://platinum.example.test",
+		"":                                         defaultBaseURL,
+	} {
+		cfg := testConfig()
+		cfg.Platinum.BaseURL = raw
+		got := ""
+		for _, field := range (Provider{}).ConfigShowSection(cfg).Fields {
+			if field.JSONName == "baseUrl" {
+				got, _ = field.JSONValue.(string)
+			}
+		}
+		if got != want {
+			t.Fatalf("baseUrl for %q = %q, want %q", raw, got, want)
+		}
+		if client, err := validatePlatinumBaseURL(raw); err != nil || client != got {
+			t.Fatalf("config show %q differs from the client endpoint %q (err %v)", got, client, err)
+		}
+	}
+}
