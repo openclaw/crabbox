@@ -55,6 +55,10 @@ func validatePlatinumBaseURL(raw string) (string, error) {
 	if raw == "" {
 		raw = defaultBaseURL
 	}
+	// url.Parse drops an empty query ("https://host/?") or fragment ("https://host/#"), so check the markers.
+	if strings.ContainsAny(raw, "?#") {
+		return "", core.Exit(2, "provider=platinum base URL must not contain userinfo, query parameters, or a fragment")
+	}
 	return shared.NormalizeHTTPSBaseURL(raw, shared.EndpointURLErrors{
 		Invalid:    core.Exit(2, "provider=platinum base URL must be an absolute URL"),
 		Components: core.Exit(2, "provider=platinum base URL must not contain userinfo, query parameters, or a fragment"),

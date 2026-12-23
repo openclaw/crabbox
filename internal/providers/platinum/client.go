@@ -404,7 +404,7 @@ type streamFrame struct {
 	Data         string `json:"data"`
 	Offset       int64  `json:"offset"`
 	Dropped      int64  `json:"dropped"`
-	ExitCode     int    `json:"exit_code"`
+	ExitCode     *int   `json:"exit_code"`
 	Signal       int    `json:"signal"`
 	TimedOut     bool   `json:"timed_out"`
 	StdoutOffset *int64 `json:"stdout_offset"`
@@ -487,7 +487,11 @@ func (s *processStream) dispatch(event, payload string, outcome *streamOutcome) 
 		}
 	case "exit":
 		s.absorbOffsets(frame)
-		outcome.exit = &processExit{ExitCode: frame.ExitCode, Signal: frame.Signal, TimedOut: frame.TimedOut}
+		// Only an explicit integer is a command result: a missing or null exit_code must never read as success.
+		if frame.ExitCode == nil {
+			return true, core.Exit(5, "platinum process exit event carried no exit code")
+		}
+		outcome.exit = &processExit{ExitCode: *frame.ExitCode, Signal: frame.Signal, TimedOut: frame.TimedOut}
 		return true, nil
 	case "end":
 		s.absorbOffsets(frame)

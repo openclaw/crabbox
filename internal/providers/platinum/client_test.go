@@ -190,3 +190,26 @@ func testClient(t *testing.T, server *httptest.Server) *platinumClient {
 	}
 	return api
 }
+
+func TestStreamRejectsExitEventWithoutExitCode(t *testing.T) {
+	for _, data := range []string{`{"type":"exit"}`, `{"type":"exit","exit_code":null,"timed_out":false}`} {
+		body := "event: exit\ndata: " + data + "\n\n"
+		var stdout, stderr bytes.Buffer
+		stream := &processStream{stdout: &stdout, stderr: &stderr}
+		outcome, err := stream.consume(context.Background(), strings.NewReader(body))
+		if err == nil || !strings.Contains(err.Error(), "no exit code") || outcome.exit != nil {
+			t.Fatalf("data=%s outcome=%#v err=%v", data, outcome, err)
+		}
+	}
+}
+
+func TestBaseURLRejectsEmptyQueryAndFragmentMarkers(t *testing.T) {
+	for _, raw := range []string{"https://api.platinum.dev/?", "https://api.platinum.dev?", "https://api.platinum.dev/#", "https://api.platinum.dev/v1?"} {
+		if got, err := validatePlatinumBaseURL(raw); err == nil {
+			t.Fatalf("%q accepted as %q", raw, got)
+		}
+	}
+	if got, err := validatePlatinumBaseURL("https://api.platinum.dev/"); err != nil || got == "" {
+		t.Fatalf("plain base URL: got=%q err=%v", got, err)
+	}
+}

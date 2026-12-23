@@ -506,3 +506,27 @@ func writeClaimFixture(t *testing.T, claim core.LeaseClaim) {
 		t.Fatal(err)
 	}
 }
+
+func TestCancellationDuringProcessStartStopsAdmittedProcess(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.HasPrefix(source, "exec ") {
+			// Platinum admits the process, but the caller is cancelled before the start response arrives.
+			cancel()
+			time.Sleep(50 * time.Millisecond)
+		}
+		return fakeCommandResult{}
+	}
+	_, err := b.Run(ctx, core.RunRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, Command: []string{"sleep", "600"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.killed) != 1 {
+		t.Fatalf("the admitted process was not stopped: killed=%v processes=%d", fake.killed, len(fake.processes))
+	}
+}

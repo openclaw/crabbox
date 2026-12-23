@@ -456,23 +456,39 @@ func (b *backend) waitRunning(ctx context.Context, api *platinumClient, sandboxI
 }
 
 func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID string, req processRequest, stdout, stderr io.Writer) (processExit, error) {
-	handle, err := api.StartProcess(ctx, sandboxID, req)
+	// The start request is bounded but not cancelled with the run: Platinum may admit the process before its
+	// response arrives, so a cancel mid-request must still receive the handle and stop that process.
+	startCtx, cancelStart := b.cleanupContext(ctx)
+	handle, err := api.StartProcess(startCtx, sandboxID, req)
+	cancelStart()
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return processExit{}, ctxErr
+		}
 		return processExit{}, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		b.stopProcess(ctx, api, sandboxID, handle)
+		return processExit{}, ctxErr
 	}
 	exit, err := api.StreamProcess(ctx, sandboxID, handle, stdout, stderr, b.rt.Stderr)
 	if err != nil {
-		killCtx, cancel := b.cleanupContext(ctx)
-		if killErr := api.KillProcess(killCtx, sandboxID, handle); killErr != nil {
-			fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: %v\n", handle, sandboxID, killErr)
-		}
-		cancel()
+		b.stopProcess(ctx, api, sandboxID, handle)
 		return processExit{}, err
 	}
 	if exit.TimedOut {
 		return exit, core.Exit(124, "platinum process %s timed out", handle)
 	}
 	return exit, nil
+}
+
+// stopProcess kills a started process with a fresh bounded context, so it runs even after the run was cancelled.
+func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxID, handle string) {
+	killCtx, cancel := b.cleanupContext(ctx)
+	defer cancel()
+	if killErr := api.KillProcess(killCtx, sandboxID, handle); killErr != nil {
+		fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: %v\n", handle, sandboxID, killErr)
+	}
 }
 
 func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID, command string) error {
