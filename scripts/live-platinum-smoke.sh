@@ -11,6 +11,7 @@ smoke_repo=""
 slug="pt-live-$(date -u +%Y%m%d)-$(printf '%06x%06x' "$$" "$RANDOM")"
 cleanup_needed=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
+# Replaced by the endpoint the CLI itself resolves, before anything is created.
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
 api_base="${api_base%/}"
 sandbox_ids=()
@@ -235,6 +236,15 @@ printf 'v1\n' >proof.txt
 printf 'remove-me\n' >stale.txt
 git add .crabbox.yaml proof.txt stale.txt
 git commit -qm "test: seed Platinum smoke fixture"
+
+# Bind the provider-side checks to the endpoint the CLI resolved (flag, environment or trusted user config), then
+# pin the CLI to that same endpoint, so the lifecycle and the teardown verification can never reach different APIs.
+if ! resolved_base="$("$bin" config show --provider platinum --json 2>/dev/null | jq -er '.platinum.baseUrl | select(type == "string" and length > 0)')"; then
+  classify_and_exit diagnostic_only "endpoint_unresolved"
+fi
+api_base="${resolved_base%/}"
+export CRABBOX_PLATINUM_BASE_URL="$api_base"
+printf 'endpoint=%s\n' "$api_base"
 
 trap - ERR
 if doctor_output="$("$bin" doctor --provider platinum --json 2>&1)"; then

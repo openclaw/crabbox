@@ -18,7 +18,11 @@ function setupFakeCrabbox() {
 		`#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"${calls}"
+printf '%s base=%s\\n' "$1" "\${CRABBOX_PLATINUM_BASE_URL:-}" >>"${calls}.env"
 case "$1" in
+  config)
+    printf '{"provider":"platinum","platinum":{"baseUrl":"%s"}}\\n' "\${FAKE_CRABBOX_BASE_URL-https://api.platinum.dev}"
+    ;;
   doctor)
     if [[ "\${FAKE_CRABBOX_FAIL_DOCTOR:-0}" == "1" ]]; then
       printf 'forbidden api key\\n' >&2
@@ -238,6 +242,54 @@ test("runs retained reuse lifecycle and verifies cleanup", () => {
 	const curlCalls = fs.readFileSync(fake.curlCalls, "utf8");
 	assert.match(curlCalls, /\/v1\/sandboxes\/sbx_test$/m);
 	assert.doesNotMatch(curlCalls, new RegExp(secret));
+});
+
+test("binds teardown checks to the endpoint the CLI resolved", () => {
+	const fake = setupFakeCrabbox();
+	const env = {
+		...process.env,
+		PATH: `${fake.dir}:${process.env.PATH}`,
+		CRABBOX_BIN: path.relative(repoRoot, fake.fakeCrabbox),
+		CRABBOX_LIVE: "1",
+		CRABBOX_LIVE_PROVIDERS: "platinum",
+		PLATINUM_API_KEY: "pt_live_secret_value",
+		CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS: "0",
+		FAKE_CRABBOX_BASE_URL: "https://platinum.example.test",
+	};
+	delete env.CRABBOX_PLATINUM_BASE_URL;
+	delete env.PLATINUM_BASE_URL;
+	const result = spawnSync("bash", ["scripts/live-platinum-smoke.sh"], { cwd: repoRoot, env, encoding: "utf8" });
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /^endpoint=https:\/\/platinum\.example\.test$/m);
+	const curlCalls = fs.readFileSync(fake.curlCalls, "utf8");
+	assert.match(curlCalls, /https:\/\/platinum\.example\.test\/v1\/sandboxes\/sbx_test$/m);
+	assert.doesNotMatch(curlCalls, /api\.platinum\.dev/);
+	const seen = fs.readFileSync(`${fake.calls}.env`, "utf8").trim().split("\n").filter((l) => !l.startsWith("config "));
+	assert.ok(seen.length > 0);
+	for (const line of seen) assert.match(line, / base=https:\/\/platinum\.example\.test$/);
+});
+
+test("stops before mutation when the CLI cannot report its endpoint", () => {
+	const fake = setupFakeCrabbox();
+	const result = spawnSync("bash", ["scripts/live-platinum-smoke.sh"], {
+		cwd: repoRoot,
+		env: {
+			...process.env,
+			PATH: `${fake.dir}:${process.env.PATH}`,
+			CRABBOX_BIN: path.relative(repoRoot, fake.fakeCrabbox),
+			CRABBOX_LIVE: "1",
+			CRABBOX_LIVE_PROVIDERS: "platinum",
+			PLATINUM_API_KEY: "pt_live_secret_value",
+			FAKE_CRABBOX_BASE_URL: "",
+		},
+		encoding: "utf8",
+	});
+
+	assert.notEqual(result.status, 0);
+	assert.match(result.stdout, /classification=diagnostic_only reason=endpoint_unresolved/);
+	const calls = fs.readFileSync(fake.calls, "utf8");
+	assert.doesNotMatch(calls, /^(doctor|run|stop) /m);
 });
 
 test("does not pass while the provider still reports the sandbox", () => {
