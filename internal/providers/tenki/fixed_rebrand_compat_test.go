@@ -11,8 +11,6 @@ import (
 	core "github.com/openclaw/crabbox/internal/cli"
 )
 
-// The fixtures were written by v0.85.1 with its default tenki CLI and with an
-// explicit luxor CLI. Both must stay reusable and releasable after the rename.
 func TestTenkiFixedPreRebrandClaimsReuseAndRelease(t *testing.T) {
 	for _, fixture := range []string{"default-tenki", "explicit-luxor"} {
 		for _, cli := range []string{"", "luxor", "tenki", "/opt/luxor/bin/luxor"} {

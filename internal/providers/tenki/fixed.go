@@ -50,9 +50,6 @@ type tenkiCreateAttempt struct {
 	Keep      bool   `json:"keep"`
 }
 
-// The bare luxor and tenki commands run the same CLI, and released versions
-// bound whichever name was configured. New leases bind tenki, which keeps
-// default-route leases from before the rebrand; existing claims may hold either.
 func tenkiFixedRoutes(cfg core.Config) []string {
 	route := func(cli string) string {
 		data, _ := json.Marshal([]string{(Provider{}).ClaimScope(cfg), cli, strings.TrimSpace(cfg.Tenki.Gateway), tenkiWorkRoot(cfg)})
@@ -69,8 +66,6 @@ func tenkiFixedRoute(cfg core.Config) string {
 	return tenkiFixedRoutes(cfg)[0]
 }
 
-// tenkiClaimRoute returns the route a claim recorded when it is one this
-// configuration may own, and otherwise the route a new lease would bind.
 func tenkiClaimRoute(cfg core.Config, claim core.LeaseClaim) string {
 	routes := tenkiFixedRoutes(cfg)
 	recorded := claim.Labels[tenkiFixedRouteLabel]
@@ -88,8 +83,6 @@ func tenkiClaimRoute(cfg core.Config, claim core.LeaseClaim) string {
 	return routes[0]
 }
 
-// tenkiIntentRoute selects the route whose fingerprint an existing intent
-// recorded, so pre-rebrand claims replay under their original identity.
 func tenkiIntentRoute(cfg core.Config, req core.AcquireRequest, intent *core.FixedCreateIntent) (route, fingerprint string, err error) {
 	routes := tenkiFixedRoutes(cfg)
 	for _, candidate := range routes {

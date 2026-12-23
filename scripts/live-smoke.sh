@@ -954,7 +954,6 @@ tenki_smoke() {
 
   local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-$(config_value tenki.cliPath || true)}}"
   tenki_cli="${tenki_cli:-luxor}"
-  # Match the provider: only the bare luxor command falls back to legacy tenki.
   if [[ "$tenki_cli" == luxor ]] && ! command -v luxor >/dev/null 2>&1 && command -v tenki >/dev/null 2>&1; then
     tenki_cli=tenki
   fi

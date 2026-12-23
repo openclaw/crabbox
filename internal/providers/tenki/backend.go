@@ -1101,7 +1101,6 @@ func (b *tenkiBackend) runTenki(ctx context.Context, args []string, stdout, stde
 	cli := tenkiCLIPath(b.cfg)
 	result, err := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: cli, Args: args, Stdout: stdout, Stderr: stderr})
 	if cli == core.TenkiConfigDefaultCLIPath && tenkiCLIMissing(err) {
-		// CLI installs from before the Luxor rebrand only provide the tenki command.
 		legacy, legacyErr := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: tenkiLegacyCLIPath, Args: args, Stdout: stdout, Stderr: stderr})
 		if !tenkiCLIMissing(legacyErr) {
 			result, err = legacy, legacyErr

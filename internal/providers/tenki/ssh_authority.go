@@ -92,8 +92,6 @@ func tenkiNativeCredentialContext(cfg core.Config) (tenkiCredentialContext, erro
 	return tenkiCredentialContext{key: key, endpoint: parsed}, nil
 }
 
-// tenkiNativeEnv matches the CLI's config.Getenv: LUXORAI_<name> when
-// non-blank, otherwise TENKI_<name>.
 func tenkiNativeEnv(name string) string {
 	if value := os.Getenv("LUXORAI_" + name); strings.TrimSpace(value) != "" {
 		return value
