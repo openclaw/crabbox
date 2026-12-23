@@ -111,8 +111,8 @@ func TestTouchDirectLeaseLabelsPreservesProviderMetadata(t *testing.T) {
 	}
 	got := TouchDirectLeaseLabels(labels, Config{TTL: time.Hour, IdleTimeout: time.Minute}, "worker busy", time.Now())
 	for key, value := range labels {
-		if got[key] != value {
-			t.Errorf("touch changed admitted provider metadata %s: got %q want %q", key, got[key], value)
+		if actual, ok := got[key]; !ok || actual != value {
+			t.Errorf("touch changed admitted provider metadata %s: got %q (present=%t), want %q", key, actual, ok, value)
 		}
 	}
 	if got["state"] != "worker_busy" || labels["state"] != "" {
