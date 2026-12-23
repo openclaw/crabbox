@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -382,6 +383,8 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 	}
 	fixture := newGitCoherenceFixture(t)
 	runGit(t, fixture.origin, "update-ref", "refs/pull/1/head", fixture.b)
+	runGit(t, fixture.origin, "config", "uploadpack.allowFilter", "true")
+	mainOnlyBlob := gitOutput(fixture.origin, "rev-parse", fixture.c+":tracked.txt")
 	spec := FreshPRSpec{Owner: "example", Repo: "repo", Number: 1}
 	for _, mode := range []string{"dash", "absolute"} {
 		t.Run(mode, func(t *testing.T) {
@@ -399,12 +402,24 @@ func TestRemoteFreshPRLiteralPaths(t *testing.T) {
 			mustWriteTestFile(t, filepath.Join(root, "keep"), "retained")
 			// Use Git's URL rewrite; clone, fetch, and checkout remain native and local.
 			gitConfig := filepath.Join(root, "gitconfig")
-			runGit(t, root, "config", "--file", gitConfig, "url."+fixture.origin+".insteadOf", "https://github.com/example/repo.git")
+			origin := url.URL{Scheme: "file", Path: filepath.ToSlash(fixture.origin)}
+			runGit(t, root, "config", "--file", gitConfig, "url."+origin.String()+".insteadOf", "https://github.com/example/repo.git")
 			out, err := runWorkspacePathCommand(t, root, remoteFreshPRCheckoutCommand(workdir, spec), "", "GIT_CONFIG_GLOBAL="+gitConfig)
 			if err != nil {
 				t.Errorf("fresh PR checkout: %v (%d diagnostic bytes)", err, len(out))
 			}
 			requireGitOutput(t, selected, fixture.b, "rev-parse", "HEAD")
+			requireGitOutput(t, selected, fixture.c, "rev-parse", "origin/main")
+			requireGitOutput(t, selected, fixture.b, "merge-base", "HEAD", "origin/main")
+			objects := exec.Command("git", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+			objects.Dir = selected
+			localObjects, err := objects.CombinedOutput()
+			if err != nil {
+				t.Fatalf("enumerate local objects: %v (%s)", err, localObjects)
+			}
+			if strings.Contains(string(localObjects), mainOnlyBlob) {
+				t.Fatal("fresh PR checkout fetched a blob only needed by the default branch")
+			}
 			requireWorkspaceFile(t, filepath.Join(selected, "tracked.txt"), "B\n")
 			requireWorkspaceFile(t, filepath.Join(root, "keep"), "retained")
 		})

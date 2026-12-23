@@ -16,6 +16,7 @@ import {
 import { codeOriginForLease } from "../src/code-origin";
 import { prepareCoordinatorRequest } from "../src/coordinator-entry";
 import { base64URL } from "../src/encoding";
+import { GitHubAuthorizationError } from "../src/github-membership";
 import { errorMessage, json, redactDiagnosticSecrets, requestOwner } from "../src/http";
 import { MISSING_ORG_KEY, requestOrg, requestOrgLabel } from "../src/org-identity";
 import type { Env } from "../src/types";
@@ -35,6 +36,56 @@ const allowGitHubMembership = {
 };
 
 describe("coordinator health", () => {
+  it("probes only the requested deployment and returns only the default Fleet version", async () => {
+    const version = { id: "worker", tag: "a".repeat(40) };
+    const old = { id: "fleet", tag: "b".repeat(40) };
+    const fetch = vi.fn<(request: Request) => Promise<Response>>(async () =>
+      Response.json({
+        ok: true,
+        fleet: "default",
+        version: { ...old, extra: "private" },
+        extra: "private",
+      }),
+    );
+    const idFromName = vi.fn<(name: string) => string>(() => "default");
+    const env = {
+      CF_VERSION_METADATA: version,
+      FLEET: { idFromName, get: () => ({ fetch }) },
+    } as unknown as Env;
+    const health = async (query = "") =>
+      (
+        await coordinator.fetch(
+          new Request("https://example.test/v1/health" + query, {
+            headers: {
+              authorization: "Bearer private",
+              cookie: "private",
+              "x-crabbox-owner": "private",
+            },
+          }),
+          env,
+        )
+      ).json();
+    const edge = { ok: true, service: "crabbox-coordinator", version };
+    expect(await health()).toEqual(edge);
+    expect(await health("?deployment=" + old.tag)).toEqual(edge);
+    expect(fetch).not.toHaveBeenCalled();
+    const query = "?deployment=" + version.tag;
+    expect(await health(query)).toEqual({ ...edge, fleetVersion: old });
+    expect(idFromName).toHaveBeenCalledWith("default");
+    const probe = fetch.mock.calls[0]![0];
+    expect(probe.url).toBe("https://crabbox.internal/v1/health");
+    expect([...probe.headers]).toEqual([]);
+    for (const reply of [
+      Response.json({ ok: true, fleet: "default" }),
+      Response.json({ ok: true, fleet: "other", version }),
+      new Response(null, { status: 503 }),
+    ]) {
+      fetch.mockResolvedValueOnce(reply);
+      // oxlint-disable-next-line no-await-in-loop -- exercise one simulated Fleet response per poll.
+      expect(await health(query)).toEqual({ ...edge, fleetVersion: null });
+    }
+  });
+
   it.each([undefined, { id: "version-id", tag: "commit-sha", timestamp: "2026-10-13T00:00:00Z" }])(
     "returns public, uncached health with available version metadata: %j",
     async (version) => {
@@ -56,6 +107,14 @@ describe("coordinator health", () => {
 });
 
 describe("coordinator auth", () => {
+  it("requires authentication for an exact admin lease read", async () => {
+    const result = await prepareCoordinatorRequest(
+      new Request("https://example.test/v1/admin/leases/cbx_abcdef123456"),
+      { CRABBOX_ADMIN_TOKEN: "fixture-admin" } as Env,
+    );
+    expect(result).toMatchObject({ authenticated: false, response: { status: 401 } });
+  });
+
   it.each(["/v1/admin/leases", "/v1/pool", "/v1/usage?scope=all"])(
     "keeps %s bearer-only for signed-in portal admins",
     async (path) => {
@@ -102,6 +161,65 @@ describe("coordinator auth", () => {
       expect(api.request.headers.get("x-crabbox-admin")).toBe("true");
     },
   );
+
+  it.each([
+    ["github:12345", true],
+    ["github:23456", true],
+    ["github:34567", false],
+  ])("applies the effective GitHub admin grant to %s", async (owner, admin) => {
+    const env = {
+      CRABBOX_SESSION_SECRET: "session-secret",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345,github:23456",
+    } as Env;
+    const token = await issueUserToken(env, {
+      owner,
+      ownerSource: "github-verified-email",
+      org: "example-org",
+      login: "example-user",
+      githubAccessToken: "github-access-token",
+    });
+    const request = new Request("https://example.test/v1/whoami", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const prepared = await prepareCoordinatorRequest(request, env, allowGitHubMembership);
+    if ("response" in prepared) throw new Error("member's GitHub token was rejected");
+    expect(prepared.request.headers.get("x-crabbox-admin")).toBe(String(admin));
+    expect(prepared.request.headers.get("x-crabbox-admin-grant-version")).toBe(
+      await adminGrantVersion(env),
+    );
+
+    const reducedEnv = { ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345" };
+    const removed = await prepareCoordinatorRequest(request, reducedEnv, allowGitHubMembership);
+    if ("response" in removed) throw new Error("member's GitHub token was rejected after removal");
+    expect(removed.request.headers.get("x-crabbox-admin")).toBe(String(owner === "github:12345"));
+    expect(removed.request.headers.get("x-crabbox-admin-grant-version")).toBe(
+      await adminGrantVersion(reducedEnv),
+    );
+
+    const denied = await prepareCoordinatorRequest(request, env, {
+      githubMembership: async () => {
+        throw new GitHubAuthorizationError("membership denied");
+      },
+    });
+    expect(denied).toMatchObject({ authenticated: false, response: { status: 401 } });
+  });
+
+  it("changes the bridge generation when the GitHub admin owner list changes", async () => {
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345,github:23456",
+    };
+    const version = await adminGrantVersion(env);
+    expect(
+      await adminGrantVersion({
+        ...env,
+        CRABBOX_GITHUB_ADMIN_OWNERS: "github:23456,github:12345,github:23456",
+      }),
+    ).toBe(version);
+    expect(
+      await adminGrantVersion({ ...env, CRABBOX_GITHUB_ADMIN_OWNERS: "github:12345" }),
+    ).not.toBe(version);
+  });
 
   it("keeps colliding org labels distinct after coordinator authentication", async () => {
     const sharedEnv = {
@@ -793,6 +911,7 @@ describe("coordinator auth", () => {
 
   it.each([
     ["GET", "/v1/admin/leases", "admin-secret", "true"],
+    ["GET", "/v1/admin/leases/cbx_abcdef123456", "admin-secret", "true"],
     ["GET", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
     ["POST", "/v1/leases/cbx_abcdef123456/cleanup", "shared-secret", "false"],
   ])(
@@ -1027,6 +1146,91 @@ describe("coordinator auth", () => {
       admin: true,
       owner: "operator@example.com",
     });
+  });
+
+  it("limits signed service access to one configured metrics read", async () => {
+    const policy = {
+      teamDomain: "pool-test.cloudflareaccess.com",
+      audience: "metrics-app",
+      clientID: "reader.access",
+      adapterID: "test-pool",
+      owner: "test-owner",
+      org: "demo",
+    };
+    const env = {
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: policy.adapterID,
+      CRABBOX_RUNTIME_ADAPTER_OWNER: policy.owner,
+      CRABBOX_RUNTIME_ADAPTER_ORG: policy.org,
+      CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify(policy),
+    } as Env;
+    const { jwt, publicJwk } = await accessJwt({
+      kid: "pool-key",
+      aud: policy.audience,
+      iss: "https://" + policy.teamDomain,
+      clientID: policy.clientID,
+    });
+    const mock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ keys: [publicJwk] }));
+    try {
+      const path = "/v1/metrics/pools";
+      const prepare = (target: string, config: Env, headers: Record<string, string> = {}) =>
+        prepareCoordinatorRequest(
+          new Request("https://example.test" + target, {
+            headers: { "cf-access-jwt-assertion": jwt, ...headers },
+          }),
+          config,
+        );
+      const mirror = `CF_Authorization=${jwt}`;
+      const accepted = await Promise.all([
+        prepare(path, env),
+        prepare(path, env, { cookie: mirror }),
+      ]);
+      for (const result of accepted) {
+        if (!("request" in result)) throw new Error("expected authorized scrape");
+        expect(result.request.url).toBe("https://crabbox.internal/v1/internal/pool-metrics");
+        expect([...result.request.headers]).toEqual([]);
+      }
+      const denied: Record<string, string>[] = [
+        { cookie: "" },
+        { cookie: "CF_Authorization=other" },
+        { cookie: `session=${jwt}` },
+        { cookie: `${mirror}; session=other` },
+        { cookie: `${mirror}; ${mirror}` },
+        { cookie: mirror, "cf-access-jwt-assertion": "" },
+        { cookie: "CF_Authorization=invalid", "cf-access-jwt-assertion": "invalid" },
+      ];
+      const rejected = await Promise.all(denied.map((headers) => prepare(path, env, headers)));
+      for (const result of rejected) expect(result).toMatchObject({ response: { status: 403 } });
+      await Promise.all(
+        [
+          { audience: "other" },
+          { clientID: "other" },
+          { owner: "other" },
+          { org: "other" },
+          { adapterID: "other" },
+        ].map(async (change) => {
+          expect(
+            await prepare(path, {
+              ...env,
+              CRABBOX_POOL_METRICS_ACCESS_JSON: JSON.stringify({ ...policy, ...change }),
+            }),
+          ).toMatchObject({ response: { status: 403 } });
+        }),
+      );
+      expect(await prepare(path, env, { authorization: "Bearer synthetic" })).toMatchObject({
+        response: { status: 403 },
+      });
+      expect(await prepare(path, env, { "cf-access-jwt-assertion": "invalid" })).toMatchObject({
+        response: { status: 403 },
+      });
+      expect(await prepare("/v1/internal/pool-metrics", env)).toMatchObject({
+        response: { status: 404 },
+      });
+      expect(await prepare(path + "?all=true", env)).toMatchObject({ response: { status: 404 } });
+    } finally {
+      mock.mockRestore();
+    }
   });
 
   it("uses Cloudflare Access identity only after verifying the Access JWT", async () => {
@@ -2374,7 +2578,8 @@ async function accessJwt(input: {
   kid: string;
   aud: string;
   iss: string;
-  email: string;
+  email?: string;
+  clientID?: string;
 }): Promise<{ jwt: string; publicJwk: JsonWebKey & { kid: string } }> {
   const keyPair = (await crypto.subtle.generateKey(
     {
@@ -2401,6 +2606,7 @@ async function accessJwt(input: {
       JSON.stringify({
         aud: input.aud,
         email: input.email,
+        common_name: input.clientID,
         exp: now + 300,
         iat: now,
         iss: input.iss,

@@ -103,8 +103,7 @@ matches the token in this precedence (`worker/src/auth.ts`):
    a check with a positive `Retry-After`, that coordinator instance defers fresh checks
    for the same signed credential for up to one hour. Other credentials can still verify. Legacy
    email-owned sessions are rejected and require a fresh login.
-   User tokens are non-admin unless their immutable owner matches
-   `CRABBOX_GITHUB_ADMIN_OWNERS`.
+   GitHub admin access requires a configured grant for the user's immutable owner.
 
 Anything else returns `401 unauthorized`.
 
@@ -305,7 +304,7 @@ smoke additionally proves the same route can lease, run, and release a real mach
 - The Access service token only clears Cloudflare Access; it is not a Crabbox admin token.
 - Trusted proxy identity is Node-only, CIDR-gated, and never grants admin.
 - Signed GitHub user tokens grant admin access only when their immutable owner
-  matches the coordinator's `CRABBOX_GITHUB_ADMIN_OWNERS` grant.
+  matches a configured GitHub admin grant.
 
 ## Related docs
 

@@ -162,34 +162,25 @@ func readLocalEffectiveBrevOrg() (brevOrg, bool, error) {
 		}
 		return brevOrg{ID: orgID, Name: orgID, IsActive: true}, true, nil
 	}
-	workspaceOrg, inWorkspace, err := readBrevWorkspaceOrg()
-	if err != nil {
-		return brevOrg{}, false, err
-	}
-	if inWorkspace {
-		return workspaceOrg, true, nil
-	}
-	return brevOrg{}, false, nil
+	workspaceOrg, inWorkspace := readBrevWorkspaceOrg()
+	return workspaceOrg, inWorkspace, nil
 }
 
-func readBrevWorkspaceOrg() (brevOrg, bool, error) {
+func readBrevWorkspaceOrg() (brevOrg, bool) {
 	data, err := os.ReadFile(brevWorkspaceMetaPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return brevOrg{}, false, nil
-	}
 	if err != nil {
-		return brevOrg{}, false, nil
+		return brevOrg{}, false
 	}
 	var meta brevWorkspaceMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
-		return brevOrg{}, false, nil
+		return brevOrg{}, false
 	}
 	meta.WorkspaceID = strings.TrimSpace(meta.WorkspaceID)
 	meta.OrganizationID = strings.TrimSpace(meta.OrganizationID)
 	if meta.WorkspaceID == "" || meta.OrganizationID == "" {
-		return brevOrg{}, false, nil
+		return brevOrg{}, false
 	}
-	return brevOrg{ID: meta.OrganizationID, Name: meta.OrganizationID, IsActive: true}, true, nil
+	return brevOrg{ID: meta.OrganizationID, Name: meta.OrganizationID, IsActive: true}, true
 }
 
 func readBrevCredentials() (brevCredentials, bool, error) {

@@ -155,6 +155,108 @@ atomically rotated token is never pinned in the relay process. Coordinator
 authentication may be a static login token or the normal shell-free
 token-command configuration.
 
+For unattended connectors, the coordinator can instead enable a dedicated
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` bound to one
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID` and the explicit
+`CRABBOX_RUNTIME_ADAPTER_OWNER` / `CRABBOX_RUNTIME_ADAPTER_ORG` service identity.
+Generate a fresh random 32-byte token encoded as 64 lowercase hexadecimal
+characters; inject it as a coordinator secret and supply it to this connector
+through its own normal config or token command. It authorizes the exact ticket POST for that ID and, when
+[pool metrics](../features/telemetry.md#one-scoped-adapter-pool) are enabled,
+a separate snapshot POST for the active generation. Both forbid query
+parameters. The connector credential never grants admin,
+workspace, proxy, or direct WebSocket access. The returned one-use ticket still
+opens the agent WebSocket. Keep the connector's config separate from lifecycle
+CLI credentials and the local `--token-file`; none of these credentials are
+interchangeable. See [Operational security](../security.md#coordinator-secrets-and-config)
+for configuration failures and rotation behavior.
+
+For a registered-adapter lifecycle pilot, a separate optional
+`CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` can use the same configured adapter ID
+and explicit service owner/org. Generate an independent 32-byte lowercase-hex
+secret and supply it only to the lifecycle process through its normal config
+or token command. Send requests to these exact URLs with no query or upgrade.
+
+- `PUT /v1/leases/{id}/registration` requires the configured `runtimeAdapterID`,
+  valid explicit `runtimeAdapterWorkspaceID` and `runtimeAdapterRegistrationID`,
+  and the existing matching adapter owner claim. The coordinator rejects
+  adoption of an unbound lease or another adapter or workspace binding.
+  Use a canonical provider name. A terminal binding needs a fresh generation,
+  and an active binding requires its current generation.
+- `POST /v1/leases/{id}/release` requires the exact lease ID, canonical
+  `expectedProvider`, and `runtimeAdapterDeleteCompletion` with the exact
+  `adapterID`, `workspaceID`, `registrationID`, and `status: "absent"`. Send this
+  only after the adapter has confirmed workspace deletion. The coordinator
+  records that completion for the matching generation. An unconfirmed release
+  returns a generation mismatch so the CLI can try an acknowledged generation
+  and retain its local retry state if completion still fails.
+
+Use the ordinary authenticated owner to inspect and recover the exact lease
+if a process loses its registration generation or cannot confirm deletion.
+Keep that recovery credential separate. Verify Worker and Fleet both support
+the new internal route before enabling the token. An older Fleet rejects
+that route, so release stays unconfirmed. Supply the token through the
+coordinator deployment owner.
+
+To disable both scoped roles, release and verify cleanup of their registered
+workspaces, then stop the connector. Follow the
+[coordinator deployment procedure](../operations.md#runtime-adapter-credential-deployment)
+to remove the source bundle and dispatch `disableScopedRuntimeAdapter` from
+the default branch. The workflow clears the adapter ID and verifies its
+absence on the serving version. Both token values remain reserved at ingress,
+so an overlapping value still fails broader authentication.
+
+### Private requester
+
+To restrict an adapter to one human, set the coordinator's
+`CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON` to one binding, for example
+`{"adapterID":"private-fixture","githubAccountID":9000000000001,"githubOrg":"fixture-org"}`.
+Use an immutable GitHub account ID and the exact GitHub organization. The
+requester uses a signed GitHub session for adapter status, workspace requests,
+and ordinary registered lease release. Set this value as a secret in the
+protected `coordinator` deployment environment. The connector and lifecycle
+roles continue to own registration and generation-fenced cleanup.
+
+After `crabbox login` to the configured coordinator, choose an explicit adapter
+and workspace:
+
+```sh
+crabbox adapter workspace create --adapter private-fixture --id build-fixture --runtime linux
+crabbox adapter workspace status --adapter private-fixture --id build-fixture
+crabbox adapter workspace release --adapter private-fixture --id build-fixture
+```
+
+If creation was interrupted, inspect that workspace ID before repeating the
+same create request. Release requires the workspace's registered lease and
+checks the exact adapter, workspace, provider, and generation. A
+`release-pending` response means deletion was accepted. Run status again or
+repeat the same release to confirm it has finished. The command leaves
+unregistered workspaces to their configured lifetime and reports that state.
+
+Enable this policy on an unused adapter ID. The coordinator records the
+restriction before admitting requests and records the private lease identity
+with its registration.
+Reconnect through the adapter-scoped connector to confirm the claim. Removing
+or changing the setting denies access to the previously bound adapter and its
+existing registered leases. To change the requester, use a new adapter ID and
+retain the old binding while its records exist. Use coordinator versions that
+enforce the durable binding whenever those records remain. Shared leases,
+ready-pool operations, and legacy lease bridges and run/control routes are
+unavailable for the restricted adapter.
+
+Switch an existing adapter in place only when its durable claim has the exact
+owner and organization configured for the connector. A mismatch returns
+`409 adapter_id_conflict` when the connector requests a ticket and persists
+across reconnects. If the claim differs or cannot be verified, keep the
+existing connection credential. Use a new adapter ID for a separate connector
+under the configured service identity. Keep the shared workspace service
+identity so existing workspaces remain accessible to their current owner.
+
+For `403 adapter_connector_scope_forbidden`, check that the connector's `--id`
+matches the configured ID and that the ticket URL has no query parameters.
+Verify the explicit service owner and organization, the connector token's
+format, and its separation from the coordinator's other secrets.
+
 The first ticket for a previously unused adapter ID creates a ten-minute
 provisional owner/org claim. A successful agent connection or registered lease
 binding makes that claim durable. Another normally authenticated owner may
@@ -195,6 +297,11 @@ Allowed operations are exactly:
 - `DELETE /v1/workspaces/{id}`
 - `POST /v1/workspaces/{id}/connections/desktop`
 - `POST /v1/workspaces/{id}/connections/native-vnc`
+
+Native VNC handoff tickets last up to 60 seconds. During an upgrade from
+v0.85.1, the new coordinator rejects outstanding tickets that lack the issuing
+grant. If handoff returns HTTP 401, request a fresh ticket for the same
+workspace and reconnect. The workspace and its lease stay available.
 
 There is no arbitrary URL, shell, argv, environment, file, or provider-command
 surface. Request and response bodies are UTF-8 strings bounded to 64 KiB.

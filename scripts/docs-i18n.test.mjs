@@ -35,6 +35,9 @@ test("site localization preserves executable examples and escapes translated tex
   const html = '<h1>Hello</h1><p>83 providers</p><input placeholder="Search"><pre data-copy-text="Hello"><code>Hello --id</code></pre><script>Hello</script><style>Hello</style>';
   assert.equal(localizeHTML(html, { Hello: "<Bonjour>", "{count} providers": "{count} fournisseurs", Search: "Recherche" }),
     '<h1>&lt;Bonjour&gt;</h1><p>83 fournisseurs</p><input placeholder="Recherche"><pre data-copy-text="Hello"><code>Hello --id</code></pre><script>Hello</script><style>Hello</style>');
+  const anchor = '<a href="#setup" aria-label="Anchor link">#</a>';
+  const messages = { "Anchor link": "Lien de section", "#setup": "#installation" };
+  assert.equal(localizeHTML(anchor, messages), '<a href="#setup" aria-label="Lien de section">#</a>');
 });
 
 test("unknown messages do not resolve inherited Object properties", () => {

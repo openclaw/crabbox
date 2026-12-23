@@ -50,7 +50,7 @@ func loadRunScript(path string, stdin bool, input io.Reader) (*RunScriptSpec, er
 		Source:     source,
 		Data:       data,
 		RemotePath: ".crabbox/scripts/" + name,
-		Shebang:    strings.HasPrefix(string(data), "#!"),
+		Shebang:    bytes.HasPrefix(data, []byte("#!")),
 	}, nil
 }
 
@@ -89,17 +89,13 @@ func runScriptForTarget(spec *RunScriptSpec, target SSHTarget) *RunScriptSpec {
 	return &updated
 }
 
-func uploadRunScript(ctx context.Context, target SSHTarget, workdir string, spec *RunScriptSpec) error {
-	return uploadRunScriptAfter(ctx, target, workdir, spec, "")
-}
-
 func uploadRunScriptAfter(ctx context.Context, target SSHTarget, workdir string, spec *RunScriptSpec, prepare string) error {
 	if spec == nil {
 		return nil
 	}
 	remote := remoteUploadRunScriptCommand(workdir, spec.RemotePath)
 	if isWindowsNativeTarget(target) {
-		remote = windowsRemoteUploadRunScriptCommand(workdir, spec.RemotePath)
+		remote = windowsRemoteUploadUTF8BOMFileCommand(workdir, spec.RemotePath)
 	}
 	if prepare != "" {
 		// Preparation previously had no stdin; login hooks must not consume script bytes.
@@ -110,7 +106,7 @@ func uploadRunScriptAfter(ctx context.Context, target SSHTarget, workdir string,
 	for attempt := 0; attempt < 2; attempt++ {
 		stdout.Reset()
 		stderr.Reset()
-		err = runSSHInput(ctx, target, remote, bytes.NewReader(spec.Data), &stdout, &stderr)
+		err = runSSHInputStream(ctx, target, remote, bytes.NewReader(spec.Data), &stdout, &stderr)
 		if err == nil || !shouldRetrySSHPort(err) || attempt == 1 {
 			break
 		}
@@ -139,10 +135,6 @@ func remoteUploadRunScriptCommand(workdir, remotePath string) string {
 	return remotePOSIXControlCommand(script)
 }
 
-func windowsRemoteUploadRunScriptCommand(workdir, remotePath string) string {
-	return windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath)
-}
-
 func windowsRemoteUploadUTF8BOMFileCommand(workdir, remotePath string) string {
 	script := `$ErrorActionPreference = "Stop"
 Set-Location -LiteralPath ` + psQuote(workdir) + `
@@ -168,15 +160,22 @@ if ($hasBom) {
 	return PowershellCommand(script)
 }
 
-func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string) string {
+func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string, startup ...sshCommandStartup) string {
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
+	body := `exec "$@"`
+	if !script.Shebang {
+		body = `exec bash "$@"`
+	}
+	if len(startup) > 0 {
+		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
+	}
 	// Uploaded scripts retain their login startup directory semantics.
 	if script.Shebang {
-		b.WriteString(remotePortableShellInvocation(`exec "$@"`, nil))
+		b.WriteString(remotePortableShellInvocation(body))
 	} else {
 		b.WriteString("bash -lc ")
-		b.WriteString(shellQuote(`exec bash "$@"`))
+		b.WriteString(shellQuote(body))
 		b.WriteString(" bash")
 	}
 	b.WriteByte(' ')
@@ -192,11 +191,11 @@ func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, e
 	return b.String() + ")"
 }
 
-func windowsRemoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string) string {
+func windowsRemoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script *RunScriptSpec, args []string, startup ...sshCommandStartup) string {
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
 	command := []string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.RemotePath}
-	writeWindowsCommandInvocation(&b, append(command, args...))
+	writeWindowsCommandInvocation(&b, append(command, args...), startup...)
 	return PowershellCommand(b.String())
 }
 

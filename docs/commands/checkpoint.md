@@ -305,6 +305,10 @@ waiting for readiness. If the process is interrupted during that wait, the
 checkpoint remains available for `inspect --verify` and provider cleanup;
 do not submit a replacement capture just because the wait was interrupted.
 
+Direct Hetzner forks clear the copied Tailscale identity on first boot.
+Snapshots taken from leases without the startup guard rely on early cloud-init
+ordering. See [Hetzner native checkpoints](../providers/hetzner.md#native-checkpoints).
+
 ### Replayable source retirement
 
 Before scrubbing a source, check `providers describe <provider> --json` for
@@ -807,6 +811,11 @@ deregistering the AMI. If deletion is interrupted or a snapshot cannot be
 removed, retry the same checkpoint deletion to finish its recorded cleanup.
 An unavailable backing mapping or failed discovery retains the checkpoint;
 it does not count as completed cleanup.
+
+For brokered AWS forks from disk snapshots, the coordinator records temporary
+AMI cleanup before registration. If provisioning is interrupted, maintenance
+retries the deregistration and preserves the backing snapshot. Checkpoint
+deletion reports `checkpoint_in_use` while the cleanup record is unresolved.
 
 Direct Azure OS-disk deletion requires the ARM resource ID and Azure `uniqueId`
 saved when the snapshot was captured. Crabbox reads the current snapshot before

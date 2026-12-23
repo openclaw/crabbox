@@ -323,7 +323,7 @@ func TestConfirmedAbsentClaimRemovalRequiresDirectorySyncAndRetriesAfterDeletion
 		t.Fatal(err)
 	}
 	syncErr := errors.New("claim directory sync unavailable")
-	err = removeLeaseClaimIfUnchangedAfterWithSync(leaseID, expected, nil, func(string) error { return syncErr })
+	err = cleanupLeaseClaimIfUnchangedAfterWithSync(leaseID, expected, true, nil, func(string) error { return syncErr })
 	if err == nil || !strings.Contains(err.Error(), syncErr.Error()) {
 		t.Fatalf("claim removal error=%v", err)
 	}
@@ -385,6 +385,18 @@ func TestWriteLeaseClaimAtomicDurableDoesNotSyncExistingAncestors(t *testing.T) 
 	if !reflect.DeepEqual(synced, want) {
 		t.Fatalf("synced=%q want %q", synced, want)
 	}
+}
+
+func mutateLeaseClaimGuardedDurableWithSync(leaseID string, guard func(leaseClaim, bool) error, mutate func(*leaseClaim) error, syncDirectory func(string) error) error {
+	_, err := transactLeaseClaim(leaseID, leaseClaimTransaction{
+		guard:         guard,
+		mutate:        mutate,
+		revision:      claimRevisionBeforeAction,
+		publication:   claimSkipEmpty,
+		directory:     claimDirectoryDurableNamespace,
+		syncDirectory: syncDirectory,
+	})
+	return err
 }
 
 func TestDurableGuardedClaimWriteSyncsOnlyCreatedNamespaceParents(t *testing.T) {
@@ -2362,6 +2374,19 @@ func TestClaimLeaseTargetForRepoConfigScopeReplacingEndpointClearsPublishedRoute
 	}
 }
 
+func UpdateLeaseClaimCacheVolumes(leaseID string, specs []string) error {
+	if leaseID == "" {
+		return nil
+	}
+	return mutateLeaseClaim(leaseID, func(claim *leaseClaim) error {
+		if claim.LeaseID == "" {
+			return nil
+		}
+		claim.CacheVolumes = append([]string(nil), specs...)
+		return nil
+	})
+}
+
 func TestClaimLeaseForRepoProviderScopePondEndpointStoresInitialClaim(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := filepath.Join(t.TempDir(), "repo")
@@ -2492,6 +2517,16 @@ func TestLeaseClaimConcurrentMutationsRemainAtomic(t *testing.T) {
 	}
 }
 
+func claimLeaseForRepoConfig(leaseID, slug string, cfg Config, repoRoot string, idleTimeout time.Duration, reclaim bool) error {
+	provider, staticDetails := claimProviderDetailsForConfig(cfg)
+	return claimLeaseForRepoProviderScopePondDetailsMetadata(leaseID, slug, provider, providerClaimScope(provider, cfg), cfg.Pond, staticDetails, repoRoot, idleTimeout, reclaim, claimMetadata{
+		legacyRepoRoot:  cfg.claimLegacyRoot,
+		idlePolicy:      claimIdlePolicyForConfig(cfg),
+		setCacheVolumes: true,
+		cacheVolumes:    CacheVolumeStickyDiskSpecs(cfg.Cache.Volumes),
+	})
+}
+
 func TestClaimLeaseForRepoConfigScopesProviderClaims(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	repo := filepath.Join(t.TempDir(), "repo")
@@ -2567,6 +2602,10 @@ func TestClaimLeaseForRepoConfigScopesProviderClaims(t *testing.T) {
 	if claim.Provider != "gcp" || claim.ProviderScope != "project:project-a" {
 		t.Fatalf("gcp alias claim scope=%#v", claim)
 	}
+}
+
+func claimLeaseForRepo(leaseID, slug, repoRoot string, idleTimeout time.Duration, reclaim bool) error {
+	return ClaimLeaseForRepoProvider(leaseID, slug, "", repoRoot, idleTimeout, reclaim)
 }
 
 func TestClaimLeaseForRepoRejectsOtherRepoUnlessReclaimed(t *testing.T) {

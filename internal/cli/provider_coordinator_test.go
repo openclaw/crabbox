@@ -1109,6 +1109,51 @@ func TestCoordinatorFixedAcquireUsesRequestedIDAndJoinsProvisioning(t *testing.T
 	}
 }
 
+func TestCoordinatorRegionBoundAcceptanceBeforeReadiness(t *testing.T) {
+	const id = "cbx_abcdef123456"
+	interval := coordinatorCreateLeaseRecoveryInterval
+	coordinatorCreateLeaseRecoveryInterval = time.Millisecond
+	t.Cleanup(func() { coordinatorCreateLeaseRecoveryInterval = interval })
+	for _, test := range []struct {
+		name, id, provider, region string
+		accepted                   bool
+	}{
+		{"readiness failure", id, "aws", "eu-west-1", true},
+		{"missing provider", id, "", "eu-west-1", false},
+		{"wrong provider", id, "azure", "eu-west-1", false},
+		{"wrong region", id, "aws", "us-east-1", false},
+		{"wrong lease", "cbx_111111111111", "aws", "eu-west-1", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				state := "provisioning"
+				if r.Method == http.MethodGet {
+					state = "failed"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"lease": CoordinatorLease{
+					ID: test.id, Provider: test.provider, Region: test.region, State: state,
+				}})
+			}))
+			defer server.Close()
+			cfg := baseConfig()
+			cfg.Provider, cfg.AWSRegion, cfg.awsRegionOnly = "aws", "eu-west-1", true
+			var stderr bytes.Buffer
+			backend := &coordinatorLeaseBackend{
+				cfg: cfg, coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client()},
+				rt: Runtime{Stderr: &stderr},
+			}
+			_, err := backend.createCoordinatorLeaseWithProgressMode(t.Context(), cfg, "ssh-ed25519 test", false, id, "bound", true)
+			if err == nil {
+				t.Fatal("expected provision or identity failure")
+			}
+			const receipt = "region-bound allocation accepted: lease=" + id + " region=eu-west-1"
+			if strings.Contains(stderr.String(), receipt) != test.accepted {
+				t.Fatalf("unexpected acceptance output: %s", stderr.String())
+			}
+		})
+	}
+}
+
 func TestCoordinatorAcquireRetainsCurrentProvisioningTiming(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fake ssh helper requires a unix-like host")

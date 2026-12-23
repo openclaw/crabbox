@@ -75,6 +75,7 @@ type SSHTarget struct {
 	NoControlMaster        bool
 	ownerControlPath       string // Control-only master, separate from workload channels.
 	ownerControlPersist    bool   // Lease cleanup owns this control-only connection.
+	leaseID                string // Resolved lease; lets an external transport owner resolve it too.
 	DisableHostKeyChecking bool
 	NetworkKind            NetworkMode
 	SSHConfigProxy         bool
@@ -338,6 +339,9 @@ func prepareSSHConnection(ctx context.Context, target SSHTarget) error {
 		if err := target.PrepareConnection(ctx); err != nil {
 			return sshPreparationError{err}
 		}
+	}
+	if err := ensureOwnedSSHControlMaster(ctx, target); err != nil {
+		return sshPreparationError{err}
 	}
 	return nil
 }
@@ -926,7 +930,7 @@ if ($LASTEXITCODE -ne 0) { throw "npm readiness failed" }
 if (-not (Test-Path -LiteralPath ` + psQuote(targetWindowsReadyRoot(target)) + `)) { throw "work root missing" }`)
 	}
 	if target.TargetOS == targetMacOS {
-		return sshReadyCommand(SSHTarget{}) + " && " + remotePortableShellInvocation("node --version >/dev/null && npm --version >/dev/null", nil)
+		return sshReadyCommand(SSHTarget{}) + " && " + remotePortableShellInvocation("node --version >/dev/null && npm --version >/dev/null")
 	}
 	return "test -x /usr/local/bin/crabbox-ready && /usr/local/bin/crabbox-ready >/tmp/crabbox-ready.log 2>&1"
 }
@@ -1017,10 +1021,27 @@ func resolveSSHPortNoInput(ctx context.Context, target *SSHTarget, connectTimeou
 	return err
 }
 
+type sshBeforeDispatch struct {
+	readExpiry func(context.Context) (time.Time, error)
+	admit      func(context.Context) (started, done func(), err error)
+	command    func(sshCommandStartup) string
+	retry      func() error
+}
+
+var errSSHDispatchGrantChanged = errors.New("SSH dispatch grant changed during preparation")
+
+type sshCommandStartup struct {
+	marker  string
+	expires time.Time
+	guarded bool
+}
+
 type sshTransportPreparation struct {
 	// retirementUnconfirmed records dispatch evidence independently of joined errors.
 	retirementUnconfirmed bool
 	dispatched            bool
+	beforeDispatch        *sshBeforeDispatch
+	startup               sshCommandStartup
 	command               string
 	setupMarker           string
 	direct                io.ReadSeeker
@@ -1123,11 +1144,7 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 	if p.stage != nil {
 		p.retirementUnconfirmed = true
 		p.stage.setupMarker = p.setupMarker
-		err := p.stage.run(ctx, target, connectTimeout, connectionAttempts, stdout, stderr)
-		// Staged errors may leave work beyond the SSH process; only its full
-		// successful completion currently supplies retirement evidence.
-		p.retirementUnconfirmed = err != nil
-		return err
+		return p.stage.run(ctx, target, connectTimeout, connectionAttempts, stdout, stderr, p)
 	}
 	if err := resolveSSHPortNoInput(ctx, target, connectTimeout, connectionAttempts, stderr); err != nil {
 		return err
@@ -1147,6 +1164,44 @@ func (p *sshTransportPreparation) run(ctx context.Context, target *SSHTarget, co
 }
 
 func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget, connectTimeout, connectionAttempts string, stdout, stderr io.Writer, captureLocalDiagnostics bool) (muxFailure bool, err error) {
+	var started, done func()
+	defer func() {
+		if done != nil {
+			done()
+		}
+	}()
+	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr, func() {
+		if started != nil {
+			started()
+		}
+	})
+	beforeStart := func() error {
+		if p.beforeDispatch != nil {
+			if p.beforeDispatch.readExpiry != nil {
+				expires, err := p.beforeDispatch.readExpiry(ctx)
+				if err != nil {
+					return sshPreparationError{err}
+				}
+				if !isWindowsNativeTarget(target) {
+					expires = expires.Truncate(time.Second)
+				}
+				if expires.Before(p.startup.expires) || !time.Now().Before(p.startup.expires) {
+					return sshPreparationError{errSSHDispatchGrantChanged}
+				}
+			}
+			var err error
+			if p.beforeDispatch.admit != nil {
+				started, done, err = p.beforeDispatch.admit(ctx)
+			}
+			if err != nil {
+				return sshPreparationError{err}
+			}
+		}
+		if quiescent, _ := ctx.Value(workspaceOwnerSettlementKey{}).(*bool); quiescent != nil {
+			*quiescent = false
+		}
+		return nil
+	}
 	if s, _ := ctx.Value(nativeConversationKey{}).(*nativeConversation); s != nil && s.usable() && nativeRuntimeRouteKey(s.target) == nativeRuntimeRouteKey(target) {
 		input, err := p.reset()
 		if err != nil {
@@ -1162,9 +1217,13 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		if err != nil {
 			return false, err
 		}
-		out, diagnostic, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
-		p.dispatched, p.retirementUnconfirmed = true, true
-		err = s.call(ctx, p.command, input, size, p.native != nil, out, diagnostic)
+		err = s.call(ctx, p.command, input, size, p.native != nil, stdout, stderr, func(context.Context) error {
+			if err := beforeStart(); err != nil {
+				return err
+			}
+			p.dispatched, p.retirementUnconfirmed = true, true
+			return nil
+		})
 		if s.usable() {
 			p.retirementUnconfirmed = false
 		}
@@ -1226,7 +1285,6 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 			p.retirementUnconfirmed = false
 		}
 	}()
-	stdout, stderr, finish := workspaceOwnerSetupStreams(p.setupMarker, stdout, stderr)
 	defer func() {
 		err = finish(err)
 		var setupErr *workspaceOwnerSetupError
@@ -1235,9 +1293,9 @@ func (p *sshTransportPreparation) runOnce(ctx context.Context, target SSHTarget,
 		}
 	}()
 	if captureLocalDiagnostics {
-		return runSSHCommandWithLocalDiagnostics(cmd, stdout, stderr)
+		return runSSHCommandWithLocalDiagnostics(cmd, stdout, stderr, beforeStart)
 	}
-	return false, runSSHCommand(cmd, stdout, stderr)
+	return false, runSSHCommand(cmd, stdout, stderr, beforeStart)
 }
 
 func (p *sshTransportPreparation) reset() (io.Reader, error) {
@@ -1297,12 +1355,48 @@ func executeSSH(ctx context.Context, target *SSHTarget, remote string, input io.
 
 // executeSSHWithRetirement keeps remote lifetime evidence separate from local
 // diagnostics and spool errors. An owner cleanup failure remains conservative.
-func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer) (retirementUnconfirmed bool, err error) {
+func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
+	for {
+		retirementUnconfirmed, err = executeSSHDispatch(ctx, target, remote, input, size, limit, connectTimeout, attempts, stdout, stderr, beforeDispatch...)
+		if retirementUnconfirmed || !errors.Is(err, errSSHDispatchGrantChanged) {
+			return retirementUnconfirmed, err
+		}
+		if err := context.Cause(ctx); err != nil {
+			return false, err
+		}
+	}
+}
+
+func executeSSHDispatch(ctx context.Context, target *SSHTarget, remote string, input io.ReadSeeker, size int64, limit sshCommandLimit, connectTimeout, attempts string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (retirementUnconfirmed bool, err error) {
 	var inputSize *int64
 	if input != nil {
 		inputSize = &size
 	}
-	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize)
+	var startup sshCommandStartup
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil {
+		nonce, err := randomHex(16)
+		if err != nil {
+			return false, sshPreparationError{err}
+		}
+		startup.marker = workspaceOwnerSetupPrefix + nonce
+		if beforeDispatch[0].readExpiry != nil {
+			startup.expires, err = beforeDispatch[0].readExpiry(ctx)
+			if err != nil {
+				return false, sshPreparationError{err}
+			}
+			if !isWindowsNativeTarget(*target) {
+				startup.expires = startup.expires.Truncate(time.Second)
+			}
+			if !time.Now().Before(startup.expires) {
+				return false, sshPreparationError{&workspaceOwnerSetupError{phase: "lease", cause: Exit(7, "The command did not start because the lease has ended. Try again with a new lease.")}}
+			}
+		}
+	}
+	if len(beforeDispatch) > 0 && beforeDispatch[0] != nil && beforeDispatch[0].command != nil {
+		remote = beforeDispatch[0].command(startup)
+		startup.guarded = true
+	}
+	prepared, err := prepareWorkspaceOwnerRemote(ctx, *target, remote, inputSize, startup)
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
@@ -1317,8 +1411,27 @@ func executeSSHWithRetirement(ctx context.Context, target *SSHTarget, remote str
 	if err != nil {
 		return false, sshPreparationError{err}
 	}
-	transport.setupMarker = prepared.setupMarker
+	transport.setupMarker = blank(prepared.setupMarker, startup.marker)
+	transport.startup = startup
+	if len(beforeDispatch) > 0 {
+		transport.beforeDispatch = beforeDispatch[0]
+	}
 	err = transport.execute(ctx, target, limit, connectTimeout, attempts, stdout, stderr)
+	var setup *workspaceOwnerSetupError
+	if !transport.retirementUnconfirmed && errors.As(err, &setup) && setup.phase == "lease" && transport.beforeDispatch != nil && transport.beforeDispatch.readExpiry != nil {
+		expires, readErr := transport.beforeDispatch.readExpiry(ctx)
+		if !isWindowsNativeTarget(*target) {
+			expires = expires.Truncate(time.Second)
+		}
+		if readErr == nil && expires.After(startup.expires) && time.Now().Before(expires) {
+			if transport.beforeDispatch.retry != nil {
+				if retryErr := transport.beforeDispatch.retry(); retryErr != nil {
+					return false, errors.Join(err, retryErr)
+				}
+			}
+			err = sshPreparationError{errSSHDispatchGrantChanged}
+		}
+	}
 	return transport.retirementUnconfirmed, err
 }
 
@@ -1436,7 +1549,7 @@ func runSSHStream(ctx context.Context, target SSHTarget, remote string, stdout, 
 	return code
 }
 
-func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer) (code int, err error) {
+func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, stdout, stderr io.Writer, beforeDispatch ...*sshBeforeDispatch) (code int, err error) {
 	// Some streaming callers retain only the exit code. Report proven setup
 	// failures here, once, without changing workload stderr or exit semantics.
 	defer func() {
@@ -1451,7 +1564,7 @@ func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, st
 		}
 		err = errors.Join(err, writeErr)
 	}()
-	err = executeSSH(ctx, &target, remote, nil, 0, 0, "10", "3", stdout, stderr)
+	_, err = executeSSHWithRetirement(ctx, &target, remote, nil, 0, sshCommandLimit{}, "10", "3", stdout, stderr, beforeDispatch...)
 	var preparation sshPreparationError
 	if errors.As(err, &preparation) {
 		return 7, err
@@ -1470,8 +1583,8 @@ func runSSHStreamResult(ctx context.Context, target SSHTarget, remote string, st
 	return code, err
 }
 
-func runSSHCommand(cmd *exec.Cmd, stdout, stderr io.Writer) error {
-	return runCommandWithPlatformStreams(cmd, stdout, stderr)
+func runSSHCommand(cmd *exec.Cmd, stdout, stderr io.Writer, beforeStart ...func() error) error {
+	return runCommandWithPlatformStreams(cmd, stdout, stderr, beforeStart...)
 }
 
 func sameCommandStreamWriter(left, right io.Writer) bool {
@@ -1599,10 +1712,6 @@ func sshArgs(target SSHTarget, remote string) []string {
 	return sshArgsWithOptions(target, remote, "10", "3")
 }
 
-func sshArgsNoInput(target SSHTarget, remote string) []string {
-	return sshArgsNoInputWithOptions(target, remote, "10", "3")
-}
-
 func shouldRetrySSHPort(err error) bool {
 	var setupErr *workspaceOwnerSetupError
 	if errors.As(err, &setupErr) {
@@ -1639,10 +1748,18 @@ func sshForwardingDenyArgs() []string {
 	}
 }
 
+// sharedSSHControl reports whether ordinary SSH arguments multiplex through
+// sshControlPath. Windows OpenSSH does not support Unix domain sockets for
+// connection multiplexing; ControlMaster causes "getsockname failed: Not a
+// socket" errors.
+func sharedSSHControl(target SSHTarget) bool {
+	return runtime.GOOS != "windows" && !target.AuthSecret && !target.NoControlMaster &&
+		!target.AuthoritativeKnownHosts && target.SSHConfigFile == ""
+}
+
 func reusableLeaseSSHControl(target SSHTarget) bool {
-	return runtime.GOOS != "windows" && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
-		!target.AuthSecret && !target.NoControlMaster && !target.AuthoritativeKnownHosts &&
-		!target.SSHConfigProxy && target.SSHConfigFile == "" && target.SSHConfigData == nil && target.ProxyCommand == ""
+	return sharedSSHControl(target) && target.TargetOS != targetWindows && sshControlLeaseDirectory(target) != "" &&
+		!target.SSHConfigProxy && target.SSHConfigData == nil && target.ProxyCommand == ""
 }
 
 func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts string) []string {
@@ -1664,28 +1781,20 @@ func sshBaseArgsWithOptions(target SSHTarget, connectTimeout, connectionAttempts
 	if target.ownerControlPath != "" {
 		master, persist := "no", "no"
 		if target.ownerControlPersist {
-			master, persist = "auto", "10m"
+			master, persist = sshControlPersistence()
 		}
 		args = append(args, "-o", "ControlMaster="+master, "-o", "ControlPersist="+persist, "-o", "ControlPath="+target.ownerControlPath)
-	} else if target.AuthSecret || target.NoControlMaster || target.AuthoritativeKnownHosts || target.SSHConfigFile != "" {
-		args = append(args,
-			"-o", "ControlMaster=no",
-			"-o", "ControlPath=none",
-			"-o", "ControlPersist=no",
-		)
-	} else if runtime.GOOS == "windows" {
-		// Windows OpenSSH does not support Unix domain sockets for
-		// connection multiplexing; ControlMaster causes
-		// "getsockname failed: Not a socket" errors.
+	} else if !sharedSSHControl(target) {
 		args = append(args,
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ControlPersist=no",
 		)
 	} else {
+		master, persist := sshControlPersistence()
 		args = append(args,
-			"-o", "ControlMaster=auto",
-			"-o", "ControlPersist=10m",
+			"-o", "ControlMaster="+master,
+			"-o", "ControlPersist="+persist,
 			"-o", "ControlPath="+sshControlPath(target),
 		)
 	}
@@ -2398,14 +2507,17 @@ func remoteCommand(workdir string, env map[string]string, command []string) stri
 	return remoteCommandWithEnvFiles(workdir, env, nil, command)
 }
 
-func remoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string) string {
-	return remotePortableWorkloadCommand(workdir, env, envFiles, `exec "$@"`, command)
+func remoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string, startup ...sshCommandStartup) string {
+	return remotePortableWorkloadCommand(workdir, env, envFiles, `exec "$@"`, command, startup...)
 }
 
-func remotePortableWorkloadCommand(workdir string, env map[string]string, envFiles []string, body string, arguments []string) string {
+func remotePortableWorkloadCommand(workdir string, env map[string]string, envFiles []string, body string, arguments []string, startup ...sshCommandStartup) string {
+	if len(startup) > 0 {
+		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
+	}
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
-	b.WriteString(remotePortableShellInvocation(remoteBashLoginScript(body), nil))
+	b.WriteString(remotePortableShellInvocation(remoteBashLoginScript(body)))
 	b.WriteString(` "$1"`)
 	for _, argument := range arguments {
 		b.WriteByte(' ')
@@ -2414,7 +2526,7 @@ func remotePortableWorkloadCommand(workdir string, env map[string]string, envFil
 	return b.String() + ")"
 }
 
-func remotePortableShellInvocation(body string, arguments []string) string {
+func remotePortableShellInvocation(body string) string {
 	var b strings.Builder
 	// Resolve Bash after applying the command environment. Never retry a user
 	// workload based on its exit code: 127 can be the workload's own result.
@@ -2422,10 +2534,6 @@ func remotePortableShellInvocation(body string, arguments []string) string {
 	b.WriteString("/bin/sh -c ")
 	b.WriteString(shellQuote(script))
 	b.WriteString(" sh")
-	for _, word := range arguments {
-		b.WriteByte(' ')
-		b.WriteString(shellQuote(word))
-	}
 	return b.String()
 }
 
@@ -2442,7 +2550,10 @@ func remoteShellCommand(workdir string, env map[string]string, script string) st
 	return remoteShellCommandWithEnvFiles(workdir, env, nil, script)
 }
 
-func remoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string) string {
+func remoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string, startup ...sshCommandStartup) string {
+	if len(startup) > 0 {
+		script = commandWithStartup(SSHTarget{TargetOS: targetLinux}, script, startup[0])
+	}
 	var b strings.Builder
 	writeRemoteCommandPrefix(&b, workdir, env, envFiles)
 	fmt.Fprintf(&b, "bash -lc %s bash \"$1\")", shellQuote(remoteBashLoginScript(script)))
@@ -2502,13 +2613,6 @@ func writeRemoteCommandPrefix(b *strings.Builder, workdir string, env map[string
 	}
 }
 
-func singleEnvFile(envFile string) []string {
-	if strings.TrimSpace(envFile) == "" {
-		return nil
-	}
-	return []string{envFile}
-}
-
 func shellWords(words []string) []string {
 	out := make([]string, 0, len(words))
 	for _, w := range words {
@@ -2529,7 +2633,7 @@ func remoteMkdir(workdir string) string {
 func remoteResetWorkdir(workdir string) string {
 	parent := filepath.ToSlash(filepath.Dir(workdir))
 	script := "set -eu\n" + remoteMkdir(parent) + "\nrm -rf -- " + shellPathQuote(workdir) + "\n" + remoteMkdir(workdir)
-	return remotePortableShellInvocation(script, nil)
+	return remotePortableShellInvocation(script)
 }
 
 func remoteExactGitRootFunction() string {
@@ -2685,7 +2789,7 @@ if ! { ` + seed + `; } >/dev/null 2>"$transport_error"; then
 fi
 printf 'crabbox-git-seed phase=checkout\n' >&2
 # Use Git baseline modes; the later sync preserves explicit local permissions.
-(umask 022; ` + checkoutGit + ` -C "$tmp" checkout --quiet --detach ` + shellQuote(plan.Target) + `)
+(umask ` + plan.seedUmask() + `; ` + checkoutGit + ` -C "$tmp" checkout --quiet --detach ` + shellQuote(plan.Target) + `)
 printf 'crabbox-git-seed phase=verify\n' >&2
 [ "$(git -C "$tmp" rev-parse --verify HEAD^{commit})" = ` + shellQuote(plan.Target) + ` ]
 cd "$tmp"
@@ -2758,7 +2862,7 @@ func remoteInvalidateSyncFingerprintForTarget(target SSHTarget, workdir string, 
 		return PowershellCommand("exit 0")
 	}
 	metadataScript := remoteSyncMetaDirScript()
-	shellCommand := func(script string) string { return remotePortableShellInvocation(script, nil) }
+	shellCommand := func(script string) string { return remotePortableShellInvocation(script) }
 	if plainManifest {
 		metadataScript = remotePlainManifestGitFunction() + remotePlainManifestSyncMetaDirScript()
 		shellCommand = remoteHermeticPOSIXControlCommand
@@ -2973,7 +3077,7 @@ fi
 	if hermetic {
 		return remoteHermeticPOSIXControlCommand(script)
 	}
-	return remotePortableShellInvocation(script, nil)
+	return remotePortableShellInvocation(script)
 }
 
 func syncManifestInputForTarget(target SSHTarget, manifestData, deletedData []byte) string {
@@ -3046,7 +3150,7 @@ with open(sys.argv[2], "wb") as handle:
 `
 	mkdir, pythonCommand := "mkdir -p ", "python3 -c "
 	metadataScript, cleanup := remoteSyncMetaDirScript(), remoteSyncAbandonedMetadataCleanup()
-	shellCommand := func(script string) string { return remotePortableShellInvocation(script, nil) }
+	shellCommand := func(script string) string { return remotePortableShellInvocation(script) }
 	if plainManifest {
 		mkdir, pythonCommand = "/bin/mkdir -p -- ", "/usr/bin/python3 -c "
 		metadataScript = remotePlainManifestGitFunction() + remotePlainManifestSyncMetaDirScript()

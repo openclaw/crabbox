@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,7 +79,7 @@ func TestFilesystemArtifactSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer second.Close()
-				data[0] ^= 0xff // The producer still owns its original buffer.
+				data[0] ^= 0xff
 				if got := first.Identity(); got != (Identity{Target: target, ProtocolVersion: "1", Size: int64(len(want)), SHA256: digest(want), Capability: Filesystem, BuildID: buildID}) {
 					t.Fatalf("filesystem identity: %+v", got)
 				}
@@ -113,6 +115,14 @@ func manifestBytes(t *testing.T, m manifest) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func OpenLocal(ctx context.Context, manifestPath, controllerPath string, target Target, expectedProtocol string) (*Artifact, error) {
+	set, err := OpenLocalSet(ctx, manifestPath, controllerPath, expectedProtocol)
+	if err != nil {
+		return nil, err
+	}
+	return set.Open(ctx, target)
 }
 
 func TestOpenLocal(t *testing.T) {
@@ -233,14 +243,49 @@ func TestOpenLocal(t *testing.T) {
 		}
 		a.Close()
 	})
-	t.Run("snapshot_both_targets", func(t *testing.T) {
+	t.Run("independent_streams", func(t *testing.T) {
 		dir, m := makePack(t)
-		name := filepath.Join(dir, "runtime.json")
-		writeFile(t, name, manifestBytes(t, m))
-		set, err := OpenLocalSet(t.Context(), name, filepath.Join(dir, "controller"), "CBX-REMOTE-1")
+		path := filepath.Join(dir, "runtime.json")
+		writeFile(t, path, manifestBytes(t, m))
+		set, err := OpenLocalSet(t.Context(), path, filepath.Join(dir, "controller"), "CBX-REMOTE-1")
 		if err != nil {
 			t.Fatal(err)
 		}
+		target := Target{"linux", "amd64"}
+		first, err := set.Open(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := set.Open(t.Context(), target)
+		if err != nil {
+			first.Close()
+			t.Fatal(err)
+		}
+		defer second.Close()
+		var prefix [1]byte
+		_, readErr := io.ReadFull(first, prefix[:])
+		position, seekErr := second.Seek(0, io.SeekCurrent)
+		closeErr := first.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("first stream: read %v, close %v", readErr, closeErr)
+		}
+		if seekErr != nil || position != 0 {
+			t.Errorf("second stream offset after first read: got %d, want 0, err %v", position, seekErr)
+		}
+		got, err := io.ReadAll(second)
+		if err != nil || !bytes.Equal(got, amd64) {
+			t.Fatalf("second stream after closing first: got %d bytes, want %d, err %v", len(got), len(amd64), err)
+		}
+	})
+	t.Run("snapshot_both_targets", func(t *testing.T) {
+		dir, m := makePack(t)
+		t.Chdir(dir)
+		writeFile(t, "runtime.json", manifestBytes(t, m))
+		set, err := OpenLocalSet(t.Context(), "runtime.json", "controller", "CBX-REMOTE-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(t.TempDir())
 		for _, arch := range []string{"amd64", "arm64"} {
 			a, err := set.Open(t.Context(), Target{"linux", arch})
 			if err != nil {
@@ -267,7 +312,6 @@ func TestOpenLocal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The new manifest adds arm64 and changes the existing amd64 mapping.
 		m.Artifacts[0].Path = "new-amd64-location"
 		writeFile(t, name, manifestBytes(t, m))
 		a, err := set.Open(t.Context(), Target{"linux", "amd64"})
@@ -419,7 +463,7 @@ func TestBuildInfoPolicy(t *testing.T) {
 	valid := func() *debug.BuildInfo {
 		return &debug.BuildInfo{Path: runtimePackage, Main: debug.Module{Version: "(devel)"}, Settings: []debug.BuildSetting{{Key: "GOOS", Value: "linux"}, {Key: "GOARCH", Value: "amd64"}, {Key: "CGO_ENABLED", Value: "0"}, {Key: "vcs.modified", Value: "true"}}}
 	}
-	if err := validateBuildInfo(valid(), Target{"linux", "amd64"}); err != nil {
+	if err := validatePackageBuildInfo(valid(), Target{"linux", "amd64"}, runtimePackage); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -437,7 +481,7 @@ func TestBuildInfoPolicy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b := valid()
 			tt.change(b)
-			if err := validateBuildInfo(b, Target{"linux", "amd64"}); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err := validatePackageBuildInfo(b, Target{"linux", "amd64"}, runtimePackage); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want %q", err, tt.want)
 			}
 		})
@@ -448,6 +492,33 @@ func TestMetadataReadLimit(t *testing.T) {
 	r := &metadataReader{context.Background(), bytes.NewReader([]byte("fixture")), 3}
 	if _, err := r.ReadAt(make([]byte, 4), 0); err == nil {
 		t.Fatal("expected read limit error")
+	}
+}
+
+func TestELFSharedLibraryPolicy(t *testing.T) {
+	const nameTable = "\x00libfixture.so\x00"
+	const headerSize, sectionSize, entrySize = 64, 64, 16
+	const dynamicOffset = headerSize + 3*sectionSize
+	header := elf.Header64{
+		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+		Type:  uint16(elf.ET_DYN), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+		Ehsize: headerSize, Shoff: headerSize, Shentsize: sectionSize, Shnum: 3,
+	}
+	sections := [3]elf.Section64{
+		{},
+		{Type: uint32(elf.SHT_DYNAMIC), Off: dynamicOffset, Size: 2 * entrySize, Link: 2, Addralign: 8, Entsize: entrySize},
+		{Type: uint32(elf.SHT_STRTAB), Off: dynamicOffset + 2*entrySize, Size: uint64(len(nameTable)), Addralign: 1},
+	}
+	entries := [2]elf.Dyn64{{Tag: int64(elf.DT_NEEDED), Val: 1}, {Tag: int64(elf.DT_NULL)}}
+	var image bytes.Buffer
+	for _, part := range []any{header, sections, entries} {
+		if err := binary.Write(&image, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image.WriteString(nameTable)
+	if err := inspectFormat(bytes.NewReader(image.Bytes()), Target{"linux", "amd64"}); err == nil || !strings.Contains(err.Error(), "ELF requires shared libraries") {
+		t.Fatalf("shared library dependency: %v", err)
 	}
 }
 
@@ -499,6 +570,9 @@ func TestMarshalLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		t.Fatal("manifest is missing its trailing newline")
+	}
 	reversed := []ArtifactInput{inputs[1], inputs[0]}
 	other, err := MarshalLocal(context.Background(), dir, filepath.Join(dir, "controller"), reversed, "CBX-REMOTE-1")
 	if err != nil || !bytes.Equal(other, data) {
@@ -511,6 +585,9 @@ func TestMarshalLocal(t *testing.T) {
 	m, err := readManifest(filepath.Join(dir, "runtime.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(m.Artifacts) != 2 || m.Artifacts[0].Arch != "amd64" || m.Artifacts[1].Arch != "arm64" {
+		t.Fatalf("unexpected artifact order: %v", m.Artifacts)
 	}
 	if m.ControllerSHA256 != digest(controller) {
 		t.Fatalf("controller digest: got %s", m.ControllerSHA256)
@@ -592,7 +669,13 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := MarshalCapabilities(t.Context(), dir, controller, inputs)
+	reordered := slices.Clone(inputs)
+	slices.Reverse(reordered)
+	for i, in := range reordered {
+		reordered[i].Capabilities = slices.Clone(in.Capabilities)
+		slices.Reverse(reordered[i].Capabilities)
+	}
+	again, err := MarshalCapabilities(t.Context(), dir, controller, reordered)
 	if err != nil || !bytes.Equal(data, again) {
 		t.Fatalf("deterministic manifest: %v", err)
 	}
@@ -652,7 +735,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := OpenCapabilitySet(t.Context(), manifestPath, controller, required); err == nil {
 		t.Fatal("v1 inferred filesystem capability")
 	}
-	// A partial operator pack need not provide the official six-target inventory.
 	partial, err := MarshalCapabilities(t.Context(), dir, controller, inputs[:1])
 	if err != nil {
 		t.Fatal(err)
@@ -665,7 +747,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := partialSet.Open(t.Context(), Target{"windows", "amd64"}); err == nil {
 		t.Fatal("missing target admitted")
 	}
-	// The existing snapshot continues to select its original six entries.
 	a, err = set.Open(t.Context(), Target{"windows", "arm64"})
 	if err != nil {
 		t.Fatal(err)

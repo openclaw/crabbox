@@ -2374,6 +2374,7 @@ func TestRunSourceIntentSurvivesNativeShell(t *testing.T) {
 }
 
 func TestCompactJSONRequestEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "ctx")
 	const base = "https://api.example.test/base"
@@ -2398,11 +2399,11 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 			httpClient := &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, endpoint, tc.want, headers)
-				return nil, errors.New("synthetic-transport-stop")
+				return nil, transportErr
 			})}
 			c := &client{base: base, apiKey: "synthetic-token", http: httpClient}
-			err := c.doJSON(ctx, http.MethodPost, path, nil, tc.body, nil)
-			if err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+			err := c.doJSON(ctx, http.MethodPost, path, tc.body, nil)
+			if !errors.Is(err, transportErr) || calls != 1 {
 				t.Fatalf("error=%v calls=%d", err, calls)
 			}
 		})
@@ -2410,6 +2411,7 @@ func TestCompactJSONRequestEnvelope(t *testing.T) {
 }
 
 func TestCompactJSONExecStreamEnvelope(t *testing.T) {
+	transportErr := errors.New("synthetic-transport-stop")
 	ctx := context.Background()
 	calls := 0
 	headers := http.Header{}
@@ -2418,10 +2420,10 @@ func TestCompactJSONExecStreamEnvelope(t *testing.T) {
 	c := &client{base: "https://api.example.test/base", apiKey: "synthetic-token", http: &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		testutil.RequireRequestEnvelope(t, req, ctx, http.MethodPost, "https://api.example.test/base/v2/box/box%20one/exec-stream", `{"command":["sh","-c","\u003c\u0026\u003e"],"folder":"/work"}`, headers)
-		return nil, errors.New("synthetic-transport-stop")
+		return nil, transportErr
 	})}}
 	code, err := c.ExecStream(ctx, "box one", "<&>", " /work ", io.Discard)
-	if code != 0 || err == nil || !strings.Contains(err.Error(), "synthetic-transport-stop") || calls != 1 {
+	if code != 0 || !errors.Is(err, transportErr) || calls != 1 {
 		t.Fatalf("code=%d error=%v calls=%d", code, err, calls)
 	}
 }

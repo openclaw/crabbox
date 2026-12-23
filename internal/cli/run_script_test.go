@@ -324,7 +324,7 @@ func TestWindowsRemoteRunScriptCommandUsesPowerShellFile(t *testing.T) {
 }
 
 func TestWindowsRemoteUploadRunScriptWritesUTF8BOMBytes(t *testing.T) {
-	got := windowsRemoteUploadRunScriptCommand(`C:\crabbox\repo`, `.crabbox\scripts\abc-script.ps1`)
+	got := windowsRemoteUploadUTF8BOMFileCommand(`C:\crabbox\repo`, `.crabbox\scripts\abc-script.ps1`)
 	decoded := decodePowerShellCommand(t, got)
 	for _, want := range []string{
 		`Set-Location -LiteralPath 'C:\crabbox\repo'`,

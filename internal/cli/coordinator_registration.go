@@ -218,7 +218,7 @@ func (a App) registerCoordinatorLeaseBestEffort(ctx context.Context, cfg Config,
 		return coord.RegisterLease(callCtx, lease.LeaseID, registration)
 	}
 	registered, err := register()
-	if adapterMode && runtimeAdapterRegistrationReplay(err) {
+	if adapterMode && coordinatorResponseErrorCode(err, 409) == "runtime_adapter_registration_replayed" {
 		registrationID, rotateErr := stageRuntimeAdapterRegistrationReplacement(
 			lease.LeaseID,
 			&lease.Server,
@@ -449,14 +449,6 @@ func acknowledgeRuntimeAdapterRegistrationID(leaseID string, server *Server, reg
 	})
 }
 
-func runtimeAdapterRegistrationReplay(err error) bool {
-	return coordinatorResponseErrorCode(err, 409) == "runtime_adapter_registration_replayed"
-}
-
-func runtimeAdapterDeleteCompletionMismatch(err error) bool {
-	return coordinatorResponseErrorCode(err, 409) == "runtime_adapter_delete_completion_mismatch"
-}
-
 func (a App) coordinatorRegistrationWarning(leaseID string, err error) {
 	if a.Stderr == nil {
 		return
@@ -573,7 +565,7 @@ func (a App) completeRuntimeAdapterDeleteAfterConfirmedAbsence(ctx context.Conte
 		if err == nil || isCoordinatorNotFound(err) {
 			return nil
 		}
-		if runtimeAdapterDeleteCompletionMismatch(err) {
+		if coordinatorResponseErrorCode(err, 409) == "runtime_adapter_delete_completion_mismatch" {
 			continue
 		}
 		return err

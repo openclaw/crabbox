@@ -101,10 +101,6 @@ func awsLinuxAMIQueryForOS(value string, architecture string) (name string, labe
 	return spec.AWSName, spec.AWSLabel, nil
 }
 
-func osImageDefaultProviderImages(value string) (hetzner, azure, gcp, linode, docker, container string, err error) {
-	return osImageDefaultProviderImagesForArchitecture(value, ArchitectureAMD64)
-}
-
 func osImageDefaultProviderImagesForArchitecture(value string, architecture string) (hetzner, azure, gcp, linode, docker, container string, err error) {
 	spec, err := osImageSpecFor(value)
 	if err != nil {

@@ -33,7 +33,9 @@ func awsUserData(cfg Config, publicKey string) string {
 			sandboxBootstrap += `    crabbox_install_packages bubblewrap
     runuser -u ` + shellQuote(cfg.SSHUser) + ` -- timeout 15s /usr/bin/bwrap --unshare-user --unshare-net --ro-bind / / -- /bin/true`
 		}
-		return cloudInitWithExtras(cfg, publicKey, aptConfig, sandboxBootstrap, awsLinuxWorkloadTempFile(cfg))
+		return cloudInitWithExtras(cfg, publicKey, cloudInitExtras{
+			config: aptConfig, bootstrap: sandboxBootstrap, writeFiles: awsLinuxWorkloadTempFile(cfg),
+		})
 	}
 }
 
@@ -46,32 +48,44 @@ func awsLinuxWorkloadTempFile(cfg Config) string {
 }
 
 func cloudInit(cfg Config, publicKey string) string {
-	return cloudInitWithExtras(cfg, publicKey, "", "", "")
+	return cloudInitWithExtras(cfg, publicKey, cloudInitExtras{})
 }
 
-func cloudInitWithExtras(cfg Config, publicKey, additionalConfig, additionalBootstrap, additionalWriteFiles string) string {
+type cloudInitExtras struct {
+	config          string
+	bootcmd         string
+	beforeBootstrap string
+	bootstrap       string
+	writeFiles      string
+}
+
+func cloudInitWithExtras(cfg Config, publicKey string, extras cloudInitExtras) string {
 	portLines := ""
 	for _, port := range sshPortCandidates(cfg.SSHPort, cfg.SSHFallbackPorts) {
 		portLines += fmt.Sprintf("      Port %s\n", port)
 	}
 	readyChecks := cloudInitOptionalReadyChecks(cfg)
-	writeFiles := additionalWriteFiles + cloudInitOptionalWriteFiles(cfg)
+	writeFiles := extras.writeFiles + cloudInitOptionalWriteFiles(cfg)
 	bootstrap := cloudInitOptionalBootstrap(cfg)
-	if additionalBootstrap != "" {
+	if extras.bootstrap != "" {
 		if bootstrap != "" {
 			bootstrap += "\n"
 		}
-		bootstrap += additionalBootstrap
+		bootstrap += extras.bootstrap
 	}
-	yamlSSHUser := yamlInlineString(cfg.SSHUser)
-	yamlPublicKey := yamlInlineString(publicKey)
+	bootcmd := sharedLinuxBootstrapStart()
+	if extras.bootcmd != "" {
+		bootcmd += "\n" + extras.bootcmd
+	}
+	yamlSSHUser := strconv.Quote(cfg.SSHUser)
+	yamlPublicKey := strconv.Quote(publicKey)
 	shellSSHUser := shellQuote(cfg.SSHUser)
 	shellWorkRoot := shellQuote(cfg.WorkRoot)
 	// Optional services retain cloud-final ordering; the minimal path finishes early.
 	finish := "    retry /usr/local/lib/crabbox-ready-checks\n    touch /var/lib/crabbox/bootstrapped\n"
 	core := `    #!/bin/bash
     exec > >(tee -a /var/log/cloud-init-output.log) 2>&1
-` + indentCloudInitRuncmd(sharedLinuxBootstrapPrelude()) + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + indentCloudInitRuncmd(linuxMinimalReadinessBootstrap) + "\n" + fmt.Sprintf(`    mkdir -p %[1]s /var/cache/crabbox/pnpm /var/cache/crabbox/npm
+` + indentCloudInitRuncmd(extras.beforeBootstrap) + indentCloudInitRuncmd(sharedLinuxBootstrapPrelude()) + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + indentCloudInitRuncmd(linuxMinimalReadinessBootstrap) + "\n" + fmt.Sprintf(`    mkdir -p %[1]s /var/cache/crabbox/pnpm /var/cache/crabbox/npm
 `, shellWorkRoot) + indentCloudInitRuncmd(sharedLinuxOwnershipRepair(cfg.SSHUser, []string{cfg.WorkRoot, "/var/cache/crabbox"})) + `    install -d /var/lib/crabbox
 ` + indentCloudInitRuncmd(sharedLinuxSSHRestart()) + cloudInitEarlyBootstrap(cfg) + "\n"
 	final := "    systemctl start crabbox-bootstrap.service\n"
@@ -148,7 +162,7 @@ runcmd:
     bash -euxo pipefail <<'BOOT'
 %[8]s
     BOOT
-`, yamlSSHUser, yamlPublicKey, shellWorkRoot, portLines, readyChecks, writeFiles, shellSSHUser, final, indentCloudInitScriptFile(core), indentCloudInitRuncmd(sharedLinuxBootstrapStart()), additionalConfig, workspaceAfter)
+`, yamlSSHUser, yamlPublicKey, shellWorkRoot, portLines, readyChecks, writeFiles, shellSSHUser, final, indentCloudInitScriptFile(core), indentCloudInitRuncmd(bootcmd), extras.config, workspaceAfter)
 
 }
 
@@ -170,10 +184,6 @@ func LinuxAptQuiesce() string {
 // Call after bootcmd, where waiting on systemd boot ordering is safe.
 func LinuxAptWait() string {
 	return sharedLinuxAptWait()
-}
-
-func yamlInlineString(value string) string {
-	return strconv.Quote(value)
 }
 
 func windowsUserData(cfg Config, publicKey string) string {
@@ -1105,7 +1115,7 @@ func GnomeDesktopThemeScript() string {
 
 func managedWindowsDesktopBootstrapPowerShell(user string) string {
 	return `param([string]$userPassword)
-` + windowsBootstrapUtilitiesPowerShell() + tightVNCReconcilePowerShell() + managedWindowsDesktopAutoLogonSecretPowerShell() + `
+` + sharedWindowsUtilities() + tightVNCReconcilePowerShell() + managedWindowsDesktopAutoLogonSecretPowerShell() + `
 $user = ` + psQuote(user) + `
 $base = "C:\ProgramData\crabbox"
 $setupCompletePath = Join-Path $base "desktop-setup-complete"
@@ -1311,9 +1321,5 @@ func WindowsNodeBaselinePowerShell() string {
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-` + windowsBootstrapUtilitiesPowerShell() + sharedWindowsNodeInstall()
-}
-
-func windowsBootstrapUtilitiesPowerShell() string {
-	return sharedWindowsUtilities()
+` + sharedWindowsUtilities() + sharedWindowsNodeInstall()
 }

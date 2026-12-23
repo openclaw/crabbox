@@ -423,10 +423,6 @@ func (a App) resolveLeaseTargetWithRequestConfig(ctx context.Context, cfg *Confi
 	return a.resolveSSHTargetWithRequestConfig(ctx, cfg, req, false)
 }
 
-func (a App) resolveLoginTargetWithRequestConfig(ctx context.Context, cfg *Config, req ResolveRequest) (Server, SSHTarget, string, error) {
-	return a.resolveSSHTargetWithRequestConfig(ctx, cfg, req, true)
-}
-
 func (a App) resolveSSHTargetWithRequestConfig(ctx context.Context, cfg *Config, req ResolveRequest, allowLoginOnly bool) (Server, SSHTarget, string, error) {
 	lease, err := a.resolveSSHLeaseWithRequestConfig(ctx, cfg, req, allowLoginOnly)
 	if err != nil {

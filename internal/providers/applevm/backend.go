@@ -821,7 +821,7 @@ func (b *backend) runHelperJSONInput(ctx context.Context, helperPath string, arg
 	result, err := b.rt.Exec.Run(ctx, core.LocalCommandRequest{
 		Name:              helperPath,
 		Args:              args,
-		Env:               appleVMHelperEnv(helperPath),
+		Env:               appleVMHelperEnv(),
 		Stdin:             stdin,
 		CancelGracePeriod: helperCancelGracePeriod,
 	})
@@ -837,7 +837,7 @@ func (b *backend) runHelperJSONInput(ctx context.Context, helperPath string, arg
 	return nil
 }
 
-func appleVMHelperEnv(helperPath string) []string {
+func appleVMHelperEnv() []string {
 	env := []string{
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
 		"LC_ALL=C",

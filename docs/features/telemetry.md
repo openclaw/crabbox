@@ -121,6 +121,61 @@ compute, and a terminal summary can include samples uploaded only at finish.
 - **`/portal/runs/{run-id}`** renders a compact load/memory/disk panel from the
   current snapshot, memory and disk deltas, and the sample count.
 
+## Compare AWS Linux lease sizes
+
+From a source checkout, pipe a bounded admin listing into the offline report.
+Keep the raw listing private. The script reads stdin and emits JSON totals by
+EC2 instance type. It never contacts AWS or changes leases.
+
+```sh
+crabbox admin leases --json --limit 500 | node scripts/aws-lease-sizing.mjs
+```
+
+Add `--by-outcome` to the Node command to split each instance type by terminal
+`state` and the `keep` value in the supplied JSON. Compare released and expired
+leases separately before prioritizing smaller machines.
+
+The report groups missing or non-boolean input values under `keep: null` only
+when the supplied JSON preserves them. The CLI pipeline above decodes `keep`
+as a Go boolean. It exports missing and null values as `false` and rejects
+strings. A `false` group therefore includes any missing or null values from
+the coordinator. Warmup defaults to keeping a lease, and release can update
+the flag. The final value cannot identify who requested retention or prove
+abandonment. An expired lease can still have cleanup pending.
+
+`inputLeases` counts every supplied row. Groups count released or expired
+AWS Linux leases with a creation timestamp, a recognized instance size and
+an EC2 instance ID in `cloudID`. The report accepts managed leases, including
+older records without a lifecycle field. Registered machines and requests
+canceled before allocation stay outside the groups. An allocated lease with
+no telemetry still counts toward its group's `leases`. These are lease counts,
+so one instance can appear in multiple leases. A limited listing can miss
+earlier leases and their samples.
+
+- Compare `measuredLeases` with `leases` first. The script counts distinct
+  complete Linux samples and needs three per lease with a consistent CPU count.
+  It reports the nearest-rank 90th percentile of each lease's highest sampled
+  one-minute load and memory percentage. Load includes tasks waiting on I/O.
+- `sampleSpanVCPUHours` sums each measured lease's first-to-last sample
+  interval times its logical CPU count. The ring can omit early work and
+  include idle gaps. Use this to prioritize benchmarks. Billing and CPU
+  utilization require separate measurements.
+- `halfSizeBenchmarkLeases` counts measured leases worth testing at half the
+  CPU and memory. Both peaks must stay at or below 37.5% of the original
+  capacity (load divided by logical CPUs, and memory percentage). This leaves
+  a nominal 25% margin at half size. The screen requires at least two CPUs,
+  two minutes of samples, no gaps over 90 seconds, and samples within three
+  minutes of both creation and recorded cleanup. Invalid samples and conflicting
+  snapshots at the same timestamp disqualify the lease.
+- Sort by `halfSizeBenchmarkSpanVCPUHours` to prioritize instance types.
+  This is the original sample span for those candidates. It cannot predict
+  savings, shorter runtimes or the availability of an equivalent smaller type.
+  Benchmark the same work on both sizes before changing a default.
+
+The report does not infer repeat requests or safe reuse. The admin listing
+can give different organizations the same display label, and `createdAt`
+records lease admission before EC2 allocation.
+
 ## Limits and thresholds
 
 - Sampler timeout: 5 seconds per collection.
@@ -161,3 +216,69 @@ Related docs:
 - [History and logs](history-logs.md)
 - [Observability](../observability.md)
 - [Source map](../source-map.md)
+
+## Coordinator capacity
+
+Set `CRABBOX_OWNER_METRICS=true` to enable `GET /v1/metrics` for a signed
+GitHub requester. The response contains Prometheus gauges for that owner's
+active leases, effective lease limit, admission decision and observation time.
+The limit is a quota. Zero follows the capacity API's unlimited convention.
+Queries cannot select another owner or scope. A failed capacity read returns
+an error instead of a partial count. No provider calls run during a scrape.
+
+### One scoped adapter pool
+
+Use a dedicated Cloudflare Access application for exactly `GET /v1/metrics/pools`.
+Allow a single service identity. Keep its secret on the scraper. Send the
+service token headers without browser cookies. The coordinator verifies
+the signed Access assertion and accepts a single `CF_Authorization` cookie
+only when it exactly matches that header.
+
+Configure the coordinator deployment secret `CRABBOX_POOL_METRICS_ACCESS_JSON` with a separate
+audience from interactive sign-in. To pin the full identity, supply all six
+fields below. Deployment checks the adapter ID, owner and organization
+against the registered connector.
+
+```json
+{"teamDomain":"demo.cloudflareaccess.com","audience":"example-app","clientID":"example.access","adapterID":"example","owner":"service","org":"example"}
+```
+
+To follow the registered owner and organization for a fixed adapter ID,
+use this form in the managed deployment workflow.
+
+```json
+{"teamDomain":"demo.cloudflareaccess.com","audience":"example-app","clientID":"example.access","adapterID":"example","bindToConnector":true}
+```
+
+The workflow requires the same adapter ID on every deployment. A missing
+connector or a different ID stops deployment. If the connector changes
+owner or organization under the same ID, the next deployment grants the
+reader access to that new identity. Use the six-field form to prevent this.
+For direct Worker configuration, always provide the six-field form.
+
+Set `CRABBOX_ADAPTER_METRICS_FILE` on the connecting adapter only. Have a local
+observer atomically replace this regular file (0600 or 0400, at most 16 KiB)
+every 30 seconds after a complete observation. Use Unix seconds and integer counts.
+
+```json
+{"observedAt":1800000000,"capacity":{"workers":8,"fresh":7,"paused":1,"slots":16,"assigned":4,"cores":128,"memoryBytes":274877906944}}
+```
+
+The relay sends a version 1 `telemetry.snapshot` with a per-connection sequence
+via a separate HTTPS POST to `/v1/adapters/{id}/snapshot`. A random generation
+sent at WebSocket upgrade binds each upload to the current scoped connector.
+The generation is an identifier. Each POST also requires connector authentication
+and an enabled pool grant. A three-second timeout drops the current upload.
+The next tick reads the latest file. No sample uses the workspace socket.
+
+Check `crabbox_adapter_connected` and `crabbox_pool_snapshot_fresh` before
+using capacity. Missing, disconnected or expired samples omit capacity gauges.
+The latest observation expires after 90 seconds. Reconnection or coordinator
+eviction requires a fresh report. Slots describe configuration. Assigned VMs
+do not establish scheduler availability.
+
+To revoke access, disable the Access grant, deploy with the pool secret set
+to the literal `disabled` and remove the adapter file setting on the next
+connector rollout. Set the independent owner metrics variable to `false`
+to revoke that route. The managed coordinator workflow sends explicit off values when these
+inputs are absent. For manual deployments, revoke both bindings explicitly.

@@ -109,7 +109,7 @@ func writeControllerRecoveryTestIdentity(t *testing.T, pid int, nonce, bootID st
 	}
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	dir := controllerChildStateDirectory(statePath)
-	if err := ensureControllerStateDirectory(dir); err != nil {
+	if err := ensureControllerStateDirectoryWithSync(dir, syncControllerDirectory); err != nil {
 		t.Fatal(err)
 	}
 	identityPath := filepath.Join(dir, nonce+".json")

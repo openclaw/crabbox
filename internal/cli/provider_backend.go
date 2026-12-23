@@ -1007,7 +1007,7 @@ const (
 	// while a hybrid backend may delegate ordinary commands.
 	FeatureSSHScriptRun Feature = "ssh-script-run"
 	// FeatureClaimExec requires ExecLeaseClaimResolver, private POSIX SSH execution,
-	// and provider-owned idle activity that does not require exclusive claim writes.
+	// and, where needed, provider-owned idle activity without exclusive claim writes.
 	FeatureClaimExec Feature = "claim-exec"
 	// FeatureFixedLeaseID advertises caller-supplied idempotent lease IDs.
 	FeatureFixedLeaseID Feature = "fixed-lease-id"
@@ -1852,16 +1852,6 @@ func registeredProviders() []Provider {
 		return providers[i].Spec().Name < providers[j].Spec().Name
 	})
 	return providers
-}
-
-// RegisteredProviderNames returns the canonical names of every registered provider.
-func RegisteredProviderNames() []string {
-	providers := registeredProviders()
-	names := make([]string, 0, len(providers))
-	for _, provider := range providers {
-		names = append(names, provider.Spec().Name)
-	}
-	return names
 }
 
 func normalizeProviderName(name string) string {

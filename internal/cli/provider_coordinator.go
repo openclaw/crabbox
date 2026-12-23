@@ -679,6 +679,9 @@ func (b *coordinatorLeaseBackend) createCoordinatorLeaseWithProgressMode(ctx con
 	if err := b.validateCoordinatorLeaseCreateResult(cfg, lease, leaseID); err != nil {
 		return CoordinatorLease{}, err
 	}
+	if cfg.awsRegionOnly {
+		fmt.Fprintf(b.rt.Stderr, "region-bound allocation accepted: lease=%s region=%s\n", lease.ID, cfg.AWSRegion)
+	}
 	if lease.State == "provisioning" {
 		// Rebinding only confirms the operation. Readiness uses the original deadline.
 		lease, err = b.waitForCoordinatorLeaseActivation(createCtx, cfg, lease.ID, lease, observe)
@@ -712,7 +715,9 @@ func qualifyCoordinatorCreationRejection(cfg Config, leaseID string, err error) 
 		return nil
 	}
 	path := "/v1/leases/" + leaseID
-	if hasCapacityMinimums(cfg) {
+	if cfg.awsRegionOnly {
+		path += "/region-bound"
+	} else if hasCapacityMinimums(cfg) {
 		path += "/resource-constrained"
 	}
 	if response.Path != path {
@@ -755,6 +760,14 @@ func (b *coordinatorLeaseBackend) validateCoordinatorLeaseCreateResult(cfg Confi
 	}
 	if err := b.validateCoordinatorLeaseProviderIdentity(lease); err != nil {
 		return err
+	}
+	if cfg.awsRegionOnly {
+		if lease.Provider != "aws" {
+			return Exit(4, "region-bound lease %s must return an explicit AWS provider", lease.ID)
+		}
+		if !strings.EqualFold(lease.Region, cfg.AWSRegion) {
+			return Exit(4, "coordinator lease region mismatch: requested=%s returned=%s lease=%s", cfg.AWSRegion, lease.Region, lease.ID)
+		}
 	}
 	if lease.TargetOS != "" && cfg.TargetOS != "" && !strings.EqualFold(lease.TargetOS, cfg.TargetOS) {
 		return Exit(4, "coordinator lease target mismatch: requested=%s returned=%s lease=%s", cfg.TargetOS, lease.TargetOS, lease.ID)
@@ -1218,26 +1231,6 @@ func (b *coordinatorLeaseBackend) adminListClient() (*CoordinatorClient, error) 
 	cfg.CoordTokenCommand = nil
 	coord, _, err := newCoordinatorClient(cfg)
 	return coord, err
-}
-
-func (b *coordinatorLeaseBackend) listMachines(ctx context.Context) ([]CoordinatorMachine, map[string]struct{}, error) {
-	coord, err := b.adminListClient()
-	if err != nil {
-		return nil, nil, err
-	}
-	machines, err := coord.Pool(ctx, b.cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	activeLeases, truncated, err := coord.ActiveAdminLeases(ctx)
-	if err != nil {
-		fmt.Fprintf(b.rt.Stderr, "warning: active lease lookup failed; orphan status unavailable: %v\n", err)
-		return machines, nil, nil
-	}
-	if truncated {
-		fmt.Fprintln(b.rt.Stderr, "warning: active lease lookup reached the legacy coordinator limit; orphan status may be incomplete")
-	}
-	return machines, activeCoordinatorLeaseIDs(activeLeases), nil
 }
 
 func (b *coordinatorLeaseBackend) allowListLeasesFallback(adminErr error) error {

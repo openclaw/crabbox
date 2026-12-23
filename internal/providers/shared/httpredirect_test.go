@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"testing"
@@ -97,6 +98,27 @@ func TestSecureHTTPClientPreservesOriginalCheckRedirect(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("original redirect policy was not called")
+	}
+}
+
+func TestSecureHTTPClientPreservesLastResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			t.Error("client followed redirect")
+		}
+		http.Redirect(w, r, "/next", http.StatusFound)
+	}))
+	defer server.Close()
+	source := server.Client()
+	source.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := SecureHTTPClient(source, mustParseURL(t, server.URL), func(*url.URL) error { return errors.New("unexpected origin") })
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d", resp.StatusCode)
 	}
 }
 

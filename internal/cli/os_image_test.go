@@ -146,7 +146,7 @@ func TestContainerDefaultsUseReviewedMultiPlatformReferences(t *testing.T) {
 			cfg := baseConfig()
 			cfg.OSImage, cfg.Architecture = selector, arch
 			cfg.architectureExplicit = true
-			applyOSImageProviderDefaults(&cfg, false)
+			applyOSImageProviderDefaults(&cfg)
 			for _, image := range []string{cfg.LocalContainer.Image, cfg.AppleContainer.Image} {
 				if !regexp.MustCompile(`^docker[.]io/library/ubuntu@sha256:[a-f0-9]{64}$`).MatchString(image) {
 					t.Fatalf("%s/%s container default is not immutable: %q", selector, arch, image)
@@ -162,7 +162,7 @@ func TestContainerDefaultsUseReviewedMultiPlatformReferences(t *testing.T) {
 		cfg.LocalContainer.Image, cfg.AppleContainer.Image = custom, custom
 		cfg.localContainerImageExplicit, cfg.appleContainerImageExplicit = true, true
 		cfg.OSImage = "ubuntu:24.04"
-		applyOSImageProviderDefaults(&cfg, false)
+		applyOSImageProviderDefaults(&cfg)
 		if cfg.LocalContainer.Image != custom || cfg.AppleContainer.Image != custom {
 			t.Fatal("explicit custom image replaced by catalog default")
 		}

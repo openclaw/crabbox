@@ -51,7 +51,7 @@ func TestRemoteFreshPRCheckoutCommand(t *testing.T) {
 		Number: 66278,
 	})
 	for _, want := range []string{
-		"git clone --quiet --filter=blob:none",
+		"git clone --quiet --filter=blob:none --no-checkout",
 		"https://github.com/example-org/my-app.git",
 		"git fetch --quiet origin",
 		"pull/66278/head:crabbox-pr-66278",
@@ -73,7 +73,7 @@ func TestWindowsRemoteFreshPRCheckoutCommand(t *testing.T) {
 	decoded := decodePowerShellCommand(t, got)
 	for _, want := range []string{
 		"Remove-Item -LiteralPath $workdir -Recurse -Force",
-		"git clone --quiet --filter=blob:none",
+		"git clone --quiet --filter=blob:none --no-checkout",
 		"https://github.com/example-org/my-app.git",
 		"git fetch --quiet origin",
 		"pull/66278/head:crabbox-pr-66278",

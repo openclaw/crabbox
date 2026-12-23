@@ -230,14 +230,6 @@ type doctorConnectionInfo struct {
 	Auth     string
 }
 
-func connectInstanceServer(cfg core.Config) (incusclient.InstanceServer, error) {
-	connection, err := connectInstanceConnection(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return connection.server, nil
-}
-
 func connectInstanceConnection(cfg core.Config) (instanceConnection, error) {
 	if socket := strings.TrimSpace(cfg.Incus.Socket); socket != "" {
 		server, err := incusclient.ConnectIncusUnix(socket, nil)

@@ -85,7 +85,9 @@ type Config struct {
 	locationExplicit              bool
 	Image                         string
 	imageExplicit                 bool
+	hetznerCheckpointSourceID     string
 	AWSRegion                     string
+	awsRegionOnly                 bool
 	AWSSSHTransport               string
 	AWSStockImage                 bool
 	AWSNestedVirtualization       bool
@@ -204,6 +206,7 @@ type Config struct {
 	Cua                           CuaConfig
 	OpenComputer                  OpenComputerConfig
 	CodeSandbox                   CodeSandboxConfig
+	Colab                         ColabConfig
 	OpenSandbox                   OpenSandboxConfig
 	Nomad                         NomadConfig
 	Blaxel                        BlaxelConfig
@@ -954,7 +957,7 @@ func applyProviderConfigDefaultValues(cfg *Config) error {
 		cfg.OSImage = normalized
 	}
 	applySingleProviderTargetDefault(cfg)
-	applyOSImageProviderDefaults(cfg, false)
+	applyOSImageProviderDefaults(cfg)
 	if provider, err := ProviderFor(cfg.Provider); err == nil {
 		if defaulter, ok := provider.(ProviderConfigDefaulter); ok {
 			if err := defaulter.ApplyConfigDefaults(cfg); err != nil {
@@ -1229,7 +1232,7 @@ func resetProviderDerivedDefaults(cfg *Config) {
 	}
 }
 
-func applyOSImageProviderDefaults(cfg *Config, force bool) {
+func applyOSImageProviderDefaults(cfg *Config) {
 	if normalizeTargetOS(cfg.TargetOS) != targetLinux {
 		return
 	}
@@ -1251,32 +1254,23 @@ func applyOSImageProviderDefaults(cfg *Config, force bool) {
 	}
 	base := baseConfig()
 	wasOSDefault := cfg.osImageProviderDefaults != ""
-	if force || cfg.Image == "" || (!cfg.imageExplicit && (cfg.Image == base.Image || wasOSDefault)) {
-		cfg.Image = hetznerImage
+	apply := func(image *string, explicit bool, baseline, selected string) {
+		if *image == "" || (!explicit && (*image == baseline || wasOSDefault)) {
+			*image = selected
+		}
 	}
-	cfg.Azure.applyOSImageDefault(azureImage, base.Azure.Image, force, wasOSDefault)
-	cfg.GCP.applyOSImageDefault(gcpImage, base.GCP.Image, force, wasOSDefault)
-	if force || cfg.Linode.Image == "" || (!cfg.linodeImageExplicit && (cfg.Linode.Image == base.Linode.Image || wasOSDefault)) {
-		cfg.Linode.Image = linodeImage
-	}
-	if force || cfg.Islo.Image == "" || (!cfg.isloImageExplicit && (cfg.Islo.Image == base.Islo.Image || wasOSDefault)) {
-		cfg.Islo.Image = isloImage
-	}
-	if force || cfg.LocalContainer.Image == "" || (!cfg.localContainerImageExplicit && (cfg.LocalContainer.Image == base.LocalContainer.Image || wasOSDefault)) {
-		cfg.LocalContainer.Image = containerImage
-	}
-	if force || cfg.AppleContainer.Image == "" || (!cfg.appleContainerImageExplicit && (cfg.AppleContainer.Image == base.AppleContainer.Image || wasOSDefault)) {
-		cfg.AppleContainer.Image = containerImage
-	}
-	if force || cfg.AppleVM.Image == "" || (!cfg.appleVMImageExplicit && (cfg.AppleVM.Image == base.AppleVM.Image || wasOSDefault)) {
-		cfg.AppleVM.Image = appleVMImage
-	}
-	if !cfg.appleVMImageSHA256Explicit && (force || (cfg.AppleVM.ImageSHA256 == "" && cfg.AppleVM.Image == appleVMImage) || (!cfg.appleVMImageExplicit && (cfg.AppleVM.ImageSHA256 == "" || wasOSDefault))) {
+	apply(&cfg.Image, cfg.imageExplicit, base.Image, hetznerImage)
+	apply(&cfg.Azure.Image, cfg.Azure.imageExplicit, base.Azure.Image, azureImage)
+	apply(&cfg.GCP.Image, cfg.GCP.imageExplicit, base.GCP.Image, gcpImage)
+	apply(&cfg.Linode.Image, cfg.linodeImageExplicit, base.Linode.Image, linodeImage)
+	apply(&cfg.Islo.Image, cfg.isloImageExplicit, base.Islo.Image, isloImage)
+	apply(&cfg.LocalContainer.Image, cfg.localContainerImageExplicit, base.LocalContainer.Image, containerImage)
+	apply(&cfg.AppleContainer.Image, cfg.appleContainerImageExplicit, base.AppleContainer.Image, containerImage)
+	apply(&cfg.AppleVM.Image, cfg.appleVMImageExplicit, base.AppleVM.Image, appleVMImage)
+	if !cfg.appleVMImageSHA256Explicit && ((cfg.AppleVM.ImageSHA256 == "" && cfg.AppleVM.Image == appleVMImage) || (!cfg.appleVMImageExplicit && (cfg.AppleVM.ImageSHA256 == "" || wasOSDefault))) {
 		cfg.AppleVM.ImageSHA256 = appleVMSHA256
 	}
-	if force || cfg.Multipass.Image == "" || (!cfg.multipassImageExplicit && (cfg.Multipass.Image == base.Multipass.Image || wasOSDefault)) {
-		cfg.Multipass.Image = multipassImage
-	}
+	apply(&cfg.Multipass.Image, cfg.multipassImageExplicit, base.Multipass.Image, multipassImage)
 	cfg.osImageProviderDefaults = cfg.OSImage
 }
 
@@ -1533,10 +1527,6 @@ func EffectiveVastWorkRoot(cfg Config) string {
 }
 
 func NormalizeVastInstanceType(value string) string {
-	return normalizeVastInstanceType(value)
-}
-
-func normalizeVastInstanceType(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "on-demand", "on_demand":
 		return "ondemand"
@@ -1602,7 +1592,7 @@ func baseConfig() Config {
 	class := "beast"
 	provider := "hetzner"
 	osImage := defaultOSImage
-	hetznerImage, azureImage, gcpImage, linodeImage, isloImage, containerImage, _ := osImageDefaultProviderImages(osImage)
+	hetznerImage, azureImage, gcpImage, linodeImage, isloImage, containerImage, _ := osImageDefaultProviderImagesForArchitecture(osImage, ArchitectureAMD64)
 	multipassImage, _ := osImageDefaultMultipassImage(osImage)
 	return Config{
 		Profile:                 "default",
@@ -2641,7 +2631,7 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 		recordConfigInput(cfg, configInputGeneric, inputSource, true)
 		if normalized, err := normalizeOSImage(file.OSImage); err == nil {
 			cfg.OSImage = normalized
-			applyOSImageProviderDefaults(cfg, false)
+			applyOSImageProviderDefaults(cfg)
 		}
 	}
 	if file.Windows != nil && file.Windows.Mode != "" {
@@ -3618,7 +3608,8 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 		return err
 	}
 	{
-		applied, err := applyLocalContainerFile(cfg, file.LocalContainer)
+		applied, err := cfg.LocalContainer.applyFile(file.LocalContainer)
+		markLocalContainerAcceptedConfig(cfg, applied)
 		recordConfigInput(cfg, "local-container", inputSource, applied.InputAccepted)
 		if err != nil {
 			return err
@@ -4096,7 +4087,7 @@ func applyEnv(cfg *Config) error {
 		recordConfigInput(cfg, configInputGeneric, configInputEnvironment, true)
 		if normalized, err := normalizeOSImage(osImage); err == nil {
 			cfg.OSImage = normalized
-			applyOSImageProviderDefaults(cfg, false)
+			applyOSImageProviderDefaults(cfg)
 		}
 	}
 	if windowsMode := os.Getenv("CRABBOX_WINDOWS_MODE"); windowsMode != "" {
@@ -4956,7 +4947,8 @@ func applyEnv(cfg *Config) error {
 		return err
 	}
 	{
-		applied, err := applyLocalContainerEnv(cfg)
+		applied, err := cfg.LocalContainer.applyEnv()
+		markLocalContainerAcceptedConfig(cfg, applied)
 		recordConfigInput(cfg, "local-container", configInputEnvironment, applied.InputAccepted)
 		if err != nil {
 			return err
@@ -5561,13 +5553,6 @@ func lookupEnvInteger(name string, bitSize int) (int64, bool) {
 		return 0, false
 	}
 	return parsed, true
-}
-
-func getenvFloat(name string, fallback float64) float64 {
-	if value, ok := lookupEnvFloat(name); ok {
-		return value
-	}
-	return fallback
 }
 
 func lookupEnvFloat(name string) (float64, bool) {

@@ -419,14 +419,11 @@ func TestDesktopPasteRemoteCommandVerifiesXselByReadback(t *testing.T) {
 }
 
 func TestDesktopLinuxTerminalSupportsWaylandAndX11(t *testing.T) {
-	got, err := desktopTerminalCommand(
+	got := desktopTerminalCommand(
 		SSHTarget{TargetOS: targetLinux},
 		[]string{"bash", "-lc", "echo hello"},
 		desktopTerminalOptions{FontSize: 16, Cols: 120, Rows: 40},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	joined := strings.Join(got, " ")
 	for _, want := range []string{
 		"CRABBOX_DESKTOP_ENV:-xfce",
@@ -524,7 +521,7 @@ func TestDesktopAndArtifactCommandsApplyProviderFlags(t *testing.T) {
 			return app.desktopClick(ctx, append(append([]string(nil), base...), "--x", "1", "--y", "1"))
 		}},
 		{name: "launch", run: func() error {
-			return app.desktopLaunch(ctx, append([]string(nil), base...))
+			return app.desktopLaunchWithCommand(ctx, append([]string(nil), base...), nil)
 		}},
 		{name: "terminal", run: func() error {
 			return app.desktopTerminal(ctx, append([]string(nil), base...))
@@ -845,14 +842,11 @@ func TestWindowsDesktopLaunchScriptStartsAndForegroundsProcess(t *testing.T) {
 }
 
 func TestWindowsDesktopTerminalUsesMinttyWithSixelDefaults(t *testing.T) {
-	got, err := desktopTerminalCommand(
+	got := desktopTerminalCommand(
 		SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal},
 		[]string{"/c/gifgrep-smoke/run.sh"},
 		desktopTerminalOptions{FontSize: 24, Cols: 84, Rows: 26, Sixel: true},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	joined := strings.Join(got, " ")
 	for _, want := range []string{
 		`C:\Program Files\Git\usr\bin\mintty.exe`,
@@ -881,14 +875,11 @@ func TestWindowsDesktopTerminalUsesMinttyWithSixelDefaults(t *testing.T) {
 }
 
 func TestWindowsDesktopTerminalDisablesMsysArgumentConversion(t *testing.T) {
-	got, err := desktopTerminalCommand(
+	got := desktopTerminalCommand(
 		SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal},
 		[]string{"cmd.exe", "/d", "/c", "echo desktop-proof"},
 		desktopTerminalOptions{},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	shellCommand := got[len(got)-1]
 	if !strings.HasPrefix(shellCommand, "(export MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1; ") {
 		t.Fatalf("windows terminal command must disable MSYS argument conversion before the command: %q", shellCommand)
@@ -900,27 +891,21 @@ func TestWindowsDesktopTerminalDisablesMsysArgumentConversion(t *testing.T) {
 
 func TestWindowsDesktopTerminalKeepsMsysConversionForNonCmdCommands(t *testing.T) {
 	for _, program := range []string{"node.exe", "/c/tools/run.sh", "bash"} {
-		got, err := desktopTerminalCommand(
+		got := desktopTerminalCommand(
 			SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal},
 			[]string{program, "/c/crabbox/check.js"},
 			desktopTerminalOptions{},
 		)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if shellCommand := got[len(got)-1]; strings.Contains(shellCommand, "MSYS") {
 			t.Fatalf("%s must keep MSYS path conversion: %q", program, shellCommand)
 		}
 	}
 	for _, program := range []string{`C:\Windows\System32\CMD.EXE`, "cmd"} {
-		got, err := desktopTerminalCommand(
+		got := desktopTerminalCommand(
 			SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal},
 			[]string{program, "/d", "/c", "echo x"},
 			desktopTerminalOptions{},
 		)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if !strings.Contains(got[len(got)-1], "MSYS_NO_PATHCONV=1") {
 			t.Fatalf("%s must disable MSYS conversion: %v", program, got)
 		}
@@ -928,14 +913,11 @@ func TestWindowsDesktopTerminalKeepsMsysConversionForNonCmdCommands(t *testing.T
 }
 
 func TestWindowsDesktopTerminalKeepsMsysConversionForInteractiveShell(t *testing.T) {
-	got, err := desktopTerminalCommand(
+	got := desktopTerminalCommand(
 		SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal},
 		nil,
 		desktopTerminalOptions{},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	shellCommand := got[len(got)-1]
 	if strings.Contains(shellCommand, "MSYS") {
 		t.Fatalf("interactive windows terminal must keep normal MSYS path conversion: %q", shellCommand)
@@ -946,14 +928,11 @@ func TestWindowsDesktopTerminalKeepsMsysConversionForInteractiveShell(t *testing
 }
 
 func TestMacOSDesktopTerminalUsesGhostty(t *testing.T) {
-	got, err := desktopTerminalCommand(
+	got := desktopTerminalCommand(
 		SSHTarget{TargetOS: targetMacOS},
 		[]string{"/tmp/run-demo.sh"},
 		desktopTerminalOptions{FontSize: 18, Cols: 118, Rows: 34},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	joined := strings.Join(got, " ")
 	for _, want := range []string{
 		"open -W -na Ghostty.app --args",

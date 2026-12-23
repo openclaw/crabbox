@@ -10,6 +10,7 @@ const root = path.resolve(import.meta.dirname, "..");
 
 function setupFakes({ active = false, invalidLeases = false, regionDiscoveryFails = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-aws-orphan-audit-"));
+  test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
   const calls = path.join(dir, "calls.jsonl");
@@ -39,7 +40,8 @@ if (args[0] === "ec2" && args[1] === "describe-instances") {
           { Key: "crabbox", Value: "true" },
           { Key: "lease", Value: "cbx-live" },
           { Key: "created_at", Value: "1" },
-          { Key: "expires_at", Value: "1" }
+          { Key: "keep", Value: process.env.CRABBOX_FAKE_KEEP ?? "false" },
+          { Key: "expires_at", Value: process.env.CRABBOX_FAKE_EXPIRY ?? "1" }
         ]
       }]
     }]
@@ -155,6 +157,28 @@ test("AWS orphan audit reports stale unmanaged candidates in read-only mode", ()
     readCalls(fake).some((args) => args[0] === "aws" && args[1] === "ec2" && args[2] === "terminate-instances"),
     false,
   );
+});
+
+test("AWS orphan audit shows kept instances only after expiry and grace", () => {
+  const fake = setupFakes();
+  fake.env.CRABBOX_FAKE_KEEP = "true";
+  const expired = runAudit(fake);
+  assert.equal(expired.status, 0, expired.stderr);
+  const row = JSON.parse(expired.stdout);
+  assert.equal(row.keep, true);
+  assert.equal(row.reason, "expired-kept");
+  fake.env.CRABBOX_AWS_ORPHAN_AUDIT_GRACE_SECONDS = "900";
+  for (const expiry of ["", String(Math.floor(Date.now() / 1000) - 30)]) {
+    fake.env.CRABBOX_FAKE_EXPIRY = expiry;
+    const protectedResult = runAudit(fake);
+    assert.equal(protectedResult.status, 0, protectedResult.stderr);
+    assert.equal(protectedResult.stdout, "");
+  }
+  fake.env.CRABBOX_FAKE_ACTIVE = "1";
+  fake.env.CRABBOX_FAKE_EXPIRY = "1";
+  const active = runAudit(fake);
+  assert.equal(active.status, 0, active.stderr);
+  assert.equal(active.stdout, "");
 });
 
 test("AWS orphan audit fails closed on malformed active lease data", () => {

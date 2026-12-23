@@ -59,7 +59,7 @@ import {
 } from "./provider-key";
 import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
 import { leaseProviderName } from "./slug";
 import type {
@@ -74,6 +74,7 @@ import type {
   ProviderAccessTimingObserver,
   ProvisioningAttempt,
 } from "./types";
+import { cappedReservationUSD } from "./usage";
 
 const awsUbuntuOwner = "099720109477";
 const ec2Version = "2016-11-15";
@@ -365,9 +366,11 @@ function assertPrivateWorkspaceSecurityGroupShape(group: Record<string, unknown>
   }
 }
 
+type CapacityHandoff = (signal: AbortSignal) => Promise<boolean>;
+
 interface AWSQueryOptions {
   exactResponseEnvelope?: boolean;
-  capacityHandoff?: (() => Promise<boolean>) | undefined;
+  capacityHandoff?: CapacityHandoff | undefined;
   client?: AWSFetchClient;
   expectedAccount?: string;
   skipExpectedIdentity?: boolean;
@@ -768,11 +771,26 @@ export type AWSIngressConfig = Pick<
   | "sshFallbackPorts"
 >;
 
+export interface AWSTransientAMIRegistration {
+  name: string;
+  snapshotID: string;
+  nonce: string;
+}
+
+export interface AWSTransientAMILifecycle {
+  reserve(registration: AWSTransientAMIRegistration): Promise<void>;
+  capture(registration: AWSTransientAMIRegistration, imageID: string): Promise<void>;
+  complete(registration: AWSTransientAMIRegistration, imageID: string): Promise<void>;
+}
+
 interface AWSIngressOptions {
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   vpcCache?: AWSVPCCache;
   reconcile?: "authoritative" | "additive";
   allowEmpty?: boolean;
   onOwnedKeyCleanupRequired?: (existingKey: boolean) => Promise<void>;
+  transientAMIs?: AWSTransientAMILifecycle;
   withIngress?: (
     apply: (cidrs: string[]) => Promise<string>,
     observe: ProviderAccessTimingObserver,
@@ -799,6 +817,27 @@ const sshIngressRangeFamilies = [
   },
 ] as const;
 
+export function limitSpotFallback(config: LeaseConfig, hourlyUSD: number) {
+  // A Spot bid cannot limit surplus CPU credit charges on burstable T instances.
+  if (
+    config.target !== "linux" ||
+    config.capacityMarket !== "spot" ||
+    /^t\d/i.test(config.serverType) ||
+    !awsLaunchCandidates(config).includes(config.serverType)
+  )
+    return undefined;
+  // Keep this authorization on the selected Spot offer. Other markets cannot honor the bid.
+  return {
+    config: {
+      ...config,
+      awsSpotMaxPriceUSD: hourlyUSD,
+      awsInstanceTypes: [config.serverType],
+      capacityFallback: "none",
+    },
+    maxUSD: cappedReservationUSD(config.ttlSeconds, hourlyUSD),
+  };
+}
+
 export class EC2SpotClient {
   private readonly aws: AWSFetchClient;
   private readonly serviceQuotas: AWSFetchClient;
@@ -814,7 +853,9 @@ export class EC2SpotClient {
     // AWS account IDs are decimal-looking identifiers. Undefined preserves their lexical form.
     tagValueProcessor: (_tagName, _value, jPath) =>
       jPath === "GetCallerIdentityResponse.GetCallerIdentityResult.Account" ||
-      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId"
+      jPath === "DescribeInstancesResponse.reservationSet.item.ownerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.imageOwnerId" ||
+      jPath === "DescribeImagesResponse.imagesSet.item.ownerId"
         ? undefined
         : _value,
   });
@@ -1480,6 +1521,7 @@ export class EC2SpotClient {
     options = { ...options, diagnostics };
     let succeeded = false;
     let transientImageID = "";
+    let transientRegistration: AWSTransientAMIRegistration | undefined;
     try {
       // Hard minimums must be verified before creating keys, images or ingress.
       // Ordinary requests retain their advisory metadata and candidate behavior.
@@ -1518,7 +1560,18 @@ export class EC2SpotClient {
         diagnostics.measure("image", async () =>
           config.awsSnapshot
             ? await (async () => {
-                transientImageID = await this.registerSnapshotImage(config.awsSnapshot, leaseID);
+                const nonce = crypto.randomUUID();
+                const registration = {
+                  name: `crabbox-${leaseID.replaceAll("_", "-")}-${nonce}`,
+                  snapshotID: config.awsSnapshot,
+                  nonce,
+                };
+                const metadata = await this.snapshotBootMetadata(registration.snapshotID);
+                // A read failure leaves no AMI to reconcile or snapshot to hold.
+                await options.transientAMIs?.reserve(registration);
+                transientRegistration = registration;
+                transientImageID = await this.registerSnapshotImage(registration, metadata);
+                await options.transientAMIs?.capture(registration, transientImageID);
                 return this.waitForImageAvailable(transientImageID);
               })()
             : config.target === "macos" || capabilityImageRequired || automaticImageSelection
@@ -1568,21 +1621,26 @@ export class EC2SpotClient {
           ? new Map<string, number>()
           : await diagnostics.measure("instance_types", () => this.instanceTypeVCPUs(candidates)));
       const allowCapacityHandoff = !config.awsPrivate && config.target !== "macos";
-      const hasQuotaEligibleCandidate = (
+      const preflightFor = (
+        type: string,
+        market: LeaseConfig["capacityMarket"],
+        quota: number | undefined,
+      ) => awsQuotaPreflightAttempt(type, market, this.region, quota, vcpus.get(type));
+      const initialPreflight = (type: string) =>
+        preflightFor(type, config.capacityMarket, initialQuota.value);
+      const hasEligibleCandidate = async (
+        signal: AbortSignal,
         serverTypes: string[],
         market: LeaseConfig["capacityMarket"],
         quota: number | undefined,
-      ) =>
-        serverTypes.some(
-          (serverType) =>
-            !awsQuotaPreflightAttempt(
-              serverType,
-              market,
-              this.region,
-              quota,
-              vcpus.get(serverType),
-            ),
+      ) => {
+        const eligible = serverTypes.filter((type) => !preflightFor(type, market, quota));
+        if (!eligible.length || !options.canAffordAny) return eligible.length > 0;
+        return options.canAffordAny(
+          eligible.map((serverType) => ({ ...config, serverType, capacityMarket: market })),
+          signal,
         );
+      };
       const history = new ProvisioningAttemptHistory();
       const imageCache = new Map<string, string>();
       const missingPromotedImages = new Set<string>();
@@ -1641,11 +1699,15 @@ export class EC2SpotClient {
       };
       const createCandidate = async (
         candidateConfig: LeaseConfig,
-        capacityHandoff?: () => Promise<boolean>,
+        capacityHandoff?: CapacityHandoff,
       ) => {
         let imageID = await diagnostics.measure("image", () =>
           resolveCandidateImageID(candidateConfig),
         );
+        if (options.reserveCandidate && !(await options.reserveCandidate(candidateConfig, history)))
+          return;
+        // Consult alternatives only on a capacity rejection, once per candidate's retry sequence.
+        let handoff: Promise<boolean> | undefined;
         const launch = () =>
           diagnostics.measure("instance_create", () =>
             this.createServer(
@@ -1655,7 +1717,7 @@ export class EC2SpotClient {
               owner,
               imageID,
               securityGroupID,
-              capacityHandoff,
+              capacityHandoff ? (signal) => (handoff ??= capacityHandoff(signal)) : undefined,
             ),
           );
         let server: ProviderMachine;
@@ -1695,13 +1757,7 @@ export class EC2SpotClient {
         return { server, imageID };
       };
       for (const [candidateIndex, serverType] of candidates.entries()) {
-        const preflight = awsQuotaPreflightAttempt(
-          serverType,
-          config.capacityMarket,
-          this.region,
-          initialQuota.value,
-          vcpus.get(serverType),
-        );
+        const preflight = initialPreflight(serverType);
         if (preflight) {
           history.record(preflight, `${serverType}: ${preflight.message}`);
           if (config.capacityMarket === "spot") {
@@ -1710,24 +1766,34 @@ export class EC2SpotClient {
           continue;
         }
         const laterCandidates = candidates.slice(candidateIndex + 1);
-        const canHandoffWithinMarket =
-          allowCapacityHandoff &&
-          !config.serverTypeExplicit &&
-          hasQuotaEligibleCandidate(laterCandidates, config.capacityMarket, initialQuota.value);
+        const canHandoffWithinMarket = !config.serverTypeExplicit && laterCandidates.length > 0;
         const canCheckFallbackMarket =
-          allowCapacityHandoff &&
-          config.capacityMarket === "spot" &&
-          config.capacityFallback.startsWith("on-demand");
+          config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand");
         const capacityHandoff =
-          canHandoffWithinMarket || canCheckFallbackMarket
-            ? async () => {
-                if (canHandoffWithinMarket) return true;
-                // Extra-market quota I/O belongs only to an actual capacity rejection.
+          allowCapacityHandoff && (canHandoffWithinMarket || canCheckFallbackMarket)
+            ? async (signal: AbortSignal) => {
+                if (
+                  canHandoffWithinMarket &&
+                  (await hasEligibleCandidate(
+                    signal,
+                    laterCandidates,
+                    config.capacityMarket,
+                    initialQuota.value,
+                  ))
+                )
+                  return true;
+                if (!canCheckFallbackMarket || signal.aborted) return false;
+                // Only quota-blocked later types join the market fallback without a Spot attempt.
                 const quota = await quotaForMarket("on-demand");
-                return hasQuotaEligibleCandidate(
+                return hasEligibleCandidate(
+                  signal,
                   config.serverTypeExplicit
                     ? [serverType]
-                    : [...marketFallbackCandidates, serverType, ...laterCandidates],
+                    : [
+                        ...marketFallbackCandidates,
+                        serverType,
+                        ...laterCandidates.filter(initialPreflight),
+                      ],
                   "on-demand",
                   quota,
                 );
@@ -1735,10 +1801,9 @@ export class EC2SpotClient {
             : undefined;
         try {
           // oxlint-disable-next-line eslint/no-await-in-loop -- instance-type fallback may need an architecture-specific AMI.
-          const { server, imageID } = await createCandidate(
-            { ...config, serverType },
-            capacityHandoff,
-          );
+          const created = await createCandidate({ ...config, serverType }, capacityHandoff);
+          if (!created) continue;
+          const { server, imageID } = created;
           const result: {
             server: ProviderMachine;
             serverType: string;
@@ -1774,31 +1839,29 @@ export class EC2SpotClient {
         for (const [candidateIndex, serverType] of marketFallbackCandidates.entries()) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback follows its admitted candidate order.
           const quota = await quotaForMarket("on-demand");
-          const preflight = awsQuotaPreflightAttempt(
-            serverType,
-            "on-demand",
-            this.region,
-            quota,
-            vcpus.get(serverType),
-          );
+          const preflight = preflightFor(serverType, "on-demand", quota);
           if (preflight) {
             history.record(preflight, `on-demand ${serverType}: ${preflight.message}`);
             continue;
           }
           try {
             // oxlint-disable-next-line eslint/no-await-in-loop -- on-demand fallback may need an architecture-specific AMI.
-            const { server, imageID } = await createCandidate(
+            const created = await createCandidate(
               { ...config, capacityMarket: "on-demand", serverType },
               allowCapacityHandoff &&
                 !config.serverTypeExplicit &&
-                hasQuotaEligibleCandidate(
-                  marketFallbackCandidates.slice(candidateIndex + 1),
-                  "on-demand",
-                  quota,
-                )
-                ? async () => true
+                candidateIndex + 1 < marketFallbackCandidates.length
+                ? (signal) =>
+                    hasEligibleCandidate(
+                      signal,
+                      marketFallbackCandidates.slice(candidateIndex + 1),
+                      "on-demand",
+                      quota,
+                    )
                 : undefined,
             );
+            if (!created) continue;
+            const { server, imageID } = created;
             const result: {
               server: ProviderMachine;
               serverType: string;
@@ -1833,11 +1896,14 @@ export class EC2SpotClient {
       }
       throw history.error();
     } finally {
-      if (transientImageID) {
+      if (transientRegistration && transientImageID) {
+        const registration = transientRegistration;
         await diagnostics
-          .measure("image_cleanup", () =>
-            this.ec2("DeregisterImage", { ImageId: transientImageID }),
-          )
+          .measure("image_cleanup", async () => {
+            await this.deregisterTransientAMI(transientImageID);
+            await options.transientAMIs?.complete(registration, transientImageID);
+          })
+          // The reservation remains recoverable if deregistration or readback fails.
           .catch(() => undefined);
       }
       diagnostics.finish(succeeded ? "success" : "failure");
@@ -2686,11 +2752,14 @@ export class EC2SpotClient {
     const root = await this.ec2("DescribeImages", {
       "ImageId.1": imageID,
     });
-    const image = record(items(record(root["imagesSet"])["item"])[0]);
+    const matches = items(record(root["imagesSet"])["item"]);
+    if (matches.length > 1) throw new Error("AWS returned ambiguous image identity");
+    const image = record(matches[0]);
     const id = asString(image["imageId"]);
     if (!id) {
       throw new Error(`aws image not found: ${imageID}`);
     }
+    if (id !== imageID) throw new Error("AWS returned a different image identity");
     return {
       id,
       name: asString(image["name"]),
@@ -3063,9 +3132,11 @@ export class EC2SpotClient {
     throw new Error(`aws root volume not found for instance ${instanceID}`);
   }
 
-  private async registerSnapshotImage(snapshotID: string, leaseID: string): Promise<string> {
-    const name = `crabbox-${leaseID.replaceAll("_", "-")}-${Date.now()}`;
-    const metadata = await this.snapshotBootMetadata(snapshotID);
+  private async registerSnapshotImage(
+    registration: AWSTransientAMIRegistration,
+    metadata: Awaited<ReturnType<EC2SpotClient["snapshotBootMetadata"]>>,
+  ): Promise<string> {
+    const { name, snapshotID, nonce } = registration;
     const root = await this.ec2("RegisterImage", {
       Name: name,
       Architecture: metadata.architecture,
@@ -3083,12 +3154,93 @@ export class EC2SpotClient {
       "TagSpecification.1.Tag.2.Value": "crabbox",
       "TagSpecification.1.Tag.3.Key": "transient_checkpoint_snapshot",
       "TagSpecification.1.Tag.3.Value": snapshotID,
+      "TagSpecification.1.Tag.4.Key": "crabbox_transient_ami_registration",
+      "TagSpecification.1.Tag.4.Value": nonce,
     });
     const imageID = asString(root["imageId"]);
     if (!imageID) {
       throw new Error("aws returned no transient image id");
     }
     return imageID;
+  }
+
+  async findTransientAMI(
+    registration: AWSTransientAMIRegistration,
+    accountID: string,
+    imageID?: string,
+  ): Promise<{ id: string; deregistered: boolean } | undefined> {
+    const root = await this.ec2(
+      "DescribeImages",
+      {
+        "Owner.1": "self",
+        IncludeDeprecated: "true",
+        IncludeDisabled: "true",
+        ...(imageID
+          ? { "ImageId.1": imageID }
+          : { "Filter.1.Name": "name", "Filter.1.Value.1": registration.name }),
+      },
+      { exactResponseEnvelope: true },
+    ).catch((error: unknown) => {
+      if (imageID && error instanceof AWSQueryError && error.code === "InvalidAMIID.NotFound") {
+        return undefined;
+      }
+      throw error;
+    });
+    if (!root) return undefined;
+    const imageSet = root["imagesSet"];
+    if (
+      !asString(root["requestId"]) ||
+      (imageSet !== "" && !Object.hasOwn(record(imageSet), "item")) ||
+      root["nextToken"]
+    ) {
+      throw new AWSLeaseObservationError("incomplete AWS transient AMI lookup");
+    }
+    const images = items(record(imageSet)["item"]).map(record);
+    if (images.length === 0) return undefined;
+    const [image] = images;
+    const id = asString(image?.["imageId"]);
+    if (
+      images.length !== 1 ||
+      !image ||
+      !id ||
+      (imageID && id !== imageID) ||
+      asString(image["imageOwnerId"] ?? image["ownerId"]) !== accountID ||
+      asString(image["name"]) !== registration.name ||
+      tagValue(image, "crabbox") !== "true" ||
+      tagValue(image, "created_by") !== "crabbox" ||
+      tagValue(image, "crabbox_transient_ami_registration") !== registration.nonce ||
+      tagValue(image, "transient_checkpoint_snapshot") !== registration.snapshotID ||
+      !asString(image["rootDeviceName"]) ||
+      !items(record(image["blockDeviceMapping"])["item"]).some((item) => {
+        const mapping = record(item);
+        return (
+          asString(mapping["deviceName"]) === asString(image["rootDeviceName"]) &&
+          asString(record(mapping["ebs"])["snapshotId"]) === registration.snapshotID
+        );
+      })
+    ) {
+      throw new AWSLeaseObservationError("AWS transient AMI registration identity does not match");
+    }
+    // An exact deregistered AMI can still appear briefly in DescribeImages.
+    return { id, deregistered: asString(image["imageState"]) === "deregistered" };
+  }
+
+  async deregisterTransientAMI(imageID: string): Promise<void> {
+    try {
+      // The snapshot is a checkpoint resource and has its own deletion lifecycle.
+      const result = await this.ec2(
+        "DeregisterImage",
+        { ImageId: imageID, DeleteAssociatedSnapshots: "false" },
+        { exactResponseEnvelope: true },
+      );
+      if (!asString(result["requestId"]) || asString(result["return"]) !== "true") {
+        throw new AWSLeaseObservationError("AWS did not confirm transient AMI deregistration");
+      }
+    } catch (error) {
+      if (!(error instanceof AWSQueryError) || error.code !== "InvalidAMIID.NotFound") {
+        throw error;
+      }
+    }
   }
 
   private async snapshotBootMetadata(snapshotID: string): Promise<{
@@ -3268,7 +3420,7 @@ export class EC2SpotClient {
     owner: string,
     imageID: string,
     securityGroupID: string,
-    capacityHandoff?: () => Promise<boolean>,
+    capacityHandoff?: CapacityHandoff,
   ): Promise<ProviderMachine> {
     const now = new Date();
     const name = leaseProviderName(leaseID, slug);
@@ -3976,15 +4128,16 @@ export class EC2SpotClient {
             if (candidate.status < 500) return false;
             try {
               const text = await readAWSCapacityErrorBody(candidate);
-              return (
-                text !== undefined &&
-                XMLValidator.validate(text) === true &&
-                this.awsQueryError(action, candidate.status, text).code ===
-                  "InsufficientInstanceCapacity" &&
-                (await capacityHandoff())
-              );
+              if (
+                text === undefined ||
+                XMLValidator.validate(text) !== true ||
+                this.awsQueryError(action, candidate.status, text).code !==
+                  "InsufficientInstanceCapacity"
+              )
+                return false;
+              return { response: new Response(text, candidate), canHandoff: capacityHandoff };
             } catch {
-              // Missing response or fallback-preflight evidence retains normal retries.
+              // Incomplete or unreadable responses retain normal retries.
               return false;
             }
           }
@@ -4512,6 +4665,8 @@ export async function awsRunInstancesParams(input: {
   }
   if (config.capacityMarket !== "on-demand") {
     params["InstanceMarketOptions.MarketType"] = "spot";
+    if (config.awsSpotMaxPriceUSD !== undefined)
+      params["InstanceMarketOptions.SpotOptions.MaxPrice"] = String(config.awsSpotMaxPriceUSD);
     params["InstanceMarketOptions.SpotOptions.InstanceInterruptionBehavior"] = "terminate";
     params["InstanceMarketOptions.SpotOptions.SpotInstanceType"] = "one-time";
   }
@@ -4769,13 +4924,19 @@ export function awsRegionCandidates(
     Partial<
       Pick<
         LeaseConfig,
-        "awsPrivate" | "target" | "hostID" | "awsMacHostID" | "awsAMI" | "awsSnapshot"
+        | "awsPrivate"
+        | "awsRegionOnly"
+        | "target"
+        | "hostID"
+        | "awsMacHostID"
+        | "awsAMI"
+        | "awsSnapshot"
       >
     >,
   env: Pick<Env, "CRABBOX_AWS_REGION" | "CRABBOX_CAPACITY_REGIONS">,
   preferredRegion = "eu-west-1",
 ): string[] {
-  if (config.awsPrivate) {
+  if (config.awsPrivate || config.awsRegionOnly) {
     return [requireAWSRegion(config.awsRegion, "awsRegion")];
   }
   if (

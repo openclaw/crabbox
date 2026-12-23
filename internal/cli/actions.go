@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -111,6 +112,8 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	// Use the repository config a later run will see, before the workflow's CLI overrides.
+	adoptionConfig := cfg
 	workflowFlags.Apply(&cfg)
 	if cfg.Actions.Workflow == "" {
 		return Exit(2, "actions hydrate requires --workflow or actions.workflow")
@@ -198,31 +201,34 @@ func (a App) actionsHydrate(ctx context.Context, args []string) (err error) {
 	fields := actionsHydrateFields(leaseID, label, cfg.Actions.Job, *keepAliveMinutes, extraFields)
 	if !*githubRunner {
 		localFields := actionsHydrateFields(leaseID, label, cfg.Actions.Job, 0, extraFields)
-		if state, err := a.hydrateActionsLocally(ctx, cfg, repo, target, leaseID, cfg.Actions.Job, localFields, *waitTimeout, true, true, owner); err == nil {
-			if cause := actionsOperationCause(ctx); cause != nil {
-				return cause
-			}
-			fmt.Fprintf(a.Stdout, "actions hydrated local id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
-			fmt.Fprintf(a.Stdout, "actions hydrate complete total=%s\n", time.Since(started).Round(time.Millisecond))
-			if *timingJSON {
-				total := time.Since(started)
-				if err := writeTimingJSON(a.Stderr, timingReport{
-					Provider: cfg.Provider,
-					LeaseID:  leaseID,
-					Slug:     slug,
-					TotalMs:  total.Milliseconds(),
-					ExitCode: 0,
-				}); err != nil {
-					return err
-				}
-			}
-			return nil
-		} else {
-			if cause := actionsOperationCause(ctx); cause != nil {
-				return cause
-			}
-			return Exit(ExitCodeForError(err, 7), "local Actions hydration failed for %s: %v; rerun with --github-runner when the workflow needs full GitHub Actions semantics", leaseID, err)
+		state, hydrateErr := a.hydrateActionsLocally(ctx, cfg, repo, target, leaseID, cfg.Actions.Job, localFields, *waitTimeout, true, true, owner)
+		if hydrateErr == nil {
+			hydrateErr = verifyRetainedActionsWorkspace(ctx, target, leaseID, adoptionConfig, repo, state)
 		}
+		if hydrateErr == nil {
+			hydrateErr = ensureLocalActionsRunEnv(ctx, target, leaseID, state)
+		}
+		if cause := actionsOperationCause(ctx); cause != nil {
+			return cause
+		}
+		if hydrateErr != nil {
+			return Exit(ExitCodeForError(hydrateErr, 7), "local Actions hydration failed for %s: %v; rerun with --github-runner when the workflow needs full GitHub Actions semantics", leaseID, hydrateErr)
+		}
+		fmt.Fprintf(a.Stdout, "actions hydrated local id=%s slug=%s workspace=%s run_id=%s\n", leaseID, blank(slug, "-"), state.Workspace, blank(state.RunID, "-"))
+		fmt.Fprintf(a.Stdout, "actions hydrate complete total=%s\n", time.Since(started).Round(time.Millisecond))
+		if *timingJSON {
+			total := time.Since(started)
+			if err := writeTimingJSON(a.Stderr, timingReport{
+				Provider: cfg.Provider,
+				LeaseID:  leaseID,
+				Slug:     slug,
+				TotalMs:  total.Milliseconds(),
+				ExitCode: 0,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	ghRepo, err := resolveGitHubRepo(repo, cfg.Actions.Repo)
 	if err != nil {
@@ -337,7 +343,7 @@ func (a App) actionsRegister(ctx context.Context, args []string) error {
 	targetFlags := registerTargetFlags(fs, defaults)
 	networkFlags := registerNetworkModeFlag(fs, defaults)
 	leaseIDFlag := fs.String("id", "", "existing lease id or slug")
-	workflowFlags := registerActionsRepositoryFlags(fs)
+	workflowFlags := actionsWorkflowFlagValues{Repo: registerActionsRepoFlag(fs)}
 	orgFlag := fs.String("org", "", "register with a GitHub organization instead of a repository")
 	groupFlag := fs.String("runner-group", "", "existing organization runner group")
 	nameFlag := fs.String("name", "", "runner name")
@@ -593,18 +599,10 @@ func (a App) hydrateActionsLocally(ctx context.Context, cfg Config, repo Repo, t
 		return actionsHydrationState{}, err
 	}
 	plainManifest := classifyGitOrigin(repo.RemoteURL) != gitOriginRemoteAttemptSafe
-	state, err := a.executeLocalActionsHydration(ctx, cfg, repo, target, plan, waitTimeout, streamOutput, syncBefore, plainManifest, owner)
-	if err != nil {
-		return actionsHydrationState{}, err
-	}
-	if err := ensureLocalActionsRunEnv(ctx, targetWithConfigDefaults(target, cfg), leaseID, state); err != nil {
-		return actionsHydrationState{}, err
-	}
-	return state, nil
+	return a.executeLocalActionsHydration(ctx, cfg, repo, target, plan, waitTimeout, streamOutput, syncBefore, plainManifest, owner)
 }
 
-// Return state without sourcing its environment. The run consumer must verify
-// repository identity first; explicit hydration owns its environment handoff.
+// Callers verify the returned workspace's repository identity before sourcing its environment.
 func (a App) executeLocalActionsHydration(ctx context.Context, cfg Config, repo Repo, target SSHTarget, plan localActionsHydrationPlan, waitTimeout time.Duration, streamOutput bool, syncBefore bool, plainManifest bool, owner *workspaceOwner) (actionsHydrationState, error) {
 	target = targetWithConfigDefaults(target, cfg)
 	if _, _, err := prepareActionsWorkspaceClaim(ctx, plan.leaseID, repo); err != nil {
@@ -1148,7 +1146,7 @@ func appendLocalHydrateSteps(b *strings.Builder, steps []localHydrateStep, ctx l
 		return Exit(2, "local Actions hydration composite action nesting is too deep")
 	}
 	for i, step := range steps {
-		skip, err := shouldSkipLocalHydrateStep(step.If, ctx.Inputs, ctx.Env, ctx.StepOutputs)
+		skip, err := shouldSkipLocalHydrateStep(step.If, ctx.Inputs, ctx.StepOutputs)
 		if err != nil {
 			return err
 		}
@@ -1310,11 +1308,8 @@ var localActionsExpressionPattern = regexp.MustCompile(`\$\{\{\s*([^}]+?)\s*\}\}
 var localActionsDirectSecretPattern = regexp.MustCompile(`^secrets\.[A-Za-z_][A-Za-z0-9_]*$`)
 var localActionsPnpmVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
-func shouldSkipLocalHydrateStep(expr string, inputs, env map[string]string, stepOutputs map[string]map[string]string) (bool, error) {
+func shouldSkipLocalHydrateStep(expr string, inputs map[string]string, stepOutputs map[string]map[string]string) (bool, error) {
 	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return false, nil
-	}
 	expr = strings.TrimPrefix(strings.TrimSuffix(expr, "}}"), "${{")
 	expr = strings.TrimSpace(expr)
 	switch strings.ToLower(expr) {
@@ -1323,7 +1318,7 @@ func shouldSkipLocalHydrateStep(expr string, inputs, env map[string]string, step
 	case "false", "cancelled()", "failure()":
 		return true, nil
 	default:
-		result, ok := evalLocalActionsIf(expr, inputs, env, stepOutputs)
+		result, ok := evalLocalActionsIf(expr, inputs, stepOutputs)
 		if ok {
 			return !result, nil
 		}
@@ -1343,7 +1338,7 @@ func localHydrateUsesScript(step localHydrateStep, ctx localHydrateScriptContext
 		if err := validateLocalActionWithKeys("pnpm/action-setup", step.With, "version"); err != nil {
 			return "", nil, err
 		}
-		version, err := localHydrateWithInput(step, []string{"version"}, "", ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
+		version, err := localHydrateWithInput(step, []string{"version"}, ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1355,14 +1350,14 @@ func localHydrateUsesScript(step localHydrateStep, ctx localHydrateScriptContext
 		if err := validateLocalActionWithKeys("actions/setup-node", step.With, "node-version", "node-version-file", "check-latest", "cache"); err != nil {
 			return "", nil, err
 		}
-		cache, err := localHydrateWithInput(step, []string{"cache"}, "", ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
+		cache, err := localHydrateWithInput(step, []string{"cache"}, ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
 		if err != nil {
 			return "", nil, err
 		}
 		if cache != "" && cache != "pnpm" {
 			return "", nil, Exit(2, "local Actions hydration does not support actions/setup-node cache %q; rerun with --github-runner when the workflow needs full GitHub Actions semantics", cache)
 		}
-		version, err := localHydrateWithInput(step, []string{"node-version", "node-version-file"}, "", ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
+		version, err := localHydrateWithInput(step, []string{"node-version", "node-version-file"}, ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1379,7 +1374,7 @@ func localHydrateUsesScript(step localHydrateStep, ctx localHydrateScriptContext
 		if err := validateLocalActionWithKeys("actions/setup-go", step.With, "go-version", "go-version-file"); err != nil {
 			return "", nil, err
 		}
-		version, err := localHydrateWithInput(step, []string{"go-version", "go-version-file"}, "", ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
+		version, err := localHydrateWithInput(step, []string{"go-version", "go-version-file"}, ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1388,7 +1383,7 @@ func localHydrateUsesScript(step localHydrateStep, ctx localHydrateScriptContext
 		if err := validateLocalActionWithKeys("actions/setup-python", step.With, "python-version", "python-version-file"); err != nil {
 			return "", nil, err
 		}
-		version, err := localHydrateWithInput(step, []string{"python-version", "python-version-file"}, "", ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
+		version, err := localHydrateWithInput(step, []string{"python-version", "python-version-file"}, ctx.Inputs, env, ctx.Workdir, ctx.StepOutputs)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1421,15 +1416,13 @@ func validateLocalActionWithKeys(action string, with map[string]string, allowed 
 	return nil
 }
 
-func localHydrateWithInput(step localHydrateStep, names []string, fallback string, inputs, env map[string]string, workdir string, stepOutputs map[string]map[string]string) (string, error) {
-	value := fallback
+func localHydrateWithInput(step localHydrateStep, names []string, inputs, env map[string]string, workdir string, stepOutputs map[string]map[string]string) (string, error) {
 	for _, name := range names {
 		if raw := strings.TrimSpace(step.With[name]); raw != "" {
-			value = raw
-			break
+			return interpolateLocalActionsValue(raw, inputs, env, workdir, stepOutputs)
 		}
 	}
-	return interpolateLocalActionsValue(value, inputs, env, workdir, stepOutputs)
+	return interpolateLocalActionsValue("", inputs, env, workdir, stepOutputs)
 }
 
 func validateLocalCheckoutStep(step localHydrateStep, inputs, env map[string]string, workdir string) error {
@@ -1703,7 +1696,7 @@ func localActionsHashMatches(repoRoot, pattern string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if localActionsPathMatch(pattern, filepath.ToSlash(rel)) {
+		if localActionsPathMatchParts(strings.Split(pattern, "/"), strings.Split(filepath.ToSlash(rel), "/")) {
 			matches = append(matches, filePath)
 		}
 		return nil
@@ -1713,10 +1706,6 @@ func localActionsHashMatches(repoRoot, pattern string) ([]string, error) {
 	}
 	sort.Strings(matches)
 	return matches, nil
-}
-
-func localActionsPathMatch(pattern, name string) bool {
-	return localActionsPathMatchParts(strings.Split(pattern, "/"), strings.Split(name, "/"))
 }
 
 func localActionsPathMatchParts(pattern, name []string) bool {
@@ -1831,11 +1820,8 @@ func expandLocalShellVariables(value string, env map[string]string) (string, boo
 	return out, true
 }
 
-func evalLocalActionsIf(expr string, inputs, env map[string]string, stepOutputs map[string]map[string]string) (bool, bool) {
+func evalLocalActionsIf(expr string, inputs map[string]string, stepOutputs map[string]map[string]string) (bool, bool) {
 	parts := strings.Split(expr, "&&")
-	if len(parts) == 0 {
-		return false, false
-	}
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		var op string
@@ -1850,11 +1836,11 @@ func evalLocalActionsIf(expr string, inputs, env map[string]string, stepOutputs 
 		if !ok {
 			return false, false
 		}
-		leftValue, ok := localActionsIfValue(strings.TrimSpace(left), inputs, env, stepOutputs)
+		leftValue, ok := localActionsIfValue(strings.TrimSpace(left), inputs, stepOutputs)
 		if !ok {
 			return false, false
 		}
-		rightValue, ok := localActionsIfValue(strings.TrimSpace(right), inputs, env, stepOutputs)
+		rightValue, ok := localActionsIfValue(strings.TrimSpace(right), inputs, stepOutputs)
 		if !ok {
 			return false, false
 		}
@@ -1869,7 +1855,7 @@ func evalLocalActionsIf(expr string, inputs, env map[string]string, stepOutputs 
 	return true, true
 }
 
-func localActionsIfValue(value string, inputs, env map[string]string, stepOutputs map[string]map[string]string) (string, bool) {
+func localActionsIfValue(value string, inputs map[string]string, stepOutputs map[string]map[string]string) (string, bool) {
 	value = strings.TrimSpace(value)
 	if len(value) >= 2 {
 		if value[0] == '\'' && value[len(value)-1] == '\'' || value[0] == '"' && value[len(value)-1] == '"' {
@@ -1935,9 +1921,7 @@ func sortedKeys[T any](values map[string]T) []string {
 
 func copyStringMap(values map[string]string) map[string]string {
 	out := make(map[string]string, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
+	maps.Copy(out, values)
 	return out
 }
 
@@ -2568,10 +2552,7 @@ func invalidateActionsHydrationMarker(ctx context.Context, target SSHTarget, lea
 }
 
 func writeActionsHydrationStop(ctx context.Context, target SSHTarget, leaseID string) error {
-	if err := runSSHQuiet(ctx, target, remoteWriteActionsHydrationStopForTarget(target, leaseID)); err != nil {
-		return Exit(7, "write GitHub Actions hydration stop marker on %s: %v", target.Host, err)
-	}
-	return nil
+	return runGuestCleanupSSH(ctx, target, remoteWriteActionsHydrationStopForTarget(target, leaseID))
 }
 
 func parseActionsHydrationState(value string) actionsHydrationState {
@@ -2622,10 +2603,6 @@ func windowsNativePathFromMSYSPath(value string) string {
 	return value
 }
 
-func remoteReadActionsHydrationState(leaseID string) string {
-	return "cat \"$HOME\"/" + shellQuote(actionsHydrationStatePath(leaseID)) + " 2>/dev/null || true"
-}
-
 func remoteReadActionsHydrationStateForTarget(target SSHTarget, leaseID string) string {
 	if isWindowsNativeTarget(target) {
 		return PowershellCommand(`$path = ` + psQuote(windowsActionsHydrationPath(actionsHydrationStatePath(leaseID))) + `
@@ -2633,7 +2610,7 @@ if (Test-Path -LiteralPath $path) { Get-Content -Raw -LiteralPath $path }
 exit 0
 `)
 	}
-	return remoteReadActionsHydrationState(leaseID)
+	return "cat \"$HOME\"/" + shellQuote(actionsHydrationStatePath(leaseID)) + " 2>/dev/null || true"
 }
 
 func remoteInvalidateActionsHydrationMarker(leaseID string) string {

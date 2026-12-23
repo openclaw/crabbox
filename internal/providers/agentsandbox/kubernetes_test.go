@@ -346,7 +346,7 @@ func TestClaimAnnotationsStoreScopeFingerprint(t *testing.T) {
 	cfg.AgentSandbox.Namespace = "sandboxes"
 	cfg.AgentSandbox.WarmPool = "linux-pool"
 
-	annotations := claimAnnotations(cfg)
+	annotations := claimAnnotationsWithRecoveryNonce(cfg, "")
 	if got, want := annotations[annotationScope], scopeFingerprint(claimScope(cfg)); got != want {
 		t.Fatalf("scope annotation=%q want=%q", got, want)
 	}
@@ -1203,7 +1203,7 @@ func readyFakeClient(cfg core.Config) *fakeKubernetesClient {
 		Name:        "claim-a",
 		UID:         identity.UID,
 		Labels:      claimLabels(identity.LeaseID, "test"),
-		Annotations: claimAnnotations(cfg),
+		Annotations: claimAnnotationsWithRecoveryNonce(cfg, ""),
 	}, Spec: map[string]any{"warmPoolRef": map[string]any{"name": cfg.AgentSandbox.WarmPool}}}
 	claim.Status.Sandbox.Name = "sandbox-a"
 	sandboxUID := "uid-sandbox-a"

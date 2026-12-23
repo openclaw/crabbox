@@ -131,7 +131,7 @@ func (b *backend) Acquire(ctx context.Context, req core.AcquireRequest) (core.Le
 	fmt.Fprintf(b.rt.Stderr, "provisioning provider=%s lease=%s slug=%s image=%s cpus=%d memory=%s disk=%s keep=%v\n", providerName, leaseID, slug, cfg.Multipass.Image, cfg.Multipass.CPUs, core.Blank(cfg.Multipass.Memory, "-"), core.Blank(cfg.Multipass.Disk, "-"), req.Keep)
 	labels := core.DirectLeaseLabels(cfg, leaseID, slug, providerName, "", req.Keep, time.Now().UTC())
 	cfg = core.WithGuestLeaseExpiry(cfg, labels)
-	if err := b.createInstance(ctx, cfg, name, leaseID, slug, publicKey); err != nil {
+	if err := b.createInstance(ctx, cfg, name, publicKey); err != nil {
 		_ = b.removeInstance(context.Background(), name)
 		return core.LeaseTarget{}, err
 	}
@@ -239,7 +239,7 @@ func (b *backend) List(ctx context.Context, _ core.ListRequest) ([]core.LeaseVie
 
 func (b *backend) Doctor(ctx context.Context, req core.DoctorRequest) (core.DoctorResult, error) {
 	cfg := b.configForRun()
-	version, err := b.multipass(ctx, []string{"version"}, nil, nil)
+	version, err := b.multipass(ctx, []string{"version"}, nil)
 	if err != nil {
 		return core.DoctorResult{}, shared.LocalCommandError("multipass version", version, err)
 	}
@@ -396,7 +396,7 @@ func (b *backend) Touch(ctx context.Context, req core.TouchRequest) (core.Server
 	return server, nil
 }
 
-func (b *backend) createInstance(ctx context.Context, cfg core.Config, name, leaseID, slug, publicKey string) error {
+func (b *backend) createInstance(ctx context.Context, cfg core.Config, name, publicKey string) error {
 	mounts, err := multipassCacheVolumeMounts(cfg.Cache.Volumes)
 	if err != nil {
 		return err
@@ -435,7 +435,7 @@ func (b *backend) createInstance(ctx context.Context, cfg core.Config, name, lea
 		}
 	}
 	args = append(args, cfg.Multipass.Image)
-	result, err := b.multipass(ctx, args, nil, b.rt.Stderr)
+	result, err := b.multipass(ctx, args, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("multipass launch", result, err)
 	}
@@ -460,7 +460,7 @@ func (b *backend) useNativeMounts(ctx context.Context) bool {
 	if multipassHostOS != "darwin" {
 		return false
 	}
-	result, err := b.multipass(ctx, []string{"get", "local.driver"}, nil, io.Discard)
+	result, err := b.multipass(ctx, []string{"get", "local.driver"}, io.Discard)
 	if err != nil {
 		return false
 	}
@@ -471,17 +471,17 @@ func (b *backend) attachNativeMounts(ctx context.Context, name string, mounts []
 	if len(mounts) == 0 {
 		return nil
 	}
-	result, err := b.multipass(ctx, []string{"stop", name}, nil, b.rt.Stderr)
+	result, err := b.multipass(ctx, []string{"stop", name}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("multipass stop", result, err)
 	}
 	for _, mount := range mounts {
-		result, err := b.multipass(ctx, []string{"mount", "--type", "native", mount.hostPath, name + ":" + mount.guestPath}, nil, b.rt.Stderr)
+		result, err := b.multipass(ctx, []string{"mount", "--type", "native", mount.hostPath, name + ":" + mount.guestPath}, b.rt.Stderr)
 		if err != nil {
 			return shared.LocalCommandError("multipass mount", result, err)
 		}
 	}
-	result, err = b.multipass(ctx, []string{"start", name}, nil, b.rt.Stderr)
+	result, err = b.multipass(ctx, []string{"start", name}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("multipass start", result, err)
 	}
@@ -533,7 +533,7 @@ func multipassCacheRoot() (string, error) {
 }
 
 func (b *backend) listInstances(ctx context.Context) ([]multipassInstance, error) {
-	result, err := b.multipass(ctx, []string{"list", "--format", "json"}, nil, nil)
+	result, err := b.multipass(ctx, []string{"list", "--format", "json"}, nil)
 	if err != nil {
 		return nil, shared.LocalCommandError("multipass list", result, err)
 	}
@@ -545,7 +545,7 @@ func (b *backend) listInstances(ctx context.Context) ([]multipassInstance, error
 }
 
 func (b *backend) inspectInstance(ctx context.Context, name string) (multipassInfoEntry, error) {
-	result, err := b.multipass(ctx, []string{"info", "--format", "json", name}, nil, nil)
+	result, err := b.multipass(ctx, []string{"info", "--format", "json", name}, nil)
 	if err != nil {
 		return multipassInfoEntry{}, shared.LocalCommandError("multipass info", result, err)
 	}
@@ -641,7 +641,7 @@ func (b *backend) prepareLease(ctx context.Context, cfg core.Config, inst multip
 }
 
 func (b *backend) removeInstance(ctx context.Context, name string) error {
-	result, err := b.multipass(ctx, []string{"delete", "--purge", name}, nil, b.rt.Stderr)
+	result, err := b.multipass(ctx, []string{"delete", "--purge", name}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("multipass delete", result, err)
 	}
@@ -730,12 +730,11 @@ func exactMultipassClaimOwned(leaseID, instanceName string) (bool, error) {
 	return ok && exact && claim.LeaseID == leaseID && claim.CloudID == instanceName && claim.ProviderScope == instanceScope(instanceName) && instanceNameFromClaim(claim) == instanceName, nil
 }
 
-func (b *backend) multipass(ctx context.Context, args []string, stdout, stderr io.Writer) (core.LocalCommandResult, error) {
+func (b *backend) multipass(ctx context.Context, args []string, stderr io.Writer) (core.LocalCommandResult, error) {
 	cfg := b.configForRun()
 	return b.rt.Exec.Run(ctx, core.LocalCommandRequest{
 		Name:   cfg.Multipass.CLIPath,
 		Args:   args,
-		Stdout: stdout,
 		Stderr: stderr,
 	})
 }

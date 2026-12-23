@@ -160,7 +160,7 @@ func (c *vastClient) do(ctx context.Context, method, path string, body any, out 
 	}
 	req, err := shared.NewCompactJSONRequest(ctx, method, endpoint, body)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("vast", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "application/json")
@@ -169,7 +169,8 @@ func (c *vastClient) do(ctx context.Context, method, path string, body any, out 
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return shared.ExitErrorWithCause(1, redactVastText(err.Error(), c.apiKey), err)
+		err = core.HTTPRequestError("vast", err)
+		return shared.ExitErrorWithCause(1, err.Error(), err)
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, vastMaxResponseBytes+1))

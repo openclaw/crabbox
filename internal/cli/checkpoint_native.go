@@ -32,7 +32,7 @@ func (directAWSAMICheckpointDriver) Create(ctx context.Context, req NativeCheckp
 	if name == "" {
 		name = defaultNativeImageName(req.LeaseID, req.RepoName)
 	}
-	client, err := newAWSClient(ctx, req.Config)
+	client, err := NewAWSClient(ctx, req.Config)
 	if err != nil {
 		return CoordinatorImage{}, err
 	}
@@ -359,7 +359,7 @@ func (d directParallelsCheckpointDriver) Create(ctx context.Context, req NativeC
 		if req.NoReboot {
 			return CoordinatorImage{}, Exit(2, "Parallels native checkpoints require a powered-off VM for forkable linked clones; stop the VM first or rerun with --no-reboot=false")
 		}
-		restartAfter := parallelsRunningState(vm.State)
+		restartAfter := strings.EqualFold(strings.TrimSpace(vm.State), "running")
 		if err := client.Stop(ctx, req.Server.CloudID); err != nil {
 			return CoordinatorImage{}, err
 		}
@@ -399,10 +399,6 @@ func parallelsPowerOffState(state string) bool {
 	default:
 		return false
 	}
-}
-
-func parallelsRunningState(state string) bool {
-	return strings.EqualFold(strings.TrimSpace(state), "running")
 }
 
 func nativeCheckpointCreateDriver(cfg Config, server Server, target SSHTarget, strategy string) (checkpointNativeCreateDriver, bool) {
@@ -693,10 +689,6 @@ func (record checkpointRecord) nativeDeleteID() string {
 	}
 }
 
-func (record checkpointRecord) isDirectAWSAMI() bool {
-	return record.nativeProvider() == "aws" && record.Kind == checkpointKindAWSAMI && record.Native.Direct
-}
-
 func (record *checkpointRecord) applyNativeImage(image CoordinatorImage, noReboot bool) {
 	record.Kind = checkpointKindForProviderImage(image)
 	record.Native.Provider = firstNonBlank(image.Provider, checkpointProviderForKind(record.Kind), record.Provider)
@@ -799,7 +791,7 @@ func checkpointStrategyForKind(kind string) string {
 }
 
 func directAWSCheckpointConfig(record checkpointRecord) (Config, bool) {
-	if !record.isDirectAWSAMI() {
+	if !(record.nativeProvider() == "aws" && record.Kind == checkpointKindAWSAMI && record.Native.Direct) {
 		return Config{}, false
 	}
 	cfg, err := loadConfig()
@@ -862,7 +854,7 @@ func verifyDirectAzureCheckpoint(ctx context.Context, audit checkpointAudit, cfg
 	return audit
 }
 func verifyDirectAWSCheckpoint(ctx context.Context, audit checkpointAudit, cfg Config, providerID, expectedAccountID string) checkpointAudit {
-	client, clientErr := newAWSClient(ctx, cfg)
+	client, clientErr := NewAWSClient(ctx, cfg)
 	if clientErr != nil {
 		audit.ProviderState = "unknown"
 		audit.NextAction = "check_auth_or_provider"

@@ -207,6 +207,55 @@ func TestRunLogBufferUnicodeBoundaries(t *testing.T) {
 	}
 }
 
+func TestRunLogBufferWrapsInsideRunes(t *testing.T) {
+	// The last byte begins a rune that will straddle the buffer wrap.
+	body := strings.Repeat("x", maxRunLogBytes-5)
+	first := "old😀" + body + "\xe2"
+	var b runLogBuffer
+	_, _ = b.Write([]byte(first))
+	before := b.Snapshot()
+	_, _ = (capturedRunLogWriter{&b}).Write([]byte("hidden"))
+	_, _ = b.Write([]byte("\x82\xacy"))
+
+	// The 8 MiB cut now falls on the last byte of the leading emoji.
+	got := b.Snapshot()
+	if got.Log != body+"€y" || !got.Truncated || got.FullSHA256 != sha256Digest([]byte(first+"hidden\x82\xacy")) {
+		t.Fatalf("bytes=%d truncated=%t digest=%s", len(got.Log), got.Truncated, got.FullSHA256)
+	}
+	// The replacement rune in the earlier snapshot pushed the emoji past the cap.
+	if before.Log != body+"�" || !before.Truncated {
+		t.Fatalf("earlier snapshot changed or lost the incomplete rune: bytes=%d", len(before.Log))
+	}
+}
+
+func BenchmarkRunLogBuffer(b *testing.B) {
+	for _, tc := range []struct {
+		name          string
+		chunk, writes int
+	}{
+		{"Pipe", 32 << 10, 256},
+		{"SmallWrites", 256, 1024},
+		{"FrequentRead", 256, 1},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var log runLogBuffer
+			_, _ = log.Write(bytes.Repeat([]byte{'x'}, maxRunLogBytes))
+			chunk := bytes.Repeat([]byte{'y'}, tc.chunk)
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.chunk * tc.writes))
+			for b.Loop() {
+				for range tc.writes {
+					_, _ = log.Write(chunk)
+				}
+				got := log.Snapshot()
+				if len(got.Log) != maxRunLogBytes || got.Log[maxRunLogBytes-1] != 'y' || !got.Truncated {
+					b.Fatal("unexpected log tail")
+				}
+			}
+		})
+	}
+}
+
 func TestRunLogBufferPendingRuneSnapshots(t *testing.T) {
 	for _, char := range []string{"é", "€", "😀"} {
 		var b runLogBuffer

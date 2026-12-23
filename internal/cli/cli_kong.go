@@ -460,6 +460,8 @@ type imageDeleteKongCmd struct {
 }
 
 type adminKongCmd struct {
+	RunLogInventory   adminRunLogInventoryKongCmd   `cmd:"" name:"run-log-inventory" passthrough:"" help:"Count run log dispositions across a fixed UTC cutoff."`
+	RunLogHold        adminRunLogHoldCmd            `cmd:"" name:"run-log-hold" help:"Inspect or place an incident hold on one terminal console log."`
 	RetireCreate      adminRetireCreateKongCmd      `cmd:"" name:"retire-create" passthrough:"" help:"Preview or retire an exact create request after its cancellation token was lost."`
 	ExtendLifetime    adminExtendLifetimeKongCmd    `cmd:"" name:"extend-lifetime" passthrough:"" help:"Extend an enrolled lease deadline before stopping starts."`
 	RetainedReconcile adminRetainedReconcileKongCmd `cmd:"" name:"retained-reconcile" passthrough:"" help:"Inspect retained lease reconciliation progress."`
@@ -617,10 +619,25 @@ type configSetBrokerKongCmd struct {
 }
 
 type adapterKongCmd struct {
-	Serve   controllerServeKongCmd `cmd:"" passthrough:"" help:"Serve the authenticated workspace lifecycle API."`
-	Connect adapterConnectKongCmd  `cmd:"" passthrough:"" help:"Connect a local Unix-socket runtime adapter to the configured coordinator."`
-	Ingress adapterIngressKongCmd  `cmd:"" passthrough:"" help:"Serve an authenticated ingress for a loopback adapter or fleet service."`
-	State   controllerStateKongCmd `cmd:"" help:"Inspect adapter state without lifecycle side effects."`
+	Workspace adapterWorkspaceKongCmd `cmd:"" help:"Create, inspect or release a coordinator adapter workspace."`
+	Serve     controllerServeKongCmd  `cmd:"" passthrough:"" help:"Serve the authenticated workspace lifecycle API."`
+	Connect   adapterConnectKongCmd   `cmd:"" passthrough:"" help:"Connect a local Unix-socket runtime adapter to the configured coordinator."`
+	Ingress   adapterIngressKongCmd   `cmd:"" passthrough:"" help:"Serve an authenticated ingress for a loopback adapter or fleet service."`
+	State     controllerStateKongCmd  `cmd:"" help:"Inspect adapter state without lifecycle side effects."`
+}
+type adapterWorkspaceKongCmd struct {
+	Create  adapterWorkspaceCreateKongCmd  `cmd:"" passthrough:"" help:"Create a workspace with an explicit stable ID."`
+	Status  adapterWorkspaceStatusKongCmd  `cmd:"" passthrough:"" help:"Read the exact workspace state."`
+	Release adapterWorkspaceReleaseKongCmd `cmd:"" passthrough:"" help:"Release the workspace through its registered lease."`
+}
+type adapterWorkspaceCreateKongCmd struct {
+	Args []string `arg:"" optional:""`
+}
+type adapterWorkspaceStatusKongCmd struct {
+	Args []string `arg:"" optional:""`
+}
+type adapterWorkspaceReleaseKongCmd struct {
+	Args []string `arg:"" optional:""`
 }
 type adapterConnectKongCmd struct {
 	Args []string `arg:"" optional:""`
@@ -715,7 +732,7 @@ func (c *runKongCmd) Run(ctx context.Context, app App) error {
 func (c *watchKongCmd) Run(ctx context.Context, app App) error { return app.watch(ctx, c.Args) }
 func (c *shardKongCmd) Run(ctx context.Context, app App) error { return app.shard(ctx, c.Args) }
 func (c *benchRunKongCmd) Run(ctx context.Context, app App) error {
-	return app.benchRun(ctx, c.Args)
+	return app.benchRunWithExecutor(ctx, c.Args, app.runCommandWithBenchmarkRecord)
 }
 func (c *benchRecordKongCmd) Run(ctx context.Context, app App) error {
 	return app.benchRecord(ctx, c.Args)
@@ -791,13 +808,13 @@ func (c *pondReleaseKongCmd) Run(ctx context.Context, app App) error {
 }
 
 func (c *desktopLaunchKongCmd) Run(ctx context.Context, app App) error {
-	return app.desktopLaunch(ctx, c.Args)
+	return app.desktopLaunchWithCommand(ctx, c.Args, nil)
 }
 func (c *desktopTerminalKongCmd) Run(ctx context.Context, app App) error {
 	return app.desktopTerminal(ctx, c.Args)
 }
 func (c *desktopRecordKongCmd) Run(ctx context.Context, app App) error {
-	return app.desktopRecord(ctx, c.Args)
+	return app.artifactsVideo(ctx, c.Args)
 }
 func (c *desktopProofKongCmd) Run(ctx context.Context, app App) error {
 	return app.desktopProof(ctx, c.Args)
@@ -829,10 +846,10 @@ func (c *artifactsVideoKongCmd) Run(ctx context.Context, app App) error {
 	return app.artifactsVideo(ctx, stripKongCommandPath(c.Args, "artifacts", "video"))
 }
 func (c *artifactsGifKongCmd) Run(ctx context.Context, app App) error {
-	return app.artifactsGif(ctx, stripKongCommandPath(c.Args, "artifacts", "gif"))
+	return app.mediaPreview(ctx, stripKongCommandPath(c.Args, "artifacts", "gif"))
 }
-func (c *artifactsTemplateKongCmd) Run(ctx context.Context, app App) error {
-	return app.artifactsTemplate(ctx, stripKongCommandPath(c.Args, "artifacts", "template"))
+func (c *artifactsTemplateKongCmd) Run(_ context.Context, app App) error {
+	return app.artifactsTemplate(stripKongCommandPath(c.Args, "artifacts", "template"))
 }
 func (c *artifactsPublishKongCmd) Run(ctx context.Context, app App) error {
 	return app.artifactsPublish(ctx, stripKongCommandPath(c.Args, "artifacts", "publish"))
@@ -890,7 +907,7 @@ func (c *adminHostsKongCmd) Run(ctx context.Context, app App) error {
 	return app.adminHosts(ctx, c.Args)
 }
 func (c *adminAWSIdentityKongCmd) Run(ctx context.Context, app App) error {
-	return app.adminAWSIdentity(ctx, c.Args)
+	return app.adminProviderIdentity(ctx, "admin aws-identity", "aws", c.Args)
 }
 func (c *adminAWSPolicyKongCmd) Run(_ context.Context, app App) error {
 	return app.adminAWSPolicy(c.Args)
@@ -924,11 +941,11 @@ func (c *capsuleFromActionsKongCmd) Run(ctx context.Context, app App) error {
 func (c *capsuleReplayKongCmd) Run(ctx context.Context, app App) error {
 	return app.capsuleReplay(ctx, stripKongCommandPath(c.Args, "capsule", "replay"))
 }
-func (c *capsuleInspectKongCmd) Run(ctx context.Context, app App) error {
-	return app.capsuleInspect(ctx, stripKongCommandPath(c.Args, "capsule", "inspect"))
+func (c *capsuleInspectKongCmd) Run(_ context.Context, app App) error {
+	return app.capsuleInspect(stripKongCommandPath(c.Args, "capsule", "inspect"))
 }
-func (c *capsulePromoteKongCmd) Run(ctx context.Context, app App) error {
-	return app.capsulePromote(ctx, stripKongCommandPath(c.Args, "capsule", "promote"))
+func (c *capsulePromoteKongCmd) Run(_ context.Context, app App) error {
+	return app.capsulePromote(stripKongCommandPath(c.Args, "capsule", "promote"))
 }
 
 func (c *checkpointCreateKongCmd) Run(ctx context.Context, app App) error {
@@ -981,6 +998,15 @@ func (c *controllerStateValidateKongCmd) Run(app App) error {
 	return app.controllerStateValidate(stripKongCommandPath(c.Args, "adapter", "state", "validate"))
 }
 
+func (c *adapterWorkspaceCreateKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "create", stripKongCommandPath(c.Args, "adapter", "workspace", "create"))
+}
+func (c *adapterWorkspaceStatusKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "status", stripKongCommandPath(c.Args, "adapter", "workspace", "status"))
+}
+func (c *adapterWorkspaceReleaseKongCmd) Run(ctx context.Context, app App) error {
+	return app.adapterWorkspace(ctx, "release", stripKongCommandPath(c.Args, "adapter", "workspace", "release"))
+}
 func (c *adapterConnectKongCmd) Run(ctx context.Context, app App) error {
 	return app.adapterConnect(ctx, stripKongCommandPath(c.Args, "adapter", "connect"))
 }

@@ -143,6 +143,18 @@ case "$1" in
     if [[ "$count" == "\${CRABBOX_FAKE_ROUTED_WARMUP:-1}" ]]; then
       CRABBOX_AWS_REGION="\${CRABBOX_FAKE_IMAGE_REGION-\${CRABBOX_AWS_REGION:-eu-west-1}}"
     fi
+    requested=""
+    prior=""
+    for arg in "$@"; do
+      if [[ "$prior" == --lease-id ]]; then requested="$arg"; fi
+      prior="$arg"
+    done
+    if [[ -n "$requested" ]]; then
+      printf '%s\\n' "$requested" >"\${CRABBOX_FAKE_LOG}.lease-id"
+      [[ "\${CRABBOX_FAKE_REGION_BOUND_FAIL:-0}" != unacknowledged ]] || exit 23
+      printf 'region-bound allocation accepted: lease=%s region=%s\\n' "$requested" "\${CRABBOX_AWS_REGION:-eu-west-1}"
+      [[ "\${CRABBOX_FAKE_REGION_BOUND_FAIL:-0}" != 1 ]] || exit 23
+    fi
     case "$count" in
       1)
         if [[ "\${CRABBOX_AWS_STOCK_IMAGE:-0}" == 1 && "\${CRABBOX_FAKE_STOCK_SOURCE_IGNORED:-0}" != 1 ]]; then
@@ -150,11 +162,11 @@ case "$1" in
         else
           printf 'image selected id=ami-previous source=promoted kind=aws-ami region=%s promoted_at=2026-09-01T00:00:00Z\\n' "\${CRABBOX_AWS_REGION-eu-west-1}"
         fi
-        printf '{"leaseId":"cbx_source"}\\n'
+        printf '{"leaseId":"%s"}\\n' "\${requested:-cbx_source}"
         ;;
       2)
         printf 'image selected id=%s source=explicit kind=aws-ami region=%s promoted_at=-\\n' "\${CRABBOX_AWS_AMI:-}" "\${CRABBOX_AWS_REGION:-eu-west-1}"
-        printf '{"leaseId":"cbx_candidate"}\\n'
+        printf '{"leaseId":"%s"}\\n' "\${requested:-cbx_candidate}"
         ;;
       *)
         printf 'image selected id=ami-devtools source=promoted kind=aws-ami region=%s promoted_at=2026-07-31T00:00:00Z\\n' "\${CRABBOX_AWS_REGION:-eu-west-1}"
@@ -171,6 +183,7 @@ case "$1" in
     lease=cbx_source
     [[ "$count" != 2 ]] || lease=cbx_candidate
     [[ "$count" != 3 ]] || lease=cbx_promoted
+    if [[ -f "\${CRABBOX_FAKE_LOG}.lease-id" ]]; then lease="$(cat "\${CRABBOX_FAKE_LOG}.lease-id")"; fi
     printf '[{"id":"%s","provider":"aws","target":"linux","region":"%s","serverType":"m7i.large","cloudID":"i-fixture","image":{"id":"ami-fixture","source":"stock","kind":"aws-ami","region":"%s"}}]\\n' "$lease" "\${CRABBOX_FAKE_LEASE_REGION-$observed_region}" "$observed_region"
     ;;
   run)
@@ -1758,6 +1771,58 @@ test("AWS mint limits client capacity hints and retains explicit AZ choices", as
   }
 });
 
+test("candidate-only mint binds both warmups to one region with unique lease IDs", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(
+    ["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"],
+    {
+      CRABBOX_BIN: fake.fake,
+      CRABBOX_FAKE_LOG: fake.log,
+      CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    },
+  );
+  assert.equal(result.code, 0, result.stderr);
+  const log = await readFile(fake.log, "utf8");
+  const ids = [
+    ...log.matchAll(/\bargs warmup [^\n]*--lease-id (cbx_[a-f0-9]{12}) --aws-region-only eu-west-1 --keep=false$/gm),
+  ];
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0][1], ids[1][1]);
+  assert.doesNotMatch(log, /args image promote|args checkpoint delete/);
+});
+
+test("region-bound mint stops an accepted lease after warmup fails before final JSON", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"], {
+    CRABBOX_BIN: fake.fake,
+    CRABBOX_FAKE_LOG: fake.log,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    CRABBOX_FAKE_REGION_BOUND_FAIL: "1",
+  });
+  assert.equal(result.code, 23, result.stderr);
+  const log = await readFile(fake.log, "utf8");
+  const id = log.match(/--lease-id (cbx_[a-f0-9]{12})/)?.[1];
+  assert.ok(id);
+  assert.ok(log.includes("args stop --provider aws --target linux " + id));
+  assert.doesNotMatch(log, /args checkpoint create|args image promote/);
+});
+
+test("region-bound mint preserves the request when no allocation was acknowledged", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, { recursive: true, force: true }));
+  const result = await runScript(["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"], {
+    CRABBOX_BIN: fake.fake,
+    CRABBOX_FAKE_LOG: fake.log,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+    CRABBOX_FAKE_REGION_BOUND_FAIL: "unacknowledged",
+  });
+  assert.equal(result.code, 23, result.stderr);
+  assert.match(result.stderr, /verify the unacknowledged region-bound request/);
+  assert.doesNotMatch(await readFile(fake.log, "utf8"), /args stop|args checkpoint create/);
+});
+
 test("AWS mint rejects routed candidate and promoted warmups before smoke", async (t) => {
   for (const count of [2, 3]) {
     await t.test(`warmup ${count}`, async (t) => {
@@ -2019,7 +2084,17 @@ if (key) {
   fs.writeFileSync(file, JSON.stringify(attempts));
   const failure = ${JSON.stringify(failures)}[key];
   if (failure && attempts[key].length <= (failure.count ?? 1)) {
-    console.error(failure.error ?? ${JSON.stringify(fleetCapacityError)});
+    const diagnostic = failure.error ?? ${JSON.stringify(fleetCapacityError)};
+    if (args.includes("--aws-region-only")) {
+      const id = option("--lease-id");
+      if (!failure.noReceipt) console.log(JSON.stringify({provider: "aws", exitCode: 1, creationRejected: {
+        version: 1, requestedLeaseId: failure.receiptId ?? id, code: "cost_limit_exceeded",
+      }}));
+      if (failure.accepted) console.error("region-bound allocation accepted: lease=" + id + " region=" + option("--aws-region-only"));
+      console.error(diagnostic.replace("POST /v1/leases", "PUT /v1/leases/" + id + "/region-bound"));
+    } else {
+      console.error(diagnostic);
+    }
     if (failure.leaseId) console.log(JSON.stringify({leaseId: failure.leaseId}));
     if (args.includes("--timing-record")) {
       fs.appendFileSync(option("--timing-record"), JSON.stringify({schemaVersion: 1, source: "run",
@@ -2049,6 +2124,39 @@ process.exit(result.status ?? 1);
     },
   };
 }
+
+test("region-bound capacity wait retries only definite active-count refusal with the same lease ID", async (t) => {
+  for (const [name, failure, retry] of [
+    ["active count", {}, true],
+    ["zero wait budget", { budget: "0" }, false],
+    ["spend", { error: fleetCapacityError.replace("fleet active lease limit exceeded", "monthly budget exceeded") }, false],
+    ["missing typed receipt", { noReceipt: true }, false],
+    ["wrong lease ID", { receiptId: "cbx_000000000000" }, false],
+    ["accepted allocation", { accepted: true }, false],
+  ]) {
+    await t.test(name, async (t) => {
+      const fake = await setupFakeCrabbox();
+      t.after(() => rm(fake.dir, { recursive: true, force: true }));
+      const capacity = await capacityFixture(fake, { source: failure });
+      const result = await runScript(
+        ["--region", "eu-west-1", "--region-bound", "--no-promote", "--run"],
+        { ...capacity.env, ...(failure.budget ? { CRABBOX_IMAGE_CAPACITY_WAIT: failure.budget } : {}) },
+      );
+      const { source } = JSON.parse(await readFile(capacity.attempts, "utf8"));
+      assert.equal(source.length, retry ? 2 : 1, result.stderr);
+      if (retry) {
+        assert.deepEqual(source[1], source[0]);
+        assert.equal(result.code, 0, result.stderr);
+      } else {
+        assert.notEqual(result.code, 0);
+      }
+      if (failure.budget) {
+        assert.match(result.stderr, /capacity wait budget exhausted/);
+        assert.doesNotMatch(result.stderr, /unacknowledged region-bound request/);
+      }
+    });
+  }
+});
 
 test("capacity wait retries source, candidate and promoted warmups with identical arguments", async (t) => {
   const fake = await setupFakeCrabbox();
@@ -3084,4 +3192,29 @@ test("stock-source refuses an ignored stock request before image capture", async
   const log = await readFile(fake.log, "utf8");
   assert.doesNotMatch(log, /checkpoint create|image promote/);
   assert.match(log, /stop --provider aws --target linux cbx_source/);
+});
+
+test("a rejected private candidate handoff blocks first promotion and retains failure cleanup", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, {recursive: true, force: true}));
+  const hook = path.join(fake.dir, "admit");
+  await writeFile(hook, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CRABBOX_FAKE_LOG.args"\nexit 1\n', {mode: 0o700});
+  const result = await runScript(["--target", "linux", "--region", "eu-west-1", "--run"], {
+    CRABBOX_BIN: fake.fake, CRABBOX_FAKE_LOG: fake.log, CRABBOX_IMAGE_ADMISSION_HOOK: hook,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+  });
+  assert.equal(result.code, 1, result.stderr);
+  assert.deepEqual((await readFile(fake.log + ".args", "utf8")).trim().split("\n"),
+    ["aws", "linux", "eu-west-1", "ami-devtools", "cbx_source", "cbx_candidate"]);
+  const log = await readFile(fake.log, "utf8");
+  assert.doesNotMatch(log, /args image promote/);
+  assert.match(log, /args checkpoint delete chk_devtools/);
+});
+
+test("measured admission runs after candidate measurements and before any promotion receipt", async (t) => {
+  const fake = await measuredFixture(t);
+  const result = await runScript(fake.args, {...fake.env, CRABBOX_IMAGE_ADMISSION_HOOK: "/usr/bin/false"}, fake.script);
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /Private candidate admission failed before promotion/);
+  assert.doesNotMatch(await readFile(fake.log, "utf8"), /args image promote/);
 });

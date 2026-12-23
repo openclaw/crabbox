@@ -60,8 +60,31 @@ coordinator requires and revalidates their one-use ticket or scoped session
 before returning viewer content. The workspace lifecycle and desktop-connection
 routes also accept the dedicated `CRABBOX_RUNTIME_ADAPTER_TOKEN` as a non-admin
 service identity. That credential cannot attach workspace terminals and is
-rejected from every other coordinator route. Normal authentication is resolved
-in `worker/src/auth.ts` in this precedence:
+rejected from every other coordinator route. An optional, separate
+`CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` grants only
+`POST /v1/adapters/{configured-id}/ticket`, with no query or upgrade, as that
+same explicitly configured non-admin service owner/org by default.
+Enabling the dedicated pool grant also permits a bounded
+`POST /v1/adapters/{configured-id}/snapshot` for the active connector generation.
+The connector cannot read the pool endpoint. Matching connector
+credentials are handled before the coordinator's public routes, ticket/agent
+shortcuts, and ordinary authentication on both Worker and Node runtimes.
+With that bearer, other routes that reach the coordinator return
+`403 adapter_connector_scope_forbidden`, including health and WebSocket
+upgrades. Cloudflare can serve matching public static files through its
+[asset-first routing](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/)
+before invoking the Worker. The connector bearer, cookies, and caller auth
+assertions are removed before forwarding the authoritative service identity
+to Fleet. A distinct optional `CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` grants
+only exact registered-lease PUT registration and POST absent-completion
+release for that configured adapter. It requires an explicit workspace and
+registration generation. Fleet rejects attempts to take over an unbound or
+sibling lease. Release requires the exact lease ID, a canonical provider name,
+and generation-fenced completion. An older Fleet rejects the new internal
+route. Matching requests outside the scope return
+`403 adapter_lifecycle_scope_forbidden`. The same early bearer reservation,
+identity stripping, and Worker static-asset caveat apply.
+`worker/src/auth.ts` resolves ordinary authentication in the following order.
 
 1. **Admin token** — the request token equals the coordinator secret
    `CRABBOX_ADMIN_TOKEN`. Grants admin scope.
@@ -251,7 +274,8 @@ admin       view all leases/runs/pool/usage; drain/delete machines; image lifecy
 ```
 
 Admin scope comes from `CRABBOX_ADMIN_TOKEN`, or from a signed GitHub user token
-whose immutable `github:<numeric-id>` owner matches `CRABBOX_GITHUB_ADMIN_OWNERS`.
+whose immutable `github:<numeric-id>` owner matches a configured GitHub admin
+grant.
 Locally, admin commands can still send the admin bearer via
 `CRABBOX_COORDINATOR_ADMIN_TOKEN` or `broker.adminToken`.
 
@@ -542,6 +566,24 @@ repo:
 - `CRABBOX_ADMIN_TOKEN` — admin and image-lifecycle routes.
 - `CRABBOX_RUNTIME_ADAPTER_TOKEN` — route-scoped service access to workspace
   lifecycle and desktop-connection APIs only; it cannot attach terminals.
+- `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN` — optional scoped connector
+  credential for exactly one `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID`. Generate
+  32 fresh random bytes, encoded as 64 lowercase hexadecimal characters.
+  Keep it separate from the workspace, shared, admin, session, and proxy secrets.
+  The [coordinator workflow](operations.md#runtime-adapter-credential-deployment)
+  accepts the credential in a bundle scoped to the deployed runtime service
+  identity. Restrict the environment to approved deployment refs before adding
+  the bundle.
+- `CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN` — optional registered-lease
+  registration and generation-fenced absent-completion credential for the same
+  configured adapter ID. Generate 32 independent random bytes, encoded as 64
+  lowercase hexadecimal characters. Keep it separate from the connector and
+  all other coordinator authentication secrets.
+  The same deployment bundle accepts this optional fifth field. Omission
+  preserves a deployed value. Follow the linked source-first removal procedure
+  to disable the credential. Remove or replace the token explicitly before
+  changing the shared adapter ID, owner, or organization. Worker and Fleet
+  must support the lifecycle scope before enabling it.
 - `CRABBOX_SHARED_TOKEN` — trusted operator automation only.
 - `CRABBOX_GITHUB_CLIENT_ID`, `CRABBOX_GITHUB_CLIENT_SECRET`,
   `CRABBOX_SESSION_SECRET` — GitHub browser login, user-token signing, and
@@ -569,6 +611,30 @@ Set the non-secret `CRABBOX_RUNTIME_ADAPTER_OWNER` and
 `CRABBOX_RUNTIME_ADAPTER_ORG` to stable deployment identities when the
 route-scoped token is enabled. Callers cannot override that identity with
 request headers.
+
+Set both identity variables explicitly for each scoped adapter credential.
+The adapter ID must be a lowercase DNS-style name of at most 63 characters.
+The coordinator returns the same scope denial for a malformed matching token,
+missing or invalid adapter identity, or a token reused as a workspace, shared,
+admin, session, proxy, or other scoped adapter secret.
+
+A proxy or session signing secret that overlaps either scoped token is also
+rejected by the corresponding authentication handler. This includes proxy
+requests authenticated by header and signed user or portal tokens. Rotate an
+overlapping secret to restore its role.
+
+Use a dedicated normal Crabbox config or token command for `adapter connect`;
+do not replace the credentials used by its sibling workspace lifecycle CLI.
+Rotate or remove the connector secret in the coordinator deployment and update
+the connector's credential source together. Rotation prevents new ticket
+issuance with the old secret; it does not revoke existing one-use tickets,
+connected agents, or durable adapter owner claims. Existing claim ownership,
+ticket expiry, and one-use consumption remain enforced by Fleet.
+
+Lifecycle-token rotation blocks new use of the old credential. A lost generation
+or uncertain deletion requires the ordinary authenticated owner to inspect and
+recover the exact binding. Set the lifecycle secret through the coordinator
+deployment owner using the existing workspace service owner and organization.
 
 Deployments that previously relied on `CRABBOX_SHARED_TOKEN` as the implicit
 user-token signing key must configure a new `CRABBOX_SESSION_SECRET`. Existing

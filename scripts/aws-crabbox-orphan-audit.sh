@@ -8,6 +8,7 @@ Usage: scripts/aws-crabbox-orphan-audit.sh --profile <aws-profile> [--profile <a
 Audits AWS accounts for Crabbox-tagged EC2 instances that look orphaned:
   - tag crabbox=true
   - non-terminated EC2 state
+  - keep=true is report-only after expires_at plus grace
   - no active coordinator lease by lease tag or instance id after grace, or expires_at is past grace
 
 This script is read-only and prints JSON lines. The --terminate flag is retained
@@ -24,7 +25,6 @@ USAGE
 
 profiles=()
 regions=()
-terminate=0
 
 split_csv() {
   local value="$1"
@@ -55,8 +55,8 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --terminate)
-      terminate=1
-      shift
+      echo "--terminate is disabled; coordinator leases cannot be locked atomically from this script" >&2
+      exit 2
       ;;
     -h|--help)
       usage
@@ -112,10 +112,6 @@ if [[ ! "$grace_seconds" =~ ^[0-9]+$ ]]; then
   echo "CRABBOX_AWS_ORPHAN_AUDIT_GRACE_SECONDS must be a non-negative integer" >&2
   exit 2
 fi
-if [[ "$terminate" == 1 ]]; then
-  echo "--terminate is disabled; coordinator leases cannot be locked atomically from this script" >&2
-  exit 2
-fi
 
 tmpdir="$(mktemp -d)"
 cleanup() {
@@ -148,8 +144,7 @@ load_active_leases() {
     fi
     active_count="$(jq 'length' "$active_json")"
     if [[ "$active_count" -ge "$effective_lease_limit" ]]; then
-      echo "warning: active coordinator lease list reached limit $effective_lease_limit; destructive audit disabled" >&2
-      return 2
+      echo "warning: active coordinator lease list reached limit $effective_lease_limit; matches may include active instances" >&2
     fi
     return 0
   fi
@@ -180,7 +175,7 @@ emit_orphan_matches() {
     --slurpfile activeCloud "${active_prefix}-cloud-ids.json" \
     --slurpfile activeCloudByID "${active_prefix}-cloud-by-id.json" '
       def tag($key): ((.Tags // []) | map(select(.Key == $key))[0].Value // "");
-      def flag_enabled: ((. // "") | ascii_downcase | test("^(1|true|yes|on)$"));
+      def flag_enabled: ((. // "") | ascii_downcase | test("^[[:space:]]*(1|true|yes|on)[[:space:]]*$"));
       def epoch:
         (. // "") as $raw
         | if ($raw | test("^[0-9]+$")) then ($raw | tonumber)
@@ -203,7 +198,11 @@ emit_orphan_matches() {
       | ($activeLoaded and $lease != "" and ($activeLeaseKnown | not) and $oldEnough) as $notActive
       | ($activeLoaded and $activeLeaseKnown and ($activeLeaseMatchesCloud | not) and $oldEnough) as $leaseCloudMismatch
       | ($activeLoaded and $lease == "" and $oldEnough) as $missingLease
-      | select($managed and (["pending", "running", "stopping", "stopped"] | index($state) != null) and ($keep | not) and ($activeCloudKnown | not) and (($activeLeaseKnown | not) or $leaseCloudMismatch) and ($expired or $notActive or $missingLease or $leaseCloudMismatch))
+      | select($managed and (["pending", "running", "stopping", "stopped"] | index($state) != null))
+      | select($activeCloudKnown | not)
+      | select(if $keep then $expired and ($activeLeaseKnown | not)
+               else (($activeLeaseKnown | not) or $leaseCloudMismatch) and ($expired or $notActive or $missingLease or $leaseCloudMismatch)
+               end)
       | {
           profile: $profile,
           account: $account,
@@ -219,10 +218,11 @@ emit_orphan_matches() {
           createdAtEpoch: $created,
           expiresAtEpoch: $expires,
           expired: $expired,
+          keep: $keep,
           activeLeaseKnown: $activeLeaseKnown,
           activeCloudKnown: $activeCloudKnown,
           activeLeaseCloudID: $activeLeaseCloudID,
-          reason: (if $leaseCloudMismatch then "lease-cloud-mismatch" elif $expired and ($notActive or $missingLease) then "expired-and-orphaned" elif $expired then "expired" elif $notActive then "not-active" else "missing-lease-label" end)
+          reason: (if $keep then "expired-kept" elif $leaseCloudMismatch then "lease-cloud-mismatch" elif $expired and ($notActive or $missingLease) then "expired-and-orphaned" elif $expired then "expired" elif $notActive then "not-active" else "missing-lease-label" end)
         }
     '
 }
@@ -247,25 +247,9 @@ discover_regions() {
 
 active_prefix="$tmpdir/active"
 active_loaded=false
-active_truncated=false
 if load_active_leases "$active_prefix"; then
   active_loaded=true
-else
-  active_status=$?
-  if [[ "$active_status" -eq 2 ]]; then
-    active_loaded=true
-    active_truncated=true
-  elif [[ "$active_status" -eq 3 ]]; then
-    exit 1
-  fi
-fi
-
-if [[ "$terminate" == 1 && "$active_loaded" != true ]]; then
-  echo "refusing --terminate because active coordinator leases could not be loaded" >&2
-  exit 1
-fi
-if [[ "$terminate" == 1 && "$active_truncated" == true ]]; then
-  echo "refusing --terminate because active coordinator leases may be truncated" >&2
+elif [[ $? -eq 3 ]]; then
   exit 1
 fi
 

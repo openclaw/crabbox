@@ -1550,7 +1550,7 @@ func (a App) provisionManagedCheckpointFork(ctx context.Context, cfg Config, bac
 			case <-renewalCtx.Done():
 				return
 			case <-ticker.C:
-				if _, _, renewErr := coord.checkpointUseAction(renewalCtx, record.ID, claim.Claim, "renew"); renewErr != nil {
+				if renewErr := coord.checkpointUseAction(renewalCtx, record.ID, claim.Claim, "renew"); renewErr != nil {
 					if leaseCreated.Load() || renewalCtx.Err() != nil {
 						return
 					}
@@ -1582,7 +1582,7 @@ func (a App) provisionManagedCheckpointFork(ctx context.Context, cfg Config, bac
 		if claimed && !leaseCreated.Load() {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cleanupCancel()
-			_, _, _ = coord.checkpointUseAction(cleanupCtx, record.ID, claim.Claim, "abort")
+			_ = coord.checkpointUseAction(cleanupCtx, record.ID, claim.Claim, "abort")
 		}
 	}()
 	provisionContext := withCheckpointLeaseProvisioned(claimCtx, record.ID, claim.Claim, func() {
@@ -1659,8 +1659,7 @@ func RefreshAuthorizedForkReleaseClaim(server *Server, leaseID string) error {
 }
 
 // authorizedForkReleaseClaimContinuation reports whether current is exactly the
-// carried claim generation (PR #1437). Owner identity and revision must both
-// match; ClaimedAt is ignored because it only has whole-second resolution.
+// carried claim generation (PR #1437), matching both owner identity and revision.
 func authorizedForkReleaseClaimContinuation(expected, current leaseClaim) bool {
 	return reflect.DeepEqual(expected, current)
 }
@@ -2345,7 +2344,7 @@ func deleteCheckpointResource(ctx context.Context, store checkpointStore, record
 		return NewParallelsClient(cfg, nil).DeleteSnapshot(ctx, record.Native.Resource, providerID, false)
 	}
 	if cfg, ok := directAWSCheckpointConfig(record); ok {
-		client, err := newAWSClient(ctx, cfg)
+		client, err := NewAWSClient(ctx, cfg)
 		if err != nil {
 			return err
 		}

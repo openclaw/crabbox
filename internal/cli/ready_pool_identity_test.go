@@ -101,7 +101,7 @@ func TestReadyPoolIdentityValidationFailsClosed(t *testing.T) {
 		})
 	}
 	loaded, err := loadReadyPoolIdentity(writeTestReadyPoolIdentity(t, identity))
-	if err != nil || !readyPoolIdentitiesEqual(loaded, identity) {
+	if err != nil || loaded != identity {
 		t.Fatalf("identity round trip=%#v err=%v", loaded, err)
 	}
 }
@@ -223,7 +223,7 @@ func TestReadyPoolIdentityGeneratorUsesCoordinatorEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var generated CoordinatorReadyPoolIdentityV1
-	if err := json.Unmarshal(stdout.Bytes(), &generated); err != nil || !readyPoolIdentitiesEqual(generated, identity) {
+	if err := json.Unmarshal(stdout.Bytes(), &generated); err != nil || generated != identity {
 		t.Fatalf("generated=%#v err=%v", generated, err)
 	}
 }

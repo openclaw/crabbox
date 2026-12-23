@@ -248,9 +248,8 @@ secrets out of the allowlist in the first place.
 
 ## Inspecting forwarding
 
-Crabbox prints a one-line forwarding summary whenever you explicitly engage
-forwarding — that is, when `CRABBOX_ENV_ALLOW` is set, or `--allow-env` /
-`--env-from-profile` is used:
+Crabbox prints a one-line forwarding summary when `CRABBOX_ENV_ALLOW` lists
+a name or pattern, or when you use `--allow-env` or `--env-from-profile`.
 
 ```text
 env forwarding provider=hetzner behavior=forwarded vars=CI=set,PROJECT_FOO=set,PROJECT_BAR=set
@@ -260,6 +259,10 @@ If nothing matched, the line reads `matched=none allow=<list>`. Secret-shaped
 names render as `NAME=set len=<n> secret=true`. This line is the source of truth
 for "what did the remote command actually see" — variables on the allowlist but
 unset locally never appear.
+
+If you clear the allowlist with `CRABBOX_ENV_ALLOW=,` and use neither flag,
+SSH-backed providers still print the summary. Providers such as Orgo,
+Cloudflare Dynamic Workers, and Blacksmith Testbox omit it.
 
 ## Examples
 

@@ -35,7 +35,6 @@ export function checkTranslations(root) {
         const translation = readTranslation(path.join(root, rel), source);
         if (translation.source !== page) throw new Error("wrong source path");
         count++;
-        // A stale translation intentionally retains the previous English examples and anchors.
         if (translation.stale) stale.push(rel);
         else failures.push(...validateTranslation(source, translation.markdown, glossary).map((issue) => `${rel}: ${issue}`));
       } catch (error) { failures.push(`${rel}: ${error.message}`); }

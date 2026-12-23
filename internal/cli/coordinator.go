@@ -96,6 +96,8 @@ type CoordinatorLeasePolicy struct {
 }
 
 type CoordinatorLease struct {
+	RuntimeAdapterDeleteRequestedAt string `json:"runtimeAdapterDeleteRequestedAt,omitempty"`
+
 	PricingFallback              *CoordinatorPriceFallback          `json:"pricingFallback,omitempty"`
 	LeasePolicy                  *CoordinatorLeasePolicy            `json:"leasePolicy,omitempty"`
 	PolicyNotice                 string                             `json:"policyNotice,omitempty"`
@@ -708,6 +710,11 @@ type CoordinatorRunLeaseOwner struct {
 	Org   string `json:"org"`
 }
 
+type CoordinatorRunSource struct {
+	Repository string `json:"repository,omitempty"`
+	Head       string `json:"head,omitempty"`
+}
+
 type CoordinatorRun struct {
 	LeaseBinding              bool                       `json:"leaseBinding,omitempty"`
 	EventAppendIdempotent     bool                       `json:"eventAppendIdempotent,omitempty"`
@@ -726,6 +733,7 @@ type CoordinatorRun struct {
 	ServerType                string                     `json:"serverType"`
 	Command                   []string                   `json:"command"`
 	Label                     string                     `json:"label,omitempty"`
+	Source                    *CoordinatorRunSource      `json:"source,omitempty"`
 	State                     string                     `json:"state"`
 	Phase                     string                     `json:"phase,omitempty"`
 	ExitCode                  *int                       `json:"exitCode,omitempty"`
@@ -1192,10 +1200,6 @@ func coordinatorIPv4FirstDialer(dialer *net.Dialer) func(context.Context, string
 	}
 }
 
-func (c *CoordinatorClient) CreateLease(ctx context.Context, cfg Config, publicKey string, keep bool, leaseID, slug string) (CoordinatorLease, error) {
-	return c.CreateLeaseWithAttempt(ctx, cfg, publicKey, keep, leaseID, slug, newCreateAttemptID())
-}
-
 func (c *CoordinatorClient) CreateLeaseWithAttempt(ctx context.Context, cfg Config, publicKey string, keep bool, leaseID, slug, createAttemptID string) (CoordinatorLease, error) {
 	return c.createLease(ctx, cfg, publicKey, keep, leaseID, slug, createAttemptID, false)
 }
@@ -1325,6 +1329,9 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 	method := http.MethodPost
 	path := "/v1/leases"
 	checkpointClaim, checkpointBacked := checkpointLeaseClaimFromContext(ctx)
+	if cfg.awsRegionOnly && (!fixed || checkpointBacked || cfg.Provider != "aws" || cfg.AWSRegion == "") {
+		return CoordinatorLease{}, Exit(2, "regional binding requires an AWS region and a fixed non-checkpoint lease")
+	}
 	if fixed {
 		method = http.MethodPut
 		path = "/v1/leases/" + url.PathEscape(leaseID)
@@ -1364,6 +1371,10 @@ func (c *CoordinatorClient) createLease(ctx context.Context, cfg Config, publicK
 			path = "/v1/leases/" + url.PathEscape(leaseID) + "/from-checkpoint"
 		}
 	}
+	if cfg.awsRegionOnly {
+		// Older coordinators reject this route before creating a lease.
+		path = "/v1/leases/" + url.PathEscape(leaseID) + "/region-bound"
+	}
 	err = c.doWithHeaders(ctx, method, path, req, &res, http.Header{"Prefer": {"respond-async"}})
 	if err == nil && checkpointBacked && checkpointClaim.LeaseCreated != nil {
 		checkpointClaim.LeaseCreated()
@@ -1380,10 +1391,6 @@ func (c *CoordinatorClient) RegisterLease(ctx context.Context, leaseID string, i
 	}
 	err := c.do(ctx, http.MethodPut, "/v1/leases/"+url.PathEscape(leaseID)+"/registration", input, &res)
 	return res.Lease, err
-}
-
-func (c *CoordinatorClient) UpdateLeaseTailscale(ctx context.Context, id string, meta TailscaleMetadata) (CoordinatorLease, error) {
-	return c.UpdateLeaseTailscaleForProvider(ctx, id, "", meta)
 }
 
 func (c *CoordinatorClient) UpdateLeaseTailscaleForProvider(ctx context.Context, id, expectedProvider string, meta TailscaleMetadata) (CoordinatorLease, error) {
@@ -1408,21 +1415,18 @@ func (c *CoordinatorClient) updateLeaseTailscaleForGeneration(ctx context.Contex
 }
 
 func (c *CoordinatorClient) GetLease(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, false)
+	return c.getLease(ctx, id, "")
 }
 
 func (c *CoordinatorClient) GetLeaseWithAuthoritativeProviderMetadata(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.getLease(ctx, id, true)
+	return c.getLease(ctx, id, "?providerMetadata=authoritative")
 }
 
-func (c *CoordinatorClient) getLease(ctx context.Context, id string, providerMetadata bool) (CoordinatorLease, error) {
+func (c *CoordinatorClient) getLease(ctx context.Context, id, query string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
 	}
-	path := "/v1/leases/" + url.PathEscape(id)
-	if providerMetadata {
-		path += "?providerMetadata=authoritative"
-	}
+	path := "/v1/leases/" + url.PathEscape(id) + query
 	err := c.doRead(ctx, path, &res)
 	return res.Lease, err
 }
@@ -1463,29 +1467,38 @@ func (c *CoordinatorClient) ReleaseLease(ctx context.Context, id string, deleteS
 }
 
 func (c *CoordinatorClient) ReleaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string) (CoordinatorLease, error) {
-	var res struct {
-		Lease CoordinatorLease `json:"lease"`
-	}
+	res, err := c.releaseLeaseForProvider(ctx, id, deleteServer, expectedProvider, nil)
+	return res.Lease, err
+}
+
+type coordinatorLeaseReleaseResponse struct {
+	Lease  CoordinatorLease `json:"lease"`
+	Status string           `json:"status,omitempty"`
+}
+
+func (c *CoordinatorClient) releaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string, binding *coordinatorAdapterReleaseBinding) (coordinatorLeaseReleaseResponse, error) {
+	var res coordinatorLeaseReleaseResponse
 	expectedProvider, err := canonicalCoordinatorMutationProvider(expectedProvider)
 	if err != nil {
-		return res.Lease, err
+		return res, err
 	}
 	body := map[string]any{"delete": deleteServer}
 	if expectedProvider != "" {
 		body["expectedProvider"] = expectedProvider
 	}
-	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/release", body, &res)
-	return res.Lease, err
+	action := "release"
+	if binding != nil {
+		action = "adapter-release"
+		body["expectedRuntimeAdapterBinding"] = binding
+	}
+	err = c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/"+action, body, &res)
+	return res, err
 }
 
 func (c *CoordinatorClient) CancelLeaseCreate(ctx context.Context, id, createAttemptID string) (CoordinatorCanceledCreateResult, error) {
 	var result CoordinatorCanceledCreateResult
 	err := c.do(ctx, http.MethodPost, "/v1/leases/"+url.PathEscape(id)+"/cancel-create", map[string]any{"createAttemptID": createAttemptID}, &result)
 	return result, err
-}
-
-func (c *CoordinatorClient) CompleteRuntimeAdapterDelete(ctx context.Context, id, adapterID, workspaceID, registrationID string) (CoordinatorLease, error) {
-	return c.CompleteRuntimeAdapterDeleteForProvider(ctx, id, "", adapterID, workspaceID, registrationID)
 }
 
 func (c *CoordinatorClient) CompleteRuntimeAdapterDeleteForProvider(ctx context.Context, id, expectedProvider, adapterID, workspaceID, registrationID string) (CoordinatorLease, error) {
@@ -1511,10 +1524,6 @@ func (c *CoordinatorClient) CompleteRuntimeAdapterDeleteForProvider(ctx context.
 	return res.Lease, err
 }
 
-func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDelete(ctx context.Context, id, adapterID, workspaceID string) (CoordinatorLease, error) {
-	return c.CompleteLegacyRuntimeAdapterDeleteForProvider(ctx, id, "", adapterID, workspaceID)
-}
-
 func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDeleteForProvider(ctx context.Context, id, expectedProvider, adapterID, workspaceID string) (CoordinatorLease, error) {
 	var res struct {
 		Lease CoordinatorLease `json:"lease"`
@@ -1537,32 +1546,16 @@ func (c *CoordinatorClient) CompleteLegacyRuntimeAdapterDeleteForProvider(ctx co
 	return res.Lease, err
 }
 
-func (c *CoordinatorClient) TouchLease(ctx context.Context, id string) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", nil, nil)
-}
-
 func (c *CoordinatorClient) TouchLeaseForProvider(ctx context.Context, id, expectedProvider string) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, nil, nil)
-}
-
-func (c *CoordinatorClient) TouchLeaseWithTelemetry(ctx context.Context, id string, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", nil, telemetry)
 }
 
 func (c *CoordinatorClient) TouchLeaseWithTelemetryForProvider(ctx context.Context, id, expectedProvider string, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, nil, telemetry)
 }
 
-func (c *CoordinatorClient) UpdateLeaseIdleTimeout(ctx context.Context, id string, idleTimeout time.Duration) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", &idleTimeout, nil)
-}
-
 func (c *CoordinatorClient) UpdateLeaseIdleTimeoutForProvider(ctx context.Context, id, expectedProvider string, idleTimeout time.Duration) (CoordinatorLease, error) {
 	return c.heartbeatLease(ctx, id, expectedProvider, &idleTimeout, nil)
-}
-
-func (c *CoordinatorClient) UpdateLeaseIdleTimeoutWithTelemetry(ctx context.Context, id string, idleTimeout time.Duration, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
-	return c.heartbeatLease(ctx, id, "", &idleTimeout, telemetry)
 }
 
 func (c *CoordinatorClient) UpdateLeaseIdleTimeoutWithTelemetryForProvider(ctx context.Context, id, expectedProvider string, idleTimeout time.Duration, telemetry *LeaseTelemetry) (CoordinatorLease, error) {
@@ -2030,6 +2023,22 @@ func (c *CoordinatorClient) ActiveAdminLeases(ctx context.Context) ([]Coordinato
 	return leases, truncated, err
 }
 
+func (c *CoordinatorClient) AdminLease(ctx context.Context, id string) (CoordinatorLease, error) {
+	var res struct {
+		Lease CoordinatorLease `json:"lease"`
+	}
+	if err := c.doRead(ctx, "/v1/admin/leases/"+url.PathEscape(id), &res); err != nil {
+		if isCoordinatorNotFound(err) {
+			return CoordinatorLease{}, fmt.Errorf("verify the lease ID and coordinator version. The lease may be missing or the coordinator may not support exact lookup: %w", err)
+		}
+		return CoordinatorLease{}, err
+	}
+	if res.Lease.ID != id {
+		return CoordinatorLease{}, Exit(1, "coordinator returned a different lease ID")
+	}
+	return res.Lease, nil
+}
+
 func (c *CoordinatorClient) AdminLeases(ctx context.Context, state, owner, org string, limit int) ([]CoordinatorLease, error) {
 	var res struct {
 		Leases []CoordinatorLease `json:"leases"`
@@ -2081,10 +2090,6 @@ func (c *CoordinatorClient) AdminLeaseAudit(ctx context.Context, state, provider
 	}
 	err := c.doRead(ctx, path, &res)
 	return res.Audits, err
-}
-
-func (c *CoordinatorClient) AdminReleaseLease(ctx context.Context, id string, deleteServer bool) (CoordinatorLease, error) {
-	return c.AdminReleaseLeaseForProvider(ctx, id, deleteServer, "")
 }
 
 func (c *CoordinatorClient) AdminReleaseLeaseForProvider(ctx context.Context, id string, deleteServer bool, expectedProvider string) (CoordinatorLease, error) {
@@ -2494,7 +2499,7 @@ func imagePath(imageID, action string, refs ...CoordinatorImageRef) string {
 	return path
 }
 
-func runAdmissionBody(leaseID string, cfg Config, command []string, label string) map[string]any {
+func runAdmissionBody(leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource) map[string]any {
 	body := map[string]any{
 		"leaseBinding": true,
 		"leaseID":      leaseID,
@@ -2508,11 +2513,14 @@ func runAdmissionBody(leaseID string, cfg Config, command []string, label string
 	if strings.TrimSpace(label) != "" {
 		body["label"] = strings.TrimSpace(label)
 	}
+	if source != (CoordinatorRunSource{}) {
+		body["source"] = source
+	}
 	return body
 }
 
-func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string) (CoordinatorRun, error) {
-	body := runAdmissionBody(leaseID, cfg, command, label)
+func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource) (CoordinatorRun, error) {
+	body := runAdmissionBody(leaseID, cfg, command, label, source)
 	// Only identity-bound admission is replayed, within the caller's deadline.
 	ctx, cancel := context.WithTimeout(ctx, runAdmissionBudget)
 	defer cancel()
@@ -2585,8 +2593,8 @@ func (c *CoordinatorClient) CreateRun(ctx context.Context, runID, leaseID string
 }
 
 // FailRunAdmission finalizes only the authenticated original admission, never a workload.
-func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, code int, message string) (CoordinatorRun, error) {
-	body := map[string]any{"admission": runAdmissionBody(leaseID, cfg, command, label), "exitCode": code, "message": message}
+func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID string, cfg Config, command []string, label string, source CoordinatorRunSource, code int, message string) (CoordinatorRun, error) {
+	body := map[string]any{"admission": runAdmissionBody(leaseID, cfg, command, label, source), "exitCode": code, "message": message}
 	var res CoordinatorRunResponse
 	if err := c.do(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(runID)+"/admission-failure", body, &res); err != nil {
 		return CoordinatorRun{}, err
@@ -2596,14 +2604,6 @@ func (c *CoordinatorClient) FailRunAdmission(ctx context.Context, runID, leaseID
 		return CoordinatorRun{}, Exit(7, "coordinator returned a mismatched admission failure for %s", runID)
 	}
 	return res.Run, nil
-}
-
-func (c *CoordinatorClient) FinishRun(ctx context.Context, runID string, exitCode int, sync, command time.Duration, log string, truncated bool, results *TestResultSummary, telemetry *RunTelemetrySummary, classification FailureClassification, receipt *terminalRunReceipt) (CoordinatorRun, error) {
-	data, err := encodeRunFinish(exitCode, sync, command, log, truncated, results, telemetry, classification, receipt)
-	if err != nil {
-		return CoordinatorRun{}, err
-	}
-	return c.finishRunBytes(ctx, runID, data)
 }
 
 // Encode once: retries and recovery must submit the original finish, not rebuild it.
@@ -2656,14 +2656,64 @@ func (c *CoordinatorClient) AppendRunTelemetry(ctx context.Context, runID string
 	return res.Run, err
 }
 
-func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string) (CoordinatorRun, error) {
+func (c *CoordinatorClient) bindRunLease(ctx context.Context, runID, previous, leaseID string, grant runLeaseGrant) (CoordinatorRun, error) {
+	if err := grant.refresh(ctx); err != nil {
+		return CoordinatorRun{}, err
+	}
 	query := url.Values{"leaseID": {leaseID}, "previousLeaseID": {previous}}
 	path := "/v1/runs/" + url.PathEscape(runID) + "/lease?" + query.Encode()
 	var res CoordinatorRunResponse
-	err := retryRunWrite(ctx, runEventAppendAttempts, func(ctx context.Context) error {
+	callerDeadline, bounded := ctx.Deadline()
+	fits := func(at time.Time) bool {
+		return at.Before(grant.expires) && (!bounded || at.Before(callerDeadline))
+	}
+	var validityErr error
+	err := retryCoordinatorRequest(ctx, runRecorderRequestTimeout, func(attemptCtx context.Context) error {
+		attemptCtx, cancel := context.WithDeadline(attemptCtx, grant.expires)
+		defer cancel()
 		res = CoordinatorRunResponse{}
-		return c.do(ctx, http.MethodPut, path, nil, &res)
+		err := c.do(attemptCtx, http.MethodPut, path, nil, &res)
+		deadline, _ := attemptCtx.Deadline()
+		// Even a successful transport can race the deadline timer.
+		if err == nil && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return err
+	}, func(attempt int, err error) (time.Duration, bool) {
+		retry := runRecorderFinishRetryable(err) || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		if attempt >= runAdmissionAttempts {
+			var decode coordinatorResponseDecodeError
+			retry = !errors.As(err, &decode) && coordinatorReadRetryReason(err) != "" || coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable"
+		}
+		if !retry || ctx.Err() != nil {
+			return 0, false
+		}
+		failedAt := time.Now()
+		delay := coordinatorReadDelay(attempt, err)
+		if !fits(failedAt.Add(delay)) {
+			delay = coordinatorReadDelay(1, err)
+		}
+		retryAt := failedAt.Add(delay)
+		// Refresh during the backoff, not before a second full wait. A grant
+		// that expired during the PUT may already have a legitimate renewal.
+		if grant.read != nil {
+			refreshCtx, cancel := context.WithTimeout(ctx, runRecorderRequestTimeout)
+			refreshErr := grant.refresh(refreshCtx)
+			cancel()
+			if refreshErr != nil {
+				validityErr = refreshErr
+				return 0, false
+			}
+		}
+		// Never shorten Retry-After or spend time on a PUT that cannot fit.
+		if !fits(retryAt) || !fits(time.Now()) {
+			return 0, false
+		}
+		return max(time.Until(retryAt), 0), true
 	})
+	if validityErr != nil {
+		return CoordinatorRun{}, validityErr
+	}
 	return res.Run, err
 }
 
@@ -2812,7 +2862,7 @@ func (c *CoordinatorClient) doHTTP(ctx context.Context, method, path string, dat
 func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path string, data []byte, hasBody bool, out any, headers http.Header) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
@@ -2832,7 +2882,7 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return HTTPRequestError("coordinator", err)
 	}
 	defer resp.Body.Close()
 	err = decodeCoordinatorResponse(method, path, resp.StatusCode, resp.Body, out)
@@ -2847,11 +2897,8 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 
 func (c *CoordinatorClient) secureHTTPClient() *http.Client {
 	trusted, _ := url.Parse(c.BaseURL)
-	return redirectCheckedHTTPClient(c.Client, func(req *http.Request) error {
-		if !SameHTTPOrigin(trusted, req.URL) {
-			return fmt.Errorf("coordinator refused cross-origin redirect to %s", req.URL.Redacted())
-		}
-		return nil
+	return OriginCheckedHTTPClient(c.Client, trusted, func(*url.URL) error {
+		return errors.New("coordinator refused cross-origin redirect")
 	})
 }
 
@@ -2937,6 +2984,23 @@ func (c *CoordinatorClient) addAccessHeaders(header http.Header) {
 	}
 }
 
+type coordinatorResponseDecodeError struct{ error }
+
+func (e coordinatorResponseDecodeError) Unwrap() error { return e.error }
+
+type coordinatorResponseReader struct {
+	io.Reader
+	err error
+}
+
+func (r *coordinatorResponseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
 func decodeCoordinatorResponse(method, path string, statusCode int, body io.Reader, out any) error {
 	if statusCode < 200 || statusCode >= 300 {
 		// Do not wait beyond the existing diagnostic cap. Reaching it cannot
@@ -2957,8 +3021,12 @@ func decodeCoordinatorResponse(method, path string, statusCode int, body io.Read
 			_, err := io.Copy(buf, body)
 			return err
 		}
-		if err := json.NewDecoder(body).Decode(out); err != nil {
-			return err
+		reader := coordinatorResponseReader{Reader: body}
+		if err := json.NewDecoder(&reader).Decode(out); err != nil {
+			if reader.err != nil {
+				return reader.err
+			}
+			return coordinatorResponseDecodeError{err}
 		}
 	}
 	return nil
@@ -3033,6 +3101,7 @@ func leaseToServerTarget(lease CoordinatorLease, cfg Config) (Server, SSHTarget,
 	}
 	server := Server{
 		coordinatorCreatedAt: lease.CreatedAt,
+		legacyProvider:       strings.TrimSpace(lease.Provider) == "",
 		LifetimePolicy:       lease.LifetimePolicy,
 		ImageEvidence:        CloneImageEvidence(lease.ImageEvidence),
 		Provider:             provider,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -874,4 +874,21 @@ test("macOS lifecycle smoke releases script-allocated hosts after failures", asy
   const fakeLog = await readFile(run.fakeLog, "utf8");
   assert.match(fakeLog, /^admin hosts allocate --provider aws --target macos --region eu-west-1 --type mac2\.metal --force --json$/m);
   assert.match(fakeLog, /^admin hosts release h-mock --provider aws --target macos --region eu-west-1 --force$/m);
+});
+
+test("macOS issuer rejection after candidate smoke prevents first promotion", async (t) => {
+  const run = await setupRun();
+  t.after(() => rm(run.dir, {recursive: true, force: true}));
+  const hook = path.join(run.dir, "admit");
+  await writeFile(hook, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CRABBOX_FAKE_LOG.args"\nexit 1\n', {mode: 0o700});
+  const result = await runLifecycle({
+    CRABBOX_BIN: run.fake, CRABBOX_FAKE_LOG: run.fakeLog, CRABBOX_FAKE_STATE: run.fakeState,
+    CRABBOX_FAKE_NO_HOST: "1", CRABBOX_MACOS_ALLOCATE: "1", CRABBOX_MACOS_PROMOTE: "1",
+    CRABBOX_MACOS_ARTIFACT_DIR: run.artifacts, CRABBOX_MACOS_WEBVNC_START_GRACE: "0s",
+    CRABBOX_IMAGE_ADMISSION_HOOK: hook,
+  });
+  assert.equal(result.code, 1, result.stderr);
+  assert.deepEqual((await readFile(run.fakeLog + ".args", "utf8")).trim().split("\n"),
+    ["aws", "macos", "eu-west-1", "ami-mock", "cbx_source", "cbx_candidate"]);
+  assert.doesNotMatch(await readFile(run.fakeLog, "utf8"), /^image promote/m);
 });

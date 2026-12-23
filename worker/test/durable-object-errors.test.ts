@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { logDurableObjectFailure } from "../src/durable-object-errors";
 import worker from "../src/index";
 import type { Env } from "../src/types";
 
@@ -159,7 +160,10 @@ describe("Durable Object Worker boundary", () => {
   it("handles scheduled failures without rejecting waitUntil", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const fetch = vi.fn<() => Promise<Response>>(async () => {
-      throw new Error(reset);
+      throw Object.assign(new Error(reset + " fixture-message"), {
+        name: "fixture-name",
+        stack: "fixture-stack",
+      });
     });
     const pending: Promise<unknown>[] = [];
     await worker.scheduled({} as ScheduledController, environment(fetch), {
@@ -168,43 +172,63 @@ describe("Durable Object Worker boundary", () => {
     expect(pending).toHaveLength(1);
     await expect(pending[0]).resolves.toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(log).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+    expect(log.mock.calls).toEqual([[expect.any(String)]]);
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
       event: "coordinator.durable_object_failure",
+      context: "scheduled",
       kind: "unavailable",
       method: "POST",
-      path: "/v1/internal/scheduled",
+      retryable: false,
+      overloaded: false,
+      remote: false,
     });
   });
 
-  it("logs bounded error metadata once without request secrets", async () => {
+  it("logs only dispatch context and failure classification", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const error = Object.assign(new Error("x".repeat(250)), {
+    const error = Object.assign(new Error("fixture-message"), {
+      name: "fixture-name",
+      stack: "fixture-stack",
+      cause: { token: "fixture-cause" },
       overloaded: true,
-      retryable: false,
+      retryable: "fixture-retryable",
       remote: true,
     });
     await worker.fetch(
-      request("GET", leasePath + "?token=private-query"),
+      request("GET", "/v1/leases/fixture-segment?token=fixture-query"),
       environment(async () => {
         throw error;
       }),
     );
-    expect(log).toHaveBeenCalledTimes(1);
-    const line = log.mock.calls[0][0];
-    expect(JSON.parse(line)).toEqual({
+    expect(log.mock.calls).toEqual([[expect.any(String)]]);
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
       event: "coordinator.durable_object_failure",
-      kind: "overloaded",
+      context: "dispatch",
       method: "GET",
-      path: leasePath,
+      kind: "overloaded",
       retryable: false,
       overloaded: true,
       remote: true,
-      name: "Error",
-      message: "x".repeat(200),
     });
-    expect(line).not.toContain("private-query");
-    expect(line).not.toContain("test-shared");
-    expect(line).not.toContain("authorization");
+  });
+
+  it("bounds unknown methods and tolerates unreadable exceptions", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = {
+      get message() {
+        throw new Error("fixture-getter");
+      },
+    };
+    expect(logDurableObjectFailure(error, "dispatch", "fixture-method")).toBe("internal_error");
+    expect(log.mock.calls).toEqual([[expect.any(String)]]);
+    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+      event: "coordinator.durable_object_failure",
+      context: "dispatch",
+      method: "OTHER",
+      kind: "internal_error",
+      retryable: false,
+      overloaded: false,
+      remote: false,
+    });
   });
 });

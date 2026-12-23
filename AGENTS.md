@@ -51,6 +51,10 @@ Run from the repository root. Use the Go toolchain declared in `go.mod` and the 
 
 Use standard Go formatting and keep package names short and lowercase. Prefer table-driven Go tests where behavior has multiple cases, and keep command behavior close to the matching file in `internal/cli` (for example, cache behavior in `cache.go`). Worker code is TypeScript ESM; use existing module boundaries in `worker/src` and rely on `oxfmt`, `oxlint`, and `tsc`.
 
+Omit explanatory comments in first-party source by default. Use clear names, types, and control flow. Test important invariants. The [CLI JSON output tests](internal/cli/json_output_test.go) check that an empty local list prints `[]` followed by a newline.
+
+Keep copyright and license notices, shebangs, required compiler, build, type, lint, and coverage directives, and comments read by tools. During source-comment cleanup, preserve documentation, runtime strings, fixtures, and generated or vendored code. Remove trailing whitespace and extra blank lines left by a deleted comment.
+
 ## Testing Guidelines
 
 Name Go tests `*_test.go` beside the code they cover. Name Worker tests `*.test.ts` under `worker/test`. Add regression tests for bug fixes when practical. Before handoff, run the relevant subset; before release or broad changes, run the full CI-equivalent gate from the README.
@@ -70,6 +74,7 @@ Follow `docs/RELEASING.md` exactly. One explicit full release/publish request au
 - Before tagging on any maintainer Mac, that machine's SSH signing key must BOTH be in `.github/release-allowed-signers` AND be registered on the maintainer's GitHub account as a signing key. GitHub evaluates SSH tag-signature verification at push time only; a tag pushed before its key is registered is permanently `unknown_key` and can never pass `scripts/publish-release.sh`'s `verification.verified` gate. Check `gh api repos/openclaw/crabbox/git/tags/<tag-object> --jq .verification` immediately after pushing the tag, before building anything.
 - The signed tag annotation must be exactly the bare version (`git tag -s v0.39.0 -m "v0.39.0"`), never a descriptive message. `scripts/verify-release-source.sh` requires the tag subject to equal the version, and the protected tag ruleset blocks deleting or recreating a wrong tag.
 - Bump every version-carrying file, not just the changelog: the `CHANGELOG.md` section heading plus `worker/package.json` and both root entries in `worker/package-lock.json`. See the Release Checklist in `docs/operations.md`.
+- After bumping or publishing a new Crabbox CLI version, update the bundled Crabbox provider plugin in `openclaw/openclaw` (`extensions/crabbox/src/crabbox-managed-binary.ts` `CRABBOX_MIN_VERSION`, plus `extensions/crabbox/src/console/catalog.ts` `CLI_VERSION` and `extensions/crabbox/src/console/commands.ts` whenever CLI commands or flags change).
 - The producer requires a merged authorize-source record at `release/records/vX.Y.Z.json` (binding the tag object and source commit) on `main` before `scripts/build-release-candidate.sh` will build; if the tag is recreated, update the record's `tagObject`.
 - The producer is credential-free and refuses to run if any release credential is present; unset every variable in the check at the top of `scripts/build-release-candidate.sh` (the GitHub, Homebrew-tap, and Actions tokens plus the codesign identity and notary profile), not just `GH_TOKEN`/`GITHUB_TOKEN`.
 

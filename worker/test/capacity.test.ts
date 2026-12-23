@@ -256,10 +256,11 @@ async function fixture(
   const fetch = async (
     query = "",
     headers: Record<string, string> = { authorization: "Bearer synthetic-shared" },
+    path = "capacity",
   ) => {
     const before = effects();
     const response = await routeCoordinatorRequest(
-      new Request(`https://coordinator.test/v1/capacity${query}`, { headers }),
+      new Request(`https://coordinator.test/v1/${path}${query}`, { headers }),
       env,
       dispatch,
       { githubMembership: async () => {} },
@@ -901,6 +902,37 @@ for (const kind of ["cloudflare", "node"] as const) {
       expect(admin).not.toHaveBeenCalled();
       expect(restored).not.toHaveBeenCalled();
       f.readonly();
+    });
+
+    it("projects only the signed owner's capacity and preserves read-only admission", async () => {
+      const f = await fixture(kind, {
+        CRABBOX_OWNER_METRICS: "true",
+        CRABBOX_SESSION_SECRET: "synthetic-session-secret",
+      });
+      const token = await issueUserToken(f.env, {
+        owner,
+        ownerSource: "github-verified-email",
+        org: "org-a",
+        login: "alice",
+        githubAccessToken: "synthetic-oauth",
+      });
+      f.seed(lease("self"));
+      f.seed(lease("other", { owner: "github:99999" }));
+      const auth = { authorization: `Bearer ${token}`, "x-crabbox-owner": "github:99999" };
+      const response = await f.fetch("", auth, "metrics");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect((await response.text()).split("\n").filter((s) => s.startsWith("crabbox_"))).toEqual([
+        "crabbox_owner_active_leases 1",
+        "crabbox_owner_lease_limit 10",
+        "crabbox_owner_admissible 1",
+        `crabbox_owner_observed_timestamp_seconds ${now.getTime() / 1000}`,
+      ]);
+      expect((await f.fetch("?scope=all", auth, "metrics")).status).toBe(400);
+      expect((await f.fetch("", undefined, "metrics")).status).toBe(403);
+      f.readonly();
+      const disabled = await fixture(kind);
+      expect((await disabled.fetch("", undefined, "metrics")).status).toBe(404);
     });
 
     it("uses immutable GitHub identity despite spoofed owner/org/admin headers", async () => {

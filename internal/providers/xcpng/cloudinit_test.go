@@ -291,7 +291,7 @@ func TestWindowsAutounattendPayloadIncludesBootstrapScriptAndAutoLogon(t *testin
 	cfg.XCPNg.Password = "credential-value"
 	cfg.WindowsMode = "wsl2"
 	cfg.WorkRoot = "/work/crabbox"
-	payload, err := newWindowsAutounattendPayload(cfg, "cbx_lease", "blue", "ssh-ed25519 AAAATEST crabbox", "TempPass1!")
+	payload, err := newWindowsAutounattendPayload(cfg, "blue", "ssh-ed25519 AAAATEST crabbox", "TempPass1!")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,13 +330,13 @@ func TestWindowsAutounattendPayloadRejectsMissingUserKeyOrPassword(t *testing.T)
 	cfg := testConfig()
 	cfg.XCPNg.User = ""
 	cfg.SSHUser = ""
-	if _, err := newWindowsAutounattendPayload(cfg, "cbx_lease", "blue", "ssh-ed25519 AAAATEST crabbox", "TempPass1!"); err == nil {
+	if _, err := newWindowsAutounattendPayload(cfg, "blue", "ssh-ed25519 AAAATEST crabbox", "TempPass1!"); err == nil {
 		t.Fatal("expected missing user error")
 	}
-	if _, err := newWindowsAutounattendPayload(testConfig(), "cbx_lease", "blue", "", "TempPass1!"); err == nil {
+	if _, err := newWindowsAutounattendPayload(testConfig(), "blue", "", "TempPass1!"); err == nil {
 		t.Fatal("expected missing public key error")
 	}
-	if _, err := newWindowsAutounattendPayload(testConfig(), "cbx_lease", "blue", "ssh-ed25519 AAAATEST crabbox", ""); err == nil {
+	if _, err := newWindowsAutounattendPayload(testConfig(), "blue", "ssh-ed25519 AAAATEST crabbox", ""); err == nil {
 		t.Fatal("expected missing password error")
 	}
 }

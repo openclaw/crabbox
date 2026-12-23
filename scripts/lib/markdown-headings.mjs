@@ -9,8 +9,6 @@ export function reserveHeadingAnchor(anchors, base) {
   return anchor;
 }
 
-// This is the site's existing block precedence, not a general Markdown parser.
-// In particular, fence markers are recognized even while a comment is open.
 export function scanSiteMarkdownLines(markdown) {
   const anchors = new Set();
   let fence = false;

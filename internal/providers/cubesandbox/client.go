@@ -230,7 +230,7 @@ func (c *cubesandboxClient) doJSONWithHeaders(ctx context.Context, method, path 
 	}
 	req, err := shared.NewJSONRequest(ctx, method, endpoint, body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cubesandbox", err)
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -241,7 +241,7 @@ func (c *cubesandboxClient) doJSONWithHeaders(ctx context.Context, method, path 
 	}
 	resp, err := shared.SecureHTTPClient(c.httpClient, req.URL, cubeSandboxRedirectError).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cubesandbox", err)
 	}
 	defer resp.Body.Close()
 	if err := shared.DecodeUnboundedJSONResponse(resp, out, func(statusCode int, status string, data []byte) error {

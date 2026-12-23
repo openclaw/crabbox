@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 )
 
-// distribution is set only by the official controller build recipe. A display
-// version cannot distinguish a tagged go install from a complete release.
 var distribution = "development"
 
 // Discover resolves the real controller and its offline companion manifest.

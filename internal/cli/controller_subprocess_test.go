@@ -139,13 +139,13 @@ func TestControllerChildEnvReplacesConfigAndOmitsContent(t *testing.T) {
 		ProviderScope: "persisted-provider-scope",
 		Command:       "do not export", Prompt: "also private",
 	}
-	env := controllerChildEnv([]string{
+	env := controllerChildEnvWithOverrides([]string{
 		"PATH=/bin", "CRABBOX_CONFIG=old", "CRABBOX_ADAPTER_ID=ambient",
 		controllerAcquireIdentityAddressEnv + "=127.0.0.1:1",
 		controllerAcquireIdentityTokenEnv + "=ambient-token",
 		controllerCoordinatorRegistrationExpectedEnv + "=1",
 		controllerCoordinatorRegistrationURLEnv + "=https://ambient.example.test",
-	}, "/safe/config.yaml", request)
+	}, "/safe/config.yaml", request, nil)
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
 		"CRABBOX_CONFIG=/safe/config.yaml",
@@ -194,6 +194,14 @@ func TestControllerRunnerAddsRuntimeAdapterIdentity(t *testing.T) {
 	if strings.Contains(joined, "CRABBOX_ADAPTER_ID=ambient") {
 		t.Fatalf("ambient adapter id survived: %s", joined)
 	}
+}
+
+func (r *execControllerWorkspaceRunner) childEnvironment(base []string, request controllerWorkspaceRequest, args []string, overrides map[string]string) ([]string, error) {
+	policy, err := r.childCredentialPolicy(request, args)
+	if err != nil {
+		return nil, err
+	}
+	return r.childEnvironmentWithPolicy(base, request, overrides, policy), nil
 }
 
 func TestControllerChildEnvironmentScrubsDesktopPasswordIncludingMacOSOwner(t *testing.T) {
@@ -931,7 +939,7 @@ func TestControllerStartupTerminatesTrackedLifecycleChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	identityDir := controllerChildStateDirectory(statePath)
-	if err := ensureControllerStateDirectory(identityDir); err != nil {
+	if err := ensureControllerStateDirectoryWithSync(identityDir, syncControllerDirectory); err != nil {
 		t.Fatal(err)
 	}
 	identityPath := filepath.Join(identityDir, "orphan.json")

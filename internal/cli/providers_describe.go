@@ -175,7 +175,7 @@ func describeProvider(requestedName string) (providerDescription, error) {
 		selected = []providerDescriptionFlag{}
 	}
 
-	entry := providerMatrixEntryFor(provider)
+	entry := providerMatrixEntryForSpec(provider, provider.Spec())
 	if _, ok := provider.(NativeCheckpointProvider); ok {
 		entry.Lifecycle = append(entry.Lifecycle, "checkpoint-retirement-prepare")
 	}

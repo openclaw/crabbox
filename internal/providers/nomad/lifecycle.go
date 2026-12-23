@@ -93,7 +93,7 @@ func (b *backend) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			if req.Options.Tailscale.Enabled {
 				return exit(2, "provider=%s is delegated-run only and does not support Tailscale options", providerName)
 			}
-			if err := delegatedSyncOptionsError(b.spec, req); err != nil {
+			if err := core.RejectDelegatedSyncOptionsForSpec(b.spec, req); err != nil {
 				return err
 			}
 			if !req.SyncOnly && (len(req.Command) == 0 || len(req.Command) == 1 && strings.TrimSpace(req.Command[0]) == "") {

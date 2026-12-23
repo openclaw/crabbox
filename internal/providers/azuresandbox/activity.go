@@ -32,10 +32,6 @@ func activityStopPath(claim core.LeaseClaim) (string, error) {
 	return filepath.Join(dir, claim.LeaseID+"."+fingerprint+".azure-sandbox-stop.lock"), nil
 }
 
-func stopRequested() error {
-	return fmt.Errorf("ACA Sandbox stop requested; remote activity remains uncertain until cleanup: %w", context.Canceled)
-}
-
 func withActivity(ctx context.Context, claim core.LeaseClaim, action func(context.Context) error) error {
 	return core.WithLeaseClaimUnchangedShared(ctx, claim.LeaseID, claim, func() error {
 		path, err := activityStopPath(claim)
@@ -50,7 +46,7 @@ func withActivity(ctx context.Context, claim core.LeaseClaim, action func(contex
 				return err
 			}
 			if !locked {
-				return stopRequested()
+				return fmt.Errorf("ACA Sandbox stop requested; remote activity remains uncertain until cleanup: %w", context.Canceled)
 			}
 			return probe.Unlock()
 		}

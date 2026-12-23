@@ -810,11 +810,6 @@ func gitOverlayLocalFallbackReason(err error) string {
 	return strings.Trim(b.String(), "_")
 }
 
-func gitOverlayFallbackResult(output string, err error) (string, bool) {
-	reason, fallback, _ := gitOverlayFallbackOutcome(output, err)
-	return reason, fallback
-}
-
 func gitSeedRuntimeFallbackResult(plan gitCoherencePlan, output string, err error) (string, bool) {
 	if err != nil && exitCode(err) == gitSeedRawWorkspaceExitCode {
 		return "raw_workspace", true

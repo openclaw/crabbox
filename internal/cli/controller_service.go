@@ -618,7 +618,7 @@ func (s *controllerService) desktopConnection(w http.ResponseWriter, requestCtx 
 		return
 	}
 	if controllerWorkspaceExpired(controllerEffectiveExpiry(record, ""), s.now()) {
-		s.enqueueReadyWorkspaceCleanup(record, controllerEffectiveExpiry(record, ""), "expired", "workspace expired")
+		s.enqueueReadyWorkspaceCleanup(record, controllerEffectiveExpiry(record, ""))
 		writeControllerError(w, http.StatusConflict, "workspace_expired", "workspace expired before desktop setup")
 		return
 	}
@@ -669,7 +669,7 @@ func (s *controllerService) desktopConnection(w http.ResponseWriter, requestCtx 
 	}
 	effectiveExpiry := controllerEffectiveExpiry(current, "")
 	if controllerWorkspaceExpired(effectiveExpiry, s.now()) {
-		s.enqueueReadyWorkspaceCleanup(current, effectiveExpiry, "expired", "workspace expired")
+		s.enqueueReadyWorkspaceCleanup(current, effectiveExpiry)
 		writeControllerError(w, http.StatusConflict, "workspace_expired", "workspace expired before desktop setup")
 		return
 	}
@@ -732,7 +732,7 @@ func (s *controllerService) desktopConnection(w http.ResponseWriter, requestCtx 
 	_, terminalRevocationPending = s.terminalRevocationFor(id)
 	if !ok || current.Status != "ready" || current.LeaseID != record.LeaseID || current.LocalCleanupPending || terminalRevocationPending || expired {
 		if expired {
-			s.enqueueReadyWorkspaceCleanup(current, effectiveExpiry, "expired", "workspace expired")
+			s.enqueueReadyWorkspaceCleanup(current, effectiveExpiry)
 		}
 		s.revokeDesktopBridge(record, identifier)
 		writeControllerError(w, http.StatusConflict, "workspace_not_ready", "workspace lifecycle changed during desktop setup")
@@ -769,7 +769,7 @@ func (s *controllerService) desktopConnection(w http.ResponseWriter, requestCtx 
 	s.mu.Unlock()
 	s.sideEffectGate.Unlock()
 	if finalExpired {
-		s.enqueueReadyWorkspaceCleanup(final, finalExpiry, "expired", "workspace expired")
+		s.enqueueReadyWorkspaceCleanup(final, finalExpiry)
 	}
 	s.revokeDesktopBridge(record, identifier)
 	writeControllerError(w, http.StatusConflict, "workspace_not_ready", "workspace lifecycle changed before desktop handoff")
@@ -1432,10 +1432,10 @@ func (s *controllerService) transitionReadyWorkspaceForCleanup(record controller
 	return transitioned, err
 }
 
-func (s *controllerService) enqueueReadyWorkspaceCleanup(record controllerWorkspaceRecord, expiresAt, terminalStatus, terminalMessage string) {
-	transitioned, err := s.transitionReadyWorkspaceForCleanup(record, expiresAt, terminalStatus, terminalMessage)
+func (s *controllerService) enqueueReadyWorkspaceCleanup(record controllerWorkspaceRecord, expiresAt string) {
+	transitioned, err := s.transitionReadyWorkspaceForCleanup(record, expiresAt, "expired", "workspace expired")
 	if err != nil {
-		s.revokeReadyDesktopAfterTransitionFailure(record, expiresAt, terminalStatus, terminalMessage)
+		s.revokeReadyDesktopAfterTransitionFailure(record, expiresAt, "expired", "workspace expired")
 		return
 	}
 	if transitioned {
@@ -2184,15 +2184,6 @@ func (s *controllerService) markReady(id string, status StatusView) error {
 	return nil
 }
 
-func (s *controllerService) markFailed(id, message string) error {
-	return s.updateRecord(id, func(record *controllerWorkspaceRecord) bool {
-		record.Status = "failed"
-		record.Message = message
-		record.UpdatedAt = s.now().UTC().Format(time.RFC3339Nano)
-		return true
-	})
-}
-
 func (s *controllerService) markProvisionFailed(id, message string) error {
 	return s.updateRecord(id, func(record *controllerWorkspaceRecord) bool {
 		if record.Status == "stopping" {
@@ -2778,10 +2769,6 @@ func saveControllerStateWithDirectorySync(path string, state controllerState, sy
 		return &controllerStateInstalledError{err: fmt.Errorf("sync controller state directory: %w", err)}
 	}
 	return nil
-}
-
-func ensureControllerStateDirectory(dir string) error {
-	return ensureControllerStateDirectoryWithSync(dir, syncControllerDirectory)
 }
 
 func ensureControllerStateDirectoryWithSync(dir string, syncDirectory func(string) error) error {

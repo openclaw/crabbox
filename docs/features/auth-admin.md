@@ -74,7 +74,14 @@ CLI calls `whoami` to confirm the credential works.
 GitHub user tokens create and use normal leases by default. The token payload
 can never carry an `admin` claim; deployments may grant admin at request time by
 listing immutable `github:<numeric-id>` values in
-`CRABBOX_GITHUB_ADMIN_OWNERS`.
+`CRABBOX_GITHUB_ADMIN_OWNERS`. The same GitHub membership checks apply.
+Adding or removing a grant invalidates the previous admin bridge generation.
+
+To revoke a GitHub admin grant, remove the account ID from
+`CRABBOX_GITHUB_ADMIN_OWNERS` in the coordinator configuration and publish the
+updated binding. Verify the account's admin status through `GET /v1/whoami`
+using its signed session. An ordinary Wrangler deploy preserves existing Worker
+secrets it omits. When clearing the list entirely, delete the binding explicitly.
 
 ### Upgrading legacy email-owned resources
 

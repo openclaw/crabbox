@@ -104,12 +104,18 @@ function fixture(t, document = scoped, options = {}) {
     assert.deepEqual(submitted.vars.GIT_OWNED_SETTING, source.vars.GIT_OWNED_SETTING);
     const rest = structuredClone(submitted);
     delete rest.vars[bindingName];
+    if (options.imageNamespace) {
+      assert.deepEqual(rest.kv_namespaces, [{binding: "CRABBOX_SHARED_IMAGE_RECORDS", id: options.imageNamespace}]);
+      delete rest.kv_namespaces;
+    }
     assert.deepEqual(rest, source, "Only the runtime-owned exception binding may change");
     state.versionId = uploadedId;
     state.deploymentId = changedId;
     state.bindings = Object.hasOwn(submitted.vars, bindingName)
       ? [{ name: bindingName, type: "plain_text", text: submitted.vars[bindingName] }]
       : [];
+    for (const ns of submitted.kv_namespaces ?? [])
+      state.bindings.push({name: ns.binding, type: "kv_namespace", namespace_id: ns.id});
     fs.writeFileSync(
       init.env.WRANGLER_OUTPUT_FILE_PATH,
       JSON.stringify({
@@ -124,6 +130,13 @@ function fixture(t, document = scoped, options = {}) {
   return {
     calls,
     commands,
+    preparedSecrets(secrets) {
+      const file = path.join(dir, "prep-secrets.json");
+      fs.writeFileSync(file, typeof secrets === "string" ? secrets : JSON.stringify(secrets), {
+        mode: 0o600,
+      });
+      return file;
+    },
     state,
     submitted: () => submitted,
     configPath: () => configPath,
@@ -167,6 +180,151 @@ test("ordinary deployment preserves the complete live owner/org document in the 
   );
   assert.equal(fs.existsSync(f.configPath()), false);
 });
+
+const lifecycleReservation = { name: "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN", type: "secret_text" };
+const connectorIDBinding = { name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID", type: "secret_text" };
+const connectorReservation = { name: "CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN", type: "secret_text" };
+const connectorOnly = { CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "synthetic-adapter" };
+
+test("the guarded parser uses the same pinned utility version as Wrangler", () => {
+  const lock = JSON.parse(fs.readFileSync(new URL("../worker/package-lock.json", import.meta.url)));
+  assert.equal(
+    lock.packages[""].devDependencies["@cloudflare/workers-utils"],
+    lock.packages["node_modules/wrangler"].dependencies["@cloudflare/workers-utils"],
+  );
+});
+
+test("guarded deploy resolves a relative secrets file from the Wrangler working directory", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const file = f.preparedSecrets({ UNRELATED: "fixture" });
+  await f.run({ secretsFile: path.basename(file) });
+  assert.equal(f.commands[1].args.at(-1), file);
+});
+
+for (const reservation of [connectorReservation, lifecycleReservation]) {
+  test(`restoration cannot inherit the reserved ${reservation.name}`, async (t) => {
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), reservation] } });
+    const file = f.preparedSecrets({ ...connectorOnly, [reservation.name]: null });
+    await assert.rejects(
+      f.run({ secretsFile: path.basename(file) }),
+      /requires an explicit credential for each reserved role/,
+    );
+    assert.equal(f.commands.length, 1);
+  });
+}
+
+test("a BOM-prefixed JSON restore still checks retired roles", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), connectorReservation] } });
+  const file = f.preparedSecrets("\uFEFF" + JSON.stringify(connectorOnly));
+  await assert.rejects(f.run({ secretsFile: file }), /requires an explicit credential for each reserved role/);
+  assert.equal(f.commands.length, 1);
+});
+
+test("dotenv re-enable can explicitly upload an expanded lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const file = f.preparedSecrets(
+    'CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${NEW_LIFECYCLE_TOKEN}\n',
+  );
+  await f.run({ secretsFile: file, env: { NEW_LIFECYCLE_TOKEN: "cd".repeat(32) } });
+  assert.equal(f.commands.length, 2);
+});
+
+test("connector-only restore rejects an inherited retired lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  await assert.rejects(
+    f.run({ secretsFile: f.preparedSecrets(connectorOnly) }),
+    /requires an explicit credential for each reserved role/,
+  );
+  assert.equal(f.commands.length, 1);
+});
+
+test("dotenv connector-only restore also rejects the retired lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+  const secretsFile = f.preparedSecrets("export CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: synthetic-adapter\n");
+  await assert.rejects(f.run({ secretsFile }), /requires an explicit credential for each reserved role/);
+  assert.equal(f.commands.length, 1);
+});
+
+for (const [platform, envKey] of [
+  ["linux", "CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN"],
+  ["win32", "crabbox_runtime_adapter_lifecycle_token"],
+]) {
+  test(`dotenv re-enable checks the effective lifecycle override on ${platform}`, async (t) => {
+    const nativePlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { ...nativePlatform, value: platform });
+    t.after(() => Object.defineProperty(process, "platform", nativePlatform));
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), lifecycleReservation] } });
+    const secretsFile = f.preparedSecrets(
+      `CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${"cd".repeat(32)}\n`,
+    );
+    await assert.rejects(
+      f.run({ secretsFile, env: { [envKey]: "" } }),
+      /requires an explicit credential for each reserved role/,
+    );
+    assert.equal(f.commands.length, 1);
+  });
+}
+
+test("adapter restoration stops if the inspected secrets change before upload", async (t) => {
+  const f = fixture(t, scoped, {
+    state: { bindings: [plaintext(scoped), lifecycleReservation] },
+    onRequest({ count, dir }) {
+      if (count === 7) fs.writeFileSync(path.join(dir, "prep-secrets.json"), JSON.stringify(connectorOnly));
+    },
+  });
+  const secretsFile = f.preparedSecrets({
+    ...connectorOnly,
+    CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32),
+  });
+  await assert.rejects(f.run({ secretsFile }), /configuration changed after preparation/);
+  assert.equal(f.commands.length, 1);
+});
+
+test("source configuration cannot restore an adapter over a reserved lifecycle credential", async (t) => {
+  const f = fixture(t, scoped, {
+    source: { vars: { GIT_OWNED_SETTING: "git-value", ...connectorOnly } },
+    state: { bindings: [plaintext(scoped), lifecycleReservation] },
+  });
+  await assert.rejects(f.run(), /requires an explicit credential for each reserved role/);
+  assert.equal(f.commands.length, 1);
+});
+
+for (const [label, adapterBindings, secrets] of [
+  ["first connector-only install", [], connectorOnly],
+  ["update of an existing adapter", [connectorIDBinding, lifecycleReservation], connectorOnly],
+  [
+    "restoration with an explicit replacement",
+    [lifecycleReservation],
+    { ...connectorOnly, CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32) },
+  ],
+  [
+    "restoration explicitly replacing both roles",
+    [connectorReservation, lifecycleReservation],
+    {
+      ...connectorOnly,
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN: "ab".repeat(32),
+      CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN: "cd".repeat(32),
+    },
+  ],
+  ["unrelated secret deploy", [lifecycleReservation], { UNRELATED: "fixture" }],
+  [
+    "unrelated dotenv deploy",
+    [lifecycleReservation],
+    'UNRELATED="fixture\nCRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID=metadata-only"\n',
+  ],
+  [
+    "explicit lifecycle replacement in dotenv",
+    [lifecycleReservation],
+    `export CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: synthetic-adapter\nCRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN=${"cd".repeat(32)}\n`,
+  ],
+]) {
+  test(`guarded deployment allows ${label}`, async (t) => {
+    const f = fixture(t, scoped, { state: { bindings: [plaintext(scoped), ...adapterBindings] } });
+    await f.run({ secretsFile: f.preparedSecrets(secrets) });
+    assert.equal(f.commands.length, 2);
+    assert.ok(f.commands[1].args.includes("--secrets-file"));
+  });
+}
 
 for (const [label, doc] of [
   ["absent", undefined],
@@ -482,4 +640,18 @@ test("a real failed preparation command reports its stage and safe recovery with
     return true;
   });
   assert.equal(f.calls.length, 0);
+});
+
+test("deploy provisions the shared reader alone and preserves it on ordinary redeploy", async (t) => {
+  const imageNamespace = "1".repeat(32);
+  const f = fixture(t, scoped, {imageNamespace});
+  await f.run({env: {CRABBOX_SHARED_IMAGE_NAMESPACE_ID: imageNamespace}});
+  await f.run();
+  assert.equal(f.submitted().kv_namespaces[0].id, imageNamespace);
+});
+
+test("readback rejects loss of a previously enabled provider admission policy", async (t) => {
+  const policy = {name: "CRABBOX_AWS_SHARED_IMAGE_ADMISSION", type: "secret_text"};
+  const f = fixture(t, scoped, {state: {bindings: [plaintext(scoped), policy]}});
+  await assert.rejects(f.run(), /Post-deployment version\/policy mismatch/);
 });

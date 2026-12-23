@@ -29,8 +29,6 @@ func (r *metadataReader) ReadAt(p []byte, off int64) (int, error) {
 	return r.r.ReadAt(p, off)
 }
 
-// inspectExecutable reads format and Go metadata without executing the artifact.
-// Inspection support is independent of capability admission in the manifest.
 func inspectExecutable(ctx context.Context, r io.ReaderAt, target Target) error {
 	return inspectPackage(ctx, r, target, runtimePackage)
 }
@@ -73,10 +71,6 @@ func validateELF(f *elf.File, target Target) error {
 	return nil
 }
 
-func validateBuildInfo(info *debug.BuildInfo, target Target) error {
-	return validatePackageBuildInfo(info, target, runtimePackage)
-}
-
 func validatePackageBuildInfo(info *debug.BuildInfo, target Target, packagePath string) error {
 	if info.Path != packagePath {
 		return fmt.Errorf("Go package mismatch: got %q, want %q", info.Path, packagePath)
@@ -96,9 +90,6 @@ func validatePackageBuildInfo(info *debug.BuildInfo, target Target, packagePath 
 	return nil
 }
 
-// inspectFormat preserves Linux's standalone-linking policy. Darwin and Windows
-// normally import system runtimes even with CGO disabled; static inspection here
-// does not impose a static-linking or system-library trust policy on those formats.
 func inspectFormat(r io.ReaderAt, target Target) error {
 	if target.Arch != "amd64" && target.Arch != "arm64" {
 		return fmt.Errorf("unsupported executable architecture %s", target.Arch)

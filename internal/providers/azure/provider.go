@@ -341,21 +341,22 @@ func (Provider) NativeCheckpointCapability(req core.NativeCheckpointRequest) (co
 
 func (Provider) ApplyNativeCheckpointForkConfig(req core.NativeCheckpointForkRequest) error {
 	cfg := req.Config
+	resourceID := shared.FirstNonEmpty(req.Record.Resource, req.Record.ImageID)
 	switch req.Record.Kind {
 	case core.CheckpointKindAzure:
-		cfg.Azure.Image = shared.FirstNonEmpty(req.Record.Resource, req.Record.ImageID)
+		cfg.Azure.Image = resourceID
 	case core.CheckpointKindAzureOS:
-		cfg.Azure.Snapshot = shared.FirstNonEmpty(req.Record.Resource, req.Record.ImageID)
+		cfg.Azure.Snapshot = resourceID
 	default:
 		return core.Exit(2, "provider=azure does not support checkpoint kind=%s", req.Record.Kind)
 	}
 	if req.Record.Region != "" {
 		cfg.Azure.Location = req.Record.Region
 	}
-	if resourceGroup := azureResourceGroup(shared.FirstNonEmpty(req.Record.Resource, req.Record.ImageID)); resourceGroup != "" {
+	if resourceGroup := azureResourceIDPart(resourceID, "resourceGroups"); resourceGroup != "" {
 		cfg.Azure.ResourceGroup = resourceGroup
 	}
-	if subscription := azureSubscription(shared.FirstNonEmpty(req.Record.Resource, req.Record.ImageID)); subscription != "" {
+	if subscription := azureResourceIDPart(resourceID, "subscriptions"); subscription != "" {
 		cfg.Azure.Subscription = subscription
 	}
 	if req.AzureOSDiskExplicit {
@@ -379,14 +380,6 @@ func (Provider) ApplyNativeCheckpointForkFlags(cfg *core.Config, fs *flag.FlagSe
 		cfg.Azure.OSDiskSKU = sku
 	}
 	return nil
-}
-
-func azureResourceGroup(resourceID string) string {
-	return azureResourceIDPart(resourceID, "resourceGroups")
-}
-
-func azureSubscription(resourceID string) string {
-	return azureResourceIDPart(resourceID, "subscriptions")
 }
 
 func azureResourceIDPart(resourceID, name string) string {

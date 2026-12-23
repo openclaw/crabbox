@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -113,7 +114,7 @@ func TestDirectLeaseExpiresAtUsesTTLAsCap(t *testing.T) {
 }
 
 func TestCoordinatorMachineOrphanField(t *testing.T) {
-	active := activeCoordinatorLeaseIDs([]CoordinatorLease{{ID: "cbx_active"}})
+	active := map[string]struct{}{"cbx_active": {}}
 	tests := map[string]struct {
 		labels map[string]string
 		want   string
@@ -442,6 +443,37 @@ func TestFilterTypedListViewByPondPreservesTypeAndFailsClosed(t *testing.T) {
 	}
 	if len(empty) != 0 {
 		t.Fatalf("filtered=%#v, want empty without label evidence", empty)
+	}
+}
+
+func TestFilterJSONListViewByDirectPondPreservesLeaseValues(t *testing.T) {
+	const serverID int64 = 9007199254740993
+	lease := CoordinatorLease{ID: "kept", Pond: "alpha", ServerID: serverID}
+	for _, tt := range []struct {
+		name string
+		view any
+		want any
+	}{
+		{
+			name: "coordinator leases",
+			view: []CoordinatorLease{{ID: "other", Pond: "bravo"}, lease},
+			want: []CoordinatorLease{lease},
+		},
+		{
+			name: "direct-key maps",
+			view: []any{
+				map[string]any{"id": "other", "pond": "bravo"},
+				map[string]any{"id": "kept", "pond": "alpha", "serverID": serverID},
+			},
+			want: []any{map[string]any{"id": "kept", "pond": "alpha", "serverID": serverID}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := filterJSONListViewByPond(tt.view, "alpha")
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("filtered leases = %#v, want %#v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/openclaw/crabbox/internal/tailbuffer"
 )
 
 const (
@@ -17,16 +19,29 @@ const (
 )
 
 type runLogBuffer struct {
-	mu        sync.Mutex
-	data      []byte
-	digest    hash.Hash
-	truncated bool
+	mu       sync.Mutex
+	tail     tailbuffer.Buffer
+	digest   hash.Hash
+	original hash.Hash
+	omitted  bool
 }
 
 type runLogSnapshot struct {
 	Log        string
 	Truncated  bool
 	FullSHA256 string
+}
+
+type originalRunLogWriter struct{ buffer *runLogBuffer }
+
+func (w originalRunLogWriter) Write(p []byte) (int, error) {
+	b := w.buffer
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.original == nil {
+		b.original = sha256.New()
+	}
+	return b.original.Write(p)
 }
 
 func (b *runLogBuffer) Write(p []byte) (int, error) {
@@ -45,44 +60,39 @@ func (b *runLogBuffer) write(p []byte, retain bool) (int, error) {
 	defer b.mu.Unlock()
 	if b.digest == nil {
 		b.digest = sha256.New()
+		// Keep up to three bytes before the cut to recognize a spanning rune.
+		b.tail = tailbuffer.NewLimited(maxRunLogBytes + utf8.UTFMax - 1)
 	}
 	_, _ = b.digest.Write(p)
 	if !retain {
-		b.truncated = b.truncated || len(p) > 0
+		b.omitted = b.omitted || len(p) > 0
 		return len(p), nil
 	}
-	n := len(p)
-	// Keep enough preceding bytes to recognize a rune spanning the tail cut,
-	// without copying an arbitrarily large Write into the bounded buffer.
-	if len(p) > maxRunLogBytes+utf8.UTFMax-1 {
-		p = p[len(p)-maxRunLogBytes-(utf8.UTFMax-1):]
-		b.data = b.data[:0]
-		b.truncated = true
-	}
-	b.data = append(b.data, p...)
-	if overflow := len(b.data) - maxRunLogBytes; overflow > 0 {
-		start := max(0, overflow-(utf8.UTFMax-1))
-		for start < overflow {
-			_, size := utf8.DecodeRune(b.data[start:])
-			start += size
-		}
-		copy(b.data, b.data[start:])
-		b.data = b.data[:len(b.data)-start]
-		b.truncated = true
-	}
-	return n, nil
+	return b.tail.Write(p)
 }
 
 func (b *runLogBuffer) Snapshot() runLogSnapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Normalize only the snapshot: a later Write may complete its trailing rune.
-	log, changed := retainedRunLogText(string(b.data), maxRunLogBytes)
+	// Cut the raw bytes before replacing malformed input. A later write can
+	// still complete a trailing rune, so leave the buffered bytes untouched.
+	raw := b.tail.String()
+	truncated := b.omitted || len(raw) > maxRunLogBytes
+	for len(raw) > maxRunLogBytes {
+		_, size := utf8.DecodeRuneInString(raw)
+		raw = raw[size:]
+	}
+	log, changed := retainedRunLogText(raw, maxRunLogBytes)
 	fullDigest := sha256Digest(nil)
 	if b.digest != nil {
 		fullDigest = "sha256:" + hex.EncodeToString(b.digest.Sum(nil))
 	}
-	return runLogSnapshot{Log: log, Truncated: b.truncated || changed, FullSHA256: fullDigest}
+	if b.original != nil {
+		originalDigest := "sha256:" + hex.EncodeToString(b.original.Sum(nil))
+		changed = changed || fullDigest != originalDigest
+		fullDigest = originalDigest
+	}
+	return runLogSnapshot{Log: log, Truncated: truncated || changed, FullSHA256: fullDigest}
 }
 
 func (b *runLogBuffer) String() string {

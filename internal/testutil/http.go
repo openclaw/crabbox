@@ -17,6 +17,18 @@ var pipeHTTPPort atomic.Uint32
 // for every request; the server does not listen on a loopback socket.
 func NewPipeHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
+	return newPipeHTTPServer(t, handler, false)
+}
+
+// NewPipeHTTPSServer adds a TLS handshake and certificate validation to the
+// same virtual-clock-compatible transport.
+func NewPipeHTTPSServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	return newPipeHTTPServer(t, handler, true)
+}
+
+func newPipeHTTPServer(t *testing.T, handler http.Handler, tls bool) *httptest.Server {
+	t.Helper()
 	// SDK token caches often key on origin. Preserve httptest's distinct-server
 	// identity even though these logical ports are never bound by the OS.
 	port := 10000 + int(pipeHTTPPort.Add(1))
@@ -25,7 +37,11 @@ func NewPipeHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	}
 	listener := &pipeHTTPListener{connections: make(chan net.Conn), done: make(chan struct{}), port: port}
 	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
-	server.Start()
+	if tls {
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
 	server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		clientConn, serverConn := net.Pipe()
 		select {

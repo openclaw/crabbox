@@ -758,6 +758,9 @@ retains stderr delivery order and native exit classification. Blacksmith keeps
 its mutex, cloned snapshots, first Actions URL detection before eviction, and
 the historical proof marker for a full-sized incoming chunk. Its URL scan carry
 uses the same storage owner without sharing URL policy with the leaf.
+The CLI run log keeps up to three extra raw bytes in the same buffer to
+recognize a character spanning its 8 MiB cutoff. It applies the UTF-8 policy
+when taking a snapshot and hashes the full stream, including captured bytes.
 
 Strict one-request/one-response JSON subprocesses may use
 `internal/providers/shared/procjson`. It owns bounded capture, cancellation

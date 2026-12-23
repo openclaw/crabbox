@@ -451,7 +451,16 @@ func (s *wslStageSpool) prefixDigest(ctx context.Context, size int64) (digest [s
 	return digest, nil
 }
 
-func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeout, attempts string, stdout, stderr io.Writer) (err error) {
+func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeout, attempts string, stdout, stderr io.Writer, workload ...*sshTransportPreparation) (err error) {
+	var transport sshTransportPreparation
+	var refused bool
+	defer func() {
+		if len(workload) > 0 {
+			workload[0].dispatched = transport.dispatched
+			workload[0].retirementUnconfirmed = err != nil && !refused
+		}
+	}()
+
 	if err := requireWSLStageExecutionReserve(ctx, s.timing.reserve); err != nil {
 		return err
 	}
@@ -489,6 +498,7 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 				budget, canceledBudget = max(0, time.Until(deadline)), 0
 			}
 			if cleanupErr := cleanupPublishedWSLStage(cleanupCtx, *target, nonce, s, budget, canceledBudget, connectTimeout); cleanupErr != nil {
+				refused = false
 				err = errors.Join(err, fmt.Errorf("owned WSL2 ready stage cleanup failed: %w", cleanupErr))
 			}
 		}
@@ -514,7 +524,7 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 		execCtx, cancel = context.WithTimeout(ctx, s.timing.execute)
 	}
 	defer cancel()
-	stdout, stderr, finish := workspaceOwnerSetupStreams(s.setupMarker, stdout, stderr)
+	transport.setupMarker = s.setupMarker
 	if s.functionalNonce != "" {
 		s.functionalCleanup, s.functionalCancel = functionalPreflightCleanupBudget(ctx)
 		deadline, _ := s.functionalCleanup.Deadline()
@@ -522,21 +532,28 @@ func (s *wslStageSpool) run(ctx context.Context, target *SSHTarget, connectTimeo
 		defer boundedCancel()
 		execCtx = boundedCtx
 	}
-	transport := sshTransportPreparation{command: command}
+	transport.command = command
+	if len(workload) > 0 && workload[0].beforeDispatch != nil {
+		transport.beforeDispatch = workload[0].beforeDispatch
+		transport.startup = workload[0].startup
+	}
 	_, err = transport.runOnce(execCtx, *target, connectTimeout, attempts, stdout, stderr, false)
+	var preparation sshPreparationError
+	var setup *workspaceOwnerSetupError
+	refused = errors.As(err, &preparation) || !transport.retirementUnconfirmed && errors.As(err, &setup) && setup.phase == "lease"
 	if err == nil {
 		err = context.Cause(execCtx)
 	}
 	if err != nil && (shouldRetrySSHPort(err) || errors.Is(context.Cause(execCtx), context.DeadlineExceeded)) {
 		err = Exit(7, "WSL2 staged command result is ambiguous: %v", err)
 	}
-	err = finish(err)
 	if s.nativeRuntime != nil && s.functionalNonce == "" && err != nil {
 		if cleanupErr := s.nativeRuntime.confirmCleanup(cleanupContext(), nonce); cleanupErr != nil {
 			reason := fmt.Errorf("command stage /tmp/crabbox-command-%s cleanup unconfirmed: %w", nonce, cleanupErr)
 			if scope, ok := ctx.Value(nativeRuntimeScopeKey{}).(*nativeRuntimeScope); ok {
 				scope.retain(s.nativeRuntime, reason)
 			}
+			refused = false
 			err = errors.Join(err, fmt.Errorf("native runtime retained at %s: %w", s.nativeRuntime.path, reason))
 		}
 	}

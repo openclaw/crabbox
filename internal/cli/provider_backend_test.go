@@ -1854,8 +1854,8 @@ func TestProviderRegistrationUsesSpecIdentity(t *testing.T) {
 		}
 	}
 	count := 0
-	for _, name := range RegisteredProviderNames() {
-		if name == " Metadata-Only " {
+	for _, provider := range registeredProviders() {
+		if provider.Spec().Name == " Metadata-Only " {
 			count++
 		}
 	}

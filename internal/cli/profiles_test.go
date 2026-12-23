@@ -424,6 +424,11 @@ func TestPresetEnvRejectsUnresolvedVariables(t *testing.T) {
 	}
 }
 
+func splitShellWords(value string) ([]string, error) {
+	words, _, err := splitShellWordsWithLiterals(value)
+	return words, err
+}
+
 func TestPresetCommandPreservesDoubleQuotedLiteralBackslash(t *testing.T) {
 	words, err := splitShellWords(`pnpm test --grep "\d+" "\\literal" "\$value"`)
 	if err != nil {
@@ -1772,6 +1777,10 @@ func TestArtifactScriptGeneratorsNeverExpandUserGlobs(t *testing.T) {
 	}
 }
 
+func remoteCollectArtifactGlobsCommand(target SSHTarget, workdir, remotePath string, globs []string) string {
+	return remoteRunArtifactShellCommand(target, runArtifactCollectScript(workdir, remotePath, globs))
+}
+
 func TestRemoteRunArtifactCommandsUseTargetTools(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -1785,7 +1794,7 @@ func TestRemoteRunArtifactCommandsUseTargetTools(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			commands := []string{
-				remoteRequireArtifactGlobsCommand(tt.target, "/work", []string{"reports/proof.json"}),
+				remoteRunArtifactShellCommand(tt.target, runArtifactRequireScript("/work", []string{"reports/proof.json"})),
 				remoteCollectArtifactGlobsCommand(tt.target, "/work", ".crabbox/artifacts.tgz", []string{"reports/**"}),
 			}
 			wantCommands := []string{
@@ -1943,13 +1952,13 @@ func TestRemoteProfileDoctorCommandChecksSudoAndDecode(t *testing.T) {
 func TestPreflightProofOutputPathRejectsCollisions(t *testing.T) {
 	dir := t.TempDir()
 	proof := filepath.Join(dir, "proof.md")
-	if err := preflightProofOutputPath(proof, proof, "", nil); err == nil {
+	if err := preflightRunOutputCollisions("emit proof", proof, proof, "", nil); err == nil {
 		t.Fatal("expected proof/stdout collision")
 	}
-	if err := preflightProofOutputPath(proof, "", proof, nil); err == nil {
+	if err := preflightRunOutputCollisions("emit proof", proof, "", proof, nil); err == nil {
 		t.Fatal("expected proof/stderr collision")
 	}
-	if err := preflightProofOutputPath(proof, "", "", []string{"remote.log=" + proof}); err == nil {
+	if err := preflightRunOutputCollisions("emit proof", proof, "", "", []string{"remote.log=" + proof}); err == nil {
 		t.Fatal("expected proof/download collision")
 	}
 }

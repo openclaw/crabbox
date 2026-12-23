@@ -58,7 +58,7 @@ func TestFormatPlainEnvFileForWindowsProfileHandoff(t *testing.T) {
 }
 
 func TestWindowsRemoteUploadRunEnvProfileWritesUTF8BOMBytes(t *testing.T) {
-	got := windowsRemoteUploadRunEnvProfileCommand(`C:\crabbox\repo`, `.crabbox\env\run.env`)
+	got := windowsRemoteUploadUTF8BOMFileCommand(`C:\crabbox\repo`, `.crabbox\env\run.env`)
 	decoded := decodePowerShellCommand(t, got)
 	for _, want := range []string{
 		`Set-Location -LiteralPath 'C:\crabbox\repo'`,
@@ -123,6 +123,16 @@ func containsAll(s string, values ...string) bool {
 		}
 	}
 	return true
+}
+
+func allowedEnvFromProfiles(allow []string, profileEnv map[string]string) map[string]string {
+	out := allowedEnv(allow)
+	for key, value := range profileEnv {
+		if ValidShellEnvName(key) && envAllowed(key, allow) {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 func TestAllowedEnvFromProfilesOnlyForAllowlist(t *testing.T) {

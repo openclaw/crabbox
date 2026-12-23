@@ -32,11 +32,6 @@ const pondHostsFile = "/etc/hosts.cbx"
 // within a single user-visible interaction window.
 const pondHostsRefreshPeriod = "30s"
 
-// maxRequestedPondNameLength bounds the user-visible portion of the label.
-// Provider label values are already capped at 63 characters by
-// sanitizeProviderLabelValue; we use a stricter limit here so the same name
-// also fits inside future hostname-derived identifiers (e.g. `<pond>.<peer>`)
-// without truncation.
 const maxRequestedPondNameLength = 41
 
 // maxPondTailscaleTagOwnerLength bounds the owner segment of the pond ACL
@@ -55,8 +50,6 @@ func NormalizePondName(value string) string {
 	return NormalizeLeaseSlug(value)
 }
 
-// requestedPondName validates a user-supplied `--pond <name>` flag value.
-// Empty input is allowed: callers treat that as "no pond assignment".
 func requestedPondName(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", nil
@@ -71,18 +64,6 @@ func requestedPondName(value string) (string, error) {
 	return name, nil
 }
 
-// serverPond returns the pond label value attached to a server, normalized for
-// comparison. Servers without a pond label return the empty string.
-func serverPond(server Server) string {
-	if server.Labels == nil {
-		return ""
-	}
-	return NormalizePondName(server.Labels[pondLabelKey])
-}
-
-// filterServersByPond returns the subset of servers whose pond label matches
-// the requested name. The filter is a no-op when pond is empty so callers can
-// pass `--pond` through unconditionally.
 func filterServersByPond(servers []Server, pond string) []Server {
 	pond = NormalizePondName(pond)
 	if pond == "" {
@@ -90,7 +71,7 @@ func filterServersByPond(servers []Server, pond string) []Server {
 	}
 	out := make([]Server, 0, len(servers))
 	for _, server := range servers {
-		if serverPond(server) == pond {
+		if NormalizePondName(server.Labels[pondLabelKey]) == pond {
 			out = append(out, server)
 		}
 	}
@@ -230,11 +211,9 @@ func claimHasTailscaleMetadata(claim leaseClaim) bool {
 // planes are *physically* possible on its leases. Each plane is independent —
 // some providers advertise more than one (Hetzner / Azure / GCP support both
 // the Tailscale peer mesh and the operator-side SSH-mesh). Islo separately
-// advertises URL ingress plus outbound-only userspace Tailscale access. Older
-// code that asked "which one transport does this provider use"
-// (providerTransportClass) is now a thin Primary() picker; the capability set
-// is the source of truth and the `pond peers` + `pond connect` paths fan out
-// across whichever dialable planes the operator actually wants.
+// advertises URL ingress plus outbound-only userspace Tailscale access. The
+// `pond peers` and `pond connect` paths fan out across whichever dialable
+// planes the operator wants.
 //
 // Capabilities are derived from the provider's own FeatureSet, so a provider
 // opts in to a transport plane by declaring the feature, not by being added

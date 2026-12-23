@@ -8,10 +8,12 @@ import { fileURLToPath } from "node:url";
 
 import { isLeasePolicyOverrides } from "../worker/src/lease-policy-overrides.mjs";
 import {
+  imageAdmissionBindings,
   bindingName,
   normalizeOverrides,
   policyDigest,
   readCoordinatorPolicySnapshot,
+  runtimeAdapterIDBinding,
   verifyCoordinatorLeasePolicy,
 } from "./verify-coordinator-lease-policy.mjs";
 
@@ -100,6 +102,9 @@ export async function deployCoordinator({
     throw new Error(
       "Set the coordinator account, API token and full source commit before deployment.",
     );
+  const imageNamespace = env.CRABBOX_SHARED_IMAGE_NAMESPACE_ID;
+  if (imageNamespace && !/^[0-9a-f]{32}$/.test(imageNamespace))
+    throw new Error("Invalid shared image admission namespace.");
   const replacing = replacementOverrides !== undefined && replacementOverrides !== "";
   if (replacing !== acknowledgeReplacement)
     throw new Error(
@@ -146,6 +151,32 @@ export async function deployCoordinator({
   });
   const options = { accountId, apiToken, fetchImpl };
   const baseline = await readCoordinatorPolicySnapshot(options);
+  const secretsPath = secretsFile ? path.resolve(workerDirectory, secretsFile) : undefined;
+  let inspectedSecretsFile;
+  let secrets = {};
+  if (secretsPath) {
+    const { parseWranglerSecrets } = await import("../worker/scripts/parse-wrangler-secrets.mjs");
+    inspectedSecretsFile = fs.readFileSync(secretsPath);
+    secrets = parseWranglerSecrets(inspectedSecretsFile.toString("utf8"), childEnv);
+  }
+  const requiredAdmission = imageAdmissionBindings.filter(name =>
+    baseline.activeAdmission?.includes(name) || Object.hasOwn(secrets, name));
+  if (baseline.retiredAdapterCredentials) {
+    const restoresAdapterID =
+      Object.hasOwn(secrets, runtimeAdapterIDBinding) ||
+      Object.hasOwn(source.vars ?? {}, runtimeAdapterIDBinding);
+    if (
+      restoresAdapterID &&
+      baseline.retiredAdapterCredentials.some((key) => {
+        const token = secrets[key];
+        return typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token);
+      })
+    ) {
+      throw new Error(
+        "Re-enabling this adapter requires an explicit credential for each reserved role. Rotate the role or safely retire its binding first.",
+      );
+    }
+  }
   if (replacing && policyDigest(baseline.document) !== expectedLivePolicySHA256)
     throw new Error(
       "Live lease policy no longer matches the reviewed replacement baseline; no deployment performed.",
@@ -156,6 +187,11 @@ export async function deployCoordinator({
     );
   const desired = replacing ? replacement : baseline.document;
   const config = structuredClone(source);
+  const desiredImageNamespace = imageNamespace || baseline.imageNamespace;
+  if (desiredImageNamespace) {
+    config.kv_namespaces ??= [];
+    config.kv_namespaces.push({ binding: "CRABBOX_SHARED_IMAGE_RECORDS", id: desiredImageNamespace });
+  }
   config.vars ??= {};
   // Preserve the complete document, including empty entries; empty groups/absence are equivalent.
   if (Object.keys(normalizeOverrides(desired)).length)
@@ -176,7 +212,8 @@ export async function deployCoordinator({
     });
     if (
       fs.readFileSync(configPath, "utf8") !== configBytes ||
-      fs.readFileSync(sourcePath, "utf8") !== sourceBytes
+      fs.readFileSync(sourcePath, "utf8") !== sourceBytes ||
+      (inspectedSecretsFile !== undefined && !fs.readFileSync(secretsPath).equals(inspectedSecretsFile))
     )
       throw new Error("Deployment configuration changed after preparation; deployment stopped.");
     const outputPath = path.join(scratch, "wrangler-output.jsonl");
@@ -191,7 +228,7 @@ export async function deployCoordinator({
           configPath,
           "--tag",
           sha,
-          ...(secretsFile ? ["--secrets-file", secretsFile] : []),
+          ...(secretsPath ? ["--secrets-file", secretsPath] : []),
         ],
         {
           cwd: workerDirectory,
@@ -217,6 +254,8 @@ export async function deployCoordinator({
       const deployed = await readCoordinatorPolicySnapshot(options);
       if (
         deployed.versionId !== upload.version_id ||
+        deployed.imageNamespace !== desiredImageNamespace ||
+        requiredAdmission.some(name => !deployed.activeAdmission?.includes(name)) ||
         policyDigest(deployed.document) !== policyDigest(desired)
       )
         throw new Error(

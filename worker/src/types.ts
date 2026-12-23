@@ -42,6 +42,9 @@ export interface Env {
     timestamp: string;
   };
   HETZNER_TOKEN: string;
+  CRABBOX_AWS_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_AZURE_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_SHARED_IMAGE_RECORDS?: { get(key: string, type: "json"): Promise<unknown> };
   CRABBOX_AWS_QUALIFICATION_TRANSPORT?: AWSQualificationTransportBinding;
   awsCredentialProvider?: AWSCredentialProvider;
   AWS_ACCESS_KEY_ID?: string;
@@ -129,6 +132,10 @@ export interface Env {
   CRABBOX_OVH_IMAGE?: string;
   CRABBOX_OVH_FLAVOR?: string;
   CRABBOX_RUNTIME_ADAPTER_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN?: string;
+  CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID?: string;
+  CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON?: string;
   CRABBOX_SHARED_TOKEN?: string;
   CRABBOX_SHARED_OWNER?: string;
   CRABBOX_SERVE_ALLOWED_OWNERS?: string;
@@ -172,6 +179,8 @@ export interface Env {
   CRABBOX_DEFAULT_ORG?: string;
   CRABBOX_ACCESS_TEAM_DOMAIN?: string;
   CRABBOX_ACCESS_AUD?: string;
+  CRABBOX_OWNER_METRICS?: string;
+  CRABBOX_POOL_METRICS_ACCESS_JSON?: string;
   CRABBOX_TRUSTED_USER_HEADER?: string;
   CRABBOX_TRUSTED_USER_ORG?: string;
   CRABBOX_TRUSTED_PROXY_CIDRS?: string;
@@ -264,6 +273,7 @@ export interface LeaseRequest {
   location?: string;
   image?: string;
   awsRegion?: string;
+  awsRegionOnly?: true;
   awsAMI?: string;
   awsUseStockImage?: boolean;
   awsNestedVirtualization?: boolean;
@@ -405,6 +415,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -413,6 +424,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: [],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -421,6 +433,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["HETZNER_TOKEN"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -429,6 +442,8 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
     adminAudit: true,
     supportsCapacityMarket: true,
+    // Key-only cleanup can finish without observing an instance. Recover its identity first.
+    keyCleanupRequiresProvisioningRecovery: true,
   },
   {
     runtimeExtension: true,
@@ -442,6 +457,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: true,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -450,6 +466,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["GCP_CLIENT_EMAIL", "GCP_PRIVATE_KEY"],
     adminAudit: false,
     supportsCapacityMarket: true,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: false,
@@ -458,6 +475,7 @@ export const coordinatorProviderRegistry = [
     requiredSecrets: ["DAYTONA_CRABBOX_KEY"],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
   {
     runtimeExtension: true,
@@ -472,6 +490,7 @@ export const coordinatorProviderRegistry = [
     ],
     adminAudit: false,
     supportsCapacityMarket: false,
+    keyCleanupRequiresProvisioningRecovery: false,
   },
 ] as const satisfies readonly {
   runtimeExtension: boolean;
@@ -480,6 +499,7 @@ export const coordinatorProviderRegistry = [
   requiredSecrets: readonly (keyof Env)[];
   adminAudit: boolean;
   supportsCapacityMarket: boolean;
+  keyCleanupRequiresProvisioningRecovery: boolean;
 }[];
 
 export type CoordinatorProviderSpec = (typeof coordinatorProviderRegistry)[number];
@@ -670,7 +690,10 @@ export interface LeaseRecord {
   sshHostKey?: string;
   providerAccessExpiresAt?: string;
   workRoot: string;
+  // Suppressed requests retain keep=true in storage so older coordinators do
+  // not interpret an omitted release choice as permission to delete.
   keep: boolean;
+  keepSuppressed?: true;
   ttlSeconds: number;
   lifetimePolicy?: LeaseLifetimePolicy | undefined;
   idleTimeoutSeconds?: number;
@@ -1079,6 +1102,7 @@ export interface CoordinatorCheckpointRecord {
   lastUsedAt: string;
   nextSweepAt?: string;
   imageRefreshAt?: string;
+  unusedExpiryRetryAt?: string;
   createClaim?: CoordinatorCheckpointCreateClaim;
   deleteClaim?: CoordinatorCheckpointDeleteClaim;
   deleteRequestedAt?: string;
@@ -1168,13 +1192,21 @@ export interface ProviderFastSnapshotRestore {
 }
 
 export interface PromotedImageRecord extends ProviderImage {
+  qualificationDigest?: string;
+  rollbackDigest?: string;
   promotedAt: string;
   revision?: string;
   catalogOnly?: boolean;
   variantSelectors?: ImageVariantSelectors;
 }
 
+export interface RunSource {
+  repository?: string;
+  head?: string;
+}
+
 export interface RunRecord {
+  githubVerifiedAtAdmission?: true;
   leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;
@@ -1191,6 +1223,7 @@ export interface RunRecord {
   serverType: string;
   command: string[];
   label?: string;
+  source?: RunSource;
   state: "running" | "succeeded" | "failed";
   phase?: string;
   exitCode?: number;
@@ -1201,6 +1234,7 @@ export interface RunRecord {
   logTruncated: boolean;
   logEvicted?: "storage_pressure" | "retention";
   storedLogBytes?: number;
+  logIncidentHold?: true;
   commandStatus?: number;
   cleanupFailure?: string;
   blockedStage?: string;
@@ -1251,6 +1285,7 @@ export interface RunCreateRequest {
   serverType?: string;
   command?: string[];
   label?: string;
+  source?: RunSource;
 }
 
 export interface RunAdmissionFailureRequest {

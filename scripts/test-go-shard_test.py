@@ -120,8 +120,6 @@ class ShardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("go"), "Go is not installed")
     def test_native_normal_partition_matches_all_modules(self):
-        # Standard-library-only source exercises real Go discovery and -run,
-        # including subtests, fuzz seeds, examples and a nested CLI package.
         with tempfile.TemporaryDirectory(prefix="crabbox-normal-partition-") as temporary:
             base = pathlib.Path(temporary)
             root = base / "repo with spaces"
@@ -204,9 +202,9 @@ func BenchmarkExcluded(b *testing.B) { record(b.Name()) }
         self.assertEqual(err.getvalue(), "build failed\n")
         go_test.assert_not_called()
 
-    @patch.object(shard, "go_test", return_value=0)
+    @patch.object(shard, "go_test")
     @patch.object(shard.subprocess, "run")
-    def test_temporary_build_output_is_removed_before_tests(self, run, go_test):
+    def test_built_cli_lives_through_shard_and_is_cleaned_after_failure(self, run, go_test):
         output = None
 
         def invoke(command, **kwargs):
@@ -218,10 +216,18 @@ func BenchmarkExcluded(b *testing.B) { record(b.Name()) }
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(command, 0, "TestA\nTestB\n", "")
 
+        def run_shard(_command, *, env):
+            self.assertTrue(output.is_absolute())
+            self.assertEqual(env["CRABBOX_CI_PREBUILT_CLI"], str(output))
+            self.assertEqual(output.read_bytes(), b"fixture")
+            output.with_suffix(".provider").touch()
+            return 7
+
         run.side_effect = invoke
-        go_test.side_effect = lambda command: self.assertFalse(output.parent.exists()) or 0
+        go_test.side_effect = run_shard
         with patch("sys.argv", ["test-go-shard.py", "0", "2"]):
-            self.assertEqual(shard.main(), 0)
+            self.assertEqual(shard.main(), 7)
+        self.assertFalse(output.parent.exists())
 
     def stream(self, popen, events, result=0):
         child = popen.return_value.__enter__.return_value

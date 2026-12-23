@@ -44,7 +44,7 @@ func (a App) readyPoolList(ctx context.Context, args []string) error {
 		if err == nil {
 			filtered := entries[:0]
 			for _, entry := range entries {
-				if entry.Identity != nil && readyPoolIdentitiesEqual(*entry.Identity, identity) {
+				if entry.Identity != nil && *entry.Identity == identity {
 					filtered = append(filtered, entry)
 				}
 			}
@@ -808,7 +808,7 @@ func readyPoolRegisterCommit(cfg Config, repo Repo, ref, explicitCommit string) 
 
 func readyPoolRunBorrowInput(cfg Config, repo Repo, repoSlug string) map[string]any {
 	input := readyPoolBorrowInput(repoSlug, firstNonBlank(cfg.Actions.Ref, repo.BaseRef), readyPoolRunBorrowCommit(cfg, repo), "", "", "", "")
-	if readyPoolRunAllowsMissingCommit(cfg, repo) {
+	if readyPoolRunAllowsMissingCommit(cfg) {
 		input["allowMissingCommit"] = true
 	}
 	return input
@@ -842,15 +842,8 @@ func readyPoolRunBorrowCommit(cfg Config, repo Repo) string {
 	return ""
 }
 
-func readyPoolRunAllowsMissingCommit(cfg Config, repo Repo) bool {
-	ref := strings.TrimSpace(cfg.Actions.Ref)
-	if ref == "" {
-		return true
-	}
-	if isGitCommitSHA(ref) {
-		return false
-	}
-	return true
+func readyPoolRunAllowsMissingCommit(cfg Config) bool {
+	return !isGitCommitSHA(strings.TrimSpace(cfg.Actions.Ref))
 }
 
 func addStringInput(input map[string]any, key, value string) {

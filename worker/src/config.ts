@@ -35,6 +35,7 @@ export const awsMacOSInstanceTypeCandidates = [
 export const workspaceProviderKeyPrefix = "crabbox-workspace-";
 
 export interface LeaseConfig {
+  keepSuppressed?: true;
   lifetimePolicy?: LeaseRequest["lifetimePolicy"];
   policyNotice?: string;
   leasePolicy?: LeasePolicy;
@@ -69,6 +70,8 @@ export interface LeaseConfig {
   image: string;
   selectedImage?: LeaseImageIdentity;
   awsRegion: string;
+  awsRegionOnly?: true;
+  awsSpotMaxPriceUSD?: number;
   awsAMI: string;
   awsUseStockImage?: boolean;
   /** AWS Linux: launch with CpuOptions.NestedVirtualization so the guest has /dev/kvm. */
@@ -446,6 +449,7 @@ export function leaseConfig(input: LeaseRequest, defaults: LeaseConfigDefaults =
     location: input.location ?? "fsn1",
     image: input.image ?? linuxOSImage?.hetznerImage ?? "ubuntu-24.04",
     awsRegion,
+    ...(input.awsRegionOnly === true ? { awsRegionOnly: true } : {}),
     awsAMI: input.awsAMI ?? "",
     awsUseStockImage,
     ...(awsNestedVirtualization ? { awsNestedVirtualization } : {}),

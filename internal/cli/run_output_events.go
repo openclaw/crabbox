@@ -34,6 +34,8 @@ type runEventPublisher struct {
 	queueMu         sync.Mutex
 	queueClosed     bool
 	disabled        bool
+	outputHeld      bool
+	pendingOutput   []runEventPublication
 	events          chan runEventPublication
 	cancel          context.CancelFunc
 	done            chan struct{}
@@ -112,6 +114,31 @@ func (q *runEventPublisher) append(coord *CoordinatorClient, runID string, input
 		q.queueMu.Unlock()
 		return
 	}
+	if q.outputHeld && (input.Type == "stdout" || input.Type == "stderr" || input.Type == "output.truncated") {
+		if len(q.pendingOutput) < runEventOutputQueueSize {
+			q.pendingOutput = append(q.pendingOutput, publication)
+			q.queueMu.Unlock()
+			return
+		}
+		q.queueMu.Unlock()
+		q.reportDropped(input.Type)
+		return
+	}
+	queued := q.appendLocked(runID, publication)
+	var dropped []string
+	if input.Type == "command.started" {
+		dropped = q.releaseOutputLocked(runID)
+	}
+	q.queueMu.Unlock()
+	if !queued {
+		q.reportDropped(input.Type)
+	}
+	for _, kind := range dropped {
+		q.reportDropped(kind)
+	}
+}
+
+func (q *runEventPublisher) appendLocked(runID string, publication runEventPublication) bool {
 	if q.events == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		q.cancel = cancel
@@ -121,14 +148,46 @@ func (q *runEventPublisher) append(coord *CoordinatorClient, runID string, input
 	}
 	select {
 	case q.events <- publication:
-		q.queueMu.Unlock()
+		return true
 	default:
+		return false
+	}
+}
+
+func (q *runEventPublisher) reportDropped(kind string) {
+	if q.onError != nil {
+		q.onError(kind, fmt.Errorf("run event queue full; diagnostic event dropped"))
+	}
+}
+
+func (q *runEventPublisher) holdOutput() {
+	if q != nil {
+		q.queueMu.Lock()
+		q.outputHeld = true
 		q.queueMu.Unlock()
-		err := fmt.Errorf("run event queue full; diagnostic event dropped")
-		if q.onError != nil {
-			q.onError(input.Type, err)
+	}
+}
+
+func (q *runEventPublisher) releaseOutputLocked(runID string) (dropped []string) {
+	q.outputHeld = false
+	for _, publication := range q.pendingOutput {
+		if !q.disabled && !q.queueClosed && !q.appendLocked(runID, publication) {
+			dropped = append(dropped, publication.input.Type)
 		}
+	}
+	q.pendingOutput = nil
+	return dropped
+}
+
+func (q *runEventPublisher) releaseOutput(runID string) {
+	if q == nil {
 		return
+	}
+	q.queueMu.Lock()
+	dropped := q.releaseOutputLocked(runID)
+	q.queueMu.Unlock()
+	for _, kind := range dropped {
+		q.reportDropped(kind)
 	}
 }
 
@@ -180,7 +239,10 @@ func postRunEvent(ctx context.Context, coord *CoordinatorClient, runID string, i
 func retryRunWrite(ctx context.Context, attempts int, write func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, runEventAppendBudget)
 	defer cancel()
-	return retryCoordinatorRequest(ctx, attempts, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
+	return retryCoordinatorRequest(ctx, runRecorderRequestTimeout, write, func(attempt int, err error) (time.Duration, bool) {
+		if attempt >= attempts {
+			return 0, false
+		}
 		delay := runEventAppendRetry << (attempt - 1)
 		if coordinatorResponseErrorCode(err, http.StatusFailedDependency) == "github_verification_unavailable" {
 			return max(delay, coordinatorRetryAfter(err)), true
@@ -190,31 +252,25 @@ func retryRunWrite(ctx context.Context, attempts int, write func(context.Context
 }
 
 // Callers own the total budget and opt in only operations safe to repeat.
-func retryCoordinatorRequest(ctx context.Context, attempts int, requestTimeout time.Duration, request func(context.Context) error, retryDelay func(int, error) (time.Duration, bool)) error {
-	var err error
-	for attempt := 1; attempt <= attempts; attempt++ {
+func retryCoordinatorRequest(ctx context.Context, requestTimeout time.Duration, request func(context.Context) error, retryDelay func(int, error) (time.Duration, bool)) error {
+	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		requestCtx, requestCancel := context.WithTimeout(ctx, requestTimeout)
-		err = request(requestCtx)
+		err := request(requestCtx)
 		requestCancel()
-		if err == nil || attempt == attempts {
-			return err
+		if err == nil {
+			return nil
 		}
 		delay, retry := retryDelay(attempt, err)
 		if !retry {
 			return err
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := sleepContext(ctx, delay); err != nil {
+			return err
 		}
 	}
-	return err
 }
 
 func (q *runEventPublisher) post(ctx context.Context, runID string) {

@@ -311,6 +311,13 @@ The older `crabbox webvnc --id <lease> --daemon`, `--background`, `--status`,
 and `--stop` forms remain accepted as compatibility aliases, but new docs and
 automation should use the explicit `daemon` subcommands.
 
+Newly started local daemons cap their log at 8 MiB. When it fills, the
+supervisor keeps recent diagnostics and records that earlier output was
+discarded. The observed startup readiness message survives this trimming.
+Status reads only a bounded recent tail, including for logs from older clients.
+Existing daemons need a normal restart to adopt the limit; upgrading does not
+sweep old logs, remove identities, or change running bridges.
+
 ### status
 
 `crabbox webvnc status --id <lease-id-or-slug>` prints the full health view:

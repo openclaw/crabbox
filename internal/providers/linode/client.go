@@ -143,26 +143,6 @@ func (c *linodeClient) UpdateLinodeTags(ctx context.Context, id int64, tags []st
 	return c.do(ctx, http.MethodPut, fmt.Sprintf("/linode/instances/%d", id), map[string]any{"tags": tags}, nil)
 }
 
-func (c *linodeClient) ListTypes(ctx context.Context) ([]linodeType, error) {
-	return listLinodePages[linodeType](ctx, c, "/linode/types")
-}
-
-func (c *linodeClient) ListImages(ctx context.Context) ([]linodeImage, error) {
-	return listLinodePages[linodeImage](ctx, c, "/images")
-}
-
-func (c *linodeClient) ListRegions(ctx context.Context) ([]linodeRegion, error) {
-	return listLinodePages[linodeRegion](ctx, c, "/regions")
-}
-
-func (c *linodeClient) ListFirewalls(ctx context.Context) ([]linodeFirewall, error) {
-	return listLinodePages[linodeFirewall](ctx, c, "/networking/firewalls")
-}
-
-func (c *linodeClient) AddFirewallDevice(ctx context.Context, firewallID int64, req firewallDeviceRequest) error {
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("/networking/firewalls/%d/devices", firewallID), req, nil)
-}
-
 func listLinodePages[T any](ctx context.Context, c *linodeClient, path string) ([]T, error) {
 	var out []T
 	page := 1

@@ -230,18 +230,6 @@ func TestLinodeClientPagination(t *testing.T) {
 	t.Run("instances", func(t *testing.T) {
 		testLinodePageContract(t, "/linode/instances", (*linodeClient).ListLinodes, linodeInstance{ID: 1, Label: "one"}, linodeInstance{ID: 2, Label: "two"})
 	})
-	t.Run("types", func(t *testing.T) {
-		testLinodePageContract(t, "/linode/types", (*linodeClient).ListTypes, linodeType{ID: "one", Label: "one"}, linodeType{ID: "two", Label: "two"})
-	})
-	t.Run("images", func(t *testing.T) {
-		testLinodePageContract(t, "/images", (*linodeClient).ListImages, linodeImage{ID: "one", Label: "one"}, linodeImage{ID: "two", Label: "two"})
-	})
-	t.Run("regions", func(t *testing.T) {
-		testLinodePageContract(t, "/regions", (*linodeClient).ListRegions, linodeRegion{ID: "one", Label: "one"}, linodeRegion{ID: "two", Label: "two"})
-	})
-	t.Run("firewalls", func(t *testing.T) {
-		testLinodePageContract(t, "/networking/firewalls", (*linodeClient).ListFirewalls, linodeFirewall{ID: 1, Label: "one"}, linodeFirewall{ID: 2, Label: "two"})
-	})
 }
 
 func TestLinodeClientErrorRedaction(t *testing.T) {

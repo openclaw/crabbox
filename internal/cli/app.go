@@ -34,11 +34,6 @@ func (a App) waitForSSHReady(ctx context.Context, target *SSHTarget, phase strin
 	return waitForSSHReady(ctx, target, a.Stderr, phase, timeout)
 }
 
-func Run(ctx context.Context, args []string) error {
-	app := App{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}
-	return app.Run(ctx, args)
-}
-
 func (a App) input() io.Reader {
 	if a.Stdin != nil {
 		return a.Stdin
@@ -62,6 +57,8 @@ func (a App) Run(ctx context.Context, args []string) (err error) {
 		return a.namespaceInstanceProxy(ctx, args[1:])
 	case "__serve-relay-proxy":
 		return a.serveRelayProxy(ctx, args[1:])
+	case "__ssh-transport-owner":
+		return a.sshTransportOwner(ctx, args[1:])
 	case "__phala-proxy":
 		return a.phalaProxy(ctx, args[1:])
 	case "__herdr-plugin":

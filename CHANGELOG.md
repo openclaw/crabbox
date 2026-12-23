@@ -2,8 +2,92 @@
 
 ## Unreleased
 
+### Added
+
+- History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
+
+- Coordinator: preview run log counts by completion time and log disposition with `crabbox admin run-log-inventory --before <UTC-instant>`. [PR 3466](https://github.com/openclaw/crabbox/pull/3466). Thanks @vincentkoc.
+- Coordinator: let admins preserve an individual terminal run log through age and storage-pressure cleanup and check its hold without opening the log. [PR 3465](https://github.com/openclaw/crabbox/pull/3465). Thanks @vincentkoc.
+
+- Run history: record the GitHub repository and local checkout commit when available for coordinator-backed source sync. [PR 3445](https://github.com/openclaw/crabbox/pull/3445)
+
+- Coordinator: let pool metrics readers follow the registered owner and organization of a fixed adapter during managed deployments. [PR 3418](https://github.com/openclaw/crabbox/pull/3418)
+
+- Coordinator: add opt-in Prometheus metrics for signed owner capacity and one Access-authorized adapter pool. [PR 3411](https://github.com/openclaw/crabbox/pull/3411)
+
+- Coordinator: restrict an individual runtime adapter and its registered leases to one signed GitHub requester. Add explicit CLI workspace create, status, and generation-fenced release. [PR 3408](https://github.com/openclaw/crabbox/pull/3408)
+- Boat: execute commands on completed fixed-ID Linux leases with `crabbox exec` and release them with repository-scoped `stop --current-repo`. [PR 3404](https://github.com/openclaw/crabbox/pull/3404).
+- AWS: bind candidate developer-image bakes to one region before allocating their fixed leases. [PR 3395](https://github.com/openclaw/crabbox/pull/3395).
+- Coordinator: read an exact lease with `crabbox admin leases --id`, without scanning lease history. [PR 3393](https://github.com/openclaw/crabbox/pull/3393).
+- Run one-shot Linux commands on Google Colab with optional GPU selection and verified runtime cleanup. [PR 3392](https://github.com/openclaw/crabbox/pull/3392). Thanks @VACInc.
+
+- Fresh PR runs: skip the initial default branch checkout before checking out the requested PR on Linux and Windows. [PR 3385](https://github.com/openclaw/crabbox/pull/3385).
+- AWS: compare worker sizing across released and expired leases by recorded keep flag with `--by-outcome`. [PR 3380](https://github.com/openclaw/crabbox/pull/3380).
+- AWS: report the provisioned size of EBS volumes attached to stopped workers in the regional watchdog. [PR 3399](https://github.com/openclaw/crabbox/pull/3399).
+- AWS: count EBS attachments on stopped workers separately from running capacity in the regional watchdog. [PR 3379](https://github.com/openclaw/crabbox/pull/3379).
+- AWS: rank smaller-machine benchmark candidates by sampled vCPU-hours with joint load, memory and coverage checks. [PR 3373](https://github.com/openclaw/crabbox/pull/3373).
+- AWS: compare sampled lease load, memory usage and telemetry coverage by EC2 instance type with the offline sizing report. [PR 3371](https://github.com/openclaw/crabbox/pull/3371).
+- Coordinator: disable a scoped runtime adapter while preserving its token reservations. [PR 3405](https://github.com/openclaw/crabbox/pull/3405).
+- Coordinator: support a separate non-admin connector credential restricted to ticket issuance for one configured runtime adapter. [PR 3378](https://github.com/openclaw/crabbox/pull/3378).
+- Coordinator: add an adapter-scoped credential for registered lease creation and generation-fenced release completion. [PR 3381](https://github.com/openclaw/crabbox/pull/3381).
+- Deployment: pass optional scoped runtime adapter credentials through the existing coordinator deployment workflow. [PR 3383](https://github.com/openclaw/crabbox/pull/3383).
+- AWS: monitor running capacity, overdue instance tags and missed scans with an optional read-only CloudFormation watchdog. [PR 3368](https://github.com/openclaw/crabbox/pull/3368).
+- AWS: alert separately when the oldest watchdog candidate reaches 24 hours, even if the candidate count alarm is already active. [PR 3374](https://github.com/openclaw/crabbox/pull/3374).
+
 ### Fixed
 
+- Coordinator: hide console output from ordinary event readers after run log eviction. [PR 3469](https://github.com/openclaw/crabbox/pull/3469). Thanks @vincentkoc.
+
+- Build Crabbox CLI releases with Go 1.27.5 for the latest standard-library security fixes.
+
+- Use CodeQL Action 4.39.7 for the upstream fix to token redaction in debug artifacts.
+
+- Run logs: scrub selected environment values and recognizable credentials from retained output, streamed events and JUnit results while preserving live output and explicit local captures. [PR 3452](https://github.com/openclaw/crabbox/pull/3452)
+
+- AWS: use a size-specific `c7a.2xlarge` budget estimate when a provider quote is unavailable. [PR 3444](https://github.com/openclaw/crabbox/pull/3444)
+
+- Coordinator: end managed workspace terminal and native VNC sessions when their authorization expires or is revoked.
+
+- Hetzner: clear copied Tailscale identity on native checkpoint forks before enrolling the new lease. [PR 3429](https://github.com/openclaw/crabbox/pull/3429). Thanks @coygeek.
+
+- Provider and coordinator clients now report HTTP transport failures without printing request URLs or private redirect details.
+
+- Run: reduce peak memory when uploading large scripts and retrying an upload by reusing the script bytes already loaded. [PR 3421](https://github.com/openclaw/crabbox/pull/3421).
+
+- Attach: replay pending output without waiting between pages and catch up after a dropped connection before exiting. [PR 3420](https://github.com/openclaw/crabbox/pull/3420).
+
+- Coordinator: group Cloudflare and Node exception logs by operation and failure kind while keeping request paths and exception text out of those events. [PR 3446](https://github.com/openclaw/crabbox/pull/3446).
+- Coordinator: accept pool metrics requests when Access mirrors the signed assertion in its sole authorization cookie. [PR 3422](https://github.com/openclaw/crabbox/pull/3422)
+
+- Run logs: keep the latest 8 MiB without copying the entire log on every write after it fills. [PR 3417](https://github.com/openclaw/crabbox/pull/3417).
+
+- Providers: reduce copying when long Blacksmith proof streams and Kubernetes diagnostics arrive in small chunks. Keep the same output tails and truncation markers. [PR 3413](https://github.com/openclaw/crabbox/pull/3413).
+
+- WebVNC: bound each newly started local daemon log to 8 MiB, retaining recent diagnostics and readiness while discarding older output. Status keeps complete events at the start of its bounded tail, including for older oversized logs. [PR 3410](https://github.com/openclaw/crabbox/pull/3410), [PR 3412](https://github.com/openclaw/crabbox/pull/3412).
+
+- Coordinator: manage GitHub admin grants through the single immutable-account allowlist. [PR 3406](https://github.com/openclaw/crabbox/pull/3406).
+- AWS: recover temporary AMIs left by interrupted checkpoint forks and preserve their source snapshots during cleanup. Checkpoints awaiting AMI recovery defer expiry so scheduled cleanup can continue. [PR 3400](https://github.com/openclaw/crabbox/pull/3400).
+- Coordinator: clear the VM keep flag on new brokered AWS Linux and Windows leases while preserving bounded reuse. [PR 3396](https://github.com/openclaw/crabbox/pull/3396).
+- Deployment: identify which Cloudflare API read failed when verifying coordinator lease policy. [PR 3394](https://github.com/openclaw/crabbox/pull/3394).
+- AWS: keep interrupted instance recovery pending when SSH key cleanup is queued. [PR 3390](https://github.com/openclaw/crabbox/pull/3390).
+- Sync: skip redundant rsync work after seeding a Git checkout with matching private file and directory modes. [PR 3387](https://github.com/openclaw/crabbox/pull/3387).
+- Actions: fail local hydration when the resulting workspace cannot be adopted because its Git root or origin cannot be verified. [PR 3428](https://github.com/openclaw/crabbox/pull/3428). Thanks @vyctorbrzezowski.
+- Deployment: keep checking Worker and Fleet versions after a temporary health timeout during rollout. [PR 3375](https://github.com/openclaw/crabbox/pull/3375).
+- Coordinator: let lease attachments proceed during long run and lease listings and avoid repeated history scans for selective run filters. [PR 3372](https://github.com/openclaw/crabbox/pull/3372).
+- Coordinator: let lease attachments proceed during lease index recovery and AWS and Azure orphan ownership checks. [PR 3376](https://github.com/openclaw/crabbox/pull/3376).
+- Coordinator: support staged admission of dedicated builder images before AWS and Azure shared promotion, including AWS rollback. [PR 3450](https://github.com/openclaw/crabbox/pull/3450)
+- Coordinator: reject AWS Linux and Windows releases that would leave compute running without an enforced lifetime and verified stop readiness. Preserve retries of retained releases. [PR 3367](https://github.com/openclaw/crabbox/pull/3367).
+- Coordinator: avoid repeated lease history scans when more than 16,384 settled charges count toward monthly budgets. [PR 3366](https://github.com/openclaw/crabbox/pull/3366).
+- Coordinator: avoid duplicate pricing during lease admission and skip unnecessary history reads for filtered run listings. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
+- Deployment: wait for the default Fleet Durable Object and the edge Worker to report the deployed version. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
+- Serialize coordinator deployments and admin-token rotations in GitHub Actions. [PR 3389](https://github.com/openclaw/crabbox/pull/3389).
+- AWS: show expired kept instances in the coordinator sweep and read-only orphan audit without making them eligible for deletion. [PR 3369](https://github.com/openclaw/crabbox/pull/3369).
+- CLI: group matching SSH exit 255 warnings during guest cleanup and show a short reason while release continues. [PR 3365](https://github.com/openclaw/crabbox/pull/3365).
+- Coordinator: reduce repeated run history and lease admission scans on Cloudflare while preserving access checks and monthly budgets. [PR 3364](https://github.com/openclaw/crabbox/pull/3364).
+- CLI: keep confirming an already granted lease during coordinator overload when the retry fits the remaining deadline. [PR 3357](https://github.com/openclaw/crabbox/pull/3357). Thanks @daniel-lxs.
+- Boat: keep Crabbox's API key separate from your personal Boat CLI login. [PR 3346](https://github.com/openclaw/crabbox/pull/3346). Thanks @hschne.
+- Coordinator: avoid repeatedly reading settled lease history during admission and capacity fallback while retaining monthly budget checks. [PR 3355](https://github.com/openclaw/crabbox/pull/3355).
+- AWS image qualification: verify the seeded promotion on the exact refresh source lease while preserving the existing AWS authority limits. [PR 3398](https://github.com/openclaw/crabbox/pull/3398).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
 ## 0.85.1 - 2026-12-08

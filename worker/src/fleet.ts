@@ -4,10 +4,17 @@ import { AsyncMutex, KeyedAsyncMutex } from "./async-mutex";
 import { awsCleanupCompletionBlocker } from "./aws-cleanup-completion";
 import { AWSPoolAccess } from "./aws-pool-access";
 import { acquisitionRootDisk, sameAWSRootDisk, validAWSRootDiskIdentity } from "./aws-root-disk";
+import {
+  awsTransientAMIKey,
+  AWSTransientAMIMaintenance,
+  visitAWSTransientAMIWakes,
+  awsTransientAMISettleMs,
+  awsTransientAMISnapshotPrefix,
+  type AWSTransientAMIRecord,
+} from "./aws-transient-ami";
 import { AWSVPCCache } from "./aws-vpc-cache";
 import { coordinatorDiagnosticText, coordinatorErrorMessage } from "./coordinator-diagnostics";
 import {
-  classifyDurableObjectFailure,
   durableObjectFailureResponse,
   isDurableObjectStorageFailure,
   logDurableObjectFailure,
@@ -57,10 +64,18 @@ import {
   retainedReconcileDue,
   retainedReconcileStatus,
 } from "./retained-lease-reconcile";
+import { runCandidatePages, type RunHint } from "./run-history";
+import {
+  ownRunLogInventory,
+  ownRunLogInventoryPath,
+  runLogInventory,
+  runLogInventoryPath,
+} from "./run-log-inventory";
 import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
+import { sharedImageQualification, imageQualificationRequired } from "./shared-image-qualification";
 import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
 import { hostCredentialRequest, hostCredentialRouteAllowed } from "./ssh-host-auth";
@@ -76,9 +91,12 @@ import {
   githubUserIsAdmin,
   isAdminRequest,
   requestWithAuthContext,
+  verifiedGitHubRunPrincipal,
   requestGitHubCredential,
+  scopedAdapterSecretOverlap,
   verifiedPortalTokenExpiresAtForRevocation,
   verifiedUserTokenExpiresAtForRevocation,
+  type AdminGrantEnv,
   type AuthContext,
   type AuthRequestContext,
   type GitHubUserGrant,
@@ -93,6 +111,7 @@ import {
   awsOrphanSweepCredentialsConfigured,
   awsManagedSecurityGroupName,
   awsLaunchCandidates,
+  limitSpotFallback,
   awsPrivateWorkspaceConfig,
   awsPrivateWorkspaceModeEnabled,
   awsProvisioningErrorCategory,
@@ -104,6 +123,8 @@ import {
   type AWSMacHost,
   type AWSIngressConfig,
   type AWSPrivateWorkspaceConfig,
+  type AWSTransientAMILifecycle,
+  type AWSTransientAMIRegistration,
 } from "./aws";
 import {
   awsCleanupAuditMatchesLease,
@@ -142,11 +163,13 @@ import {
   checkpointImageBackfillKey,
   checkpointEventKey,
   checkpointKey,
+  checkpointResourceKey,
   checkpointLeaseSourceIdentity,
   checkpointLimits,
   checkpointUseKey,
   checkpointVisibleTo,
   claimCheckpointDeletion,
+  deferCheckpointExpiry,
   deferCheckpointImageRefresh,
   expireCheckpointClaims,
   failCheckpointCreateDefinitively,
@@ -176,6 +199,7 @@ import {
   validCheckpointID,
   validCheckpointRetention,
   validateCheckpointUse,
+  type CheckpointDeletionHold,
   type CheckpointImageBackfill,
   type CheckpointPrincipal,
 } from "./checkpoints";
@@ -184,6 +208,7 @@ import {
   codeProxyRequestBodyBytes,
   isIsolatedCodeRequest,
 } from "./code-origin";
+import { ownerMetrics, PoolSamples } from "./compute-metrics";
 import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
@@ -219,6 +244,7 @@ import {
   legacyAlarmKey,
   setLegacyWake,
   type CoordinatorRuntime,
+  type CoordinatorSocketHandlers,
   type CoordinatorStorage,
   type CoordinatorStorageView,
 } from "./coordinator-runtime";
@@ -264,6 +290,7 @@ import {
   hetznerDefiniteKeyOnlyFailure,
   hetznerKeyOnlyCleanupID,
 } from "./hetzner-cleanup";
+import { withHistoryDiagnostics, historyCounters } from "./history-diagnostics";
 import {
   clearHostReservations,
   logClearedHostReservations,
@@ -291,6 +318,7 @@ import {
 } from "./image-capabilities";
 import {
   leaseCleanupBlockedMessage,
+  leaseCleanupRetryDelayMs,
   leaseCleanupRefusalTerminalMs,
   clearLeaseCleanupCompletion,
   completeLeaseProviderCleanup,
@@ -330,7 +358,12 @@ import {
   putLeaseRecord,
   type LeaseIndexDescriptor,
 } from "./lease-record-store";
-import { isRegisteredLease, leaseIsLive, validRegisteredLeaseID } from "./lease-state";
+import {
+  isRegisteredLease,
+  leaseHasEffectiveKeep,
+  leaseIsLive,
+  validRegisteredLeaseID,
+} from "./lease-state";
 import {
   MarketplaceInputError,
   marketplaceQuote,
@@ -443,7 +476,11 @@ import {
   type ProviderReconciliationObservation,
   type ProviderReconciliationQuarantine,
 } from "./provider-reconciliation";
-import { ProvisioningAttemptHistory } from "./provisioning-attempts";
+import {
+  ProvisioningAttemptHistory,
+  ProvisioningAttemptsError,
+  type ReserveCandidate,
+} from "./provisioning-attempts";
 import {
   provisioningMaterialConfigured,
   provisioningMaterialKey,
@@ -473,13 +510,26 @@ import {
   type RuntimeAdapterRelayResponse,
 } from "./runtime-adapter-relay";
 import {
+  confirmRuntimeAdapterRequesterBinding,
+  loadRuntimeAdapterRequesterBindings,
+  parseRuntimeAdapterRequesterPolicy,
+  restrictRuntimeAdapterRequesterLease,
+  runtimeAdapterRequesterAccess,
+  runtimeAdapterRequesterLeaseIsRestricted,
+} from "./runtime-adapter-requester";
+import {
   InvalidLeaseSlugError,
   leaseSlugFromID,
   normalizeLeaseSlug,
   requestedLeaseSlug,
   slugWithCollisionSuffix,
 } from "./slug";
-import { coordinatorStorageEntries, storageRecordScanBatchSize } from "./storage-scan";
+import {
+  coordinatorStorageEntries,
+  coordinatorStoragePages,
+  storageRecordScanBatchSize,
+  storagePageYield,
+} from "./storage-scan";
 import {
   createTailscaleAuthKey,
   renderTailscaleHostname,
@@ -501,6 +551,7 @@ import type {
   CoordinatorCheckpointRetention,
   CoordinatorCheckpointScope,
   CoordinatorCheckpointUseClaim,
+  CoordinatorCheckpointResourceClaim,
   CreateAttemptRecord,
   Env,
   ExternalRunnerInput,
@@ -546,6 +597,7 @@ import type {
   RunEventRequest,
   RunFinishRequest,
   RunRecord,
+  RunSource,
   RunTelemetryRequest,
   RunTelemetrySummary,
   TargetOS,
@@ -566,13 +618,17 @@ import {
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
   leaseCost,
-  leaseReservesBudget,
+  leaseCostCanSettle,
   leaseUsage,
-  quotedLeaseCost,
+  monthKey,
+  quotedLeaseRate,
+  leaseReservationUSD,
   leaseExtensionReservationUSD,
   requestOrg,
   createUsageSummary,
+  type CostLimits,
   type CostLimitUsage,
+  type LeaseRate,
   type OwnerCapacity,
 } from "./usage";
 import { WayVNCRetirement } from "./wayvnc-retirement";
@@ -604,7 +660,6 @@ const runtimeAdapterReservedDeletesPerAdapter = 4;
 const runtimeAdapterReservedDeletesPerOwner = 8;
 const runtimeAdapterReservedDeletesGlobal = 16;
 const runtimeAdapterMaxBufferedBytes = runtimeAdapterRelayFrameLimit * 2;
-const leaseCleanupRetryDelayMs = 5 * 60 * 1000;
 const leaseCleanupClaimStaleMs = 30 * 60 * 1000;
 const leaseCleanupBatchSize = 16;
 const provisioningRecoveryPollMs = 60 * 1000;
@@ -691,6 +746,7 @@ const workspaceSSHHostPublicKeyHeader = "x-crabbox-workspace-ssh-host-public-key
 const privateAWSWorkspaceWorkRoot = "/work/crabbox";
 const adminGrantRevalidationIntervalMs = 1_000;
 const userGrantRevalidationIntervalMs = 1_000;
+const workspaceIdleGrantRevalidationIntervalMs = 60_000;
 
 export const imageRouteDeadlineMs = 120_000;
 export const macHostRouteDeadlineMs = 120_000;
@@ -733,12 +789,17 @@ interface WebVNCPortalViewerSessionRecord extends PortalViewerSessionRecord {
   takeControl?: boolean;
 }
 
-interface NativeVNCTicketRecord {
+interface WorkspaceSessionGrant extends CachedBridgeGrant {
+  owner: string;
+  org: string;
+  admin: boolean;
+  issuer?: { kind: "runtime-adapter" | "proxy" | "shared"; version: string };
+}
+
+interface NativeVNCTicketRecord extends WorkspaceSessionGrant {
   ticket: string;
   workspaceID: string;
   leaseID: string;
-  owner: string;
-  org: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -756,6 +817,7 @@ interface CodeViewerSessionRevocationRecord {
 }
 
 interface RuntimeAdapterTicketRecord {
+  scopedConnector?: true;
   ticket: string;
   adapterID: string;
   owner: string;
@@ -1051,6 +1113,7 @@ interface LegacyAWSIngressReconcileRecord {
 type StoredAWSIngressReconcileRecord = AWSIngressReconcileRecord | LegacyAWSIngressReconcileRecord;
 
 interface CloudOrphanSweepCandidate {
+  keep?: true;
   region: string;
   cloudID: string;
   name: string;
@@ -1165,6 +1228,8 @@ type BridgeAttachment =
     })
   | {
       kind: "runtime-adapter-agent";
+      scopedConnector?: true;
+      poolGeneration?: string;
       adapterID: string;
       owner: string;
       org: string;
@@ -1241,6 +1306,14 @@ export class FleetCoordinator {
   private readonly replacedEgressSessions = new Map<string, string[]>();
   private readonly hydratedEgressSessionState = new Set<string>();
   private readonly egressSessionStateHydrations = new Map<string, Promise<void>>();
+  private readonly runtimeAdapterRequesterPolicy: ReturnType<
+    typeof parseRuntimeAdapterRequesterPolicy
+  >;
+  private runtimeAdapterRequesterBindings: Awaited<
+    ReturnType<typeof loadRuntimeAdapterRequesterBindings>
+  > = {};
+  private runtimeAdapterRequesterLoad: Promise<void> | undefined;
+  private readonly poolSamples = new PoolSamples();
   private readonly runtimeAdapterAgents = new Map<string, WebSocket>();
   private readonly runtimeAdapterPending = new Map<string, RuntimeAdapterPendingRequest>();
   private readonly runtimeAdapterDeleteLocks = new KeyedAsyncMutex<string>();
@@ -1248,6 +1321,13 @@ export class FleetCoordinator {
   private readonly daytonaSnapshotBootstrapLocks = new KeyedAsyncMutex<string>();
   private readonly controlSockets = new Map<string, WebSocket>();
   private readonly failedControlSockets = new WeakSet<WebSocket>();
+  private readonly workspaceSessionClosers = new WeakMap<
+    WebSocket,
+    {
+      portalSessionHash: string | undefined;
+      close: (code: number, reason: string) => void;
+    }
+  >();
   private readonly workspaceTerminals = new Map<string, Set<WebSocket>>();
   private readonly restoredBridgeSockets = new Set<WebSocket>();
   private readonly adminGrantValidationTimes = new WeakMap<WebSocket, number>();
@@ -1281,6 +1361,7 @@ export class FleetCoordinator {
   private readonly bridgeTickets: BridgeTickets;
   private readonly awsIngressOperationLock = new AsyncMutex();
   private readonly providerMaintenanceLock = new AsyncMutex();
+  private readonly alarmPlanLock = new AsyncMutex();
   private readonly webVNCCredentialHandoffs: WebVNCCredentialHandoffs;
   private readonly leaseProvisioning: LeaseProvisioningController;
   private capacityIndexRecovery = Promise.resolve();
@@ -1298,6 +1379,10 @@ export class FleetCoordinator {
     private readonly coordinatorGeneration: string = crypto.randomUUID(),
     private readonly admissionDeadlineMs: number = leaseAdmissionDeadlineMs,
   ) {
+    this.runtimeAdapterRequesterPolicy = parseRuntimeAdapterRequesterPolicy(
+      env.CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON,
+      env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ?? "",
+    );
     if (leasePolicyOverridesInvalid(env))
       console.error(
         JSON.stringify({
@@ -1309,6 +1394,7 @@ export class FleetCoordinator {
       owner: requestOwner,
       org: (request) => requestOrg(request, env),
       authorized: (lease, request) =>
+        !this.leaseRequesterIsRestricted(lease) &&
         this.leaseManageableByRequest(lease, request, isAdminRequest(request)),
       matches: readyPoolEntryMatches,
       identityEqual: readyPoolIdentityEqual,
@@ -1376,10 +1462,19 @@ export class FleetCoordinator {
           });
       },
     );
-    state.provisioning?.registerProvisioningTick(async () => {
-      await this.leaseProvisioning.tick();
-      await this.poolAccess.maintain();
-    });
+    state.provisioning?.registerProvisioningTick(
+      async () => {
+        await this.leaseProvisioning.tick();
+        await this.poolAccess.maintain();
+      },
+      async () => {
+        await this.initializeRuntimeAdapterRequesterBindings().catch(() => {
+          console.error(
+            "runtime adapter requester policy load failed; request admission will retry",
+          );
+        });
+      },
+    );
     this.bridgeTickets = new BridgeTickets(state.storage, {
       withLock: (operation) => this.bridgeTicketLock.run(operation),
       getLease: (id) => this.getLease(id),
@@ -1430,9 +1525,37 @@ export class FleetCoordinator {
   }
 
   async prepareBridgeRequest(request: Request): Promise<Response | undefined> {
+    if ([runLogInventoryPath, ownRunLogInventoryPath].includes(new URL(request.url).pathname))
+      return;
+    if (
+      request.method === "POST" &&
+      request.url === "https://crabbox.internal/v1/internal/pool-metrics"
+    )
+      return;
     // Capacity reads must not trigger restoration or unrelated maintenance.
-    if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") return;
-    if (isCreateRetirementPreview(request)) return;
+    if (
+      request.method === "GET" &&
+      ["v1/capacity", "v1/metrics", "v1/internal/pool-metrics"].includes(
+        pathParts(request).join("/"),
+      )
+    )
+      return;
+    const parts = pathParts(request);
+    const holdRoute = isRunLogHoldRoute(request.method, parts);
+    if (holdRoute) {
+      const denied = adminRouteError(request, request.method, parts);
+      if (denied) return denied;
+    }
+    const readHold = holdRoute && request.method === "GET";
+    try {
+      await this.initializeRuntimeAdapterRequesterBindings(readHold);
+    } catch {
+      return json(
+        { error: "runtime_adapter_policy_unavailable" },
+        { status: 503, headers: { "retry-after": "1" } },
+      );
+    }
+    if (isCreateRetirementPreview(request) || readHold) return;
     await this.reconcileAdminGrantVersion(request);
     if (await this.restoredBridgesReady()) return;
     return json(
@@ -1465,16 +1588,102 @@ export class FleetCoordinator {
       }
       // The lifecycle request queue already holds the admission snapshot boundary.
       // This read must not trigger bridge reconciliation or other maintenance.
+      if (
+        (request.method === "GET" || request.method === "POST") &&
+        request.url === "https://crabbox.internal/v1/internal/pool-metrics"
+      ) {
+        const id = this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID;
+        if (!id || !this.env.CRABBOX_POOL_METRICS_ACCESS_JSON) return notFound();
+        const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
+          runtimeAdapterIdentityKey(id),
+        );
+        const org = this.env.CRABBOX_RUNTIME_ADAPTER_ORG;
+        if (
+          identity &&
+          (!org ||
+            identity.adapterID !== id ||
+            identity.owner !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+            identity.org !== orgKeyForLabel(org))
+        )
+          return notFound();
+        const input =
+          request.method === "POST"
+            ? await request.json<unknown>().catch(() => undefined)
+            : undefined;
+        // Resolve the current generation after all awaits. Replacement invalidates late uploads.
+        const socket = identity ? this.poolSocket(id) : undefined;
+        const now = Math.floor(Date.now() / 1000);
+        if (request.method === "GET") return this.poolSamples.render(socket, now);
+        const attachment = socket && this.bridgeAttachment(socket);
+        if (
+          !socket ||
+          attachment?.kind !== "runtime-adapter-agent" ||
+          !attachment.poolGeneration ||
+          attachment.poolGeneration !== request.headers.get("x-crabbox-pool-generation")
+        )
+          return json({ error: "inactive_adapter" }, { status: 409 });
+        return this.poolSamples.accept(socket, input, now)
+          ? new Response(null, { status: 204 })
+          : json({ error: "invalid_snapshot" }, { status: 400 });
+      }
+      if (pathParts(request).join("/") === "v1/metrics") {
+        if (request.method !== "GET" || this.env.CRABBOX_OWNER_METRICS !== "true")
+          return notFound();
+        if (request.headers.get("x-crabbox-auth") !== "github") {
+          return json({ error: "metrics_forbidden" }, { status: 403 });
+        }
+        return await this.capacity(request, true);
+      }
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity") {
         return await this.capacity(request);
       }
       if (request.method === "GET" && pathParts(request).join("/") === "v1/capacity/run-logs") {
         return json(await this.runLogStorage().capacity());
       }
+      const inventoryPath = new URL(request.url).pathname;
+      if (inventoryPath === runLogInventoryPath || inventoryPath === ownRunLogInventoryPath) {
+        const inventory =
+          inventoryPath === runLogInventoryPath ? runLogInventory : ownRunLogInventory;
+        return inventory(request, this.state, this.env).catch(() =>
+          Response.json(
+            { error: "inventory_unavailable" },
+            { status: 503, headers: { "cache-control": "no-store" } },
+          ),
+        );
+      }
       const bridgeFailure = await this.prepareBridgeRequest(request);
       if (bridgeFailure) return bridgeFailure;
       const parts = pathParts(request);
       const method = request.method.toUpperCase();
+      if (parts.slice(0, 3).join("/") === "v1/internal/adapter-lifecycle") {
+        const adapterID = request.headers.get("x-crabbox-adapter-lifecycle-id");
+        if (
+          !validRuntimeAdapterID(adapterID) ||
+          adapterID !== this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID ||
+          request.headers.get("x-crabbox-auth") !== "bearer" ||
+          isAdminRequest(request) ||
+          !this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+          !this.env.CRABBOX_RUNTIME_ADAPTER_ORG ||
+          request.headers.get("x-crabbox-owner") !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+          request.headers.get("x-crabbox-org") !== this.env.CRABBOX_RUNTIME_ADAPTER_ORG
+        )
+          return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+        const url = new URL(request.url);
+        if (
+          parts.length !== 6 ||
+          parts[3] !== "leases" ||
+          !validRegisteredLeaseID(parts[4]) ||
+          url.href !== `${url.origin}/${parts.join("/")}`
+        )
+          return notFound();
+        if (method === "PUT" && parts[5] === "registration") {
+          return await this.registerLease(request, parts[4], adapterID);
+        }
+        if (method === "POST" && parts[5] === "release") {
+          return await this.releaseLease(request, parts[4], false, adapterID);
+        }
+        return notFound();
+      }
       if (parts[0] === "v1" && parts[1] === "ssh-hosts")
         return await new SSHHostCoordinator(this.state, this.env).route(request, parts);
       if (parts[0] === "v1" && parts[1] === "serve")
@@ -1557,6 +1766,9 @@ export class FleetCoordinator {
       }
       if (method === "GET" && parts.join("/") === "v1/admin/leases") {
         return await this.adminLeases(request);
+      }
+      if (isRunLogHoldRoute(method, parts)) {
+        return await this.adminRunLogHold(parts[3]!, method === "PUT");
       }
       if (method === "GET" && parts.join("/") === "v1/admin/retained-reconcile") {
         return json(await retainedReconcileStatus(this.state.storage, this.env));
@@ -1646,7 +1858,7 @@ export class FleetCoordinator {
         parts[0] === "v1" &&
         parts[1] === "leases" &&
         parts[2] &&
-        parts[3] === "resource-constrained" &&
+        (parts[3] === "resource-constrained" || parts[3] === "region-bound") &&
         parts.length === 4
       ) {
         return await this.createLease(request, undefined, undefined, undefined, parts[2]);
@@ -1843,10 +2055,9 @@ export class FleetCoordinator {
       // Storage failures caught inside the coordinator never reach the Worker boundary.
       // Preserve the same retryable response there without replaying a possibly committed write.
       const kind = isDurableObjectStorageFailure(error)
-        ? classifyDurableObjectFailure(error)
+        ? logDurableObjectFailure(error, "storage", request.method)
         : "internal_error";
       if (kind !== "internal_error") {
-        logDurableObjectFailure(error, request);
         return runEventAppendFailureResponse(request) ?? durableObjectFailureResponse(kind);
       }
       return json({ error: coordinatorErrorMessage(this.env, error) }, { status: 500 });
@@ -2213,6 +2424,21 @@ export class FleetCoordinator {
       this.rejectRestoredBridgeSocket(socket, undefined);
       return;
     }
+    if (attachment.kind !== "runtime-adapter-agent") {
+      try {
+        await this.initializeRuntimeAdapterRequesterBindings();
+      } catch {
+        this.rejectRestoredBridgeSocket(socket, attachment);
+        return;
+      }
+      if (this.hasRuntimeAdapterRequesterRestrictions() && "leaseID" in attachment) {
+        const lease = await this.getLease(attachment.leaseID);
+        if (lease && this.leaseRequesterIsRestricted(lease)) {
+          this.rejectRestoredBridgeSocket(socket, attachment);
+          return;
+        }
+      }
+    }
     await this.handleBridgeMessage(socket, attachment, message);
   }
 
@@ -2261,6 +2487,7 @@ export class FleetCoordinator {
   }
 
   private async reconcileRestoredBridgeSockets(): Promise<void> {
+    await this.initializeRuntimeAdapterRequesterBindings();
     const leaseIDs = new Set<string>();
     const egressLeaseIDs = new Set<string>();
     for (const socket of this.restoredBridgeSockets) {
@@ -3055,17 +3282,24 @@ export class FleetCoordinator {
     const runID = typeof input.runID === "string" ? input.runID : "";
     const after = finiteControlNumber(input.after) ?? 0;
     const limit = Math.min(finiteControlNumber(input.limit) ?? 100, 500);
-    const events = await this.state.runExclusive(async () => {
+    const stored = await this.state.runExclusive(async () => {
       const run = runID ? await this.getRun(runID) : undefined;
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToControl(run, attachment, lease)) return undefined;
-      return this.runEvents(runID, after, limit);
+      if (
+        !run ||
+        (await this.runRequesterIsRestricted(run)) ||
+        !this.runReadableToControl(run, attachment, lease)
+      ) {
+        return undefined;
+      }
+      return this.storedRunEvents(runID, after, limit);
     });
-    if (!events) {
+    if (!stored) {
       sendControl(socket, { type: "error", code: "not_found", message: "run not found" });
       return;
     }
     if (!(await this.activeBridgeGrantIsCurrent(socket, attachment))) return;
+    const events = await this.visibleRunEvents(runID, stored, attachment.admin === true);
     if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
       return;
     const nextSeq = events.at(-1)?.seq ?? after;
@@ -3341,6 +3575,13 @@ export class FleetCoordinator {
     attachment: BridgeAttachment,
     force = false,
   ): Promise<boolean> {
+    if (this.hasRuntimeAdapterRequesterRestrictions() && "leaseID" in attachment) {
+      const lease = await this.getLease(attachment.leaseID);
+      if (lease && this.leaseRequesterIsRestricted(lease)) {
+        await this.closeRevokedUserBridge(socket, attachment, "runtime adapter scope restricted");
+        return false;
+      }
+    }
     if (attachment.kind === "webvnc-viewer" && webVNCViewerSessionAttachment(attachment)) {
       const now = Date.now();
       if (Date.parse(attachment.viewerSessionExpiresAt) <= now) {
@@ -3689,6 +3930,7 @@ export class FleetCoordinator {
     await this.pruneExternalRunners();
     await this.maintainCheckpoints();
     await this.runAzureDeferredCleanups();
+    await this.runAWSTransientAMICleanups();
     await this.runAWSOrphanSweepIfDue("alarm");
     await this.runAzureOrphanSweepIfDue("alarm");
     await this.reconcileAWSIngressIfIdle();
@@ -4279,6 +4521,21 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const input = await readJson<LeaseRequest>(request);
+    if (input.awsRegionOnly !== undefined) {
+      return json({ error: "region_binding_requires_qualified_route" }, { status: 400 });
+    }
+    if (fixedLeaseID && pathParts(request)[3] === "region-bound") {
+      if (input.provider !== "aws" || !sanitizeAWSRegion(input.awsRegion)) {
+        return json(
+          {
+            error: "invalid_region_binding",
+            message: "Region-bound leases require AWS and an explicit awsRegion.",
+          },
+          { status: 400 },
+        );
+      }
+      input.awsRegionOnly = true;
+    }
     if (input.lifetimePolicy !== undefined && !isAdminRequest(request)) {
       return json(
         { error: "forbidden", message: "lifetime canary requires admin authentication" },
@@ -4693,11 +4950,12 @@ export class FleetCoordinator {
         withSSHHostKey(config, `crabbox-${leaseID}`),
       );
     }
-    const cost = await measureCreationStep("admission.pricing", () =>
-      quotedLeaseCost(this.env, config.provider, config.serverType, config.ttlSeconds, () =>
-        provider.hourlyPriceUSD(config.serverType, config),
-      ),
-    );
+    const quoteRate = (candidate: LeaseConfig, signal?: AbortSignal) =>
+      quotedLeaseRate(this.env, candidate.provider, candidate.serverType, () =>
+        provider.hourlyPriceUSD(candidate.serverType, candidate, signal),
+      );
+    const rate = await measureCreationStep("admission.pricing", () => quoteRate(config));
+    const cost = { ...rate, maxUSD: leaseReservationUSD(config.ttlSeconds, rate.hourlyUSD) };
     admissionFence.assertActive();
     if (
       createAttempt &&
@@ -4807,10 +5065,25 @@ export class FleetCoordinator {
         org,
         admission.accessLeases,
       );
+      const limits = costLimits(this.env);
+      if (cost.pricingFallback && hasMonthlyBudget(limits)) {
+        const capped = provider.limitFallbackPrice?.(config, cost.hourlyUSD);
+        if (capped) {
+          config = capped.config;
+          cost.maxUSD = capped.maxUSD;
+          cost.pricingFallback.maxHourlyUSD = cost.hourlyUSD;
+        }
+      }
       const providerProject = providerProjectForConfig(config);
       const providerRegion = ["aws", "azure", "gcp"].includes(config.provider)
         ? providerRegionForConfig(config)
         : undefined;
+      const lifetimePolicy = newLeaseLifetime(
+        this.env,
+        now,
+        Boolean(workspaceID || config.desktop || config.code),
+        config.lifetimePolicy,
+      );
       let record: LeaseRecord = {
         id: leaseID,
         ...(capacityRequirements ? { capacityRequirements } : {}),
@@ -4857,13 +5130,10 @@ export class FleetCoordinator {
         sshFallbackPorts: config.sshFallbackPorts,
         ...(injectsSSHHostKey ? { sshHostKey: sshPublicKeyIdentity(config.sshHostPublicKey) } : {}),
         workRoot: config.workRoot,
-        keep: config.keep,
-        lifetimePolicy: newLeaseLifetime(
-          this.env,
-          now,
-          Boolean(workspaceID || config.desktop || config.code),
-          config.lifetimePolicy,
-        ),
+        keep: config.keepSuppressed ?? config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
+        // Capped offers require deletion at expiry and cannot enter stop-and-retain.
+        lifetimePolicy: cost.pricingFallback?.maxHourlyUSD ? undefined : lifetimePolicy,
         ...(config.policyNotice ? { policyNotice: config.policyNotice } : {}),
         ttlSeconds: config.ttlSeconds,
         idleTimeoutSeconds: config.idleTimeoutSeconds,
@@ -4904,7 +5174,7 @@ export class FleetCoordinator {
         };
       }
       const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, costLimits(this.env)),
+        enforceCostLimitUsage(admission.costUsage, record, limits),
       );
       if (limitError) {
         return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
@@ -5192,9 +5462,118 @@ export class FleetCoordinator {
     }
     record = provisioningStart.current;
     const dispatched = structuredClone(record);
+    const limits = costLimits(this.env);
+    const budgeted =
+      limits.maxMonthlyUSD > 0 ||
+      limits.maxMonthlyUSDPerOwner > 0 ||
+      limits.maxMonthlyUSDPerOrg > 0;
+    let reserved = config;
     const provisioning: ProviderProvisioningContext = {
       ...targetProvisioning,
+      canAffordAny: async (candidates, signal) => {
+        if (!budgeted) return true;
+        // Read duration and other committed spend together after pricing. Only dispatch may move a reservation.
+        const read = async (storage: CoordinatorStorageView) => {
+          const current = await this.getLeaseFrom(storage, leaseID, { noCache: true });
+          if (
+            !current ||
+            current.state !== "provisioning" ||
+            !sameLeaseReleaseIdentity(current, dispatched)
+          )
+            return undefined;
+          const now = new Date();
+          const access = await this.readProviderAccessRecords(now.getTime(), storage);
+          const { costUsage } = await this.mergedLeaseAdmissionState(
+            current,
+            now,
+            access,
+            leaseID,
+            storage,
+          );
+          return { ttlSeconds: current.ttlSeconds, costUsage };
+        };
+        for (const candidate of candidates) {
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- stop quoting at the first affordable alternative.
+          const price = await quoteRate(candidate, signal);
+          if (signal.aborted) return false;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- use one fresh snapshot after each quote.
+          const snapshot = await (this.state.readSnapshot?.(read) ??
+            this.state.storage.transaction(read));
+          if (!snapshot) return false;
+          const maxEstimatedUSD = leaseReservationUSD(snapshot.ttlSeconds, price.hourlyUSD);
+          if (!enforceBudgetLimitUsage(snapshot.costUsage, { ...price, maxEstimatedUSD }, limits))
+            return true;
+        }
+        return false;
+      },
+      reserveCandidate: async (candidate, history) => {
+        if (
+          !budgeted ||
+          (candidate.serverType === reserved.serverType &&
+            candidate.capacityMarket === reserved.capacityMarket &&
+            providerRegionForConfig(candidate) === providerRegionForConfig(reserved))
+        )
+          return true;
+        // Quote outside the transaction. Only a committed replacement authorizes dispatch.
+        const price = await quoteRate(candidate);
+        const budgetError = await this.state.runExclusive(() =>
+          this.state.storage.transaction(async (storage) => {
+            const current = await this.getLeaseFrom(storage, leaseID);
+            const attempt = createAttempt
+              ? await storage.get<CreateAttemptRecord>(createAttemptKey(leaseID))
+              : undefined;
+            const now = new Date();
+            if (
+              !current ||
+              !sameLeaseReleaseIdentity(current, dispatched) ||
+              current.state !== "provisioning" ||
+              current.provisioningRequestStartedAt !== dispatched.provisioningRequestStartedAt ||
+              Date.parse(current.expiresAt) <= now.getTime() ||
+              (createAttempt &&
+                (attempt?.state !== "pending" || !createAttemptMatchesLease(attempt, current)))
+            )
+              throw new CreateAttemptCanceledError();
+            const error = await this.replaceLeaseReservation(
+              storage,
+              current,
+              current.ttlSeconds,
+              now,
+              price,
+            );
+            if (error) return error;
+            current.serverType = candidate.serverType;
+            if (current.market) current.market = candidate.capacityMarket;
+            current.updatedAt = now.toISOString();
+            await putLeaseRecord(storage, current);
+            return "";
+          }),
+        );
+        if (budgetError) {
+          const region = providerRegionForConfig(candidate);
+          history.record(
+            {
+              ...(region ? { region } : {}),
+              serverType: candidate.serverType,
+              market: candidate.capacityMarket,
+              category: "budget",
+              message: budgetError,
+            },
+            `${candidate.serverType}: ${budgetError}`,
+          );
+          return false;
+        }
+        reserved = candidate;
+        return true;
+      },
       ...(dispatched.providerScope ? { providerScope: dispatched.providerScope } : {}),
+      dispatchIdentity: dispatched,
+      commitProviderWake: async (dueAt, callback) => {
+        await this.commitProviderWake(dueAt, async (transaction) => {
+          await callback(transaction);
+          return true;
+        });
+      },
       onProviderKeyCleanupPending: async (existingKey) => {
         const active = await this.state.runExclusive(async () => {
           const current = await this.getLease(dispatched.id);
@@ -5340,6 +5719,10 @@ export class FleetCoordinator {
         });
         if (error instanceof CreateAttemptCanceledError) return createCanceledResponse();
         if (resourceDefinitelyAbsent) {
+          const last =
+            error instanceof ProvisioningAttemptsError ? error.attempts.at(-1) : undefined;
+          if (last?.category === "budget")
+            return json({ error: "cost_limit_exceeded", message: last.message }, { status: 429 });
           return json(
             { error: "provisioning_failed", message: coordinatorErrorMessage(this.env, error) },
             { status: 422 },
@@ -5405,17 +5788,8 @@ export class FleetCoordinator {
       config = finalized.config;
       record = finalized.lease;
     }
-    const finalCost = await quotedLeaseCost(
-      this.env,
-      config.provider,
-      serverType,
-      config.ttlSeconds,
-      () => provider.hourlyPriceUSD(serverType, config),
-    );
-    record.estimatedHourlyUSD = finalCost.hourlyUSD;
-    record.maxEstimatedUSD = finalCost.maxUSD;
-    if (finalCost.pricingFallback) record.pricingFallback = finalCost.pricingFallback;
-    else delete record.pricingFallback;
+    // Keep the quote that authorized dispatch, even if the price cache expired during setup.
+    const finalRate = budgeted ? undefined : await quoteRate({ ...config, serverType });
     const finalization = await this.state.runExclusive(async () => {
       type Publication = { committed: false } | { committed: true; record: LeaseRecord };
       let published: LeaseRecord | undefined;
@@ -5437,6 +5811,16 @@ export class FleetCoordinator {
             return { committed: false };
           }
           const committedRecord = applyLeaseRecordChanges(latest, finalizationBase, record);
+          if (finalRate) {
+            committedRecord.estimatedHourlyUSD = finalRate.hourlyUSD;
+            committedRecord.maxEstimatedUSD = leaseReservationUSD(
+              committedRecord.ttlSeconds,
+              finalRate.hourlyUSD,
+            );
+            if (finalRate.pricingFallback)
+              committedRecord.pricingFallback = finalRate.pricingFallback;
+            else delete committedRecord.pricingFallback;
+          }
           startLeaseIdleClock(
             committedRecord,
             new Date(),
@@ -5577,6 +5961,7 @@ export class FleetCoordinator {
     admissionFence: LeaseAdmissionFence,
     attempt?: CreateAttemptRecord,
     fixedCreate?: FixedLeaseCreateIntent,
+    slug?: string,
   ): Promise<Response> {
     const now = new Date();
     const generation = newCreateAttemptGeneration();
@@ -5584,18 +5969,20 @@ export class FleetCoordinator {
     // Preparation is outside the lifecycle lock; only its final admission may mutate state.
     // Slug preparation needs only live/access leases. Monthly accounting belongs
     // to the final admission transaction, not a second full history scan here.
-    const leases = await this.providerAccessLeaseRecords(
-      await this.readProviderAccessRecords(now.getTime()),
-    );
-    const slug = allocateLeaseSlug(
-      requestedSlug || leaseSlugFromID(leaseID),
-      leaseID,
-      owner,
-      org,
-      leases,
-    );
-    const tailscaleError = await this.prepareTailscaleConfig(config, input, leaseID, slug);
-    if (tailscaleError) return tailscaleError;
+    if (!slug) {
+      const leases = await this.providerAccessLeaseRecords(
+        await this.readProviderAccessRecords(now.getTime()),
+      );
+      slug = allocateLeaseSlug(
+        requestedSlug || leaseSlugFromID(leaseID),
+        leaseID,
+        owner,
+        org,
+        leases,
+      );
+      const tailscaleError = await this.prepareTailscaleConfig(config, input, leaseID, slug);
+      if (tailscaleError) return tailscaleError;
+    }
     const record: LeaseRecord = withRequestedTailscaleMetadata(
       {
         id: leaseID,
@@ -5631,7 +6018,8 @@ export class FleetCoordinator {
         sshPort: config.sshPort,
         sshFallbackPorts: config.sshFallbackPorts,
         workRoot: config.workRoot,
-        keep: config.keep,
+        keep: config.keepSuppressed ?? config.keep,
+        ...(config.keepSuppressed ? { keepSuppressed: config.keepSuppressed } : {}),
         lifetimePolicy: newLeaseLifetime(
           this.env,
           now,
@@ -5731,10 +6119,13 @@ export class FleetCoordinator {
       const clearedHostReservations = hostReservations.filter(
         (reservation) => reservation.staleReason,
       );
+      // The frozen plan and settled usage must belong to the month checked here.
+      const admissionTime = new Date();
+      if (monthKey(admissionTime) !== monthKey(now)) return "restart" as const;
       const admissionState = await this.mergedLeaseAdmissionState(
         record,
-        now,
-        await this.readProviderAccessRecords(Date.now(), transaction),
+        admissionTime,
+        await this.readProviderAccessRecords(admissionTime.getTime(), transaction),
         undefined,
         transaction,
       );
@@ -5772,6 +6163,23 @@ export class FleetCoordinator {
       await putProvisioningOperation(transaction, operation);
       return { lease: record, replay: false, clearedHostReservations, hostScope: scope };
     });
+    if (admission === "restart") {
+      return this.createDurableLease(
+        request,
+        input,
+        config,
+        leaseID,
+        requestedSlug,
+        owner,
+        org,
+        cost,
+        capability,
+        admissionFence,
+        attempt,
+        fixedCreate,
+        slug,
+      );
+    }
     if (admission instanceof Response) return admission;
     if (admission.hostScope && admission.clearedHostReservations)
       logClearedHostReservations(admission.hostScope, admission.clearedHostReservations);
@@ -6212,8 +6620,12 @@ export class FleetCoordinator {
       adoptedTTLSeconds,
       lease.estimatedHourlyUSD,
     );
-    lease.estimatedHourlyUSD = cost.hourlyUSD;
-    lease.maxEstimatedUSD = cost.maxUSD;
+    if (lease.pricingFallback?.maxHourlyUSD) {
+      lease.maxEstimatedUSD = leaseExtensionReservationUSD(lease, adoptedTTLSeconds);
+    } else {
+      lease.estimatedHourlyUSD = cost.hourlyUSD;
+      lease.maxEstimatedUSD = cost.maxUSD;
+    }
     const admission = await this.leaseAdmissionState(
       { owner: input.owner, org: input.org },
       now,
@@ -6716,7 +7128,7 @@ export class FleetCoordinator {
         code: lease.code ?? false,
         ttlSeconds: lease.ttlSeconds,
         idleTimeoutSeconds: lease.idleTimeoutSeconds ?? lease.ttlSeconds,
-        keep: lease.keep,
+        keep: leaseHasEffectiveKeep(lease),
         ...(workspaceCapability
           ? workspaceCapability.recoveryLeaseRequestFields(workspace, recoveredServer)
           : {
@@ -6819,13 +7231,11 @@ export class FleetCoordinator {
         }
         return failed;
       }
-      const recoveredCost = await quotedLeaseCost(
-        this.env,
-        workspace.provider,
-        recoveredServer.serverType,
-        lease.ttlSeconds,
-        () => provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
-      );
+      const recoveredRate = keepAuthorizedPrice(lease, recoveredServer, this.env)
+        ? undefined
+        : await quotedLeaseRate(this.env, workspace.provider, recoveredServer.serverType, () =>
+            provider.hourlyPriceUSD(recoveredServer.serverType, recoveryConfig),
+          );
       const recovered = await this.state.runExclusive(async () => {
         const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(
           workspaceKey(workspace.owner, workspace.org, workspace.id),
@@ -6851,11 +7261,17 @@ export class FleetCoordinator {
         if (current.state !== "provisioning" && current.state !== "failed") {
           return current;
         }
+        if (recoveredRate && !keepAuthorizedPrice(current, recoveredServer, this.env)) {
+          current.estimatedHourlyUSD = recoveredRate.hourlyUSD;
+          current.maxEstimatedUSD = leaseReservationUSD(
+            current.ttlSeconds,
+            recoveredRate.hourlyUSD,
+          );
+          if (recoveredRate.pricingFallback)
+            current.pricingFallback = recoveredRate.pricingFallback;
+          else delete current.pricingFallback;
+        }
         applyRecoveredServerIdentity(current, recoveredServer);
-        current.estimatedHourlyUSD = recoveredCost.hourlyUSD;
-        current.maxEstimatedUSD = recoveredCost.maxUSD;
-        if (recoveredCost.pricingFallback) current.pricingFallback = recoveredCost.pricingFallback;
-        else delete current.pricingFallback;
         if (
           workspaceCapability
             ? workspaceCapability.recoveredReady(recoveredServer)
@@ -7016,7 +7432,7 @@ export class FleetCoordinator {
       );
     }
     if (method === "POST" && action === "connections" && connection === "native-vnc") {
-      return await this.createWorkspaceNativeVNCTicket(key, workspaceID);
+      return await this.createWorkspaceNativeVNCTicket(request, key, workspaceID);
     }
     if (method === "DELETE" && action === undefined) {
       const release = await this.state.runExclusive(async () => {
@@ -7077,7 +7493,101 @@ export class FleetCoordinator {
     return json({ error: "not_found" }, { status: 404 });
   }
 
+  private async workspaceSessionGrantForRequest(
+    request: Request,
+    nativeVNC = false,
+  ): Promise<WorkspaceSessionGrant | Response> {
+    const principal = await this.bridgeTicketPrincipalForRequest(request);
+    if (principal instanceof Response) return principal;
+    if (principal.auth === "github" || principal.admin) return principal;
+
+    const adapterToken = this.env.CRABBOX_RUNTIME_ADAPTER_TOKEN?.trim();
+    const adapter =
+      nativeVNC &&
+      principal.auth === "bearer" &&
+      adapterToken &&
+      timingSafeEqual(adapterToken, bearerToken(request));
+    const kind = adapter ? "runtime-adapter" : principal.auth === "proxy" ? "proxy" : "shared";
+    const version = await this.workspaceIssuerVersion(kind);
+    if (!version) return json({ error: "unauthorized" }, { status: 401 });
+    return { ...principal, issuer: { kind, version } };
+  }
+
+  private async workspaceIssuerVersion(kind: NonNullable<WorkspaceSessionGrant["issuer"]>["kind"]) {
+    const env = this.env;
+    switch (kind) {
+      case "runtime-adapter": {
+        const token = env.CRABBOX_RUNTIME_ADAPTER_TOKEN?.trim();
+        if (!token || scopedAdapterSecretOverlap(token, env)) return undefined;
+        return sha256Hex(
+          JSON.stringify([
+            token,
+            env.CRABBOX_RUNTIME_ADAPTER_OWNER,
+            env.CRABBOX_RUNTIME_ADAPTER_ORG || env.CRABBOX_DEFAULT_ORG,
+          ]),
+        );
+      }
+      case "shared":
+        if (!env.CRABBOX_SHARED_TOKEN || scopedAdapterSecretOverlap(env.CRABBOX_SHARED_TOKEN, env))
+          return undefined;
+        return sha256Hex(JSON.stringify([env.CRABBOX_SHARED_OWNER, env.CRABBOX_DEFAULT_ORG]));
+      case "proxy":
+        if (
+          !env.CRABBOX_TRUSTED_USER_HEADER ||
+          (env.CRABBOX_TRUSTED_PROXY_SECRET &&
+            scopedAdapterSecretOverlap(env.CRABBOX_TRUSTED_PROXY_SECRET, env))
+        )
+          return undefined;
+        return sha256Hex(
+          JSON.stringify([
+            env.CRABBOX_TRUSTED_USER_HEADER,
+            env.CRABBOX_TRUSTED_USER_ORG,
+            env.CRABBOX_TRUSTED_PROXY_CIDRS,
+            env.CRABBOX_TRUSTED_PROXY_SECRET,
+          ]),
+        );
+    }
+  }
+
+  private async workspaceLeaseGrantIsCurrent(grant: WorkspaceSessionGrant, lease: LeaseRecord) {
+    return (
+      grant.owner === lease.owner &&
+      sameOrgIdentityKey(grant.org, lease.org) &&
+      !this.leaseRequesterIsRestricted(lease) &&
+      !(await runtimeAdapterRequesterLeaseIsRestricted(this.state.storage, lease.id)) &&
+      !(grant.portalSessionHash && (await this.portalSessionIsRevoked(grant.portalSessionHash))) &&
+      (!grant.githubGrant || Date.parse(grant.githubGrant.expiresAt) > Date.now())
+    );
+  }
+
+  private async workspaceGrantFailure(grant: WorkspaceSessionGrant): Promise<string | undefined> {
+    if (typeof grant.admin !== "boolean" || !grant.auth) return "workspace authentication expired";
+    if (
+      grant.admin &&
+      !cachedAdminGrantIsCurrent(grant, await this.currentAdminGrantValidation())
+    ) {
+      return "admin access revoked";
+    }
+    if (grant.auth === "github") return this.githubBridgeGrantFailureReason(grant);
+    if (grant.auth === "bearer" && grant.admin) return undefined;
+    if (
+      !grant.issuer ||
+      !grant.issuer.version ||
+      grant.issuer.version !== (await this.workspaceIssuerVersion(grant.issuer.kind))
+    ) {
+      return "workspace credential revoked";
+    }
+    if (grant.auth === "proxy" && !grant.admin && grant.issuer.kind === "proxy") return undefined;
+    if (grant.auth === "bearer" && !grant.admin) {
+      if (grant.issuer.kind === "runtime-adapter") return undefined;
+      if (grant.issuer.kind === "shared" && (await this.sharedBridgeGrantIsCurrent(grant)))
+        return undefined;
+    }
+    return "workspace credential revoked";
+  }
+
   private async createWorkspaceNativeVNCTicket(
+    request: Request,
     key: string,
     workspaceID: string,
   ): Promise<Response> {
@@ -7088,6 +7598,10 @@ export class FleetCoordinator {
         { status: 409 },
       );
     }
+    const grant = await this.workspaceSessionGrantForRequest(request, true);
+    if (grant instanceof Response) return grant;
+    if (await this.workspaceGrantFailure(grant))
+      return json({ error: "unauthorized" }, { status: 401 });
     const result = await this.state.runExclusive(async () => {
       const workspace = await this.state.storage.get<WorkspaceRecord>(key);
       if (!workspace || workspace.prewarm || workspace.id !== workspaceID) return undefined;
@@ -7096,21 +7610,30 @@ export class FleetCoordinator {
       if (unavailable || !lease) {
         return { unavailable: unavailable ?? "workspace lease is unavailable" };
       }
+      if (!(await this.workspaceLeaseGrantIsCurrent(grant, lease))) {
+        return { unauthorized: true };
+      }
       const now = new Date();
       const ticket: NativeVNCTicketRecord = {
+        ...grant,
         ticket: newNativeVNCTicket(),
         workspaceID: workspace.id,
         leaseID: lease.id,
-        owner: workspace.owner,
-        org: workspace.org,
         createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + nativeVNCTicketTTLSeconds * 1000).toISOString(),
+        expiresAt: new Date(
+          Math.min(
+            now.getTime() + nativeVNCTicketTTLSeconds * 1000,
+            Date.parse(lease.expiresAt),
+            grant.githubGrant ? Date.parse(grant.githubGrant.expiresAt) : Infinity,
+          ),
+        ).toISOString(),
       };
       await this.cleanupExpiredNativeVNCTickets(now.getTime());
       await this.state.storage.put(nativeVNCTicketKey(ticket.ticket), ticket);
       return { ticket };
     });
     if (!result) return notFound();
+    if ("unauthorized" in result) return json({ error: "unauthorized" }, { status: 401 });
     if ("unavailable" in result) {
       return json(
         { error: "native_vnc_unavailable", message: result.unavailable },
@@ -7137,89 +7660,54 @@ export class FleetCoordinator {
     if (!validNativeVNCTicket(token)) {
       return json({ error: "native_vnc_ticket_required" }, { status: 401 });
     }
-    const lease = await this.state.runExclusive(async () => {
-      const key = nativeVNCTicketKey(token);
-      const ticket = await this.state.storage.get<NativeVNCTicketRecord>(key);
-      await this.state.storage.delete(key);
-      if (
-        !ticket ||
-        ticket.ticket !== token ||
-        !isCurrentOrgKey(ticket.org) ||
-        Date.parse(ticket.expiresAt) <= Date.now()
-      ) {
-        return undefined;
-      }
-      const workspace = await this.state.storage.get<WorkspaceRecord>(
-        workspaceKey(ticket.owner, ticket.org, ticket.workspaceID),
-      );
-      const current = workspace ? await this.getLease(ticket.leaseID) : undefined;
-      return workspace &&
-        current &&
-        isCurrentOrgKey(workspace.org) &&
-        isCurrentOrgKey(current.org) &&
-        workspaceOwnsLease(workspace, current)
-        ? { workspace, lease: current }
-        : undefined;
-    });
-    if (!lease) return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
-    const unavailable = workspaceNativeVNCError(lease.workspace, lease.lease, this.env);
-    if (unavailable) {
-      return json({ error: "native_vnc_unavailable", message: unavailable }, { status: 409 });
+    const ticket = await this.state.take<NativeVNCTicketRecord>(nativeVNCTicketKey(token));
+    if (
+      !ticket ||
+      ticket.ticket !== token ||
+      !isCurrentOrgKey(ticket.org) ||
+      !(Date.parse(ticket.expiresAt) > Date.now()) ||
+      (await this.workspaceGrantFailure(ticket))
+    ) {
+      return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
     }
-    const key = workspaceKey(lease.workspace.owner, lease.workspace.org, lease.workspace.id);
-    const admission = await this.state.runExclusive(async () => {
-      const currentWorkspace = await this.state.storage.get<WorkspaceRecord>(key);
-      const currentLease = currentWorkspace
-        ? await this.getLease(currentWorkspace.leaseID)
-        : undefined;
-      const currentUnavailable = currentWorkspace
-        ? workspaceNativeVNCError(currentWorkspace, currentLease, this.env)
-        : "workspace is unavailable";
+    const key = workspaceKey(ticket.owner, ticket.org, ticket.workspaceID);
+    return await this.state.runExclusive(async () => {
+      const workspace = await this.state.storage.get<WorkspaceRecord>(key);
+      const lease = await this.getLease(ticket.leaseID);
       if (
-        currentUnavailable ||
-        !currentWorkspace ||
-        !currentLease ||
-        currentLease.id !== lease.lease.id
+        !workspace ||
+        workspace.prewarm ||
+        workspace.id !== ticket.workspaceID ||
+        !lease ||
+        !workspaceOwnsLease(workspace, lease) ||
+        !(await this.workspaceLeaseGrantIsCurrent(ticket, lease)) ||
+        !(Date.parse(ticket.expiresAt) > Date.now())
       ) {
-        return {
-          error: "unavailable" as const,
-          message: currentUnavailable ?? "workspace lease changed",
-        };
+        return json({ error: "native_vnc_ticket_invalid" }, { status: 401 });
       }
-      if (this.workspaceConnectionLimitReached(key, lease.workspace.owner, lease.workspace.org)) {
-        return { error: "limit" as const };
+      const unavailable = workspaceNativeVNCError(workspace, lease, this.env);
+      if (unavailable)
+        return json({ error: "native_vnc_unavailable", message: unavailable }, { status: 409 });
+      if (this.workspaceConnectionLimitReached(key, ticket.owner, ticket.org)) {
+        return json(
+          { error: "native_vnc_connection_limit", message: "workspace connection limit reached" },
+          { status: 429, headers: { "retry-after": "5" } },
+        );
       }
       const upgrade = this.state.createWebSocketUpgrade({
         maxPayload: workspaceTerminalMaxBufferedBytes,
       });
       this.trackWorkspaceTerminal(key, upgrade.socket);
-      return { upgrade, workspace: currentWorkspace, lease: currentLease };
-    });
-    if ("error" in admission && admission.error === "unavailable") {
-      return json({ error: "native_vnc_unavailable", message: admission.message }, { status: 409 });
-    }
-    if ("error" in admission) {
-      return json(
-        {
-          error: "native_vnc_connection_limit",
-          message: "workspace connection limit reached",
-        },
-        { status: 429, headers: { "retry-after": "5" } },
+      void this.connectWorkspaceNativeVNC(upgrade.socket, key, workspace, lease, ticket).catch(
+        (error) =>
+          closeSocket(
+            upgrade.socket,
+            1011,
+            boundedSocketReason(coordinatorErrorMessage(this.env, error)),
+          ),
       );
-    }
-    void this.connectWorkspaceNativeVNC(
-      admission.upgrade.socket,
-      key,
-      admission.workspace,
-      admission.lease,
-    ).catch((error) =>
-      closeSocket(
-        admission.upgrade.socket,
-        1011,
-        boundedSocketReason(coordinatorErrorMessage(this.env, error)),
-      ),
-    );
-    return admission.upgrade.response;
+      return upgrade.response;
+    });
   }
 
   private async connectWorkspaceNativeVNC(
@@ -7227,6 +7715,7 @@ export class FleetCoordinator {
     workspaceKeyValue: string,
     workspace: WorkspaceRecord,
     lease: LeaseRecord,
+    grant: WorkspaceSessionGrant,
   ): Promise<void> {
     const privateKey = this.env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?.trim();
     const expectedHostKey = workspace.sshHostKeySha256;
@@ -7239,17 +7728,15 @@ export class FleetCoordinator {
     let channel: ClientChannel | undefined;
     let closed = false;
     let started = false;
-    let resolveStart: (() => void) | undefined;
-    let rejectStart: ((error: Error) => void) | undefined;
+
     let inputQueue = Promise.resolve();
     let queuedInputBytes = 0;
     let queuedInputFrames = 0;
-    const start = new Promise<void>((resolve, reject) => {
-      resolveStart = resolve;
-      rejectStart = reject;
+    let settleStart!: (started: boolean) => void;
+    const start = new Promise<boolean>((resolve) => {
+      settleStart = resolve;
     });
     let startTimer: ReturnType<typeof setTimeout> | undefined;
-    let expiryTimer: ReturnType<typeof setTimeout>;
     const clearStartTimer = () => {
       const timer = startTimer;
       startTimer = undefined;
@@ -7259,26 +7746,23 @@ export class FleetCoordinator {
       if (closed) return;
       closed = true;
       clearStartTimer();
-      clearTimeout(expiryTimer);
+      session.stop();
       this.untrackWorkspaceTerminal(workspaceKeyValue, socket);
-      rejectStart?.(new Error(reason));
+      settleStart(false);
       channel?.close();
       connectingClient?.end();
       client?.end();
       closeSocket(socket, code, boundedSocketReason(reason));
     };
-    expiryTimer = setTimeout(
-      () => close(1008, "workspace expired"),
-      Math.min(Math.max(0, Date.parse(lease.expiresAt) - Date.now()), 2_147_483_647),
-    );
-    this.state.acceptEphemeralWebSocket(socket, {
+    const session = this.watchWorkspaceSession(socket, grant, lease, close);
+    const handlers: CoordinatorSocketHandlers = {
       message: (data) => {
         if (closed) return;
         if (!started) {
           if (data === "start") {
             started = true;
             clearStartTimer();
-            resolveStart?.();
+            settleStart(true);
           } else {
             close(1008, "native VNC start required");
           }
@@ -7298,6 +7782,7 @@ export class FleetCoordinator {
           .then(async () => {
             try {
               const value = await workspaceTerminalMessage(data);
+              if (!(await session.current()) || closed) return;
               if (typeof value === "string") throw new Error("native VNC binary frame required");
               if (channel) await writeWorkspaceTerminalChannel(channel, value);
               return undefined;
@@ -7310,9 +7795,11 @@ export class FleetCoordinator {
       },
       close: () => close(1000, "native VNC closed"),
       error: () => close(1011, "native VNC websocket error"),
-    });
+    };
 
     try {
+      this.state.acceptEphemeralWebSocket(socket, handlers);
+      if (!(await session.current()) || closed) return;
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
         kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
@@ -7321,7 +7808,9 @@ export class FleetCoordinator {
         },
       });
       connectingClient = undefined;
+      if (!(await session.current()) || closed) return;
       const password = await readWorkspaceVNCPassword(client, lease);
+      if (!(await session.current()) || closed) return;
       const username = lease.target === "windows" || lease.target === "macos" ? lease.sshUser : "";
       socket.send(
         JSON.stringify({
@@ -7331,31 +7820,53 @@ export class FleetCoordinator {
           password,
         }),
       );
-      startTimer = setTimeout(
-        () => rejectStart?.(new Error("native VNC viewer did not connect")),
-        30_000,
-      );
-      await start;
-      if (closed) return;
+      startTimer = setTimeout(() => close(1011, "native VNC viewer did not connect"), 30_000);
+      if (!(await start) || !(await session.current()) || closed) return;
+      clearStartTimer();
       const connectedClient = client;
       channel = await new Promise<ClientChannel>((resolve, reject) => {
         connectedClient.forwardOut("127.0.0.1", 0, "127.0.0.1", 5900, (error, opened) =>
           error ? reject(error) : resolve(opened),
         );
       });
+      if (closed) {
+        channel.close();
+        return;
+      }
+      if (!(await session.current()) || closed) return;
+      let queuedOutputBytes = 0;
+      let queuedOutputFrames = 0;
+      let outputQueue = Promise.resolve();
       channel.on("data", (data: Uint8Array) => {
         if (closed || socket.readyState !== WebSocket.OPEN) return;
         if (
-          data.byteLength > workspaceTerminalMaxBufferedBytes ||
-          workspaceTerminalSocketBufferedBytes(socket) + data.byteLength >
+          queuedOutputFrames >= workspaceTerminalMaxBufferedFrames ||
+          workspaceTerminalSocketBufferedBytes(socket) + queuedOutputBytes + data.byteLength >
             workspaceTerminalMaxBufferedBytes
         ) {
           close(1009, "native VNC output buffer exceeded");
           return;
         }
-        socket.send(data.slice());
+        if (queuedOutputFrames === 0 && session.cached()) {
+          socket.send(data.slice());
+          return;
+        }
+        const frame = new Uint8Array(data);
+        queuedOutputBytes += frame.byteLength;
+        queuedOutputFrames++;
+        outputQueue = outputQueue
+          .then(async () => {
+            if ((await session.current()) && !closed) socket.send(frame);
+            queuedOutputBytes -= frame.byteLength;
+            queuedOutputFrames--;
+            return undefined;
+          })
+          .catch((error) => close(1011, coordinatorErrorMessage(this.env, error)));
       });
-      channel.once("close", () => close(1000, "native VNC tunnel closed"));
+      channel.once("close", () => {
+        if (queuedOutputFrames === 0) close(1000, "native VNC tunnel closed");
+        else void outputQueue.then(() => close(1000, "native VNC tunnel closed"));
+      });
       connectedClient.once("close", () => close(1011, "SSH connection closed"));
       connectedClient.once("error", (error) =>
         close(1011, coordinatorErrorMessage(this.env, error)),
@@ -7448,6 +7959,10 @@ export class FleetCoordinator {
     const owner = requestOwner(request);
     const org = requestOrg(request, this.env);
     const key = workspaceKey(owner, org, workspaceID);
+    const grant = await this.workspaceSessionGrantForRequest(request);
+    if (grant instanceof Response) return grant;
+    if (await this.workspaceGrantFailure(grant))
+      return json({ error: "unauthorized" }, { status: 401 });
     return await this.state.runExclusive(async () => {
       const workspace = await this.state.storage.get<WorkspaceRecord>(key);
       if (
@@ -7470,6 +7985,8 @@ export class FleetCoordinator {
           { status: 409 },
         );
       }
+      if (!(await this.workspaceLeaseGrantIsCurrent(grant, lease)))
+        return json({ error: "unauthorized" }, { status: 401 });
       if (this.workspaceConnectionLimitReached(key, owner, org)) {
         return json(
           {
@@ -7485,7 +8002,7 @@ export class FleetCoordinator {
       });
       const socket = upgrade.socket;
       this.trackWorkspaceTerminal(key, socket);
-      void this.connectWorkspaceTerminal(socket, key, workspace, lease).catch((error) => {
+      void this.connectWorkspaceTerminal(socket, key, workspace, lease, grant).catch((error) => {
         closeSocket(socket, 1011, boundedSocketReason(coordinatorErrorMessage(this.env, error)));
       });
       return upgrade.response;
@@ -7497,6 +8014,7 @@ export class FleetCoordinator {
     workspaceKeyValue: string,
     workspace: WorkspaceRecord,
     lease: LeaseRecord,
+    grant: WorkspaceSessionGrant,
   ): Promise<void> {
     const privateKey = this.env.CRABBOX_WORKSPACE_SSH_PRIVATE_KEY?.trim();
     const expectedHostKey = workspace.sshHostKeySha256;
@@ -7521,21 +8039,17 @@ export class FleetCoordinator {
     let inputQueue = Promise.resolve();
     let terminalReady = false;
     let closed = false;
-    const expiresIn = Math.max(0, Date.parse(lease.expiresAt) - Date.now());
-    const expiryTimer = setTimeout(
-      () => close(1008, "workspace expired"),
-      Math.min(expiresIn, 2_147_483_647),
-    );
     const close = (code: number, reason: string) => {
       if (closed) return;
       closed = true;
-      clearTimeout(expiryTimer);
+      session.stop();
       this.untrackWorkspaceTerminal(workspaceKeyValue, socket);
       channel?.close();
       connectingClient?.end();
       client?.end();
       closeSocket(socket, code, boundedSocketReason(reason));
     };
+    const session = this.watchWorkspaceSession(socket, grant, lease, close);
     const writeInput = async (value: string | Uint8Array) => {
       const length = workspaceTerminalDataLength(value);
       if (channel && terminalReady) {
@@ -7549,7 +8063,7 @@ export class FleetCoordinator {
       }
       pending.push(value);
     };
-    this.state.acceptEphemeralWebSocket(socket, {
+    const handlers: CoordinatorSocketHandlers = {
       message: (data) => {
         if (closed) return;
         const length = workspaceTerminalDataLength(data);
@@ -7567,6 +8081,7 @@ export class FleetCoordinator {
           .then(async () => {
             try {
               const value = await workspaceTerminalMessage(data);
+              if (!(await session.current()) || closed) return;
               if (typeof value === "string") {
                 const size = workspaceTerminalResize(value);
                 if (size) {
@@ -7592,9 +8107,11 @@ export class FleetCoordinator {
       },
       close: () => close(1000, "terminal closed"),
       error: () => close(1011, "terminal websocket error"),
-    });
+    };
 
     try {
+      this.state.acceptEphemeralWebSocket(socket, handlers);
+      if (!(await session.current()) || closed) return;
       client = await connectWorkspaceSSH(privateKey, expectedHostKey, lease, {
         kexPolicy: parseSSHKEXPolicy(this.env.CRABBOX_WORKSPACE_SSH_KEX_POLICY),
         shouldStop: () => closed,
@@ -7603,7 +8120,7 @@ export class FleetCoordinator {
         },
       });
       connectingClient = undefined;
-      if (closed) return;
+      if (!(await session.current()) || closed) return;
       const connectedClient = client;
 
       channel = await new Promise<ClientChannel>((resolve, reject) => {
@@ -7612,8 +8129,14 @@ export class FleetCoordinator {
           (error, opened) => (error ? reject(error) : resolve(opened)),
         );
       });
+      if (closed) {
+        channel.close();
+        return;
+      }
+      if (!(await session.current()) || closed) return;
       const output: Uint8Array[] = [];
       let outputFlushing = false;
+      let processExited = false;
       const updateOutputBackpressure = () => {
         const bufferedBytes = queuedOutputBytes + unacknowledgedOutputBytes;
         if (!outputPaused && bufferedBytes >= workspaceTerminalMaxBufferedBytes / 2) {
@@ -7630,7 +8153,7 @@ export class FleetCoordinator {
         outputFlushing = true;
         try {
           const data = output.shift();
-          if (!closed && socket.readyState === WebSocket.OPEN && data) {
+          if (data && (session.cached() || (await session.current())) && !closed) {
             if (
               workspaceTerminalSocketBufferedBytes(socket) + data.byteLength >
               workspaceTerminalMaxBufferedBytes
@@ -7658,7 +8181,7 @@ export class FleetCoordinator {
             unacknowledgedOutputBytes < workspaceTerminalMaxBufferedBytes
           ) {
             void flushOutput();
-          }
+          } else if (processExited) close(1000, "terminal process exited");
         }
       };
       acknowledgeOutput = (bytes) => {
@@ -7691,7 +8214,10 @@ export class FleetCoordinator {
       };
       channel.on("data", sendOutput);
       channel.stderr.on("data", sendOutput);
-      channel.once("close", () => close(1000, "terminal process exited"));
+      channel.once("close", () => {
+        processExited = true;
+        if (!outputFlushing) close(1000, "terminal process exited");
+      });
       connectedClient.once("close", () => close(1011, "SSH connection closed"));
       connectedClient.once("error", (error) =>
         close(1011, coordinatorErrorMessage(this.env, error)),
@@ -7703,7 +8229,7 @@ export class FleetCoordinator {
       const terminalChannel = channel;
       const flushPending = async (): Promise<void> => {
         const value = pending.shift();
-        if (value === undefined) return;
+        if (value === undefined || !(await session.current()) || closed) return;
         pendingBytes -= workspaceTerminalDataLength(value);
         await writeWorkspaceTerminalChannel(terminalChannel, value);
         await flushPending();
@@ -7714,6 +8240,72 @@ export class FleetCoordinator {
       close(1011, coordinatorErrorMessage(this.env, error));
       throw error;
     }
+  }
+
+  private watchWorkspaceSession(
+    socket: WebSocket,
+    grant: WorkspaceSessionGrant,
+    lease: LeaseRecord,
+    close: (code: number, reason: string) => void,
+  ) {
+    this.workspaceSessionClosers.set(socket, { portalSessionHash: grant.portalSessionHash, close });
+    const leaseExpiry = Date.parse(lease.expiresAt);
+    const grantExpiry = grant.githubGrant ? Date.parse(grant.githubGrant.expiresAt) : Infinity;
+    const deadline = Math.min(leaseExpiry, grantExpiry);
+    const expire = () =>
+      close(1008, leaseExpiry <= grantExpiry ? "workspace expired" : "user access expired");
+    const expiryTimer = setTimeout(
+      expire,
+      Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647),
+    );
+    const open = () =>
+      this.workspaceSessionClosers.has(socket) && socket.readyState === WebSocket.OPEN;
+    let validUntil = 0;
+    let checking: Promise<void> | undefined;
+    const validate = async () => {
+      const currentLease = await this.getLease(lease.id);
+      if (
+        !currentLease ||
+        currentLease.workspaceID !== lease.workspaceID ||
+        currentLease.state !== "active"
+      ) {
+        close(1008, "workspace stopping");
+        return;
+      }
+      if (Date.parse(currentLease.expiresAt) <= Date.now()) {
+        close(1008, "workspace expired");
+        return;
+      }
+      const failure = await this.workspaceGrantFailure(grant);
+      if (failure) close(1008, failure);
+      else if (!(await this.workspaceLeaseGrantIsCurrent(grant, currentLease)))
+        close(1008, "workspace access revoked");
+      else validUntil = Date.now() + userGrantRevalidationIntervalMs;
+    };
+    const current = async () => {
+      if (!open()) return false;
+      if (Date.now() < deadline && Date.now() >= validUntil) {
+        checking ??= validate()
+          .catch(() => close(1008, "workspace authorization unavailable"))
+          .finally(() => {
+            checking = undefined;
+          });
+        await checking;
+      }
+      if (Date.now() >= deadline) expire();
+      return open();
+    };
+    const idleCheck = setInterval(() => void current(), workspaceIdleGrantRevalidationIntervalMs);
+    const cached = () => open() && Date.now() < Math.min(deadline, validUntil);
+    return {
+      current,
+      cached,
+      stop: () => {
+        clearInterval(idleCheck);
+        clearTimeout(expiryTimer);
+        this.workspaceSessionClosers.delete(socket);
+      },
+    };
   }
 
   private trackWorkspaceTerminal(key: string, socket: WebSocket): void {
@@ -7760,7 +8352,9 @@ export class FleetCoordinator {
     if (!sockets) return;
     this.workspaceTerminals.delete(key);
     for (const socket of sockets) {
-      closeSocket(socket, code, boundedSocketReason(reason));
+      const session = this.workspaceSessionClosers.get(socket);
+      if (session) session.close(code, reason);
+      else closeSocket(socket, code, boundedSocketReason(reason));
     }
   }
 
@@ -8241,6 +8835,12 @@ export class FleetCoordinator {
       if (lease && requestAuthType(request) === "device") {
         return json({ lease: this.deviceLeaseRecord(lease) });
       }
+      const params = new URL(request.url).searchParams;
+      const authoritative = params.get("providerMetadata") === "authoritative";
+      // Run handoff needs the current grant, not new access or provider observations.
+      if (lease?.id === leaseID && !authoritative && params.get("projection") === "summary") {
+        return json({ lease: this.leaseForListRequest(leaseListSummary(lease), request, admin) });
+      }
       const refreshed =
         lease && this.leaseProviderAccessVisibleToRequest(lease, request, admin)
           ? await this.refreshLeaseAccessForResolution(lease)
@@ -8249,7 +8849,7 @@ export class FleetCoordinator {
         return notFound();
       }
       if (
-        new URL(request.url).searchParams.get("providerMetadata") === "authoritative" &&
+        authoritative &&
         leaseIsLive(refreshed) &&
         managedLeaseProvider(refreshed) === "aws" &&
         refreshed.cloudID
@@ -8325,13 +8925,20 @@ export class FleetCoordinator {
     if (method === "POST" && action === "release") {
       return this.releaseLease(request, leaseID, false);
     }
+    if (method === "POST" && action === "adapter-release") {
+      return this.releaseRuntimeAdapterLease(request, leaseID);
+    }
     if (action === "share") {
       return await this.shareLeaseRoute(request, leaseID);
     }
     return json({ error: "not_found" }, { status: 404 });
   }
 
-  private async registerLease(request: Request, leaseID: string): Promise<Response> {
+  private async registerLease(
+    request: Request,
+    leaseID: string,
+    scopedAdapterID?: string,
+  ): Promise<Response> {
     if (!validRegisteredLeaseID(leaseID)) {
       return json({ error: "invalid_lease_id" }, { status: 400 });
     }
@@ -8358,6 +8965,16 @@ export class FleetCoordinator {
     const runtimeAdapterWorkspaceID = input.runtimeAdapterWorkspaceID;
     const runtimeAdapterRegistrationID = input.runtimeAdapterRegistrationID;
     if (
+      scopedAdapterID &&
+      (runtimeAdapterID !== scopedAdapterID ||
+        input.provider !== provider ||
+        canonicalMutationProvider(provider) !== provider ||
+        !validRuntimeAdapterID(runtimeAdapterWorkspaceID) ||
+        !validRuntimeAdapterID(runtimeAdapterRegistrationID))
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
+    if (
       (runtimeAdapterID !== undefined ||
         runtimeAdapterWorkspaceID !== undefined ||
         runtimeAdapterRegistrationID !== undefined) &&
@@ -8382,6 +8999,25 @@ export class FleetCoordinator {
       return createAttemptIDConflictResponse();
     }
     const existing = await this.getLease(leaseID);
+    if (
+      !scopedAdapterID &&
+      (this.adapterRequesterAccess(runtimeAdapterID) === false ||
+        this.adapterRequesterAccess(existing?.runtimeAdapterID) === false)
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
+    // This read and registration share the lifecycle queue with ordinary registration.
+    // A scoped credential may refresh its binding, never adopt an unbound or sibling row.
+    if (
+      scopedAdapterID &&
+      existing &&
+      (existing.workspaceID ||
+        existing.runtimeAdapterID !== scopedAdapterID ||
+        existing.runtimeAdapterWorkspaceID !== runtimeAdapterWorkspaceID ||
+        !validRuntimeAdapterID(existing.runtimeAdapterRegistrationID))
+    ) {
+      return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+    }
     if (
       existing &&
       (existing.owner !== owner || existing.org !== org || !isRegisteredLease(existing))
@@ -8611,7 +9247,16 @@ export class FleetCoordinator {
     if (!existing || !leaseIsLive(existing)) {
       clearRuntimeAdapterDeleteMetadata(record);
     }
-    await this.putLease(record);
+    if (this.leaseRequesterIsRestricted(record)) {
+      this.applyCurrentLeasePolicy(record);
+      await this.state.storage.transaction(async (storage) => {
+        // Preserve run attribution even when the original lease record is gone.
+        await restrictRuntimeAdapterRequesterLease(storage, record.id);
+        await putLeaseRecord(storage, record);
+      });
+    } else {
+      await this.putLease(record);
+    }
     if (runtimeAdapterIdentity) {
       await this.confirmRuntimeAdapterIdentity(runtimeAdapterIdentity, nowISO);
     }
@@ -8817,7 +9462,7 @@ export class FleetCoordinator {
           policy.maxTTLSeconds,
         );
         if (toTTL > leaseTTLSeconds(lease, policy.maxTTLSeconds))
-          budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+          budgetError = await this.replaceLeaseReservation(storage, lease, toTTL, now);
       }
       mergeClientCreationEvents(lease, input.creationEvents, now.getTime());
       const requestedIdleTimeoutSeconds = input.idleTimeoutSeconds;
@@ -8952,13 +9597,106 @@ export class FleetCoordinator {
     return undefined;
   }
 
-  private async releaseLease(request: Request, leaseID: string, admin: boolean): Promise<Response> {
+  private blocksRetainedRelease(lease: LeaseRecord): boolean {
+    if (lease.pricingFallback?.maxHourlyUSD) return true;
+    const provider = managedLeaseProvider(lease);
+    return Boolean(
+      provider &&
+      this.provider(provider, lease.region, lease.providerProject).blocksRetainedRelease?.(lease),
+    );
+  }
+
+  private async releaseRuntimeAdapterLease(request: Request, leaseID: string): Promise<Response> {
+    if (
+      pathParts(request).length !== 4 ||
+      request.headers.get("x-crabbox-auth") !== "github" ||
+      !validRegisteredLeaseID(leaseID)
+    ) {
+      return notFound();
+    }
+    const input = await optionalJson<{
+      delete?: boolean;
+      expectedProvider?: unknown;
+      expectedRuntimeAdapterBinding?: Partial<Omit<RuntimeAdapterDeleteCompletion, "status">>;
+    }>(request);
+    const binding = input?.expectedRuntimeAdapterBinding;
+    if (
+      input?.delete !== true ||
+      typeof input.expectedProvider !== "string" ||
+      !input.expectedProvider ||
+      !binding ||
+      !validRuntimeAdapterID(binding.adapterID) ||
+      !validRuntimeAdapterID(binding.workspaceID) ||
+      !validRuntimeAdapterID(binding.registrationID)
+    ) {
+      return json({ error: "invalid_runtime_adapter_release_binding" }, { status: 400 });
+    }
+    const lease = await this.resolveLease(leaseID, request, false);
+    if (!lease || lease.id !== leaseID || !this.leaseManageableByRequest(lease, request, false)) {
+      return notFound();
+    }
+    if (
+      !isRegisteredLease(lease) ||
+      lease.runtimeAdapterID !== binding.adapterID ||
+      lease.runtimeAdapterWorkspaceID !== binding.workspaceID ||
+      lease.runtimeAdapterRegistrationID !== binding.registrationID
+    ) {
+      return json({ error: "runtime_adapter_binding_changed" }, { status: 409 });
+    }
+    const providerError = mutationExpectedProviderError(input.expectedProvider, lease);
+    if (providerError) return providerError;
+    return this.deleteRegisteredRuntimeAdapterWorkspace(request, lease, input.expectedProvider);
+  }
+
+  private async releaseLease(
+    request: Request,
+    leaseID: string,
+    admin: boolean,
+    scopedAdapterID?: string,
+  ): Promise<Response> {
     const body = await optionalJson<{
       expectedProvider?: unknown;
       delete?: boolean;
       runtimeAdapterDeleteCompletion?: unknown;
       runtimeAdapterLegacyDeleteCompletion?: unknown;
     }>(request);
+    if (scopedAdapterID) {
+      const completion = runtimeAdapterDeleteCompletion(body.runtimeAdapterDeleteCompletion);
+      if (
+        !completion ||
+        completion.adapterID !== scopedAdapterID ||
+        body.delete !== undefined ||
+        body.runtimeAdapterLegacyDeleteCompletion !== undefined ||
+        typeof body.expectedProvider !== "string" ||
+        !body.expectedProvider ||
+        canonicalMutationProvider(body.expectedProvider) !== body.expectedProvider
+      ) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      // Authorize the exact owner and generation, not share visibility, before
+      // provider comparisons. The completion lock repeats this ordering.
+      const current = await this.getLease(leaseID);
+      if (
+        !current ||
+        current.id !== leaseID ||
+        current.owner !== requestOwner(request) ||
+        current.org !== requestOrg(request, this.env) ||
+        current.workspaceID ||
+        !runtimeAdapterDeleteCompletionMatches(current, completion)
+      )
+        return notFound();
+      if (current.provider !== body.expectedProvider) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      return await this.completeRuntimeAdapterDelete(
+        request,
+        current,
+        completion,
+        false,
+        body.expectedProvider,
+        true,
+      );
+    }
     const lease =
       (await this.resolveLease(leaseID, request, admin)) ??
       (await this.state.runExclusive(async () => {
@@ -9023,6 +9761,18 @@ export class FleetCoordinator {
       typeof body.expectedProvider === "string" ? body.expectedProvider : undefined;
     if (lease.workspaceID) {
       return workspaceManagedLeaseResponse();
+    }
+    if (this.leaseRequesterIsRestricted(lease)) {
+      // The requester may start deletion, while only the scoped lifecycle can attest absence.
+      if (
+        body.runtimeAdapterDeleteCompletion !== undefined ||
+        body.runtimeAdapterLegacyDeleteCompletion !== undefined
+      ) {
+        return json({ error: "adapter_lifecycle_scope_forbidden" }, { status: 403 });
+      }
+      if (body.delete !== true) {
+        return json({ error: "runtime_adapter_delete_required" }, { status: 409 });
+      }
     }
     const runtimeAdapterCompletion = runtimeAdapterDeleteCompletion(
       body.runtimeAdapterDeleteCompletion,
@@ -9104,7 +9854,34 @@ export class FleetCoordinator {
     if (lease.runtimeAdapterDeleteRequestedAt) {
       return this.runtimeAdapterDeletePendingResponse(lease, request, admin);
     }
+    // A legacy keep request must never turn an omitted delete choice into deletion.
+    if (lease.keepSuppressed && typeof body.delete !== "boolean") {
+      return json(
+        {
+          error: "explicit_release_required",
+          message: "Choose deletion explicitly with delete: true, or leave the lease to expire.",
+        },
+        { status: 409 },
+      );
+    }
     const shouldDelete = body.delete ?? !lease.keep;
+    if (!shouldDelete && this.blocksRetainedRelease(lease)) {
+      // A replay consumes no new retention authority. Keep the original
+      // release time and result even when today's policy would refuse it.
+      if (
+        leaseProviderCleanupConfirmed(lease) ||
+        (leaseID === lease.id && lease.state === "released" && lease.releaseDeletesServer === false)
+      )
+        return json({ lease: this.leaseForRequest(lease, request, admin) });
+      // Retention would remove the machine from expiry cleanup without ending billing.
+      return json(
+        {
+          error: "lease_retention_not_allowed",
+          message: "This machine cannot be kept after release. Delete it or let the lease expire.",
+        },
+        { status: 409 },
+      );
+    }
     if (lease.cleanupStartedAt) {
       // Lifetime readiness/retention claims are not queued deletion requests.
       if (!shouldDelete || lease.releaseDeletesServer !== true) {
@@ -9164,13 +9941,9 @@ export class FleetCoordinator {
     completion: RuntimeAdapterDeleteCompletion,
     admin: boolean,
     expectedProvider?: string,
+    scoped = false,
   ): Promise<Response> {
-    if (
-      !isRegisteredLease(lease) ||
-      lease.runtimeAdapterID !== completion.adapterID ||
-      lease.runtimeAdapterWorkspaceID !== completion.workspaceID ||
-      lease.runtimeAdapterRegistrationID !== completion.registrationID
-    ) {
+    if (!runtimeAdapterDeleteCompletionMatches(lease, completion)) {
       return json(
         {
           error: "runtime_adapter_delete_completion_mismatch",
@@ -9197,11 +9970,15 @@ export class FleetCoordinator {
         lease,
         completion,
         expectedProvider,
+        scoped,
       );
       if (result.status === "in-flight") {
         return runtimeAdapterDeleteInFlightResponse(result.retryAt);
       }
       if (result.status === "mismatch") {
+        // A replacement binding is outside this credential's scope. Use the
+        // same miss as the initial check without projecting the replacement.
+        if (scoped) return notFound();
         const current = await this.getLease(lease.id);
         return json(
           {
@@ -9284,7 +10061,7 @@ export class FleetCoordinator {
     const method = request.method.toUpperCase();
     const admin = isAdminRequest(request);
     const lease = await this.resolveLease(leaseID, request, admin);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return notFound();
     }
     if (!this.leaseManageableByRequest(lease, request, admin)) {
@@ -9648,7 +10425,7 @@ export class FleetCoordinator {
       if (!tab || parts[3] !== undefined) {
         return json({ error: "not_found" }, { status: 404 });
       }
-      return portalAdmin(await this.portalAdminView(), request, tab);
+      return portalAdmin(await this.portalAdminView(request), request, tab);
     }
     if (method === "GET" && parts[1] === "runs" && parts[2]) {
       return await this.portalRunRoute(request, parts[2], parts[3]);
@@ -9813,7 +10590,7 @@ export class FleetCoordinator {
     const limit = clampLimit(new URL(request.url).searchParams.get("limit"), 100);
     const matches = this.leaseListFilter(request);
     await this.visitLeaseRecords((lease) => {
-      if (!isAdminRequest(request) && !this.leaseVisibleToRequest(lease, request, false)) return;
+      if (!this.leaseVisibleToRequest(lease, request, isAdminRequest(request))) return;
       if (lease.state === "active" && lease.target === "macos") hosts.push(lease);
       if (limit > 0 && matches(lease)) retainRecentLease(recent, lease, limit);
     });
@@ -9897,10 +10674,12 @@ export class FleetCoordinator {
     );
   }
 
-  private async portalAdminView(): Promise<PortalAdminView> {
+  private async portalAdminView(request: Request): Promise<PortalAdminView> {
     const leases: PortalAdminLeaseSummary[] = [];
     await this.visitLeaseRecords((lease) => {
-      leases.push(...this.portalAdminLeaseSummaries([lease]));
+      if (this.leaseVisibleToRequest(lease, request, true)) {
+        leases.push(...this.portalAdminLeaseSummaries([lease]));
+      }
     });
     leases.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const providers = await this.portalAdminProviderStatuses(leases);
@@ -10192,15 +10971,19 @@ export class FleetCoordinator {
       );
     }
     await this.hydrateEgressSessionState(lease.id);
-    const visibleRuns = await this.recentRuns(12, async (run) => {
-      if (run.leaseIDs !== undefined && !this.runReferencesLease(run, lease.id)) {
-        return false;
-      }
-      await this.ensureRunLeaseAttribution(run);
-      return (
-        this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request, lease)
-      );
-    });
+    const visibleRuns = await this.recentRuns(
+      12,
+      (run) => !run.leaseIDs || this.runReferencesLease(run, lease.id),
+      async (run) => {
+        if (run.leaseIDs !== undefined && !this.runReferencesLease(run, lease.id)) {
+          return false;
+        }
+        await this.ensureRunLeaseAttribution(run);
+        return (
+          this.runReferencesLease(run, lease.id) && this.runReadableToRequest(run, request, lease)
+        );
+      },
+    );
     return portalLeaseDetail(
       this.publicLeaseRecord(lease),
       visibleRuns.map(publicRunRecord),
@@ -10587,26 +11370,34 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     completion: RuntimeAdapterDeleteCompletion,
     expectedProvider?: string,
+    exactProvider = false,
   ): Promise<RuntimeAdapterDeleteFinalization> {
     const result = await this.state.runExclusive(
       async (): Promise<RuntimeAdapterDeleteFinalization> => {
         const current = await this.getLease(lease.id);
+        const matchesCompletion =
+          current &&
+          current.owner === lease.owner &&
+          current.org === lease.org &&
+          runtimeAdapterDeleteCompletionMatches(current, completion);
+        // Scoped credentials cannot observe a replacement binding's provider.
+        // Ordinary completion retains its existing provider-error precedence.
+        if (
+          exactProvider &&
+          (!matchesCompletion || current.id !== lease.id || current.workspaceID)
+        ) {
+          return { status: "mismatch" };
+        }
         if (
           current &&
           expectedProvider &&
-          !mutationProvidersMatch(current.provider, expectedProvider)
+          (exactProvider
+            ? current.provider !== expectedProvider
+            : !mutationProvidersMatch(current.provider, expectedProvider))
         ) {
           return { status: "provider-mismatch" };
         }
-        if (
-          !current ||
-          !isRegisteredLease(current) ||
-          current.owner !== lease.owner ||
-          current.org !== lease.org ||
-          current.runtimeAdapterID !== completion.adapterID ||
-          current.runtimeAdapterWorkspaceID !== completion.workspaceID ||
-          current.runtimeAdapterRegistrationID !== completion.registrationID
-        ) {
+        if (!current || !matchesCompletion) {
           return { status: "mismatch" };
         }
         const dispatchUntil = Date.parse(current.runtimeAdapterDeleteDispatchUntil ?? "");
@@ -10712,7 +11503,7 @@ export class FleetCoordinator {
 
   private async portalShareLeasePage(request: Request, identifier: string): Promise<Response> {
     const lease = await this.resolvePortalLease(identifier, request);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return portalError(
         "Lease not found",
         "That lease is not active or is not visible to you.",
@@ -10738,7 +11529,7 @@ export class FleetCoordinator {
 
   private async portalShareLeaseAction(request: Request, identifier: string): Promise<Response> {
     const lease = await this.resolvePortalLease(identifier, request);
-    if (!lease) {
+    if (!lease || this.leaseRequesterIsRestricted(lease)) {
       return portalError(
         "Lease not found",
         "That lease is not active or is not visible to you.",
@@ -10808,7 +11599,7 @@ export class FleetCoordinator {
   ): Promise<Response> {
     const run = await this.getRun(runID);
     const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-    if (!run || !this.runReadableToRequest(run, request, lease)) {
+    if (!run || !(await this.runReadableToRequest(run, request, lease))) {
       return notFound();
     }
     if (request.method.toUpperCase() !== "GET") {
@@ -10821,14 +11612,21 @@ export class FleetCoordinator {
       const url = new URL(request.url);
       const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
       const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      const events = await this.storedRunEvents(runID, after, limit);
+      return json({ events: await this.visibleRunEvents(runID, events, isAdminRequest(request)) });
     }
     if (action === undefined) {
       const [events, log] = await Promise.all([
-        this.runEvents(runID, 0, 100),
+        this.storedRunEvents(runID, 0, 100),
         this.readRunLogTail(runID, 12 * 1024),
       ]);
-      return portalRunDetail(publicRunRecord(run), events, log);
+      const current = await this.getRun(runID);
+      if (!current) return notFound();
+      return portalRunDetail(
+        publicRunRecord(current.logEvicted ? { ...run, logEvicted: current.logEvicted } : run),
+        current.logEvicted && !isAdminRequest(request) ? expiredConsoleEvents(events) : events,
+        current.logEvicted ? runLogEvictionMessage(current.logEvicted) : log,
+      );
     }
     return json({ error: "not_found" }, { status: 404 });
   }
@@ -11173,12 +11971,61 @@ export class FleetCoordinator {
     });
   }
 
+  initializeRuntimeAdapterRequesterBindings(readOnly = false): Promise<void> {
+    return this.runtimeAdapterRequesterLoad ?? this.reloadRuntimeAdapterRequesterBindings(readOnly);
+  }
+
+  private reloadRuntimeAdapterRequesterBindings(readOnly = false): Promise<void> {
+    // A Fleet owns one live snapshot. Only startup and governed connector
+    // confirmation load durable state, so ordinary requests do not reread it.
+    const loading = (async () => {
+      this.runtimeAdapterRequesterBindings = await loadRuntimeAdapterRequesterBindings(
+        this.state.storage,
+        this.runtimeAdapterRequesterPolicy,
+        readOnly,
+      );
+    })();
+    this.runtimeAdapterRequesterLoad = loading;
+    void loading.catch(() => {
+      if (this.runtimeAdapterRequesterLoad === loading)
+        this.runtimeAdapterRequesterLoad = undefined;
+    });
+    return loading;
+  }
+
+  private adapterRequesterAccess(
+    adapterID: string | undefined,
+    request?: Request,
+  ): boolean | undefined {
+    return runtimeAdapterRequesterAccess(
+      this.runtimeAdapterRequesterPolicy,
+      this.runtimeAdapterRequesterBindings,
+      adapterID,
+      request,
+    );
+  }
+
+  private leaseRequesterIsRestricted(lease: LeaseRecord): boolean {
+    return this.adapterRequesterAccess(lease.runtimeAdapterID) === false;
+  }
+
+  private hasRuntimeAdapterRequesterRestrictions(): boolean {
+    return (
+      this.runtimeAdapterRequesterPolicy.state !== "off" ||
+      Object.keys(this.runtimeAdapterRequesterBindings).length > 0
+    );
+  }
+
   private async createRuntimeAdapterTicket(request: Request, adapterID: string): Promise<Response> {
     if (request.method.toUpperCase() !== "POST") {
       return notFound();
     }
     if (!validRuntimeAdapterID(adapterID)) {
       return json({ error: "invalid_adapter_id" }, { status: 400 });
+    }
+    const scopedConnector = request.headers.get("x-crabbox-adapter-connector-id") === adapterID;
+    if (this.adapterRequesterAccess(adapterID) === false && !scopedConnector) {
+      return json({ error: "runtime_adapter_forbidden" }, { status: 403 });
     }
     let rawInput: unknown;
     try {
@@ -11256,6 +12103,7 @@ export class FleetCoordinator {
       org,
       createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + runtimeAdapterTicketTTLSeconds * 1000).toISOString(),
+      ...(scopedConnector ? { scopedConnector: true } : {}),
       ...(input.desktopTimeoutMs === undefined ? {} : { desktopTimeoutMs: input.desktopTimeoutMs }),
     };
     await this.state.storage.put(runtimeAdapterTicketKey(ticket.ticket), ticket);
@@ -11284,6 +12132,9 @@ export class FleetCoordinator {
       );
     }
     const { ticket } = consumed;
+    if (this.adapterRequesterAccess(adapterID) === false && !ticket.scopedConnector) {
+      return json({ error: "adapter_ticket_required" }, { status: 401 });
+    }
     const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
       runtimeAdapterIdentityKey(adapterID),
     );
@@ -11303,6 +12154,18 @@ export class FleetCoordinator {
       );
     }
     await this.confirmRuntimeAdapterIdentity(identity, new Date().toISOString());
+    if (
+      ticket.scopedConnector &&
+      this.runtimeAdapterRequesterPolicy.state === "bound" &&
+      this.runtimeAdapterRequesterPolicy.adapterID === adapterID
+    ) {
+      await confirmRuntimeAdapterRequesterBinding(
+        this.state.storage,
+        this.runtimeAdapterRequesterPolicy,
+        adapterID,
+      );
+      await this.reloadRuntimeAdapterRequesterBindings();
+    }
     const upgrade = this.state.createWebSocketUpgrade({
       maxPayload: runtimeAdapterRelayFrameLimit,
     });
@@ -11313,11 +12176,16 @@ export class FleetCoordinator {
       closeSocket(previous, 1012, "replaced by a newer runtime adapter agent");
     }
     this.runtimeAdapterAgents.set(adapterID, agent);
+    const generation = request.headers.get("x-crabbox-pool-generation");
     this.acceptBridgeWebSocket(agent, {
       kind: "runtime-adapter-agent",
       adapterID,
       owner: ticket.owner,
       org: ticket.org,
+      ...(ticket.scopedConnector ? { scopedConnector: true } : {}),
+      ...(ticket.scopedConnector && generation && /^[a-f0-9]{32}$/.test(generation)
+        ? { poolGeneration: generation }
+        : {}),
       ...(ticket.desktopTimeoutMs === undefined
         ? {}
         : { desktopTimeoutMs: ticket.desktopTimeoutMs }),
@@ -11325,10 +12193,34 @@ export class FleetCoordinator {
     return upgrade.response;
   }
 
+  private poolSocket(adapterID: string): WebSocket | undefined {
+    const agent = this.runtimeAdapterAgents.get(adapterID);
+    if (
+      !agent ||
+      agent.readyState !== WebSocket.OPEN ||
+      adapterID !== this.env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID
+    )
+      return;
+    const attachment = this.bridgeAttachment(agent);
+    const org = this.env.CRABBOX_RUNTIME_ADAPTER_ORG;
+    if (
+      attachment?.kind !== "runtime-adapter-agent" ||
+      !attachment.scopedConnector ||
+      attachment.adapterID !== adapterID ||
+      attachment.owner !== this.env.CRABBOX_RUNTIME_ADAPTER_OWNER ||
+      !org ||
+      attachment.org !== orgKeyForLabel(org)
+    )
+      return;
+    return agent;
+  }
+
   private async runtimeAdapterStatus(request: Request, adapterID: string): Promise<Response> {
     if (!validRuntimeAdapterID(adapterID)) {
       return notFound();
     }
+    const requester = this.adapterRequesterAccess(adapterID, request);
+    if (requester === false) return json({ adapterID, connected: false });
     const identity = await this.state.storage.get<RuntimeAdapterIdentityRecord>(
       runtimeAdapterIdentityKey(adapterID),
     );
@@ -11343,7 +12235,9 @@ export class FleetCoordinator {
       attachment?.kind !== "runtime-adapter-agent" ||
       attachment.owner !== identity.owner ||
       attachment.org !== identity.org ||
-      (!isAdminRequest(request) &&
+      (requester === true && attachment.scopedConnector !== true) ||
+      (requester === undefined &&
+        !isAdminRequest(request) &&
         (identity.owner !== requestOwner(request) ||
           identity.org !== requestOrg(request, this.env)))
     ) {
@@ -11357,6 +12251,9 @@ export class FleetCoordinator {
     adapterID: string,
     proxyParts: string[],
   ): Promise<Response> {
+    if (this.adapterRequesterAccess(adapterID, request) === false) {
+      return json({ error: "runtime_adapter_forbidden" }, { status: 403 });
+    }
     const path = runtimeAdapterProxyPath(proxyParts);
     const method = request.method.toUpperCase();
     if (path && method === "DELETE" && runtimeAdapterRelayMethodAllowed(method, path)) {
@@ -11433,10 +12330,17 @@ export class FleetCoordinator {
         ),
       };
     }
+    // Internal release already carries the exact registration generation and machine scope.
+    const requester = scope ? undefined : this.adapterRequesterAccess(adapterID, request);
     const identityMismatch = scope
       ? identity.owner !== scope.owner || identity.org !== scope.org
       : identity.owner !== requestOwner(request) || identity.org !== requestOrg(request, this.env);
-    if (identityMismatch && (scope !== undefined || !isAdminRequest(request))) {
+    if (
+      requester === false ||
+      (requester === undefined &&
+        identityMismatch &&
+        (scope !== undefined || !isAdminRequest(request)))
+    ) {
       return {
         origin: "relay",
         dispatched: false,
@@ -11501,7 +12405,11 @@ export class FleetCoordinator {
         ),
       };
     }
-    if (attachment.owner !== identity.owner || attachment.org !== identity.org) {
+    if (
+      attachment.owner !== identity.owner ||
+      attachment.org !== identity.org ||
+      (requester === true && attachment.scopedConnector !== true)
+    ) {
       return {
         origin: "relay",
         dispatched: false,
@@ -12066,6 +12974,7 @@ export class FleetCoordinator {
     const admin = isAdminRequest(request);
     const lease = await this.resolveLease(identifier, request, admin);
     if (!lease) return notFound();
+    if (this.leaseRequesterIsRestricted(lease)) return notFound();
     if (!this.leaseManageableByRequest(lease, request, admin)) {
       return json({ error: "forbidden", message: "lease manage access required" }, { status: 403 });
     }
@@ -12851,18 +13760,13 @@ export class FleetCoordinator {
       if (verifiedTokenExpiresAt) {
         const portalSessionHash = await sha256Hex(token);
         const now = new Date();
-        const tokenExpiresAt = Date.parse(verifiedTokenExpiresAt);
-        const revocationExpiresAt = now.getTime() + codeViewerSessionTTLSeconds * 1000;
-        const expiresAt = Number.isFinite(tokenExpiresAt)
-          ? Math.min(revocationExpiresAt, tokenExpiresAt)
-          : revocationExpiresAt;
         await this.bridgeTicketLock.run(async () => {
           await this.state.storage.put<CodeViewerSessionRevocationRecord>(
             codeViewerSessionRevocationKey(portalSessionHash),
             {
               portalSessionHash,
               createdAt: now.toISOString(),
-              expiresAt: new Date(expiresAt).toISOString(),
+              expiresAt: verifiedTokenExpiresAt,
             },
           );
           await this.closeBridgesForPortalSession(portalSessionHash);
@@ -13161,6 +14065,13 @@ export class FleetCoordinator {
   }
 
   private async closeBridgesForPortalSession(portalSessionHash: string): Promise<void> {
+    for (const sockets of this.workspaceTerminals.values()) {
+      for (const socket of sockets) {
+        const session = this.workspaceSessionClosers.get(socket);
+        if (session?.portalSessionHash === portalSessionHash)
+          session.close(1008, "portal session ended");
+      }
+    }
     for (const socket of this.controlSockets.values()) {
       const attachment = this.bridgeAttachment(socket);
       if (attachment?.kind === "control" && attachment.portalSessionHash === portalSessionHash) {
@@ -15197,12 +16108,19 @@ export class FleetCoordinator {
       Math.min(clampLimit(params.get("limit"), leaseListPageSize), leaseListPageSize),
     );
     // One storage page per request bounds both CPU and memory even when no rows are visible.
+    const counters = historyCounters();
+    if (counters) counters.listing = { mode: "page", source: index?.name ?? "raw" };
     const page = await this.state.storage.list<LeaseRecord | number>({
       prefix: index?.prefix ?? "lease:",
       limit,
       noCache: true,
       ...(startAfter ? { startAfter } : {}),
     });
+    if (counters) {
+      counters.pages++;
+      counters.rows += page.size;
+      if (index) counters.pointReads += page.size;
+    }
     const matches = this.leaseListFilter(request);
     const leases = [];
     for (const [key, value] of page) {
@@ -15210,7 +16128,7 @@ export class FleetCoordinator {
         ? // oxlint-disable-next-line eslint/no-await-in-loop -- hydrate only this bounded index page.
           await this.getLease(key.slice(index.prefix.length), { noCache: true })
         : (value as LeaseRecord);
-      if (lease && (admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
+      if (lease && this.leaseVisibleToRequest(lease, request, admin) && matches(lease)) {
         leases.push(project(lease));
       }
     }
@@ -15241,11 +16159,44 @@ export class FleetCoordinator {
     const matches = this.leaseListFilter(request);
     const leases: LeaseRecord[] = [];
     if (limit === 0) return leases;
-    await this.visitIndexedLeaseRecords(this.leaseListIndex(request), (lease) => {
-      if ((admin || this.leaseVisibleToRequest(lease, request, false)) && matches(lease)) {
-        retainRecentLease(leases, summary ? leaseListSummary(lease) : lease, limit);
+    const selected = this.leaseListIndex(request);
+    const index = selected && (await this.leaseIndexReady(selected)) ? selected : undefined;
+    const counters = historyCounters();
+    if (counters) {
+      counters.listing = { mode: "recent", source: index?.name ?? "raw" };
+      counters.scans++;
+    }
+    const read = { noCache: true, allowConcurrency: true };
+    for await (const page of coordinatorStoragePages<LeaseRecord | number>(
+      this.state.storage,
+      { prefix: index?.prefix ?? "lease:", limit: storageRecordScanBatchSize, ...read },
+      storagePageYield(),
+    )) {
+      if (counters) {
+        counters.pages++;
+        counters.rows += page.size;
+        if (index) counters.pointReads += page.size;
       }
-    });
+      for (const [key, value] of page) {
+        const raw = index
+          ? // oxlint-disable-next-line no-await-in-loop -- hydrate one index entry at a time.
+            await this.state.storage.get<LeaseRecord>(
+              leaseKey(key.slice(index.prefix.length)),
+              read,
+            )
+          : (value as LeaseRecord);
+        // Key order breaks ties. Older records and later ties cannot enter a full result.
+        if (
+          !raw ||
+          (leases.length === limit && leases.at(-1)!.createdAt.localeCompare(raw.createdAt) >= 0)
+        )
+          continue;
+        const lease = this.applyCurrentLeasePolicy(raw);
+        if (this.leaseVisibleToRequest(lease, request, admin) && matches(lease)) {
+          retainRecentLease(leases, summary ? leaseListSummary(lease) : lease, limit);
+        }
+      }
+    }
     return leases;
   }
 
@@ -16066,10 +17017,18 @@ export class FleetCoordinator {
     leaseID: string,
     action?: string,
   ): Promise<Response> {
+    const method = request.method.toUpperCase();
     if (action === "usage-resolution") {
       return this.usageResolution(request, leaseID);
     }
-    if (request.method.toUpperCase() === "GET" && action === "lifetime-readback") {
+    if (method === "GET" && action === undefined) {
+      if (!validLeaseID(leaseID)) return notFound();
+      const lease = await this.getLease(leaseID, { noCache: true, allowConcurrency: true });
+      return lease && this.leaseVisibleToRequest(lease, request, true)
+        ? json({ lease: this.leaseForListRequest(lease, request, true) })
+        : notFound();
+    }
+    if (method === "GET" && action === "lifetime-readback") {
       const lease = await this.resolveLease(leaseID, request, true);
       if (!lease) return notFound();
       const provider = managedLeaseProvider(lease);
@@ -16093,7 +17052,7 @@ export class FleetCoordinator {
         );
       }
     }
-    if (request.method.toUpperCase() !== "POST") {
+    if (method !== "POST") {
       return json({ error: "not_found" }, { status: 404 });
     }
     if (action === "extend-lifetime") {
@@ -16111,7 +17070,7 @@ export class FleetCoordinator {
   private async usageResolution(request: Request, leaseID: string): Promise<Response> {
     if (request.method === "GET") {
       const lease = await this.getLease(leaseID);
-      return lease
+      return lease && this.leaseVisibleToRequest(lease, request, true)
         ? json({ leaseID: lease.id, resolutions: lease.accountingResolutions ?? [] })
         : notFound();
     }
@@ -16147,14 +17106,14 @@ export class FleetCoordinator {
     return this.state.runExclusive(() =>
       this.state.storage.transaction(async (storage) => {
         const lease = await storage.get<LeaseRecord>(leaseKey(leaseID));
-        if (!lease) return notFound();
+        if (!lease || !this.leaseVisibleToRequest(lease, request, true)) return notFound();
         if (!lease.pricingFallback)
           return json(
             { error: "no_pricing_fallback", message: "lease has no recorded pricing fallback" },
             { status: 409 },
           );
         const access = await storage.get<LeaseRecord>(providerAccessKey(lease.id));
-        if (leaseReservesBudget(lease) || (access && leaseReservesBudget(access))) {
+        if (!leaseCostCanSettle(lease) || (access && !leaseCostCanSettle(access))) {
           return json(
             {
               error: "lease_still_live",
@@ -16259,7 +17218,13 @@ export class FleetCoordinator {
     const committed = await this.state.storage.transaction(async (storage) => {
       const existing = await storage.get<RunRecord>(runKey(id));
       if (existing) {
-        if (existing.owner !== owner || existing.org !== org) return { kind: "missing" as const };
+        if (
+          existing.owner !== owner ||
+          existing.org !== org ||
+          (await this.runRequesterIsRestricted(existing, storage))
+        ) {
+          return { kind: "missing" as const };
+        }
         if (!createRequestSHA256 || existing.createRequestSHA256 !== createRequestSHA256) {
           return { kind: "conflict" as const };
         }
@@ -16268,11 +17233,14 @@ export class FleetCoordinator {
       const lease = leaseID ? await this.getLeaseFrom(storage, leaseID) : undefined;
       if (
         (input.leaseBinding === true && leaseID && !lease) ||
-        (lease && !this.leaseVisibleToRequest(lease, request, false))
+        (lease &&
+          (this.leaseRequesterIsRestricted(lease) ||
+            !this.leaseVisibleToRequest(lease, request, false)))
       ) {
         return { kind: "missing" as const };
       }
       const run = this.initialRunRecord(id, owner, org, input, now, lease);
+      if (verifiedGitHubRunPrincipal(request)) run.githubVerifiedAtAdmission = true;
       if (createRequestSHA256) run.createRequestSHA256 = createRequestSHA256;
       const event = boundedRunEvent(id, 1, now, { type: "run.started", phase: "starting" });
       await storage.put(runKey(id), run);
@@ -16303,6 +17271,8 @@ export class FleetCoordinator {
     const leaseID = input.leaseID ?? "";
     const command = Array.isArray(input.command) ? input.command.map(String) : [];
     const label = sanitizeRunLabel(input.label);
+    // Attribution stays outside the admission identity so exact retries survive worker rollouts.
+    const source = sanitizeRunSource(input.source);
     const run: RunRecord = {
       id,
       ...(input.leaseBinding === true ? { leaseBinding: true } : {}),
@@ -16316,6 +17286,7 @@ export class FleetCoordinator {
       class: lease?.class ?? input.class ?? "",
       serverType: lease?.serverType ?? input.serverType ?? "",
       command,
+      ...(source ? { source } : {}),
       state: "running",
       phase: "starting",
       logBytes: 0,
@@ -16373,14 +17344,14 @@ export class FleetCoordinator {
     if (method === "GET" && action === undefined) {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      return run && this.runReadableToRequest(run, request, lease)
+      return run && (await this.runReadableToRequest(run, request, lease))
         ? json({ run: publicRunRecord(run) })
         : notFound();
     }
     if (method === "GET" && action === "logs") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       return this.runLogResponse(runID);
@@ -16388,7 +17359,7 @@ export class FleetCoordinator {
     if (method === "GET" && action === "receipt") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       return run.terminalReceipt
@@ -16398,13 +17369,14 @@ export class FleetCoordinator {
     if (method === "GET" && action === "events") {
       const run = await this.getRun(runID);
       const lease = run ? await this.ensureRunLeaseAttribution(run) : undefined;
-      if (!run || !this.runReadableToRequest(run, request, lease)) {
+      if (!run || !(await this.runReadableToRequest(run, request, lease))) {
         return notFound();
       }
       const url = new URL(request.url);
       const after = finiteQueryNumber(url.searchParams.get("after")) ?? 0;
       const limit = clampLimit(url.searchParams.get("limit"), 500);
-      return json({ events: await this.runEvents(runID, after, limit) });
+      const events = await this.storedRunEvents(runID, after, limit);
+      return json({ events: await this.visibleRunEvents(runID, events, isAdminRequest(request)) });
     }
     if ((method === "POST" || method === "PUT") && action === "events") {
       return this.appendRunEvent(request, runID);
@@ -16433,11 +17405,16 @@ export class FleetCoordinator {
     }
     const result = await this.state.storage.transaction(async (storage) => {
       const run = await storage.get<RunRecord>(runKey(runID));
-      if (!run || !this.runWritableByRequest(run, request)) return "missing";
+      if (!run || !(await this.runWritableByRequest(run, request, storage))) return "missing";
       if (!run.leaseBinding || run.state !== "running") return "conflict";
       const lease = await this.getLeaseFrom(storage, leaseID);
-      if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request)))
+      if (
+        !lease ||
+        this.leaseRequesterIsRestricted(lease) ||
+        !this.leaseManageableByRequest(lease, request, isAdminRequest(request))
+      ) {
         return "missing";
+      }
       if (run.leaseID === leaseID) return run; // Lost acknowledgement.
       if (run.leaseID !== previous || run.leaseIDs?.includes(leaseID)) return "conflict";
       run.leaseID = lease.id;
@@ -16453,7 +17430,7 @@ export class FleetCoordinator {
 
   private async appendRunTelemetry(request: Request, runID: string): Promise<Response> {
     const run = await this.getRun(runID);
-    if (!run || !this.runWritableByRequest(run, request)) {
+    if (!run || !(await this.runWritableByRequest(run, request))) {
       return notFound();
     }
     let input: RunTelemetryRequest | null;
@@ -16470,7 +17447,8 @@ export class FleetCoordinator {
     }
     const updated = await this.state.storage.transaction(async (storage) => {
       const current = await storage.get<RunRecord>(runKey(runID));
-      if (!current || !this.runWritableByRequest(current, request)) return undefined;
+      if (!current || !(await this.runWritableByRequest(current, request, storage)))
+        return undefined;
       current.telemetry = appendRunTelemetrySample(current.telemetry, telemetry);
       await storage.put(runKey(runID), current);
       return current;
@@ -16480,7 +17458,7 @@ export class FleetCoordinator {
 
   private async finishRun(request: Request, runID: string): Promise<Response> {
     const run = await this.getRun(runID);
-    if (!run || !this.runWritableByRequest(run, request)) {
+    if (!run || !(await this.runWritableByRequest(run, request))) {
       return notFound();
     }
     const input = await readJson<RunFinishRequest>(request);
@@ -16510,7 +17488,14 @@ export class FleetCoordinator {
       org = requestOrg(request, this.env);
     const fingerprint = await runAdmissionFingerprint(input.admission);
     const existing = await this.getRun(runID);
-    if (existing && (existing.owner !== owner || existing.org !== org)) return notFound();
+    if (
+      existing &&
+      (existing.owner !== owner ||
+        existing.org !== org ||
+        (await this.runRequesterIsRestricted(existing)))
+    ) {
+      return notFound();
+    }
     if (
       existing &&
       (existing.createRequestSHA256 !== fingerprint ||
@@ -16630,7 +17615,9 @@ export class FleetCoordinator {
             const lease = run.leaseID ? await this.getLeaseFrom(storage, run.leaseID) : undefined;
             if (
               (admission!.input.leaseBinding === true && run.leaseID && !lease) ||
-              (lease && !this.leaseVisibleToRequest(lease, request, false))
+              (lease &&
+                (this.leaseRequesterIsRestricted(lease) ||
+                  !this.leaseVisibleToRequest(lease, request, false)))
             )
               return { kind: "missing" as const };
             current = this.initialRunRecord(
@@ -16645,7 +17632,8 @@ export class FleetCoordinator {
             current.createRequestSHA256 = admissionFingerprint;
           }
         }
-        if (!current) return { kind: "missing" as const };
+        if (!current || (await this.runRequesterIsRestricted(current, storage)))
+          return { kind: "missing" as const };
         if (current.state !== "running") {
           return current.terminalFinishSHA256 === requestedFingerprint
             ? { kind: "duplicate" as const, run: current }
@@ -16744,9 +17732,7 @@ export class FleetCoordinator {
   private async *runLogChunks(runID: string, reverse = false): AsyncGenerator<string> {
     const run = await this.getRun(runID);
     if (run?.logEvicted) {
-      yield run.logEvicted === "storage_pressure"
-        ? "log evicted under storage pressure\n"
-        : "log expired under retention policy\n";
+      yield runLogEvictionMessage(run.logEvicted);
       return;
     }
     const terminalPrefix = run?.terminalLogPrefix?.startsWith(runTerminalLogRoot(runID))
@@ -16841,27 +17827,41 @@ export class FleetCoordinator {
     const state = url.searchParams.get("state") ?? "";
     const limit = clampLimit(url.searchParams.get("limit"), 50);
     const admin = isAdminRequest(request);
-    const runs = await this.recentRuns(limit, async (run) => {
-      if (
-        (owner && run.owner !== owner) ||
-        (org && !orgMatchesForFilter(run.org, org)) ||
-        (state && run.state !== state) ||
-        (leaseID && run.leaseIDs !== undefined && !this.runReferencesLease(run, leaseID))
-      ) {
-        return false;
-      }
-      if (admin && !leaseID) {
-        return true;
-      }
-      let currentLease = await this.ensureRunLeaseAttribution(run);
-      if (leaseID && !this.runReferencesLease(run, leaseID)) {
-        return false;
-      }
-      if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
-        currentLease = await this.getLease(run.leaseID);
-      }
-      return admin || this.runReadableToRequest(run, request, currentLease);
-    });
+    const matches = (run: RunHint) =>
+      (!owner || run.owner === owner) &&
+      (!org || orgMatchesForFilter(run.org, org)) &&
+      (!state || run.state === state) &&
+      (!leaseID || !run.leaseIDs || this.runReferencesLease(run, leaseID));
+    const viewer = requestOwner(request);
+    const viewerOrg = requestOrg(request, this.env);
+    const possible = (run: RunHint) =>
+      matches(run) &&
+      (admin ||
+        (run.owner === viewer && run.org === viewerOrg) ||
+        !run.leaseIDs ||
+        !run.leaseOwners ||
+        run.leaseOwners.some((entry) => entry.owner === viewer && entry.org === viewerOrg) ||
+        (!run.leaseOwners.length && validLeaseID(run.leaseID)));
+    const runs = await this.recentRuns(
+      limit,
+      possible,
+      async (run) => {
+        if (!matches(run)) return false;
+        if (admin && !leaseID && !this.hasRuntimeAdapterRequesterRestrictions()) {
+          return true;
+        }
+        let currentLease = await this.ensureRunLeaseAttribution(run);
+        if (leaseID && !this.runReferencesLease(run, leaseID)) {
+          return false;
+        }
+        if (!admin && !run.leaseOwners?.length && !currentLease && validLeaseID(run.leaseID)) {
+          currentLease = await this.getLease(run.leaseID);
+        }
+        return this.runReadableToRequest(run, request, currentLease);
+      },
+      state,
+      JSON.stringify([admin, viewer, viewerOrg, owner, org, state, leaseID]),
+    );
     return json({ runs: runs.map(publicRunRecord) });
   }
 
@@ -17090,7 +18090,7 @@ export class FleetCoordinator {
     });
   }
 
-  private async capacity(request: Request): Promise<Response> {
+  private async capacity(request: Request, metrics = false): Promise<Response> {
     if (new URL(request.url).searchParams.size > 0) {
       return json({ error: "capacity does not accept query parameters" }, { status: 400 });
     }
@@ -17131,7 +18131,7 @@ export class FleetCoordinator {
       admissible: blockedBy === null,
       blockedBy,
     };
-    return json(capacity);
+    return metrics ? ownerMetrics(capacity) : json(capacity);
   }
 
   private async capacityUsage(
@@ -18019,6 +19019,14 @@ export class FleetCoordinator {
       checkpointID,
       principal,
       reason,
+      async (checkpoint, aliases, transaction) => {
+        const provider = this.provider(
+          checkpoint.provider,
+          checkpoint.scope.region,
+          checkpoint.scope.project,
+        );
+        return provider.checkpointDeletionHold?.(checkpoint, aliases, transaction);
+      },
     );
     if (claimed.checkpoint.state === "deleted") return json({ checkpointID, deleted: true });
     await this.scheduleCheckpointAlarm();
@@ -18158,10 +19166,17 @@ export class FleetCoordinator {
         checkpoint.retention.mode === "expire-unused" &&
         checkpoint.pinCount === 0 &&
         checkpoint.activeUseCount === 0 &&
+        !(Date.parse(checkpoint.unusedExpiryRetryAt ?? "") > now) &&
         Date.parse(checkpoint.lastUsedAt) + checkpoint.retention.unusedForSeconds * 1000 <= now
       ) {
-        await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
-        await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        const due = await recordCheckpointExpiryDue(this.state.storage, checkpoint.id);
+        try {
+          await this.deleteManagedCheckpoint(checkpoint.id, undefined, "unused-expiry");
+        } catch (error) {
+          if (!(error instanceof CheckpointError) || error.code !== "checkpoint_in_use")
+            throw error;
+          await deferCheckpointExpiry(this.state.storage, due);
+        }
         return;
       }
       if (
@@ -19474,7 +20489,11 @@ export class FleetCoordinator {
     }
   }
 
-  private async scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+  private scheduleAlarm(maintenanceArmRevision?: number): Promise<void> {
+    return this.alarmPlanLock.run(() => this.planAndSetAlarm(maintenanceArmRevision));
+  }
+
+  private async planAndSetAlarm(maintenanceArmRevision?: number): Promise<void> {
     if (maintenanceArmRevision === undefined) this.alarmArmRevision += 1;
     const now = Date.now();
     const candidates: Array<{ time: number; dueAt: number; source: string; key: string }> = [];
@@ -19683,6 +20702,9 @@ export class FleetCoordinator {
         awsIngressReconcileRecordKey,
         awsIngressAlarm.dueAt,
       );
+    await this.provider("aws").visitCheckpointForkWakes?.((dueAt, source, key) =>
+      retainAlarm(Math.max(now + 1, dueAt), source, key, dueAt),
+    );
     const nextCheckpoint = await this.state.storage.list<CoordinatorCheckpointDueIndex>({
       prefix: checkpointDuePrefix,
       limit: 1,
@@ -19980,6 +21002,64 @@ export class FleetCoordinator {
     );
   }
 
+  private async runAWSTransientAMICleanups(): Promise<void> {
+    await this.providerMaintenanceLock.run(async () => {
+      await this.provider("aws").recoverCheckpointForks?.({
+        hasOwner: (identity, transaction) => this.providerRecoveryHasOwner(identity, transaction),
+        commitWake: (dueAt, write) => this.commitProviderWake(dueAt, write),
+      });
+    });
+  }
+
+  private async providerRecoveryHasOwner(
+    record: ProviderRecoveryIdentity,
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<boolean> {
+    if (await provisioningOwnsLease(storage, record.leaseID)) return true;
+    const lease = await storage.get<LeaseRecord>(leaseKey(record.leaseID), { noCache: true });
+    if (
+      !lease ||
+      lease.createdAt !== record.leaseCreatedAt ||
+      lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+      lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+      Number.isFinite(Date.parse(lease.provisioningRequestSettledAt ?? ""))
+    ) {
+      return false;
+    }
+    if (!interruptedProvisioningVersionMismatch(lease, this.coordinatorGeneration)) return true;
+    // Wait for the abandoned dispatch to settle. Instance cleanup retries do not own its AMI.
+    const observedAt = Date.parse(lease.provisioningRecoveryObservedAt ?? "");
+    return (
+      !Number.isFinite(observedAt) ||
+      Date.now() < observedAt + interruptedProvisioningDeploySettleMs
+    );
+  }
+
+  private async commitProviderWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean> {
+    // Request locks vary by runtime. Every alarm plan shares this lock with provider wakes.
+    return this.state.runExclusive(() =>
+      this.alarmPlanLock.run(async () => {
+        const runtime = this.state.provisioning;
+        if (!runtime) {
+          const changed = await this.state.storage.transaction(write);
+          if (changed && dueAt !== undefined) await this.planAndSetAlarm();
+          return changed;
+        }
+        return runtime.commitAndWake(async (transaction) => {
+          const changed = await write(transaction);
+          if (changed && dueAt !== undefined) {
+            const wake = await transaction.get<number | null>(legacyAlarmKey);
+            await setLegacyWake(transaction, Math.min(wake ?? dueAt, dueAt));
+          }
+          return changed;
+        });
+      }),
+    );
+  }
+
   private async runAzureDeferredCleanups(): Promise<void> {
     const now = Date.now();
     await this.visitStorageRecords<AzureDeferredCleanupRecord>(
@@ -20213,7 +21293,7 @@ export class FleetCoordinator {
     const ownershipLeases = new Map<string, LeaseRecord>();
     const macHostOwnershipLeases = new Map<string, LeaseRecord>();
     await this.state.runExclusive(() =>
-      this.visitLeaseRecords((lease) => {
+      this.visitOrphanSweepLeases((lease) => {
         if (lease.provider !== "aws" || isRegisteredLease(lease)) {
           return;
         }
@@ -20221,7 +21301,7 @@ export class FleetCoordinator {
           activeAWSLeases.push(lease);
           return;
         }
-        if (lease.keep || !lease.region) {
+        if (leaseHasEffectiveKeep(lease) || !lease.region) {
           return;
         }
         if (lease.cloudID && lease.releaseDeletesServer !== false) {
@@ -20248,6 +21328,7 @@ export class FleetCoordinator {
         activeCloudIDs,
         region,
         config.graceSeconds,
+        "report-expired",
       );
       if (!candidate) {
         continue;
@@ -20357,7 +21438,9 @@ export class FleetCoordinator {
   ): Promise<void> {
     const { provider, machine, cloudID, region, now, config, lease, observedKeys } = input;
     recordCloudOrphanSweepOwnership(candidate, lease);
-    if (!lease || !observedKeys) return;
+    // A kept machine may be visible for review, but must never enter destructive
+    // reconciliation, even with a prior observation and exact ownership.
+    if (candidate.keep || !lease || !observedKeys) return;
     const observation = await this.observeStoredProviderReconciliationCandidate({
       provider,
       scope: region,
@@ -20482,7 +21565,7 @@ export class FleetCoordinator {
     const liveCloudIDs = new Set<string>();
     const ownershipLeases = new Map<string, LeaseRecord>();
     await this.state.runExclusive(() =>
-      this.visitLeaseRecords((lease) => {
+      this.visitOrphanSweepLeases((lease) => {
         if (lease.provider !== "azure" || isRegisteredLease(lease)) {
           return;
         }
@@ -20625,11 +21708,12 @@ export class FleetCoordinator {
     return lease;
   }
 
-  private async admitLeaseExtension(
+  private async replaceLeaseReservation(
     storage: CoordinatorStorageView,
     lease: LeaseRecord,
     ttlSeconds: number,
     now: Date,
+    price?: LeaseRate,
   ): Promise<string> {
     const access = await this.readProviderAccessRecords(now.getTime(), storage);
     const reservation = access.find((record) => record.id === lease.id);
@@ -20637,32 +21721,28 @@ export class FleetCoordinator {
       lease.maxEstimatedUSD,
       reservation?.maxEstimatedUSD ?? 0,
     );
-    const candidate = {
-      ...lease,
+    const replacement = {
       ttlSeconds,
-      maxEstimatedUSD: leaseExtensionReservationUSD(
-        { ...lease, maxEstimatedUSD: existingReservationUSD },
-        ttlSeconds,
-      ),
+      estimatedHourlyUSD: price?.hourlyUSD ?? lease.estimatedHourlyUSD,
+      maxEstimatedUSD: price
+        ? leaseReservationUSD(ttlSeconds, price.hourlyUSD)
+        : leaseExtensionReservationUSD(
+            { ...lease, maxEstimatedUSD: existingReservationUSD },
+            ttlSeconds,
+          ),
     };
     // Replace this lease's reservation in admission rather than charging it twice.
     const admission = await this.mergedLeaseAdmissionState(lease, now, access, lease.id, storage);
     const error = enforceBudgetLimitUsage(
       admission.costUsage,
-      candidate,
+      { ...(price ?? lease), ...replacement },
       costLimits(this.env),
       existingReservationUSD,
     );
     if (error) return error;
-    lease.ttlSeconds = ttlSeconds;
-    lease.maxEstimatedUSD = candidate.maxEstimatedUSD;
-    if (reservation) {
-      await storage.put(providerAccessKey(lease.id), {
-        ...reservation,
-        ttlSeconds,
-        maxEstimatedUSD: candidate.maxEstimatedUSD,
-      });
-    }
+    Object.assign(lease, replacement);
+    if (reservation)
+      await storage.put(providerAccessKey(lease.id), { ...reservation, ...replacement });
     return "";
   }
 
@@ -20729,7 +21809,7 @@ export class FleetCoordinator {
         if (toTTL <= fromTTL)
           return json({ error: "lease_extension_not_advancing" }, { status: 409 });
         const now = new Date();
-        const budgetError = await this.admitLeaseExtension(storage, lease, toTTL, now);
+        const budgetError = await this.replaceLeaseReservation(storage, lease, toTTL, now);
         if (budgetError)
           return json(
             { error: "lease_extension_budget_exceeded", message: budgetError },
@@ -20927,24 +22007,39 @@ export class FleetCoordinator {
     const costUsage = createCostLimitUsage(candidate, now);
     const addLease = (lease: LeaseRecord) => {
       this.applyCurrentLeasePolicy(lease);
-      if (lease.id !== excludedLeaseID) {
-        addLeaseToCostLimitUsage(costUsage, lease, now);
-      }
       if (leaseIsLive(lease) || leaseOwnsAWSSSHAccess(lease)) {
         accessLeases.push(lease);
       }
+      return lease.id === excludedLeaseID
+        ? undefined
+        : addLeaseToCostLimitUsage(costUsage, lease, now);
     };
-    for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
-      prefix: "lease:",
-      limit: storageRecordScanBatchSize,
-      noCache: true,
-    })) {
+    const visit = (lease: LeaseRecord) => {
       const access = providerAccessByID.get(lease.id);
       if (access) {
         // Access reservations own capacity; the canonical lease owns accounting audit history.
         access.accountingResolutions = lease.accountingResolutions ?? [];
-      } else {
-        addLease(lease);
+        return undefined;
+      }
+      return addLease(lease);
+    };
+    if (this.state.admissionHistory) {
+      const overrides = new Set(providerAccessByID.keys());
+      if (excludedLeaseID) overrides.add(excludedLeaseID);
+      await this.state.admissionHistory.visit(
+        storage,
+        costUsage,
+        overrides,
+        leaseOwnsAWSSSHAccess,
+        visit,
+      );
+    } else {
+      for await (const [, lease] of coordinatorStorageEntries<LeaseRecord>(storage, {
+        prefix: "lease:",
+        limit: storageRecordScanBatchSize,
+        noCache: true,
+      })) {
+        visit(lease);
       }
     }
     for (const lease of providerAccessByID.values()) {
@@ -21001,6 +22096,19 @@ export class FleetCoordinator {
       },
       options,
     );
+  }
+
+  // The caller keeps the lifecycle lock throughout the ownership check.
+  // Direct routes such as lease attachment can still run between pages.
+  private async visitOrphanSweepLeases(visitor: (lease: LeaseRecord) => void): Promise<void> {
+    for await (const page of coordinatorStoragePages<LeaseRecord>(
+      this.state.storage,
+      { prefix: "lease:", limit: storageRecordScanBatchSize, noCache: true },
+      // Limit the extra time spent holding the lifecycle lock.
+      storagePageYield(16),
+    )) {
+      for (const lease of page.values()) visitor(this.applyCurrentLeasePolicy(lease));
+    }
   }
 
   private async visitLeaseRecords(
@@ -21239,19 +22347,51 @@ export class FleetCoordinator {
 
   private async recentRuns(
     limit: number,
+    possible: (run: RunHint) => boolean,
     accept: (run: RunRecord) => Promise<boolean>,
+    state = "",
+    query = "",
   ): Promise<RunRecord[]> {
-    const recent: RunRecord[] = [];
-    await this.visitStorageRecords<RunRecord>(
-      "run:",
-      async (run) => {
-        if (await accept(run)) {
-          retainRecentRun(recent, run, limit);
+    if (!limit) return [];
+    const history = this.state.runHistory;
+    type Observe = (run: RunRecord, key: string) => void;
+    const walk = async (observe?: Observe, ids?: string[]) => {
+      const recent: RunRecord[] = [];
+      const counters = historyCounters();
+      if (counters && !ids) counters.scans++;
+      const pages = ids
+        ? runCandidatePages(this.state.storage, ids)
+        : coordinatorStoragePages<RunRecord>(
+            this.state.storage,
+            {
+              prefix: "run:",
+              limit: storageRecordScanBatchSize,
+              noCache: true,
+              allowConcurrency: true,
+            },
+            storagePageYield(),
+          );
+      for await (const page of pages) {
+        if (counters && !ids) {
+          counters.pages++;
+          counters.rows += page.size;
         }
-      },
-      { allowConcurrency: true },
-    );
-    return recent;
+        for (const [key, run] of page) {
+          observe?.(run, key);
+          // Pages arrive in canonical key order. Later ties cannot displace
+          // an already accepted row. Avoid attribution I/O for older rows.
+          if (recent.length === limit && recent.at(-1)!.startedAt.localeCompare(run.startedAt) >= 0)
+            continue;
+          if (!possible(run)) continue;
+          // oxlint-disable-next-line no-await-in-loop -- a legacy candidate can require attribution repair.
+          if (await accept(run)) retainRecentRun(recent, run, limit);
+        }
+      }
+      return recent;
+    };
+    return history
+      ? history.recent(this.state.storage, limit, possible, accept, walk, state, query)
+      : walk();
   }
 
   private async pruneTerminalRuns(): Promise<void> {
@@ -21275,7 +22415,12 @@ export class FleetCoordinator {
     for (const [key, run] of page) {
       lastScanned = key;
       const terminalAt = terminalRunTimestamp(run);
-      if (key === runKey(run.id) && terminalAt !== undefined && terminalAt <= cutoff) {
+      if (
+        !run.logIncidentHold &&
+        key === runKey(run.id) &&
+        terminalAt !== undefined &&
+        terminalAt <= cutoff
+      ) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- each run and its artifacts are removed before advancing the maintenance cursor.
         await this.deleteTerminalRun(run.id, cutoff);
         deleted += 1;
@@ -21291,6 +22436,23 @@ export class FleetCoordinator {
     } else {
       await this.state.storage.delete(runPruneCursorKey);
     }
+  }
+
+  private async adminRunLogHold(id: string, place: boolean): Promise<Response> {
+    if (!/^run_(?:[0-9a-f]{12}|[0-9a-f]{32})$/.test(id)) return notFound();
+    const hold = await this.state.storage.transaction(async (storage) => {
+      const run = await storage.get<RunRecord>(runKey(id));
+      if (
+        !run ||
+        run.id !== id ||
+        // Legacy attribution can require scanning event bodies. Keep this route metadata-only.
+        (this.hasRuntimeAdapterRequesterRestrictions() && !run.leaseIDs) ||
+        (await this.runRequesterIsRestricted(run, storage))
+      )
+        return undefined;
+      return this.runLogStorage().incidentHold(storage, run, place);
+    });
+    return hold ? json(hold, { status: place && !hold.held ? 409 : 200 }) : notFound();
   }
 
   private async deleteTerminalRun(runID: string, cutoff: number): Promise<void> {
@@ -21398,7 +22560,7 @@ export class FleetCoordinator {
     return { runners: candidates.map(({ runner }) => runner), truncated };
   }
 
-  private async runEvents(runID: string, after = 0, limit = 500): Promise<RunEventRecord[]> {
+  private async storedRunEvents(runID: string, after = 0, limit = 500): Promise<RunEventRecord[]> {
     if (limit <= 0 || after >= Number.MAX_SAFE_INTEGER) return [];
     const events = await this.state.storage.list<RunEventRecord>({
       prefix: runEventPrefix(runID),
@@ -21409,6 +22571,34 @@ export class FleetCoordinator {
     return [...events.values()];
   }
 
+  private async visibleRunEvents(
+    runID: string,
+    events: RunEventRecord[],
+    admin: boolean,
+  ): Promise<RunEventRecord[]> {
+    if (admin || !events.some(isConsoleOutputEvent)) return events;
+    // Grant validation, replay, or a post-commit broadcast can outlast the log payload.
+    return (await this.runOutputRetained(runID)) ? events : expiredConsoleEvents(events);
+  }
+
+  private async runOutputRetained(id: string): Promise<boolean> {
+    const current = await this.getRun(id);
+    return Boolean(current && !current.logEvicted);
+  }
+
+  private async visibleCommittedEvent(run: RunRecord, event: RunEventRecord, admin: boolean) {
+    if (admin || !isConsoleOutputEvent(event)) return event;
+    if (run.logEvicted) return withoutConsoleOutput(event, "expired");
+    try {
+      return (await this.runOutputRetained(run.id))
+        ? event
+        : withoutConsoleOutput(event, "expired");
+    } catch {
+      // A failed projection must not invite a duplicate legacy POST after the event committed.
+      return withoutConsoleOutput(event, "unavailable");
+    }
+  }
+
   private leaseVisibleToRequest(lease: LeaseRecord, request: Request, admin: boolean): boolean {
     return this.leaseAccessRole(lease, request, admin) !== undefined;
   }
@@ -21417,10 +22607,11 @@ export class FleetCoordinator {
     request: Request,
     lease: LeaseRecord | undefined,
   ): boolean {
-    if (isAdminRequest(request)) {
-      return true;
-    }
-    return Boolean(lease && this.leaseVisibleToRequest(lease, request, false));
+    if (!lease && this.hasRuntimeAdapterRequesterRestrictions()) return false;
+    if (lease && this.leaseRequesterIsRestricted(lease)) return false;
+    return lease
+      ? this.leaseVisibleToRequest(lease, request, isAdminRequest(request))
+      : isAdminRequest(request);
   }
 
   private leaseManageableByRequest(lease: LeaseRecord, request: Request, admin: boolean): boolean {
@@ -21491,7 +22682,7 @@ export class FleetCoordinator {
       pond: lease.pond,
       exposedPorts: lease.exposedPorts,
       market: lease.market,
-      keep: lease.keep,
+      keep: leaseHasEffectiveKeep(lease),
       ttlSeconds: lease.ttlSeconds,
       idleTimeoutSeconds: lease.idleTimeoutSeconds,
       estimatedHourlyUSD: lease.estimatedHourlyUSD,
@@ -21709,6 +22900,8 @@ export class FleetCoordinator {
     request: Request,
     admin: boolean,
   ): "owner" | LeaseShareRole | "device" | undefined {
+    const requester = this.adapterRequesterAccess(lease.runtimeAdapterID, request);
+    if (requester !== undefined) return requester ? "owner" : undefined;
     const role = this.leaseAccessRoleForPrincipal(lease, {
       owner: requestOwner(request),
       org: requestOrg(request, this.env),
@@ -21721,6 +22914,8 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     principal: { owner: string; org: string; admin: boolean },
   ): "owner" | LeaseShareRole | undefined {
+    // Legacy bridge grants do not carry the current authenticated request.
+    if (this.adapterRequesterAccess(lease.runtimeAdapterID) === false) return undefined;
     if (principal.admin) {
       return "owner";
     }
@@ -21743,15 +22938,57 @@ export class FleetCoordinator {
     return undefined;
   }
 
-  private runWritableByRequest(run: RunRecord, request: Request): boolean {
+  private async runRequesterIsRestricted(
+    run: RunRecord,
+    storage: CoordinatorStorageView = this.state.storage,
+  ): Promise<boolean> {
+    if (!this.hasRuntimeAdapterRequesterRestrictions()) return false;
+    const ids = new Set(run.leaseIDs);
+    if (validLeaseID(run.leaseID)) ids.add(run.leaseID);
+    // Older rows can carry previous lease IDs only in retained run events.
+    if (!run.leaseIDs) {
+      for await (const [, event] of coordinatorStorageEntries<RunEventRecord>(storage, {
+        prefix: runEventPrefix(run.id),
+        limit: storageRecordScanBatchSize,
+      })) {
+        if (validLeaseID(event.leaseID)) ids.add(event.leaseID);
+      }
+    }
+    for (const id of ids) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Read only until the first restricted lease.
+      const lease = await this.getLeaseFrom(storage, id);
+      if (lease && this.leaseRequesterIsRestricted(lease)) return true;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Bind missing or replaced historical rows to their exact marker.
+      if (await runtimeAdapterRequesterLeaseIsRestricted(storage, id)) return true;
+    }
+    return false;
+  }
+
+  private runPrincipalCanWrite(run: RunRecord, request: Request): boolean {
     return (
       isAdminRequest(request) ||
       (run.owner === requestOwner(request) && run.org === requestOrg(request, this.env))
     );
   }
 
-  private runReadableToRequest(run: RunRecord, request: Request, lease?: LeaseRecord): boolean {
-    if (this.runWritableByRequest(run, request)) {
+  private async runWritableByRequest(
+    run: RunRecord,
+    request: Request,
+    storage?: CoordinatorStorageView,
+  ): Promise<boolean> {
+    return (
+      this.runPrincipalCanWrite(run, request) &&
+      !(await this.runRequesterIsRestricted(run, storage))
+    );
+  }
+
+  private async runReadableToRequest(
+    run: RunRecord,
+    request: Request,
+    lease?: LeaseRecord,
+  ): Promise<boolean> {
+    if (await this.runRequesterIsRestricted(run)) return false;
+    if (this.runPrincipalCanWrite(run, request)) {
       return true;
     }
     const owner = requestOwner(request);
@@ -21809,7 +23046,7 @@ export class FleetCoordinator {
     }
   }
 
-  private runReferencesLease(run: RunRecord, leaseID: string): boolean {
+  private runReferencesLease(run: RunHint, leaseID: string): boolean {
     return run.leaseID === leaseID || run.leaseIDs?.includes(leaseID) === true;
   }
 
@@ -21865,6 +23102,7 @@ export class FleetCoordinator {
     lease: LeaseRecord,
     attachment: Extract<BridgeAttachment, { kind: "control" }>,
   ): boolean {
+    if (this.adapterRequesterAccess(lease.runtimeAdapterID) === false) return false;
     return Boolean(
       attachment.admin ||
       (lease.owner === attachment.owner && sameOrgIdentityKey(lease.org, attachment.org)),
@@ -21979,7 +23217,8 @@ export class FleetCoordinator {
     const now = new Date().toISOString();
     const committed = await this.state.storage.transaction(async (storage) => {
       const run = await storage.get<RunRecord>(runKey(runID));
-      if (!run || !this.runWritableByRequest(run, request)) return { kind: "missing" as const };
+      if (!run || !(await this.runWritableByRequest(run, request, storage)))
+        return { kind: "missing" as const };
       const identityKey = id ? `runevent-id:${runID}:${id}` : undefined;
       if (identityKey) {
         const retained = await storage.get<{ seq: number; fingerprint: string }>(identityKey);
@@ -21995,7 +23234,11 @@ export class FleetCoordinator {
         const lease = validLeaseID(input.leaseID)
           ? await this.getLeaseFrom(storage, input.leaseID)
           : undefined;
-        if (!lease || !this.leaseManageableByRequest(lease, request, isAdminRequest(request))) {
+        if (
+          !lease ||
+          this.leaseRequesterIsRestricted(lease) ||
+          !this.leaseManageableByRequest(lease, request, isAdminRequest(request))
+        ) {
           return { kind: "missing" as const };
         }
       }
@@ -22025,7 +23268,12 @@ export class FleetCoordinator {
       return json({ error: "run_event_id_conflict" }, { status: 409 });
     if (committed.kind === "committed")
       await this.broadcastRunEvent(committed.run, committed.event);
-    return json({ event: committed.event }, { status: committed.kind === "committed" ? 201 : 200 });
+    const event = await this.visibleCommittedEvent(
+      committed.run,
+      committed.event,
+      isAdminRequest(request),
+    );
+    return json({ event }, { status: committed.kind === "committed" ? 201 : 200 });
   }
 
   private async listProviderMachinesSafe(provider: Provider): Promise<ProviderMachine[]> {
@@ -22037,6 +23285,7 @@ export class FleetCoordinator {
   }
 
   private async broadcastRunEvent(run: RunRecord, event: RunEventRecord): Promise<void> {
+    if (!this.controlSockets.size || (await this.runRequesterIsRestricted(run))) return;
     for (const [clientID, socket] of this.controlSockets) {
       if (socket.readyState !== WebSocket.OPEN) {
         continue;
@@ -22063,6 +23312,8 @@ export class FleetCoordinator {
       if (!(await this.activeBridgeGrantIsCurrent(socket, attachment))) {
         continue;
       }
+      // oxlint-disable-next-line eslint/no-await-in-loop -- retention can change during each grant check.
+      const visible = await this.visibleCommittedEvent(run, event, attachment.admin === true);
       if (socket.readyState !== WebSocket.OPEN || !this.bridgeSocketIsCurrent(socket, attachment))
         continue;
       try {
@@ -22075,7 +23326,7 @@ export class FleetCoordinator {
       sendControl(socket, {
         type: "run_events",
         runID: run.id,
-        events: [event],
+        events: [visible],
         nextSeq: event.seq,
       });
     }
@@ -22515,6 +23766,9 @@ export class FleetCoordinator {
       const released = await this.state.provisioning.commitAndWake(async (transaction) => {
         const latest = await this.getLeaseFrom(transaction, current.id);
         if (!latest || !sameLeaseReleaseIdentity(latest, current)) return undefined;
+        // Retention eligibility can change while waiting for either commit path.
+        if (!options.deleteServer && this.blocksRetainedRelease(latest))
+          throw new LeaseReleaseResolutionConflictError();
         return cancelProvisioningOperation(transaction, latest, Date.now(), options);
       });
       if (released) {
@@ -22598,6 +23852,8 @@ export class FleetCoordinator {
         throw new LeaseReleaseResolutionConflictError();
       }
       const current = stored ?? structuredClone(lease);
+      if (!options.deleteServer && this.blocksRetainedRelease(current))
+        throw new LeaseReleaseResolutionConflictError();
       if (current.runtimeAdapterDeleteRequestedAt) {
         return { cleanup: false as const, blocked: true as const, lease: current };
       }
@@ -22770,6 +24026,7 @@ export class FleetCoordinator {
 export class FleetDurableObject extends FleetCoordinator implements DurableObject {
   private readonly runtime: CloudflareCoordinatorRuntime;
   private readonly bodyRequests = new AsyncMutex();
+  private readonly deploymentVersion: Env["CF_VERSION_METADATA"];
 
   constructor(
     state: DurableObjectState,
@@ -22781,11 +24038,23 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
     const runtime = new CloudflareCoordinatorRuntime(state);
     super(runtime, env, testProviders, {}, coordinatorGeneration, admissionDeadlineMs);
     this.runtime = runtime;
+    this.deploymentVersion = env.CF_VERSION_METADATA;
     this.startCapacityIndexRecovery();
   }
 
   override async fetch(request: Request): Promise<Response> {
-    return withRunTiming(request, "fleet", () => this.fetchQueued(request));
+    // Observe this object's binding before bridge preparation or maintenance.
+    if (request.method === "GET" && request.url === "https://crabbox.internal/v1/health") {
+      const version = this.deploymentVersion;
+      return json({
+        ok: true,
+        fleet: fleetID,
+        version: version && { id: version.id, tag: version.tag },
+      });
+    }
+    return withRunTiming(request, "fleet", () =>
+      withHistoryDiagnostics(request, () => this.fetchQueued(request)),
+    );
   }
 
   private async fetchQueued(request: Request): Promise<Response> {
@@ -22806,7 +24075,7 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
       } catch (error) {
         const failure = runEventAppendFailureResponse(request);
         if (failure) {
-          logDurableObjectFailure(error, request);
+          logDurableObjectFailure(error, "run_event_buffer", request.method);
           return failure;
         }
         throw error;
@@ -22825,6 +24094,8 @@ export class FleetDurableObject extends FleetCoordinator implements DurableObjec
 class CreateAttemptConflictError extends Error {}
 
 class LeaseReleaseResolutionConflictError extends Error {}
+
+class ImageQualificationError extends Error {}
 
 class LeaseProviderIdentityMismatchError extends Error {}
 
@@ -24445,6 +25716,18 @@ async function runtimeAdapterDeleteDispatchSafeToClear(
     .json()
     .catch(() => undefined);
   return !["adapter_timeout", "adapter_unavailable"].includes(runtimeAdapterErrorCode(body) ?? "");
+}
+
+function runtimeAdapterDeleteCompletionMatches(
+  lease: LeaseRecord,
+  completion: RuntimeAdapterDeleteCompletion,
+): boolean {
+  return (
+    isRegisteredLease(lease) &&
+    lease.runtimeAdapterID === completion.adapterID &&
+    lease.runtimeAdapterWorkspaceID === completion.workspaceID &&
+    lease.runtimeAdapterRegistrationID === completion.registrationID
+  );
 }
 
 function runtimeAdapterDeleteCompletion(
@@ -26422,8 +27705,6 @@ function copyBridgeGrant(principal: CachedBridgeGrant): CachedBridgeGrant {
   };
 }
 
-type AdminGrantEnv = Pick<Env, "CRABBOX_ADMIN_TOKEN" | "CRABBOX_GITHUB_ADMIN_OWNERS">;
-
 interface AdminGrantValidation {
   env: AdminGrantEnv;
   adminTokenHash?: string;
@@ -26698,6 +27979,27 @@ function providerFromQuery(value: string | null): Provider | undefined {
     return provider;
   }
   return undefined;
+}
+
+function hasMonthlyBudget(limits: CostLimits): boolean {
+  return (
+    limits.maxMonthlyUSD > 0 || limits.maxMonthlyUSDPerOwner > 0 || limits.maxMonthlyUSDPerOrg > 0
+  );
+}
+
+function keepAuthorizedPrice(
+  lease: LeaseRecord,
+  server: Pick<ProviderMachine, "serverType" | "region">,
+  env: Env,
+): boolean {
+  if (lease.pricingFallback?.maxHourlyUSD) return true;
+  return (
+    !lease.pricingFallback &&
+    lease.maxEstimatedUSD > 0 &&
+    lease.serverType === server.serverType &&
+    (!server.region || server.region === lease.region) &&
+    hasMonthlyBudget(costLimits(env))
+  );
 }
 
 function providerRegionForConfig(config: LeaseConfig): string | undefined {
@@ -26994,7 +28296,17 @@ function isCreateRetirementPreview(request: Request): boolean {
   );
 }
 
+function isRunLogHoldRoute(method: string, parts: string[]): boolean {
+  return (
+    (method === "GET" || method === "PUT") &&
+    parts.length === 5 &&
+    parts.slice(0, 3).join("/") === "v1/admin/runs" &&
+    parts[4] === "log-hold"
+  );
+}
+
 function isAdminRoute(method: string, parts: string[]): boolean {
+  if (isRunLogHoldRoute(method, parts)) return true;
   if (method === "GET" && parts.join("/") === "v1/admin/retained-reconcile") return true;
   if (method === "GET" && parts.join("/") === "v1/pool") {
     return true;
@@ -28014,6 +29326,36 @@ const MAX_RESULT_FAILURES = 100;
 const MAX_RESULT_STRING_BYTES = 4096;
 const MAX_EVENT_STRING_BYTES = 16 * 1024;
 
+function runLogEvictionMessage(reason: NonNullable<RunRecord["logEvicted"]>): string {
+  return reason === "storage_pressure"
+    ? "log evicted under storage pressure\n"
+    : "log expired under retention policy\n";
+}
+
+function expiredConsoleEvents(events: RunEventRecord[]): RunEventRecord[] {
+  return events.map((event) =>
+    isConsoleOutputEvent(event) ? withoutConsoleOutput(event, "expired") : event,
+  );
+}
+
+function withoutConsoleOutput(
+  event: RunEventRecord,
+  reason: "expired" | "unavailable",
+): RunEventRecord {
+  const visible = { ...event, message: `[output ${reason}]\n` };
+  delete visible.data;
+  return visible;
+}
+
+function isConsoleOutputEvent(event: RunEventRecord): boolean {
+  return (
+    event.stream === "stdout" ||
+    event.stream === "stderr" ||
+    event.type === "stdout" ||
+    event.type === "stderr"
+  );
+}
+
 function boundedRunEvent(
   runID: string,
   seq: number,
@@ -28131,6 +29473,24 @@ function runAdmissionFingerprint(input: RunCreateRequest): Promise<string> {
       sanitizeRunLabel(input.label) ?? "",
     ]),
   );
+}
+
+function sanitizeRunSource(value: unknown): RunSource | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { repository, head } = value as RunSource;
+  const safeRepository =
+    typeof repository === "string" &&
+    /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repository)
+      ? repository.toLowerCase()
+      : undefined;
+  const safeHead =
+    typeof head === "string" && /^[a-f0-9]{40}$/i.test(head) ? head.toLowerCase() : undefined;
+  return safeRepository || safeHead
+    ? {
+        ...(safeRepository ? { repository: safeRepository } : {}),
+        ...(safeHead ? { head: safeHead } : {}),
+      }
+    : undefined;
 }
 
 function sanitizeRunLabel(value: unknown): string | undefined {
@@ -28552,7 +29912,7 @@ function pinnedHostConflict(config: LeaseConfig, leases: LeaseRecord[]): Respons
       (!lease.region || lease.region === providerRegionForConfig(config)) &&
       (leaseIsLive(lease) ||
         (!leaseProviderCleanupConfirmed(lease) &&
-          (lease.keep ||
+          (leaseHasEffectiveKeep(lease) ||
             lease.releaseDeletesServer === false ||
             Boolean(lease.cloudID) ||
             lease.provisioningResourceMayExist === true))),
@@ -28704,6 +30064,7 @@ export function leaseNeedsCleanup(lease: LeaseRecord, now: number): boolean {
   if (lease.state === "released" && lease.releaseDeletesServer === false) {
     return false;
   }
+  if (keyCleanupWaitsForProvisioning(lease)) return false;
   return Boolean(
     !leaseIsLive(lease) &&
     ((lease.cloudID && (lease.cleanupError || lease.cleanupStartedAt)) ||
@@ -28972,6 +30333,16 @@ export function leaseMayNeedInterruptedProvisioningRecovery(lease: LeaseRecord):
   );
 }
 
+function keyCleanupWaitsForProvisioning(lease: LeaseRecord): boolean {
+  if (lease.providerKeyCleanupPending !== true || leaseIsLive(lease)) return false;
+  const provider = managedLeaseProvider(lease);
+  return Boolean(
+    provider &&
+    coordinatorProviderSpec(provider).keyCleanupRequiresProvisioningRecovery &&
+    leaseMayNeedInterruptedProvisioningRecovery(lease),
+  );
+}
+
 function interruptedProvisioningRecoveryAt(
   lease: LeaseRecord,
   coordinatorGeneration: string,
@@ -29123,6 +30494,10 @@ export function nextLeaseAlarmTime(
         ? Math.min(expiresAt, deleteAlarm)
         : deleteAlarm,
     );
+  }
+  // A pending key must not wake a terminal lease ahead of its recovery window.
+  if (keyCleanupWaitsForProvisioning(lease)) {
+    return interruptedProvisioningAt;
   }
   if (lease.providerKeyCleanupPending && !lease.cleanupStartedAt) {
     const retryAt = Date.parse(lease.cleanupRetryAt ?? "");
@@ -29675,15 +31050,14 @@ function cloudOrphanSweepCandidate(
   activeCloudIDs: Set<string>,
   region: string,
   graceSeconds: number,
+  keptPolicy: "skip" | "report-expired" = "skip",
 ): CloudOrphanSweepCandidate | undefined {
   const cloudID = machine.cloudID || String(machine.id);
   if (activeCloudIDs.has(cloudID)) {
     return undefined;
   }
   const labels = machine.labels ?? {};
-  if (envFlagEnabled(labels["keep"])) {
-    return undefined;
-  }
+  const keep = envFlagEnabled(labels["keep"]);
   const leaseID = (labels["lease"] ?? "").trim();
   const activeLease = leaseID ? activeLeases.get(leaseID) : undefined;
   if (
@@ -29699,6 +31073,7 @@ function cloudOrphanSweepCandidate(
   const expiresAt = parseProviderLabelTime(labels["expires_at"]);
   const oldEnough = Number.isFinite(createdAt) && createdAt + graceMs <= now;
   const expired = Number.isFinite(expiresAt) && expiresAt + graceMs <= now;
+  if (keep && (keptPolicy === "skip" || !expired || activeLease)) return undefined;
   let reason = "";
   if (activeLease && oldEnough) {
     reason = "lease-cloud-mismatch";
@@ -29722,6 +31097,7 @@ function cloudOrphanSweepCandidate(
     ownership: "provider-tags-only",
     action: "reported",
   };
+  if (keep) candidate.keep = true;
   if (machine.host) {
     candidate.host = machine.host;
   }
@@ -29865,7 +31241,26 @@ interface ProviderProvisioningFailureEvidence {
   ownedKeyCleanupPending?: boolean;
 }
 
+interface ProviderRecoveryIdentity {
+  leaseID: string;
+  leaseCreatedAt: string;
+  dispatchStartedAt: string;
+  coordinatorGeneration: string;
+}
+
+export interface ProviderRecoveryContext {
+  hasOwner(
+    identity: ProviderRecoveryIdentity,
+    transaction?: CoordinatorStorageView,
+  ): Promise<boolean>;
+  commitWake(
+    dueAt: number | undefined,
+    write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+  ): Promise<boolean>;
+}
+
 export interface CloudProvider {
+  blocksRetainedRelease?(lease: LeaseRecord): boolean;
   // No I/O or state mutation.
   provisioningFailureEvidence?(
     context: ProviderProvisioningFailureContext,
@@ -29999,6 +31394,11 @@ export interface CloudProvider {
   recoverCheckpointImage?(
     checkpoint: CoordinatorCheckpointRecord,
   ): Promise<ProviderImage | undefined>;
+  checkpointDeletionHold?: CheckpointDeletionHold;
+  recoverCheckpointForks?(context: ProviderRecoveryContext): Promise<void>;
+  visitCheckpointForkWakes?(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void>;
   deleteCheckpointImage?(checkpoint: CoordinatorCheckpointRecord): Promise<void>;
   checkpointImageNeedsRefresh?(image: Pick<ProviderImage, "kind" | "state">): boolean;
   getImage(imageID: string, kind?: string): Promise<ProviderImage>;
@@ -30035,9 +31435,14 @@ export interface CloudProvider {
     availabilityZones?: string[],
   ): Promise<ProviderFastSnapshotRestore[]>;
   deleteSSHKey(name: string, leaseID: string): Promise<void>;
+  limitFallbackPrice?(
+    config: LeaseConfig,
+    hourlyUSD: number,
+  ): { config: LeaseConfig; maxUSD: number } | undefined;
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined>;
 }
 
@@ -30104,6 +31509,16 @@ interface ProviderLeaseCreateFinalization {
 }
 
 interface ProviderProvisioningContext {
+  dispatchIdentity?: Pick<
+    LeaseRecord,
+    "createdAt" | "provisioningRequestStartedAt" | "provisioningCoordinatorVersion"
+  >;
+  commitProviderWake?: (
+    dueAt: number,
+    callback: (transaction: CoordinatorStorageView) => Promise<void>,
+  ) => Promise<void>;
+  canAffordAny?: (candidates: LeaseConfig[], signal: AbortSignal) => Promise<boolean>;
+  reserveCandidate?: ReserveCandidate;
   providerScope?: string;
   sshIngressReconcile?: "authoritative" | "additive";
   allowEmptySSHIngress?: boolean;
@@ -30170,6 +31585,7 @@ export class HetznerProvider implements CloudProvider {
     leaseID: string,
     slug: string,
     owner: string,
+    provisioning?: ProviderProvisioningContext,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -30181,6 +31597,7 @@ export class HetznerProvider implements CloudProvider {
       leaseID,
       slug,
       owner,
+      provisioning?.reserveCandidate,
     );
     return { server: { ...this.client.toMachine(server), providerKey }, serverType };
   }
@@ -30434,6 +31851,7 @@ export class AzureProvider implements CloudProvider {
     leaseID: string,
     slug: string,
     owner: string,
+    provisioning?: ProviderProvisioningContext,
   ): Promise<{
     server: ProviderMachine;
     serverType: string;
@@ -30443,21 +31861,24 @@ export class AzureProvider implements CloudProvider {
     provisioningTiming?: LeaseProvisioningTiming;
   }> {
     const startedAt = Date.now();
-    return this.client.createServerWithFallback(config, leaseID, slug, owner).then((result) => {
-      const image = azureLeaseImageIdentity(
-        config,
-        config.azureSnapshot || this.client.resolvedImageForConfig(config),
-        result.server.region || config.azureLocation,
-      );
-      return {
-        ...result,
-        ...(image ? { image } : {}),
-        provisioningTiming: withProvisioningPhases({
-          requestMs: Date.now() - startedAt,
-          totalMs: Date.now() - startedAt,
-        }),
-      };
-    });
+    const reserve = provisioning?.reserveCandidate;
+    return this.client
+      .createServerWithFallback(config, leaseID, slug, owner, reserve)
+      .then((result) => {
+        const image = azureLeaseImageIdentity(
+          config,
+          config.azureSnapshot || this.client.resolvedImageForConfig(config),
+          result.server.region || config.azureLocation,
+        );
+        return {
+          ...result,
+          ...(image ? { image } : {}),
+          provisioningTiming: withProvisioningPhases({
+            requestMs: Date.now() - startedAt,
+            totalMs: Date.now() - startedAt,
+          }),
+        };
+      });
   }
 
   deleteServer(id: string): Promise<void> {
@@ -30937,7 +32358,22 @@ export class AzureProvider implements CloudProvider {
       serverType,
       promotedAt: new Date().toISOString(),
     };
-    await imageCatalogTransaction(this.storage, async (transaction) => {
+    const admission = this.env.CRABBOX_AZURE_SHARED_IMAGE_ADMISSION;
+    if (admission !== undefined) {
+      const observed = await this.getImage(imageID, "azure-os-disk-snapshot");
+      const qualification = await sharedImageQualification(admission, this.env, observed, promoted);
+      if (
+        !qualification ||
+        observed.provider !== "azure" ||
+        !image.resourceID ||
+        image.resourceID.toLowerCase() !== observed.resourceID?.toLowerCase() ||
+        image.immutableID !== observed.immutableID ||
+        (imageID !== observed.id && imageID.toLowerCase() !== observed.resourceID?.toLowerCase())
+      )
+        return imageQualificationRequired();
+      promoted.qualificationDigest = qualification;
+    }
+    return await imageCatalogTransaction(this.storage, async (transaction) => {
       const key = promotedAzureImageKey(promoted);
       const previous = await transaction.get<PromotedImageRecord>(key);
       if (
@@ -30948,8 +32384,8 @@ export class AzureProvider implements CloudProvider {
       }
       await transaction.put(key, promoted);
       await pinCheckpointPromotion(transaction, "azure", promoted, key, checkpoint);
+      return { image: promoted };
     });
-    return { image: promoted };
   }
 
   async retirePromotedImage(imageID: string, region?: string): Promise<number> {
@@ -31814,6 +33250,48 @@ async function recordAWSMacHostAllocations(
 }
 
 export class AWSProvider implements CloudProvider {
+  blocksRetainedRelease(lease: LeaseRecord): boolean {
+    // Dedicated Mac hosts have a separate release contract. Ordinary instances
+    // lose TTL cleanup on release, including when provisioning finishes later.
+    if (lease.target === "macos") return false;
+    const policy = lease.lifetimePolicy;
+    const disk = lease.awsOriginalRootDisk;
+    // An enforcement setting alone cannot stop Spot or unverified compute.
+    // Only transfer expiry to a successful stop check for the original disk.
+    return (
+      lease.state !== "active" ||
+      leaseNeedsCleanup(lease, Date.now()) ||
+      Boolean(this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) ||
+      lease.market === "spot" ||
+      Boolean(
+        lease.provisioningRequestStartedAt ||
+        lease.provisioningResourceMayExist ||
+        lease.cleanupError,
+      ) ||
+      !policy ||
+      policy.status !== undefined ||
+      !lifetimeEnforced(policy, this.env) ||
+      !Number.isFinite(lifetimeDeadline(policy)) ||
+      policy.readiness?.status !== "ready" ||
+      !disk ||
+      !this.originalDiskMatchesLease(lease, disk) ||
+      policy.readiness.identity !== [disk.instanceID, disk.volumeID, disk.deviceName].join(":")
+    );
+  }
+
+  private originalDiskMatchesLease(
+    lease: LeaseRecord,
+    disk: NonNullable<LeaseRecord["awsOriginalRootDisk"]>,
+  ): boolean {
+    return (
+      validAWSRootDiskIdentity(disk) &&
+      disk.leaseID === lease.id &&
+      disk.instanceID === lease.cloudID &&
+      disk.region === lease.region &&
+      disk.providerScope === lease.providerScope
+    );
+  }
+
   readonly recoveryIsAuthoritative = true;
   readonly supportsCleanupScopeRecovery = true;
 
@@ -32253,6 +33731,21 @@ export class AWSProvider implements CloudProvider {
   async prepareLeaseConfig(
     config: ReturnType<typeof leaseConfig>,
   ): Promise<ReturnType<typeof leaseConfig>> {
+    // Keep remains a client-local reuse choice. Strip it after replay checks so
+    // new brokered AWS VMs stay on the ordinary cleanup and orphan-sweep paths.
+    if (config.keep && config.target !== "macos") {
+      config = {
+        ...config,
+        keep: false,
+        keepSuppressed: true,
+        policyNotice: [
+          config.policyNotice,
+          "AWS lease policy ignores keep for the VM. The active lease remains reusable until expiry.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
+    }
     if (
       config.awsAMI ||
       this.env.CRABBOX_AWS_AMI?.trim() ||
@@ -32627,6 +34120,104 @@ export class AWSProvider implements CloudProvider {
     }
   }
 
+  private transientAMILifecycle(
+    leaseID: string,
+    accountID: string,
+    region: string,
+    operationClient: EC2SpotClient,
+    provisioning: ProviderProvisioningContext,
+  ): AWSTransientAMILifecycle {
+    const { dispatchIdentity: dispatch, commitProviderWake } = provisioning;
+    if (
+      !dispatch?.provisioningRequestStartedAt ||
+      !dispatch.provisioningCoordinatorVersion ||
+      !commitProviderWake
+    ) {
+      throw new Error("AWS transient AMI registration requires a persisted dispatch identity");
+    }
+    const scope = { accountID, region };
+    const identity = {
+      ...scope,
+      leaseID,
+      leaseCreatedAt: dispatch.createdAt,
+      dispatchStartedAt: dispatch.provisioningRequestStartedAt,
+      coordinatorGeneration: dispatch.provisioningCoordinatorVersion,
+    };
+    const keyFor = (registration: AWSTransientAMIRegistration) =>
+      awsTransientAMIKey({ ...scope, ...registration });
+    return {
+      reserve: async (registration) => {
+        const record = {
+          ...identity,
+          ...registration,
+          retryAt: Date.now() + awsTransientAMISettleMs,
+        };
+        await commitProviderWake(record.retryAt, async (transaction) => {
+          const lease = await transaction.get<LeaseRecord>(leaseKey(leaseID));
+          if (
+            !lease ||
+            lease.provider !== "aws" ||
+            lease.state !== "provisioning" ||
+            lease.createdAt !== record.leaseCreatedAt ||
+            lease.provisioningRequestStartedAt !== record.dispatchStartedAt ||
+            lease.provisioningCoordinatorVersion !== record.coordinatorGeneration ||
+            awsProviderScopeAccount(lease.providerScope) !== accountID ||
+            Date.parse(lease.expiresAt) <= Date.now()
+          ) {
+            throw new CreateAttemptCanceledError();
+          }
+          const resource = await transaction.get<CoordinatorCheckpointResourceClaim>(
+            checkpointResourceKey("aws", scope, "aws-ebs-snapshot", registration.snapshotID),
+          );
+          if (resource || lease.checkpointID) {
+            const checkpoint = resource
+              ? await transaction.get<CoordinatorCheckpointRecord>(
+                  checkpointKey(resource.checkpointID),
+                )
+              : undefined;
+            if (
+              !checkpoint ||
+              checkpoint.state !== "ready" ||
+              checkpoint.generation !== resource?.generation ||
+              (lease.checkpointID && lease.checkpointID !== checkpoint.id)
+            ) {
+              throw new CheckpointError(
+                "checkpoint_in_use",
+                "AWS checkpoint cannot accept a transient AMI registration",
+              );
+            }
+          }
+          const key = awsTransientAMIKey(record);
+          if (await transaction.get(key)) {
+            throw new Error("AWS transient AMI registration already reserved");
+          }
+          await transaction.put(key, record);
+        });
+      },
+      capture: async (registration, imageID) => {
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (!current || (current.imageID && current.imageID !== imageID)) {
+            throw new Error("AWS transient AMI registration reservation changed");
+          }
+          await transaction.put(key, { ...current, imageID });
+        });
+      },
+      complete: async (registration, imageID) => {
+        const image = await operationClient.findTransientAMI(registration, accountID, imageID);
+        if (image && !image.deregistered) return;
+        const key = keyFor(registration);
+        await this.storage.transaction(async (transaction) => {
+          const current = await transaction.get<AWSTransientAMIRecord>(key);
+          if (current && (!current.imageID || current.imageID === imageID)) {
+            await transaction.delete(key);
+          }
+        });
+      },
+    };
+  }
+
   async createServerWithFallback(
     config: ReturnType<typeof leaseConfig>,
     leaseID: string,
@@ -32641,7 +34232,9 @@ export class AWSProvider implements CloudProvider {
     image?: LeaseImageIdentity;
     provisioningTiming?: LeaseProvisioningTiming;
   }> {
-    const regions = awsRegionCandidates(config, this.env, this.region);
+    const regions = config.awsSpotMaxPriceUSD
+      ? [config.awsRegion]
+      : awsRegionCandidates(config, this.env, this.region);
     const withLeaseAccess = provisioning?.withLeaseAccess;
     const providerScope = provisioning?.providerScope;
     const recordedAccount = awsProviderScopeAccount(providerScope);
@@ -32699,7 +34292,22 @@ export class AWSProvider implements CloudProvider {
               owner,
               {
                 ...ingressOptions,
+                ...(provisioning.canAffordAny ? { canAffordAny: provisioning.canAffordAny } : {}),
+                ...(provisioning.reserveCandidate
+                  ? { reserveCandidate: provisioning.reserveCandidate }
+                  : {}),
                 vpcCache: new AWSVPCCache(this.storage, authenticatedAccount, region),
+                ...(config.awsSnapshot
+                  ? {
+                      transientAMIs: this.transientAMILifecycle(
+                        leaseID,
+                        authenticatedAccount,
+                        region,
+                        operationClient,
+                        provisioning,
+                      ),
+                    }
+                  : {}),
                 onOwnedKeyCleanupRequired: async (existingKey: boolean) => {
                   await provisioning.onProviderKeyCleanupPending?.(existingKey);
                   ownedKeyRequiresCleanup = true;
@@ -32913,7 +34521,10 @@ export class AWSProvider implements CloudProvider {
         }
         let regionError = error;
         let message = error instanceof Error ? error.message : String(error);
-        const retryableRegionFailure = isRetryableAWSRegionProvisioningError(message);
+        const retryableRegionFailure =
+          isRetryableAWSRegionProvisioningError(message) ||
+          (error instanceof ProvisioningAttemptsError &&
+            error.attempts.at(-1)?.category === "budget");
         if (retryableRegionFailure && cleanupRegionalKey) {
           try {
             // Region-scoped key pairs must not survive a failed attempt when fallback advances.
@@ -32961,7 +34572,11 @@ export class AWSProvider implements CloudProvider {
     server: ProviderMachine,
     attempts: ProvisioningAttempt[],
   ): Promise<ProviderLeaseCreateFinalization> {
-    const nextConfig = server.region ? { ...config, awsRegion: server.region } : config;
+    const nextConfig: LeaseConfig = {
+      ...config,
+      awsRegion: server.region ?? config.awsRegion,
+      capacityMarket: lease.market === "on-demand" ? "on-demand" : config.capacityMarket,
+    };
     const nextLease: LeaseRecord = {
       ...lease,
       region: server.region ?? nextConfig.awsRegion,
@@ -33032,14 +34647,7 @@ export class AWSProvider implements CloudProvider {
         lease = { ...lease, cloudID: server.cloudID };
       }
       const disk = lease.awsOriginalRootDisk;
-      if (
-        disk &&
-        (!validAWSRootDiskIdentity(disk) ||
-          disk.leaseID !== lease.id ||
-          disk.instanceID !== lease.cloudID ||
-          disk.region !== lease.region ||
-          disk.providerScope !== lease.providerScope)
-      ) {
+      if (disk && !this.originalDiskMatchesLease(lease, disk)) {
         throw new ProviderResourceUnresolvedError(
           "original AWS root disk binding does not match lease",
         );
@@ -33160,14 +34768,7 @@ export class AWSProvider implements CloudProvider {
     await this.withLeaseOperation(async (session) => {
       const recordedAccount = await this.verifyLeaseOperationAuthority(lease, session);
       const disk = lease.awsOriginalRootDisk;
-      if (
-        disk &&
-        (!validAWSRootDiskIdentity(disk) ||
-          disk.leaseID !== lease.id ||
-          disk.instanceID !== lease.cloudID ||
-          disk.region !== lease.region ||
-          disk.providerScope !== lease.providerScope)
-      )
+      if (disk && !this.originalDiskMatchesLease(lease, disk))
         throw new ProviderResourceUnresolvedError(
           "original AWS root disk binding does not match lease",
         );
@@ -33527,6 +35128,41 @@ export class AWSProvider implements CloudProvider {
       );
     }
     return { ...image, accountID: identity.account };
+  }
+
+  recoverCheckpointForks(context: ProviderRecoveryContext): Promise<void> {
+    return new AWSTransientAMIMaintenance(this.env, this.storage, context).run();
+  }
+
+  visitCheckpointForkWakes(
+    visit: (dueAt: number, source: string, key: string) => void,
+  ): Promise<void> {
+    return visitAWSTransientAMIWakes(this.storage, (dueAt, key) =>
+      visit(dueAt, "aws-transient-ami", key),
+    );
+  }
+
+  async checkpointDeletionHold(
+    checkpoint: CoordinatorCheckpointRecord,
+    aliases: Parameters<CheckpointDeletionHold>[1],
+    transaction: CoordinatorStorageView,
+  ): Promise<string | undefined> {
+    const { accountID, region } = checkpoint.scope;
+    if (!accountID) return undefined;
+    const holds = await Promise.all(
+      aliases
+        .filter((alias) => alias.kind === "aws-ebs-snapshot")
+        .map(({ id }) =>
+          transaction.list({
+            prefix: awsTransientAMISnapshotPrefix(accountID, region, id),
+            limit: 1,
+            noCache: true,
+          }),
+        ),
+    );
+    return holds.some((hold) => hold.size > 0)
+      ? "Checkpoint has pending AMI cleanup. The coordinator retries cleanup automatically. Retry deletion after cleanup finishes."
+      : undefined;
   }
 
   async deleteCheckpointImage(checkpoint: CoordinatorCheckpointRecord): Promise<void> {
@@ -34104,8 +35740,10 @@ export class AWSProvider implements CloudProvider {
     const region = imageRegion || this.region;
     const provider =
       region === this.region ? this : new AWSProvider(this.env, region, this.storage);
-    const image = mergeAWSImageMetadata(await provider.getImage(imageID), metadata);
-    if (image.state !== "available") {
+    const publishes = !restorePrevious && !clearDefault;
+    const observed = !publishes && prior ? prior : await provider.getImage(imageID);
+    const image = mergeAWSImageMetadata(observed, metadata);
+    if (publishes && image.state !== "available") {
       return json(
         { error: "image_not_available", message: `image ${imageID} is ${image.state}` },
         { status: 409 },
@@ -34161,6 +35799,27 @@ export class AWSProvider implements CloudProvider {
       os: imageOS ?? "",
       region: effectiveRegion,
     };
+    const admission = this.env.CRABBOX_AWS_SHARED_IMAGE_ADMISSION;
+    let qualificationDigest: string | undefined;
+    if (publishes && admission !== undefined) {
+      if (observed.id !== imageID || observed.region !== region || observed.provider !== "aws")
+        return imageQualificationRequired();
+      qualificationDigest = await sharedImageQualification(
+        admission,
+        this.env,
+        observed,
+        nextScope,
+      );
+      if (!qualificationDigest) return imageQualificationRequired();
+    }
+    if (!publishes && fastSnapshotRestore)
+      return json(
+        {
+          error: "invalid_fast_snapshot_restore",
+          message: "Fast Snapshot Restore requires a new image promotion",
+        },
+        { status: 400 },
+      );
     if (restorePrevious) {
       const expectedAliases = promotedAWSImageDefaultAliases(nextScope);
       const restoredAliases = restorePrevious.aliases?.map(({ alias }) => alias) ?? [];
@@ -34218,6 +35877,50 @@ export class AWSProvider implements CloudProvider {
         return imagePromotionConflict(expectedCurrentInput, preflightConflict, promotionScope);
       }
     }
+    const restoreDigest = restorePrevious
+      ? await sha256Hex(canonicalJSONStringify(restorePrevious))
+      : undefined;
+    const qualifiedAliases = new Set<ImageDefaultAliasName>();
+    if (restorePrevious) {
+      const current = await promotedAWSImageDefault(this.storage, {
+        ...nextScope,
+        serverType: nextScope.serverType ?? "",
+      });
+      if (
+        (admission !== undefined || current?.rollbackDigest !== undefined) &&
+        current?.rollbackDigest !== restoreDigest
+      )
+        return imageQualificationRequired();
+      /* oxlint-disable eslint/no-await-in-loop -- Check up to three captured aliases against their original scopes. */
+      for (const { alias, key: slot } of promotedAWSImageDefaultAliases(nextScope)) {
+        const entry = restorePrevious.aliases!.find((saved) => saved.alias === alias)!;
+        if (admission === undefined || entry.state !== "present") continue;
+        const currentSlot = await this.storage.get<PromotedImageRecord>(slot);
+        if (!sameImageDefaultState(imageDefaultState(currentSlot), imageDefaultState(current)))
+          continue;
+        const saved = entry.image;
+        if (await awsImageRevisionRetired(this.storage, saved, effectiveRegion)) continue;
+        if (!saved.region) return imageQualificationRequired();
+        const adapter =
+          saved.region === this.region
+            ? this
+            : new AWSProvider(this.env, saved.region, this.storage);
+        try {
+          const priorImage = await adapter.getImage(saved.id);
+          if (
+            priorImage.provider !== "aws" ||
+            priorImage.id !== saved.id ||
+            !(await sharedImageQualification(admission, this.env, priorImage, saved))
+          )
+            return imageQualificationRequired();
+          qualifiedAliases.add(alias);
+        } catch (error) {
+          if (isProviderImageNotFound(error)) return imageQualificationRequired();
+          throw error;
+        }
+      }
+      /* oxlint-enable eslint/no-await-in-loop */
+    }
     const fastSnapshotRestores =
       fastSnapshotRestoreAvailabilityZones.length > 0
         ? await provider.enableFastSnapshotRestore(
@@ -34268,6 +35971,11 @@ export class AWSProvider implements CloudProvider {
           };
         }
         if (restorePrevious) {
+          if (
+            (admission !== undefined || currentDefault?.rollbackDigest !== undefined) &&
+            currentDefault?.rollbackDigest !== restoreDigest
+          )
+            throw new ImageQualificationError();
           await retireExpectedCatalogRevision(transaction, expectedCurrent);
           for (const { alias, key } of promotedAWSImageDefaultAliases(nextScope)) {
             // Restore only aliases still owned by this failed revision. A concurrent promotion
@@ -34295,8 +36003,11 @@ export class AWSProvider implements CloudProvider {
               await transaction.delete(key);
               continue;
             }
+            const restoredImage = priorAlias.image;
+            if (admission !== undefined && !qualifiedAliases.has(alias))
+              throw new ImageQualificationError();
             // oxlint-disable-next-line eslint/no-await-in-loop
-            await transaction.put(key, priorAlias.image);
+            await transaction.put(key, restoredImage);
             // oxlint-disable-next-line eslint/no-await-in-loop
             await pinCheckpointPromotion(transaction, "aws", priorAlias.image, key);
           }
@@ -34328,9 +36039,14 @@ export class AWSProvider implements CloudProvider {
           ...nextScope,
           promotedAt: await nextAWSImagePromotionTimestamp(transaction, imageID, effectiveRegion),
           revision: crypto.randomUUID(),
+          ...(qualificationDigest ? { qualificationDigest } : {}),
           ...(capabilities ? { capabilities } : {}),
           ...(catalogOnly && variantSelectors ? { catalogOnly: true, variantSelectors } : {}),
         };
+        if (!qualificationDigest) delete next.qualificationDigest;
+        delete next.rollbackDigest;
+        if (expectedCurrentInput?.state === "capture")
+          next.rollbackDigest = await sha256Hex(canonicalJSONStringify(receiptPrevious));
         await deletePromotedAWSImageRecords(transaction, imageID, ["image:aws:variant:"], {
           region: effectiveRegion,
         });
@@ -34360,6 +36076,7 @@ export class AWSProvider implements CloudProvider {
       }
       return promoted;
     } catch (error) {
+      if (error instanceof ImageQualificationError) return imageQualificationRequired();
       if (error instanceof InvalidImageCapabilitiesError) {
         return json(
           {
@@ -34377,17 +36094,24 @@ export class AWSProvider implements CloudProvider {
     await this.client.deleteSSHKey(name, leaseID);
   }
 
+  readonly limitFallbackPrice = limitSpotFallback;
+
   hourlyPriceUSD(
     serverType: string,
     config: ReturnType<typeof leaseConfig>,
+    signal?: AbortSignal,
   ): Promise<number | undefined> {
+    if (config.awsSpotMaxPriceUSD) return Promise.resolve(config.awsSpotMaxPriceUSD);
     // EC2 spot history is not an on-demand quote. Let cost accounting use an
     // explicit override or its conservative AWS fallback for on-demand leases.
     if (config.capacityMarket === "on-demand") return Promise.resolve(undefined);
     const region = config.awsRegion || this.region;
     const client = region === this.region ? this.client : new EC2SpotClient(this.env, region);
-    return cachedProviderPrice(this.env, ["aws", serverType, region, "spot"], () =>
-      client.hourlySpotPriceUSD(serverType),
+    return cachedProviderPrice(
+      this.env,
+      ["aws", serverType, region, "spot"],
+      () => client.hourlySpotPriceUSD(serverType),
+      signal,
     );
   }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -61,7 +60,7 @@ func dialCoordinatorControl(ctx context.Context, coord *CoordinatorClient) (*coo
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		return nil, err
+		return nil, HTTPRequestError("coordinator control", err)
 	}
 	return &coordinatorControlConn{conn: conn}, nil
 }
@@ -69,7 +68,7 @@ func dialCoordinatorControl(ctx context.Context, coord *CoordinatorClient) (*coo
 func coordinatorControlURL(baseURL string) (string, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil {
-		return "", err
+		return "", HTTPRequestError("coordinator control", err)
 	}
 	switch base.Scheme {
 	case "http":
@@ -118,69 +117,49 @@ func (c *coordinatorControlConn) read(ctx context.Context) (coordinatorControlMe
 	return msg, nil
 }
 
-func followRunControlWebSocket(ctx context.Context, coord *CoordinatorClient, runID string, after int, poll time.Duration, stdout, stderr io.Writer) (int, bool, bool, error) {
+func (r *attachReplay) followRunControlWebSocket(ctx context.Context, coord *CoordinatorClient, runID string, poll time.Duration) error {
 	control, err := dialCoordinatorControl(ctx, coord)
 	if err != nil {
-		if ctx.Err() != nil {
-			return after, false, false, ctx.Err()
-		}
-		return after, false, false, nil
+		return ctx.Err()
 	}
 	defer control.close()
-	nextAfter := after
-	if !subscribeRunControl(ctx, control, runID, nextAfter) {
-		return nextAfter, false, true, nil
+	if !subscribeRunControl(ctx, control, runID, r.after) {
+		return ctx.Err()
 	}
 	for {
 		readCtx, readCancel := context.WithTimeout(ctx, poll)
 		msg, err := control.read(readCtx)
 		readCancel()
 		if err != nil {
-			if ctx.Err() != nil {
-				return nextAfter, false, true, ctx.Err()
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				done, err := coordinatorRunDone(ctx, coord, runID)
-				if err != nil {
-					return nextAfter, false, true, err
-				}
-				if done {
-					return nextAfter, true, true, nil
-				}
-				continue
-			}
-			done, doneErr := coordinatorRunDone(ctx, coord, runID)
-			if doneErr != nil {
-				return nextAfter, false, true, doneErr
-			}
-			if done {
-				return nextAfter, true, true, nil
-			}
-			return nextAfter, false, true, nil
+			// A read deadline also closes the socket. Resume over HTTP unless
+			// the caller canceled the entire operation.
+			return ctx.Err()
 		}
 		switch msg.Type {
-		case "hello", "pong", "heartbeat":
-			continue
 		case "error":
-			return nextAfter, false, true, nil
+			return nil
 		case "run_events":
-			for _, event := range msg.Events {
-				if event.Seq <= nextAfter {
-					continue
+			before := r.after
+			if err := r.writeEvents(msg.Events); err != nil {
+				if errors.Is(err, errAttachGap) {
+					// A live push can overtake the next replay page.
+					return nil
 				}
-				nextAfter = event.Seq
-				printAttachEvent(stdout, stderr, event)
+				return err
 			}
 			ackCtx, ackCancel := context.WithTimeout(ctx, 2*time.Second)
-			_ = control.write(ackCtx, map[string]any{
+			err = control.write(ackCtx, map[string]any{
 				"type":  "ack",
 				"runID": runID,
-				"seq":   nextAfter,
+				"seq":   r.after,
 			})
 			ackCancel()
+			if err != nil {
+				return ctx.Err()
+			}
 			if len(msg.Events) >= coordinatorControlRunEventLimit {
-				if !subscribeRunControl(ctx, control, runID, nextAfter) {
-					return nextAfter, false, true, nil
+				if r.after == before || !subscribeRunControl(ctx, control, runID, r.after) {
+					return ctx.Err()
 				}
 			}
 		}
@@ -197,14 +176,6 @@ func subscribeRunControl(ctx context.Context, control *coordinatorControlConn, r
 	})
 	writeCancel()
 	return err == nil
-}
-
-func coordinatorRunDone(ctx context.Context, coord *CoordinatorClient, runID string) (bool, error) {
-	run, err := coord.Run(ctx, runID)
-	if err != nil {
-		return false, err
-	}
-	return run.State != "running", nil
 }
 
 func (c *coordinatorControlConn) heartbeat(ctx context.Context, leaseID, expectedProvider string, idleTimeout *time.Duration, telemetry *LeaseTelemetry, extendWhileRunning ...bool) (string, error) {

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,16 +27,6 @@ type mediaPreviewResult struct {
 	DetectedFreezeIntervals  int                   `json:"detectedFreezeIntervals"`
 	DetectedMotionWindowNote string                `json:"detectedMotionWindowNote,omitempty"`
 	GifsicleOptimized        bool                  `json:"gifsicleOptimized"`
-}
-
-type mediaContactSheetResult struct {
-	Input                 string  `json:"input"`
-	Output                string  `json:"output"`
-	SourceDurationSeconds float64 `json:"sourceDurationSeconds"`
-	Frames                int     `json:"frames"`
-	Cols                  int     `json:"cols"`
-	Rows                  int     `json:"rows"`
-	Width                 int     `json:"width"`
 }
 
 type mediaPreviewOptions struct {
@@ -281,12 +270,12 @@ func createMediaPreview(ctx context.Context, opts mediaPreviewOptions) (mediaPre
 	}, nil
 }
 
-func createMediaContactSheet(ctx context.Context, opts mediaContactSheetOptions) (mediaContactSheetResult, error) {
+func createMediaContactSheet(ctx context.Context, opts mediaContactSheetOptions) error {
 	if strings.TrimSpace(opts.Input) == "" {
-		return mediaContactSheetResult{}, Exit(2, "media contact sheet requires input")
+		return Exit(2, "media contact sheet requires input")
 	}
 	if strings.TrimSpace(opts.Output) == "" {
-		return mediaContactSheetResult{}, Exit(2, "media contact sheet requires output")
+		return Exit(2, "media contact sheet requires output")
 	}
 	if opts.Frames <= 0 {
 		opts.Frames = 5
@@ -298,34 +287,23 @@ func createMediaContactSheet(ctx context.Context, opts mediaContactSheetOptions)
 		opts.Width = 320
 	}
 	if _, err := os.Stat(opts.Input); err != nil {
-		return mediaContactSheetResult{}, Exit(2, "read input video: %v", err)
+		return Exit(2, "read input video: %v", err)
 	}
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		return mediaContactSheetResult{}, Exit(2, "ffmpeg is required for media contact sheet: %v", err)
+		return Exit(2, "ffmpeg is required for media contact sheet: %v", err)
 	}
 	if _, err := exec.LookPath("ffprobe"); err != nil {
-		return mediaContactSheetResult{}, Exit(2, "ffprobe is required for media contact sheet: %v", err)
+		return Exit(2, "ffprobe is required for media contact sheet: %v", err)
 	}
 	duration, err := probeMediaDuration(ctx, opts.Input, opts.ChildEnvDenylist)
 	if err != nil {
-		return mediaContactSheetResult{}, err
+		return err
 	}
 	rows := int(math.Ceil(float64(opts.Frames) / float64(opts.Cols)))
 	if err := os.MkdirAll(filepath.Dir(opts.Output), 0o755); err != nil && filepath.Dir(opts.Output) != "." {
-		return mediaContactSheetResult{}, Exit(2, "create contact sheet directory: %v", err)
+		return Exit(2, "create contact sheet directory: %v", err)
 	}
-	if err := runMediaCommand(ctx, opts.ChildEnvDenylist, "ffmpeg", contactSheetArgs(opts.Input, opts.Output, opts.Frames, opts.Cols, rows, opts.Width, duration)...); err != nil {
-		return mediaContactSheetResult{}, err
-	}
-	return mediaContactSheetResult{
-		Input:                 opts.Input,
-		Output:                opts.Output,
-		SourceDurationSeconds: roundMillis(duration),
-		Frames:                opts.Frames,
-		Cols:                  opts.Cols,
-		Rows:                  rows,
-		Width:                 opts.Width,
-	}, nil
+	return runMediaCommand(ctx, opts.ChildEnvDenylist, "ffmpeg", contactSheetArgs(opts.Input, opts.Output, opts.Frames, opts.Cols, rows, opts.Width, duration)...)
 }
 
 func probeMediaDuration(ctx context.Context, input string, childEnvDenylist []string) (float64, error) {
@@ -496,18 +474,9 @@ func runMediaCommand(ctx context.Context, childEnvDenylist []string, name string
 
 func mediaCommandOutput(ctx context.Context, childEnvDenylist []string, name string, args ...string) (string, error) {
 	if len(childEnvDenylist) == 0 {
-		return commandOutput(ctx, name, args...)
+		return commandOutputWithEnvAndInput(ctx, nil, nil, name, args...)
 	}
 	return commandOutputWithEnvAndInput(ctx, childEnvironmentWithout(os.Environ(), childEnvDenylist...), nil, name, args...)
-}
-
-func commandOutput(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	return out.String(), err
 }
 
 func tailForError(text string) string {

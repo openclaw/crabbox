@@ -3,7 +3,6 @@ package fastapicloud
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -279,18 +278,13 @@ func (c *fastAPICloudClient) get(ctx context.Context, apiPath string, params url
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("fastapicloud", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		// net/http wraps CheckRedirect failures with the untrusted Location URL.
-		var redirectErr *fastAPICloudRedirectError
-		if errors.As(err, &redirectErr) {
-			return redirectErr
-		}
-		return err
+		return core.HTTPRequestError("fastapicloud", err)
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, fastAPICloudMaxResponseBytes+1))
@@ -328,7 +322,7 @@ func (c *fastAPICloudClient) endpoint(apiPath string, params url.Values) (string
 	}
 	parsed, err := url.Parse(c.apiURL + apiPath)
 	if err != nil {
-		return "", err
+		return "", core.HTTPRequestError("fastapicloud", err)
 	}
 	if len(params) > 0 {
 		parsed.RawQuery = params.Encode()

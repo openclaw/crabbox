@@ -482,6 +482,12 @@ func TestOpenComputerGeneratedConfigIsCurrent(t *testing.T) {
 	}
 }
 
+func TestColabGeneratedConfigIsCurrent(t *testing.T) {
+	if err := run("../../internal/cli/config_colab.go", "../../internal/cli/config_colab_generated.go", "ColabConfig", "colab", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestModalGeneratedConfigIsCurrent(t *testing.T) {
 	if err := run("../../internal/cli/config_modal.go", "../../internal/cli/config_modal_generated.go", "ModalConfig", "modal", true); err != nil {
 		t.Fatal(err)

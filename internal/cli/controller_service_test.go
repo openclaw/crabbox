@@ -1097,6 +1097,15 @@ func TestControllerReadyWorkspaceReconcilesWithoutPolling(t *testing.T) {
 	}
 }
 
+func (s *controllerService) markFailed(id, message string) error {
+	return s.updateRecord(id, func(record *controllerWorkspaceRecord) bool {
+		record.Status = "failed"
+		record.Message = message
+		record.UpdatedAt = s.now().UTC().Format(time.RFC3339Nano)
+		return true
+	})
+}
+
 func TestControllerReconcileSchedulingKeepsOneTimerPerWorkspace(t *testing.T) {
 	service, cancel := testControllerService(t, newFakeControllerWorkspaceRunner(), 1)
 	defer cancel()

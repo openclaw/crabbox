@@ -99,7 +99,7 @@ func TestProviderConfigurationStatusStates(t *testing.T) {
 
 func TestProviderStatusSelectionAndOfflineContract(t *testing.T) {
 	view := providerConfigStatus(Config{})
-	if view.SchemaVersion != 1 || view.Kind != "offline" || len(view.Providers) != len(RegisteredProviderNames()) {
+	if view.SchemaVersion != 1 || view.Kind != "offline" || len(view.Providers) != len(registeredProviders()) {
 		t.Fatal("incorrect offline registry projection")
 	}
 	for name, entry := range view.Providers {
@@ -3110,7 +3110,7 @@ func TestRoutingSafeURLRedactsUserinfoOnMalformedURL(t *testing.T) {
 		{"scheme-less URL with bad escape in path", "pool-user:pool-pass@%zz/path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := routingSafeURL(tc.raw)
+			got := ClaimScopeURL(tc.raw)
 			for _, secret := range []string{"pool-user", "pool-pass", "pool-user:pool-pass"} {
 				if strings.Contains(got, secret) {
 					t.Fatalf("routing URL leaked %q for %q: %s", secret, tc.raw, got)

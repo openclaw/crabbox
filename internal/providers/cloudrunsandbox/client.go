@@ -196,17 +196,17 @@ func (t *remoteTransport) authorize(req *http.Request) {
 }
 
 func (t *remoteTransport) request(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) {
-	ctx, cancel := contextWithDefaultTimeout(ctx, defaultExecTimeout)
+	ctx, cancel := context.WithTimeout(ctx, defaultExecTimeout)
 	defer cancel()
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, t.baseURL+path, body)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	t.authorize(req)
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
@@ -271,16 +271,16 @@ func (t *remoteTransport) requestBody(sandboxID string, opts runOptions, extra m
 }
 
 func (t *remoteTransport) Health(ctx context.Context) error {
-	ctx, cancel := contextWithDefaultTimeout(ctx, defaultExecTimeout)
+	ctx, cancel := context.WithTimeout(ctx, defaultExecTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.baseURL+"/v1/health", nil)
 	if err != nil {
-		return err
+		return core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	t.authorize(req)
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("cloud-run-sandbox gateway unreachable: %w", err)
+		return core.HTTPRequestError("cloud-run-sandbox gateway unreachable", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -361,18 +361,18 @@ func (t *remoteTransport) Exec(ctx context.Context, sandboxID, command string, o
 	if opts.Timeout > 0 {
 		body["timeout"] = int(opts.Timeout.Milliseconds())
 	}
-	ctx, cancel := contextWithDefaultTimeout(ctx, defaultExecTimeout)
+	ctx, cancel := context.WithTimeout(ctx, defaultExecTimeout)
 	defer cancel()
 	req, err := shared.NewCompactJSONRequest(ctx, http.MethodPost, t.baseURL+"/v1/sandbox/exec", body)
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	t.authorize(req)
 	req.Header.Set("Accept", "application/x-ndjson")
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return 1, err
+		return 1, core.HTTPRequestError("cloud-run-sandbox", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -532,7 +532,7 @@ func (t *directTransport) runCLI(ctx context.Context, args []string, stdout, std
 }
 
 func (t *directTransport) runCLIWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (core.LocalCommandResult, error) {
-	ctx, cancel := contextWithDefaultTimeout(ctx, defaultExecTimeout)
+	ctx, cancel := context.WithTimeout(ctx, defaultExecTimeout)
 	defer cancel()
 	result, err := t.rt.Exec.Run(ctx, core.LocalCommandRequest{
 		Name:                 t.binary(),
@@ -543,10 +543,6 @@ func (t *directTransport) runCLIWithStdin(ctx context.Context, args []string, st
 		DisableOutputCapture: true,
 	})
 	return result, err
-}
-
-func contextWithDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, timeout)
 }
 
 func (t *directTransport) Health(ctx context.Context) error {

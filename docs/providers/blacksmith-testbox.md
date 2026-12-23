@@ -177,10 +177,12 @@ cleanup failure. No local execution or alternate provider is started.
 
 `--env-from-profile`, `--allow-env`, and `CRABBOX_ENV_ALLOW` help SSH-backed
 providers but cannot inject CLI-side environment values into a delegated Testbox
-command. When any of those knobs are present, Crabbox prints an
-`env forwarding ... unsupported` summary and exits before warmup. Put live
-secrets in the Blacksmith workflow instead. Repo-level env allowlists are
-ignored for this provider so they can still cover SSH-backed providers.
+command. Either flag or a `CRABBOX_ENV_ALLOW` override with at least one name
+stops the run before warmup, even if no local variable matches. An empty list
+(`CRABBOX_ENV_ALLOW=,`) clears the allowlist without requesting forwarding.
+Crabbox excludes its own run metadata from the unsupported forwarding summary.
+Put live secrets in the Blacksmith workflow instead. Repo-level env allowlists
+are ignored for this provider so they can still cover SSH-backed providers.
 
 ## Lifecycle
 

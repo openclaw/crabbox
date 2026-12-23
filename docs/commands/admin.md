@@ -4,7 +4,7 @@
 
 ## Requirements
 
-Coordinator-backed `admin` commands require server-authorized admin access. An explicit `broker.adminToken` or `CRABBOX_COORDINATOR_ADMIN_TOKEN` takes precedence over the normal broker credential and token command. Otherwise, the CLI uses its configured broker authentication, including a GitHub login whose immutable owner has an existing `CRABBOX_GITHUB_ADMIN_OWNERS` grant. The coordinator still rejects shared tokens and GitHub users without that grant; the CLI does not grant privileges or retry a denied explicit admin token with another credential. Policy-printing commands run locally without authentication.
+Coordinator-backed `admin` commands require server-authorized admin access. An explicit `broker.adminToken` or `CRABBOX_COORDINATOR_ADMIN_TOKEN` takes precedence over the normal broker credential and token command. Otherwise, the CLI uses its configured broker authentication, including a GitHub login whose immutable owner has a configured GitHub admin grant. The coordinator still rejects shared tokens and GitHub users without that grant; the CLI does not grant privileges or retry a denied explicit admin token with another credential. Policy-printing commands run locally without authentication.
 
 ## At a glance
 
@@ -12,6 +12,7 @@ Coordinator-backed `admin` commands require server-authorized admin access. An e
 crabbox admin leases
 crabbox admin retained-reconcile --json
 crabbox admin leases --state active --json
+crabbox admin leases --id cbx_abcdef123456 --json
 crabbox admin lease-audit --state expired --provider aws
 crabbox admin lease-audit --fail-on-live
 crabbox admin extend-lifetime --id cbx_abcdef123456 --owner alice@example.com --reason 'finish test' --expires-at 2026-10-12T12:00:00Z
@@ -31,6 +32,23 @@ crabbox admin delete cbx_... --force
 ```
 
 `release` and `delete` accept either a canonical `cbx_...` lease ID or an active slug, given positionally or via `--id`. Prefer the canonical ID when a slug lookup could be ambiguous. Add `--json` to any subcommand to print the structured record instead of the human-readable line.
+
+## Run log hold
+
+`crabbox admin run-log-hold <run-id> --json` checks the recorded console log
+status and hold for one exact run. Add `--apply` to place a durable hold.
+A successful placement reports `held: true`. Repeating it is safe. Status
+comes from coordinator metadata. Chunk retrieval and receipt verification are separate operations.
+See [incident holds](../features/history-logs.md#incident-holds-on-retained-console-logs)
+for storage limits and unavailable-log statuses.
+
+## Exact lease lookup
+
+Use `admin leases --id` with a canonical lease ID to read the recorded
+owner, provider identity, lifecycle state, and retention policy where available.
+The broker reads that record by ID without scanning lease history or contacting
+the provider. With `--json`, the command returns a one-element array. A missing
+record returns an error. Use the list filters separately.
 
 ## retire-create
 
@@ -403,3 +421,45 @@ change deletion settings.
 
 See [Retained record reconciliation](../features/lifecycle-cleanup.md#retained-record-reconciliation)
 for provider coverage and unresolved classes.
+
+## run-log-inventory
+
+`crabbox admin run-log-inventory --before <UTC-instant> [--json]` counts runs
+in the configured coordinator's fleet. Specify the full UTC date and time with
+a trailing `Z`. Fractional seconds are optional, up to nine digits. Use an
+admin credential. The report covers all organizations in that fleet. It is
+unavailable on coordinators with configured or persisted runtime adapter
+requester restrictions, where older runs can require inspecting event history
+to establish visibility. For a personal report on supplied or locally recorded run
+IDs, sign in with `crabbox login` and use
+[`crabbox history run-log-inventory`](history.md#count-log-retention-for-known-runs).
+
+The CLI prints totals after it finishes scanning. Each run contributes once
+to its observed age group and log disposition.
+
+| Age group | Run metadata |
+| --- | --- |
+| `finishedBefore` | A succeeded or failed run ended strictly before the cutoff. |
+| `active` | The run is running. |
+| `finishedAtOrAfter` | A succeeded or failed run ended at or after the cutoff. |
+| `invalidOrMissingEndedAt` | A succeeded or failed run has no valid UTC end time. |
+| `unknownState` | The stored state is unrecognized. |
+
+An eviction marker counts as `evicted`. Otherwise, positive stored bytes count
+as `retained` and zero as `empty`. Legacy records use their recorded log size
+when stored bytes are absent. Missing or invalid sizes count as `unknown`.
+These counts describe metadata. They do not verify payloads or establish
+deletion eligibility. Preservation holds take precedence.
+
+The CLI follows `GET /v1/admin/run-log-inventory?cutoff=<UTC-instant>`, which
+returns `counts` for at most 32 run records per page and an opaque `nextCursor`.
+When calling the API directly, pass the same cutoff and URL-encode the cursor
+in the next request's `cursor` parameter. Stop on a null cursor. Add each
+successfully received page once. Retry failed requests from their input cursor.
+A concurrent write can return a retryable 503. The CLI retries that page within
+its normal read budget. If restarting from the first page, discard the previous
+totals.
+
+This is a scan across successive storage reads. Runs can start or finish and
+retention can change while it is running. Runs inserted behind the cursor
+can be missed. The report does not represent a point-in-time snapshot.

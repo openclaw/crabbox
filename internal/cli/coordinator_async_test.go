@@ -22,7 +22,7 @@ func TestCoordinatorAsyncPreferenceOnlyOnCreateRoutes(t *testing.T) {
 			return err
 		}},
 		{"from-checkpoint", http.MethodPost, "/v1/leases/from-checkpoint", func(ctx context.Context, c *CoordinatorClient, cfg Config) error {
-			ctx = withCheckpointLeaseClaim(ctx, "chk_example", "synthetic-claim")
+			ctx = withCheckpointLeaseProvisioned(ctx, "chk_example", "synthetic-claim", nil)
 			_, err := c.CreateLease(ctx, cfg, "synthetic-public-key", false, "cbx_create", "create")
 			return err
 		}},
@@ -31,7 +31,7 @@ func TestCoordinatorAsyncPreferenceOnlyOnCreateRoutes(t *testing.T) {
 			return err
 		}},
 		{"fixed-from-checkpoint", http.MethodPut, "/v1/leases/cbx_create/from-checkpoint", func(ctx context.Context, c *CoordinatorClient, cfg Config) error {
-			ctx = withCheckpointLeaseClaim(ctx, "chk_example", "synthetic-claim")
+			ctx = withCheckpointLeaseProvisioned(ctx, "chk_example", "synthetic-claim", nil)
 			_, err := c.EnsureLease(ctx, cfg, "synthetic-public-key", true, "cbx_create", "create")
 			return err
 		}},

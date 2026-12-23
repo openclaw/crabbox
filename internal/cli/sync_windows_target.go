@@ -400,22 +400,22 @@ foreach ($rel in (& git -c core.quotePath=false ls-files)) {
 `)
 }
 
-func windowsRemoteCommandWithEnvFile(workdir string, env map[string]string, envFile string, command []string) string {
-	return windowsRemoteCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), command)
-}
-
-func windowsRemoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string) string {
+func windowsRemoteCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, command []string, startup ...sshCommandStartup) string {
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
 	if len(command) == 0 {
 		b.WriteString("exit 0\n")
 	} else {
-		writeWindowsCommandInvocation(&b, command)
+		writeWindowsCommandInvocation(&b, command, startup...)
 	}
 	return PowershellCommand(b.String())
 }
 
-func writeWindowsCommandInvocation(b *bytes.Buffer, command []string) {
+func writeWindowsCommandInvocation(b *bytes.Buffer, command []string, startup ...sshCommandStartup) {
+	guard := ""
+	if len(startup) > 0 {
+		guard = commandWithStartup(SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}, "", startup[0]) + "\n"
+	}
 	// PowerShell 5.1's native binder drops empty args and embedded quotes. Give
 	// CreateProcess the quoted command line directly, inheriting the SSH streams.
 	b.WriteString(`$__crabboxCommand = $ExecutionContext.InvokeCommand.GetCommand(` + psQuote(command[0]) + `, [System.Management.Automation.CommandTypes]::All)
@@ -428,7 +428,7 @@ if ($__crabboxCommand.CommandType -eq 'Application' -and [IO.Path]::GetExtension
 	b.WriteString("$__crabboxStart.Arguments = " + psQuote(quoteWindowsCommandArgs(command[1:])) + "\n")
 	b.WriteString(`    $__crabboxStart.WorkingDirectory = (Get-Location).ProviderPath
     $__crabboxStart.UseShellExecute = $false
-    $__crabboxProcess = [System.Diagnostics.Process]::Start($__crabboxStart)
+` + guard + `    $__crabboxProcess = [System.Diagnostics.Process]::Start($__crabboxStart)
     try {
         $__crabboxProcess.WaitForExit()
         exit $__crabboxProcess.ExitCode
@@ -437,7 +437,7 @@ if ($__crabboxCommand.CommandType -eq 'Application' -and [IO.Path]::GetExtension
 `)
 	// Keep PowerShell binding for scripts, associations, and the nonstandard
 	// parsers excluded by PowerShell's own Windows argument-passing mode.
-	b.WriteString("& " + psQuote(command[0]))
+	b.WriteString(guard + "& " + psQuote(command[0]))
 	for _, arg := range command[1:] {
 		b.WriteByte(' ')
 		b.WriteString(psQuote(arg))
@@ -445,13 +445,12 @@ if ($__crabboxCommand.CommandType -eq 'Application' -and [IO.Path]::GetExtension
 	b.WriteString("\nexit $LASTEXITCODE\n")
 }
 
-func windowsRemoteShellCommandWithEnvFile(workdir string, env map[string]string, envFile, script string) string {
-	return windowsRemoteShellCommandWithEnvFiles(workdir, env, singleEnvFile(envFile), script)
-}
-
-func windowsRemoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string) string {
+func windowsRemoteShellCommandWithEnvFiles(workdir string, env map[string]string, envFiles []string, script string, startup ...sshCommandStartup) string {
 	var b bytes.Buffer
 	writeWindowsRemotePrefix(&b, workdir, env, envFiles)
+	if len(startup) > 0 {
+		script = commandWithStartup(SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal}, script, startup[0])
+	}
 	b.WriteString(script)
 	b.WriteString("\nif (-not $?) { exit 1 }\n")
 	b.WriteString("if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE }\n")

@@ -79,8 +79,6 @@ func (a App) cacheStats(ctx context.Context, args []string) error {
 	return nil
 }
 
-// writeCacheStatsJSON preserves the public CLI contract that an empty cache
-// inventory is a JSON array, never null.
 func writeCacheStatsJSON(out io.Writer, entries []cacheEntry) error {
 	if entries == nil {
 		entries = []cacheEntry{}

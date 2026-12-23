@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -741,40 +739,6 @@ func TestFinalizePondReleaseClaimPreservesClaimOnRetentionError(t *testing.T) {
 	}
 	if len(claims) != 1 || claims[0].LeaseID != claim.LeaseID {
 		t.Fatalf("retention error erased claim: %#v", claims)
-	}
-}
-
-func TestProbeBridgePeersReachable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
-	peers := []BridgePeer{{
-		Slug:    "web",
-		Targets: []BridgePeerTarget{{Port: 80, URL: srv.URL}},
-	}, {
-		Slug: "missing",
-	}}
-	results := ProbeBridgePeers(context.Background(), srv.Client(), peers, 2*time.Second)
-	if len(results) != 2 {
-		t.Fatalf("expected 2 probe results, got %d", len(results))
-	}
-	if results[0].State != "reachable" || results[0].StatusCode != 200 {
-		t.Fatalf("first probe should be reachable+200: %#v", results[0])
-	}
-	if results[1].State != "no-targets" {
-		t.Fatalf("second probe should be no-targets: %#v", results[1])
-	}
-}
-
-func TestProbeBridgePeersUnreachable(t *testing.T) {
-	peers := []BridgePeer{{
-		Slug:    "broken",
-		Targets: []BridgePeerTarget{{Port: 80, URL: "https://127.0.0.1:1/" + strings.Repeat("x", 4)}},
-	}}
-	results := ProbeBridgePeers(context.Background(), &http.Client{Timeout: 500 * time.Millisecond}, peers, 500*time.Millisecond)
-	if results[0].State != "unreachable" {
-		t.Fatalf("expected unreachable, got %#v", results[0])
 	}
 }
 

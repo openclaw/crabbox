@@ -99,17 +99,6 @@ func (a App) list(ctx context.Context, args []string) error {
 	return renderServerList(a.Stdout, servers)
 }
 
-// filterJSONListViewByPond filters a list-view payload (whatever shape the
-// backend produces) by inspecting label-bearing entries. Backends that emit
-// shapes without labels fail closed to an empty list; returning an unfiltered
-// payload for `list --pond --json` is worse than returning no matches.
-//
-// For []any slices entries are iterated directly. For typed slices (e.g.
-// []CoordinatorMachine, []CoordinatorLease emitted by coordinator-backed
-// ListJSON) we use reflection to walk entries and extract labels without a
-// JSON marshal/unmarshal round-trip that would silently change number types
-// (int → float64). Typed entries are kept in their original form so downstream
-// JSON encoding preserves field order, struct tags, and number precision.
 func filterJSONListViewByPond(view any, pond string) any {
 	pond = NormalizePondName(pond)
 	if pond == "" {
@@ -149,8 +138,6 @@ func extractLabelMap(entry any) map[string]string {
 	}
 	raw, ok := mapEntry["labels"].(map[string]any)
 	if !ok {
-		// coordinator fallback (ListJSON) returns CoordinatorLease maps
-		// where pond is a direct field, not inside labels.
 		return extractPondLabelFromMap(mapEntry)
 	}
 	labels := make(map[string]string, len(raw))
@@ -162,11 +149,6 @@ func extractLabelMap(entry any) map[string]string {
 	return labels
 }
 
-// extractLabelMapFromStruct uses reflection to extract a Labels field from a
-// typed struct (e.g. CoordinatorMachine, CoordinatorLease). The field must be
-// of type map[string]string for direct extraction. map[string]any values are
-// converted by filtering string-typed entries. This handles the coordinator
-// list JSON path where typed slices bypass the map[string]any type assertion.
 func extractLabelMapFromStruct(entry any) map[string]string {
 	v := reflect.ValueOf(entry)
 	if v.Kind() == reflect.Ptr {
@@ -203,16 +185,9 @@ func extractLabelMapFromStruct(entry any) map[string]string {
 			return nil
 		}
 	}
-	// For types like CoordinatorLease where pond is stored as a direct
-	// field (not inside Labels), synthesize a label map from the Pond
-	// field so pond-scoped filtering works across all list paths.
 	return extractPondLabelFromReflect(v)
 }
 
-// extractPondLabelFromReflect reads a direct Pond field (string) from a typed
-// struct and wraps it as a synthetic single-entry label map. Used by
-// extractLabelMapFromStruct for types like CoordinatorLease that carry pond
-// membership outside of Labels.
 func extractPondLabelFromReflect(v reflect.Value) map[string]string {
 	field := v.FieldByName("Pond")
 	if !field.IsValid() || !field.CanInterface() {
@@ -224,8 +199,6 @@ func extractPondLabelFromReflect(v reflect.Value) map[string]string {
 	return nil
 }
 
-// extractPondLabelFromMap handles the ListJSON coordinator fallback where
-// map[string]any carries a direct "pond" key instead of "labels.pond".
 func extractPondLabelFromMap(entry map[string]any) map[string]string {
 	if pond, ok := entry["pond"].(string); ok && pond != "" {
 		return map[string]string{pondLabelKey: pond}
@@ -233,11 +206,6 @@ func extractPondLabelFromMap(entry map[string]any) map[string]string {
 	return nil
 }
 
-// filterTypedSliceByPond handles typed slices ([]CoordinatorMachine,
-// []CoordinatorLease, etc.) by using reflection to iterate entries and extract
-// labels, preserving the original entry structs. This avoids a JSON marshal/
-// unmarshal round-trip that would silently change number types (int → float64)
-// and lose struct-specific JSON encoding (field tags, ordering, omitempty).
 func filterTypedSliceByPond(view any, pond string) any {
 	v := reflect.ValueOf(view)
 	if v.Kind() != reflect.Slice {
@@ -518,16 +486,6 @@ func allDigits(value string) bool {
 
 func stripANSI(value string) string {
 	return ansiEscapePattern.ReplaceAllString(value, "")
-}
-
-func activeCoordinatorLeaseIDs(leases []CoordinatorLease) map[string]struct{} {
-	ids := make(map[string]struct{}, len(leases))
-	for _, lease := range leases {
-		if lease.ID != "" {
-			ids[lease.ID] = struct{}{}
-		}
-	}
-	return ids
 }
 
 func coordinatorMachineOrphanField(labels map[string]string, activeLeaseIDs map[string]struct{}) string {

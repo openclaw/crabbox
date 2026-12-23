@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-func (a App) desktopLaunch(ctx context.Context, args []string) error {
-	return a.desktopLaunchWithCommand(ctx, args, nil)
-}
-
 func (a App) desktopLaunchWithCommand(ctx context.Context, args []string, commandOverride []string) error {
 	defaults := defaultConfig()
 	fs := newFlagSet("desktop launch", a.Stderr)
@@ -282,16 +278,13 @@ func (a App) desktopTerminal(ctx context.Context, args []string) error {
 		return err
 	}
 	terminalTitle := desktopTerminalWindowTitle(leaseID)
-	terminalCommand, err := desktopTerminalCommand(target, command, desktopTerminalOptions{
+	terminalCommand := desktopTerminalCommand(target, command, desktopTerminalOptions{
 		FontSize: *fontSize,
 		Cols:     *cols,
 		Rows:     *rows,
 		Sixel:    *sixel,
 		Title:    terminalTitle,
 	})
-	if err != nil {
-		return err
-	}
 	workdir := remoteJoin(cfg, leaseID, repo.Name)
 	env, err := requestedCapabilityEnv(ctx, cfg, target)
 	if err != nil {
@@ -395,10 +388,6 @@ func (a App) desktopTerminal(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a App) desktopRecord(ctx context.Context, args []string) error {
-	return a.artifactsVideo(ctx, args)
-}
-
 func (a App) desktopProof(ctx context.Context, args []string) error {
 	defaults := defaultConfig()
 	fs := newFlagSet("desktop proof", a.Stderr)
@@ -487,16 +476,13 @@ func (a App) desktopProof(ctx context.Context, args []string) error {
 		return Exit(2, "create proof directory: %v", err)
 	}
 	terminalTitle := desktopTerminalWindowTitle(leaseID)
-	terminalCommand, err := desktopTerminalCommand(target, command, desktopTerminalOptions{
+	terminalCommand := desktopTerminalCommand(target, command, desktopTerminalOptions{
 		FontSize: *fontSize,
 		Cols:     *cols,
 		Rows:     *rows,
 		Sixel:    *sixel,
 		Title:    terminalTitle,
 	})
-	if err != nil {
-		return err
-	}
 	workdir := remoteJoin(cfg, leaseID, repo.Name)
 	env, err := requestedCapabilityEnv(ctx, cfg, target)
 	if err != nil {
@@ -639,7 +625,7 @@ func windowsCommandNeedsNoPathConv(program string) bool {
 	return base == "cmd" || base == "cmd.exe"
 }
 
-func desktopTerminalCommand(target SSHTarget, command []string, opts desktopTerminalOptions) ([]string, error) {
+func desktopTerminalCommand(target SSHTarget, command []string, opts desktopTerminalOptions) []string {
 	if opts.FontSize <= 0 {
 		opts.FontSize = 14
 	}
@@ -687,7 +673,7 @@ func desktopTerminalCommand(target SSHTarget, command []string, opts desktopTerm
 			"-o", fmt.Sprintf("Rows=%d", opts.Rows),
 			"-o", "Scrollbar=none",
 			"/usr/bin/bash", "-lc", shellCommand,
-		}, nil
+		}
 	}
 	if target.TargetOS == targetMacOS {
 		shellCommand := "exec /bin/zsh -l"
@@ -708,7 +694,7 @@ func desktopTerminalCommand(target SSHTarget, command []string, opts desktopTerm
 			"--window-save-state=never",
 			"--quit-after-last-window-closed=true",
 			"-e", "/bin/zsh", "-lc", prefix + shellCommand,
-		}, nil
+		}
 	}
 	if len(command) == 0 {
 		command = []string{"bash", "-l"}
@@ -737,7 +723,7 @@ exec xterm -title %s -fa monospace -fs %s -geometry %s -e bash -lc %s`,
 		shellQuote(fmt.Sprintf("%dx%d", opts.Cols, opts.Rows)),
 		shellQuote(shellCommand),
 	)
-	return []string{"sh", "-lc", terminalScript}, nil
+	return []string{"sh", "-lc", terminalScript}
 }
 
 func desktopTerminalWindowTitle(leaseID string) string {

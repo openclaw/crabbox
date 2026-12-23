@@ -12,16 +12,16 @@ import (
 )
 
 // loadFixedVM attests both the service and the VM before any guest access.
-func (b *leaseBackend) loadFixedVM(ctx context.Context, claim core.LeaseClaim) (core.Config, *core.ParallelsClient, core.ParallelsVM, error) {
+func (b *leaseBackend) loadFixedVM(ctx context.Context, claim core.LeaseClaim) (core.Config, core.ParallelsVM, error) {
 	intent := claim.FixedCreateIntent
 	if !parallelsFixedLeaseKind.IsFixedClaim(claim) || intent.Version != parallelsFixedLeaseKind.IntentVersion ||
 		intent.State != "acquired" || intent.ProviderScope != claim.ProviderScope ||
 		claim.CloudID == "" || intent.Attempt["name"] != core.ParallelsLeaseVMName(claim.LeaseID, intent.Slug) {
-		return core.Config{}, nil, core.ParallelsVM{}, core.Exit(4, "lease_id_conflict: Parallels lease %s has no acquired fixed VM; replay or stop its recorded intent", claim.LeaseID)
+		return core.Config{}, core.ParallelsVM{}, core.Exit(4, "lease_id_conflict: Parallels lease %s has no acquired fixed VM; replay or stop its recorded intent", claim.LeaseID)
 	}
 	cfg, client, err := parallelsFixedHostConfig(ctx, b.RT.Exec, b.Cfg, claim.LeaseID, claim.ProviderScope)
 	if err != nil {
-		return cfg, client, core.ParallelsVM{}, err
+		return cfg, core.ParallelsVM{}, err
 	}
 	observed, err := core.InspectFixedResource(ctx, parallelsFixedLeaseKind, claim, core.FixedLeaseOperations[core.ParallelsVM]{
 		ObserveExact: func(ctx context.Context, tx *core.FixedTransaction, _ core.FixedObserveMode) (core.FixedObservation[core.ParallelsVM], error) {
@@ -42,19 +42,19 @@ func (b *leaseBackend) loadFixedVM(ctx context.Context, claim core.LeaseClaim) (
 		},
 	})
 	if err != nil {
-		return cfg, client, core.ParallelsVM{}, fmt.Errorf("attest Parallels lease %s (claim retained): %w", claim.LeaseID, err)
+		return cfg, core.ParallelsVM{}, fmt.Errorf("attest Parallels lease %s (claim retained): %w", claim.LeaseID, err)
 	}
 	if len(observed.Candidates) == 0 {
-		return cfg, client, core.ParallelsVM{}, core.Exit(4, "lease_id_conflict: Parallels lease %s no longer has its bound VM; stop the lease", claim.LeaseID)
+		return cfg, core.ParallelsVM{}, core.Exit(4, "lease_id_conflict: Parallels lease %s no longer has its bound VM; stop the lease", claim.LeaseID)
 	}
-	return cfg, client, observed.Candidates[0], nil
+	return cfg, observed.Candidates[0], nil
 }
 
 func (b *leaseBackend) resolveFixed(ctx context.Context, req core.ResolveRequest, claim core.LeaseClaim) (core.LeaseTarget, error) {
 	if req.Repo.Root != "" && claim.RepoRoot != "" && !core.ClaimRepositoryMatches(claim.RepoRoot, req.Repo.Root, req.Repo.LegacyRoot) && !req.Reclaim {
 		return core.LeaseTarget{}, core.Exit(4, "lease_id_conflict: Parallels lease %s is bound to another repository", claim.LeaseID)
 	}
-	cfg, _, vm, err := b.loadFixedVM(ctx, claim)
+	cfg, vm, err := b.loadFixedVM(ctx, claim)
 	if err != nil {
 		return core.LeaseTarget{}, err
 	}
@@ -92,7 +92,7 @@ func (b *leaseBackend) AuthorizeStatusTouchClaim(ctx context.Context, lease core
 		return core.Exit(4, "Parallels lifecycle touch requires an exact lease claim")
 	}
 	if parallelsFixedLeaseKind.IsFixedClaim(claim) {
-		_, _, _, err := b.loadFixedVM(ctx, claim)
+		_, _, err := b.loadFixedVM(ctx, claim)
 		return err
 	}
 	if claim.Provider != parallelsProviderName || claim.ProviderScope != core.ProviderClaimScope(parallelsProviderName, b.Cfg) || claim.Labels["host"] != lease.Server.Labels["host"] {

@@ -124,18 +124,6 @@ func bindLocalSet(ctx context.Context, manifestPath, controllerPath string, m *m
 	return &LocalSet{directory: filepath.Dir(manifestPath), manifest: m, required: required}, nil
 }
 
-// OpenLocal selects and verifies one companion through a fresh LocalSet. Use
-// OpenLocalSet once when an operation needs multiple target opens. No network,
-// compilation, provider access, or executable invocation occurs here. The caller
-// owns target CPU compatibility with the producer's Go feature-level flags.
-func OpenLocal(ctx context.Context, manifestPath, controllerPath string, target Target, expectedProtocol string) (*Artifact, error) {
-	set, err := OpenLocalSet(ctx, manifestPath, controllerPath, expectedProtocol)
-	if err != nil {
-		return nil, err
-	}
-	return set.Open(ctx, target)
-}
-
 // Open verifies the current companion file's size, hash, and executable metadata
 // against this snapshot and returns a new stream positioned at zero. Manifest
 // edits cannot change the selection. The caller must Close every returned stream.

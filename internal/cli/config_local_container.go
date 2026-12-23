@@ -29,18 +29,6 @@ func initialLocalContainerConfig(resolvedImage string) LocalContainerConfig {
 	return cfg
 }
 
-func applyLocalContainerFile(cfg *Config, file *fileLocalContainerConfig) (LocalContainerConfigApplied, error) {
-	applied, err := cfg.LocalContainer.applyFile(file)
-	markLocalContainerAcceptedConfig(cfg, applied)
-	return applied, err
-}
-
-func applyLocalContainerEnv(cfg *Config) (LocalContainerConfigApplied, error) {
-	applied, err := cfg.LocalContainer.applyEnv()
-	markLocalContainerAcceptedConfig(cfg, applied)
-	return applied, err
-}
-
 func markLocalContainerAcceptedConfig(cfg *Config, applied LocalContainerConfigApplied) {
 	if applied.Runtime {
 		MarkLocalContainerRuntimeExplicit(cfg)

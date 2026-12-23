@@ -240,7 +240,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (lease c
 				return core.LeaseTarget{}, err
 			}
 		}
-		instWithAddress, _, err := b.waitForAddress(ctx, client, inst.Name)
+		instWithAddress, err := b.waitForAddress(ctx, client, inst.Name)
 		if err != nil {
 			return core.LeaseTarget{}, err
 		}
@@ -582,7 +582,7 @@ func latestIncusCleanupTime(values ...string) (time.Time, bool) {
 	return latest, !latest.IsZero()
 }
 
-func (b *backend) waitForAddress(ctx context.Context, client instanceClient, name string) (*api.Instance, string, error) {
+func (b *backend) waitForAddress(ctx context.Context, client instanceClient, name string) (*api.Instance, error) {
 	cfg := b.configForRun()
 	timeout := cfg.Incus.StartTimeout
 	if timeout <= 0 {
@@ -591,13 +591,12 @@ func (b *backend) waitForAddress(ctx context.Context, client instanceClient, nam
 	deadline := time.Now().Add(timeout)
 	type observation struct {
 		instance *api.Instance
-		etag     string
 		host     string
 	}
 	result, err := shared.Poll(context.WithoutCancel(ctx), 0, 2*time.Second,
 		func(context.Context, time.Duration) error { return shared.SleepContext(ctx, 2*time.Second) },
 		func(context.Context) (observation, error) {
-			inst, etag, err := client.GetInstance(name)
+			inst, _, err := client.GetInstance(name)
 			if err != nil {
 				return observation{}, err
 			}
@@ -613,7 +612,7 @@ func (b *backend) waitForAddress(ctx context.Context, client instanceClient, nam
 			if host != "" {
 				inst.Config[labelKey("host")] = host
 			}
-			return observation{instance: inst, etag: etag, host: host}, nil
+			return observation{instance: inst, host: host}, nil
 		},
 		func(_ context.Context, current observation, fetchErr error) (bool, error) {
 			if fetchErr != nil {
@@ -628,9 +627,9 @@ func (b *backend) waitForAddress(ctx context.Context, client instanceClient, nam
 			return false, nil
 		}, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return result.Value.instance, result.Value.etag, nil
+	return result.Value.instance, nil
 }
 
 func (b *backend) resolveInstance(ctx context.Context, client instanceClient, identifier string) (api.Instance, core.Server, string, error) {

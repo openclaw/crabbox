@@ -26,9 +26,8 @@ Every `image` subcommand except direct Hetzner and OVH snapshot deletion require
 configured coordinator (broker) and server-authorized admin access. An explicit
 `broker.adminToken` or `CRABBOX_COORDINATOR_ADMIN_TOKEN` takes precedence;
 otherwise the CLI uses its configured broker authentication. GitHub login works
-when the coordinator already grants that immutable owner admin access through
-`CRABBOX_GITHUB_ADMIN_OWNERS`. Shared tokens and GitHub users without that grant
-remain unauthorized. See [admin](admin.md#requirements).
+when the coordinator grants that immutable owner admin access. Shared tokens
+and GitHub users without a configured admin grant remain unauthorized. See [admin](admin.md#requirements).
 
 Image bytes live in the provider account, never in git or coordinator durable
 state. AWS images are AMIs backed by EBS snapshots; Azure promotion uses
@@ -158,8 +157,14 @@ Flags:
 --json                   print the promoted image record as JSON
 ```
 
+When the deployment owner enables admission for a provider, shared promotion requires a signed dedicated-bake qualification.
+The coordinator checks the provider identity before writing a default, selecting a catalog
+variant for publication, or enabling Fast Snapshot Restore. Creating a private checkpoint,
+forking it, or launching an explicit image for testing does not require shared admission.
+Prepare the evidence using the [shared promotion procedure](../features/image-bake-runbook.md#qualify-an-image-for-shared-promotion).
+
 For Azure, create a native `disk-snapshot` checkpoint from the prepared lease,
-wait for it to succeed, then promote its snapshot name or resource ID. Azure
+wait for it to succeed, then, when admission is enabled, qualify the exact snapshot generation before promoting its name or resource ID. Azure
 promotion accepts only Crabbox-owned OS disk snapshots and scopes selection by
 target, architecture, Azure VM size, Linux OS selector, and location. Fast Snapshot Restore
 flags are rejected for Azure.
@@ -193,7 +198,10 @@ exact prior default aliases and the new promotion revision in one transaction.
 To restore that state after a failed smoke, pass the receipt back with
 `image promote <failed-image-id> --restore-receipt <path>`. The coordinator
 restores only aliases still owned by that failed revision, preserves any
-concurrent newer alias, and retires the exact failed catalog revision. Generic
+concurrent newer alias, and retires the exact failed catalog revision. With admission enabled, each restored image
+must still match trusted qualification. Older receipts captured before the coordinator began binding
+their contents to the published revision require an explicit CAS promotion of a qualified
+previous image or a CAS clear to stock. Generic
 stale compare-and-swap requests do not mutate the catalog.
 Transactional promotion requires an updated coordinator and fails before
 changing the default when that route is unavailable.

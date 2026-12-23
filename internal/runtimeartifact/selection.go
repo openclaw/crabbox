@@ -45,8 +45,6 @@ func resolveSource(ctx context.Context, controllerPath, explicitManifest, kind s
 	return &requiredSource{source: development, required: required}, nil
 }
 
-// The selected source must fulfill the same handshake expectation as a pack;
-// selecting development policy does not let its producer change the request.
 type requiredSource struct {
 	source   Source
 	required Requirement

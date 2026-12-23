@@ -1,10 +1,11 @@
 import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Script, createContext } from "node:vm";
 
 import { AwsClient } from "aws4fetch";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   adminGrantVersion,
@@ -14,6 +15,11 @@ import {
 } from "../src/auth";
 import { EC2SpotClient, AWSLeaseAuthorityError, awsLeaseImageIdentity } from "../src/aws";
 import { RefreshingAWSFetchClient } from "../src/aws-fetch-client";
+import {
+  awsTransientAMIKey,
+  awsTransientAMIRetryMs,
+  type AWSTransientAMIRecord,
+} from "../src/aws-transient-ami";
 import {
   AzureClient,
   AzureProvisioningRejectedError,
@@ -157,10 +163,13 @@ import type {
 } from "../src/types";
 import {
   addLeaseToCostLimitUsage,
+  cappedReservationUSD,
   createCostLimitUsage,
   leaseCost,
+  leaseUsage,
   type UsageGroup,
 } from "../src/usage";
+import * as workspaceSSH from "../src/workspace-ssh";
 import { gcpBillingBody, gcpBillingError, gcpBillingMessage } from "./fixtures/gcp-billing-error";
 import { withProviderHTTP } from "./fixtures/provider-http";
 
@@ -910,7 +919,8 @@ describe("coordinator storage failure responses", () => {
         expect(response.headers.get("retry-after")).toBe(retryAfter);
         expect(response.headers.get("cache-control")).toBe("no-store");
         expect(read.mock.calls.filter(([key]) => key === "lease:cbx_000000000001")).toHaveLength(1);
-        expect(logged).toHaveBeenCalledTimes(1);
+        expect(logged.mock.calls).toEqual([[expect.any(String)]]);
+        expect(JSON.parse(logged.mock.calls[0][0])).toMatchObject({ context: "storage" });
       } finally {
         logged.mockRestore();
       }
@@ -1318,6 +1328,47 @@ describe("fleet cleanup inspection", () => {
       },
     };
   }
+
+  it("binds an explicit AWS region to the fixed create intent and its replay", async () => {
+    const storage = new MemoryStorage();
+    const create = vi.fn<(config: LeaseConfig) => void>();
+    const providers = {
+      aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
+    };
+    const fleet = testFleet(storage, providers);
+    const leaseID = "cbx_abcdef123456";
+    const ordinary = `/v1/leases/${leaseID}`;
+    const pinned = `${ordinary}/region-bound`;
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const body = { provider: "aws", awsRegion: "eu-west-1", sshPublicKey: "ssh-ed25519 test" };
+    const invalidRequests = [
+      [`${pinned}/`, { ...body, awsRegion: "" }],
+      [`${pinned}/`, { ...body, provider: "azure" }],
+      [ordinary, { ...body, awsRegionOnly: true }],
+    ] as const;
+    const invalidResponses = await Promise.all(
+      invalidRequests.map(([path, input]) =>
+        fleet.fetch(request("PUT", path, { headers, body: input })),
+      ),
+    );
+    expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400]);
+    expect(create).not.toHaveBeenCalled();
+    expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ awsRegion: "eu-west-1", awsRegionOnly: true }),
+    );
+    const restarted = testFleet(storage, providers);
+    expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
+    expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
+    expect(
+      (
+        await restarted.fetch(
+          request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
 
   describe("missing public IP recovery route", () => {
     it.each(["POST", "PUT"])(
@@ -9688,12 +9739,14 @@ describe("fleet lease identity and idle", () => {
         ),
       },
       {
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
         CRABBOX_PUBLIC_URL: "https://crabbox.example.com",
         CRABBOX_WORKSPACE_SSH_PUBLIC_KEY: "ssh-ed25519 workspace-test",
         CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-private-key",
       },
     );
     const headers = {
+      "x-crabbox-auth": "proxy",
       "x-crabbox-owner": "alice@example.com",
       "x-crabbox-org": "example-org",
     };
@@ -9936,6 +9989,7 @@ describe("fleet lease identity and idle", () => {
     const otherOwnerNativeVNC = await fleet.fetch(
       request("POST", `/v1/workspaces/${body.id}/connections/native-vnc`, {
         headers: {
+          "x-crabbox-auth": "proxy",
           "x-crabbox-owner": "bob@example.com",
           "x-crabbox-org": "example-org",
         },
@@ -11008,12 +11062,389 @@ describe("fleet lease identity and idle", () => {
     expect(internals.workspaceTerminals.has(key)).toBe(false);
   });
 
+  describe("managed workspace session grants", () => {
+    const org = "example-org";
+    const workspaceID = "workspace-session";
+    const path = `/v1/workspaces/${workspaceID}`;
+    const modes = ["terminal", "native-vnc"] as const;
+
+    async function fixture(tokenTTL = 3600, leaseTTL = 1800) {
+      const storage = new MemoryStorage();
+      const runtime = new FakeCoordinatorRuntime(storage);
+      const env = {
+        CRABBOX_PUBLIC_URL: "https://crabbox.test",
+        CRABBOX_SESSION_SECRET: "workspace-session-test",
+        CRABBOX_DEFAULT_ORG: org,
+        CRABBOX_GITHUB_ALLOWED_ORG: org,
+        CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS: "0",
+        CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-key",
+        CRABBOX_RUNTIME_ADAPTER_OWNER: testGitHubOwner,
+        CRABBOX_RUNTIME_ADAPTER_TOKEN: "adapter-credential",
+        CRABBOX_SHARED_TOKEN: "shared-credential",
+        CRABBOX_SHARED_OWNER: testGitHubOwner,
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
+        CRABBOX_TRUSTED_USER_ORG: org,
+        CRABBOX_ADMIN_TOKEN: "admin-credential",
+      };
+      const fleet = new FleetCoordinator(runtime, env as Env);
+      let membershipActive = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.hostname === "api.github.com" && url.pathname === "/user") {
+            return Response.json({ id: testGitHubAccountID });
+          }
+          if (
+            url.hostname === "api.github.com" &&
+            url.pathname === `/user/memberships/orgs/${org}`
+          ) {
+            return Response.json({
+              state: membershipActive ? "active" : "inactive",
+              organization: { login: org },
+            });
+          }
+          throw new Error("unexpected fixture request");
+        }),
+      );
+      const lease = testLease({
+        workspaceID,
+        owner: testGitHubOwner,
+        org,
+        expiresAt: new Date(Date.now() + leaseTTL * 1000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      storage.seed(workspaceFixtureKey(workspaceID, lease.owner, org), {
+        id: workspaceID,
+        leaseID: lease.id,
+        org: lease.org,
+        owner: lease.owner,
+        desktop: true,
+        sshHostKeySha256: "a".repeat(64),
+        provider: lease.provider,
+      });
+      const token = await issueUserToken(env as Env, {
+        owner: lease.owner,
+        ownerSource: "github-verified-email",
+        org,
+        login: "alice",
+        githubAccessToken: "fixture-credential",
+        ttlSeconds: tokenTTL,
+      });
+      const route = (incoming: Request) =>
+        routeCoordinatorRequest(incoming, env as Env, (forwarded) => fleet.fetch(forwarded), {
+          trustedProxy: true,
+        });
+      const ticket = async (credential = token) => {
+        const response = await route(
+          request("POST", path + "/connections/native-vnc", {
+            headers: { authorization: `Bearer ${credential}` },
+          }),
+        );
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { ticket: string }).ticket;
+      };
+      const consume = (value: string) =>
+        route(
+          request("GET", "/v1/native-vnc/handoff", {
+            headers: { authorization: `Bearer ${value}`, upgrade: "websocket" },
+          }),
+        );
+      const terminal = (credential = token) =>
+        route(
+          request("GET", path + "/terminal", {
+            headers: {
+              authorization: `Bearer ${credential}`,
+              upgrade: "websocket",
+              "x-crabbox-owner": testGitHubOwner,
+            },
+          }),
+        );
+      const logout = () =>
+        route(
+          request("POST", "/portal/logout", {
+            headers: { cookie: `__Host-crabbox_session=${token}`, origin: "https://crabbox.test" },
+          }),
+        );
+      const channel = Object.assign(new EventEmitter(), {
+        stderr: new EventEmitter(),
+        close: vi.fn<() => void>(),
+        write: vi.fn<(value: string | Uint8Array) => boolean>(() => true),
+      });
+      const client = Object.assign(new EventEmitter(), {
+        end: vi.fn<() => void>(),
+        shell: (_options: unknown, done: (error: null, stream: EventEmitter) => void) =>
+          done(null, channel),
+        forwardOut: (
+          _src: string,
+          _sport: number,
+          _dest: string,
+          _port: number,
+          done: (error: null, stream: EventEmitter) => void,
+        ) => done(null, channel),
+        exec: (_cmd: string, done: (error: null, stream: EventEmitter) => void) => {
+          const password = new EventEmitter();
+          done(null, password);
+          queueMicrotask(() => {
+            password.emit("data", new TextEncoder().encode("fixture-password"));
+            password.emit("close");
+          });
+        },
+      });
+      const connect = vi
+        .spyOn(workspaceSSH, "connectWorkspaceSSH")
+        .mockResolvedValue(
+          client as unknown as Awaited<ReturnType<typeof workspaceSSH.connectWorkspaceSSH>>,
+        );
+      const accept = vi.spyOn(runtime, "acceptEphemeralWebSocket");
+      onTestFinished(() => {
+        for (const [, handlers] of accept.mock.calls) handlers.close(1000, "test complete");
+        connect.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      });
+      const attach = async (mode: (typeof modes)[number], credential = token) => {
+        const response =
+          mode === "terminal"
+            ? await terminal(credential)
+            : await consume(await ticket(credential));
+        expect(response.ok).toBe(true);
+        const socket = runtime.createdSockets.at(-1)!;
+        const handlers = accept.mock.calls.at(-1)![1];
+        if (mode === "native-vnc") {
+          await vi.waitUntil(() =>
+            socket
+              .sentJSON()
+              .some(
+                (frame) => (frame as { schema: string }).schema === "crabbox/native-vnc-ready/v1",
+              ),
+          );
+          await handlers.message("start");
+        }
+        await vi.waitFor(() => expect(channel.listenerCount("data")).toBe(1));
+        if (mode === "terminal") await vi.waitUntil(() => channel.write.mock.calls.length > 0);
+        return { socket, handlers };
+      };
+      return {
+        storage,
+        lease,
+        token,
+        ticket,
+        consume,
+        logout,
+        attach,
+        route,
+        terminal,
+        channel,
+        client,
+        env,
+        runtime,
+        revokeMembership: () => {
+          membershipActive = false;
+        },
+      };
+    }
+
+    for (const mode of modes) {
+      it.each(["input", "output"] as const)(
+        `checks ${mode} %s after membership changes`,
+        async (direction) => {
+          const f = await fixture();
+          const { socket, handlers } = await f.attach(mode);
+          const send = vi.spyOn(socket, "send");
+          const frame = new Uint8Array([1, 2, 3]);
+          await handlers.message(frame.buffer);
+          await vi.waitFor(() => expect(f.channel.write).toHaveBeenCalledWith(frame));
+          f.channel.emit("data", frame);
+          await vi.waitFor(() => expect(send).toHaveBeenCalledWith(frame));
+          send.mockClear();
+          f.channel.write.mockClear();
+          f.revokeMembership();
+          vi.useFakeTimers({ toFake: ["Date"] });
+          vi.setSystemTime(Date.now() + 2000);
+          if (direction === "input") await handlers.message(frame.buffer);
+          else f.channel.emit("data", frame);
+          await vi.waitFor(() => expect(socket.closeReason).toBe("user access revoked"));
+          expect(socket.closeCode).toBe(1008);
+          expect(send).not.toHaveBeenCalled();
+          expect(f.channel.write).not.toHaveBeenCalled();
+          expect(f.client.end).toHaveBeenCalledOnce();
+          expect(f.channel.close).toHaveBeenCalledOnce();
+        },
+      );
+
+      it(`closes idle ${mode} on logout and rejects outstanding tickets`, async () => {
+        const f = await fixture();
+        const outstanding = await f.ticket();
+        const { socket } = await f.attach(mode);
+        expect((await f.logout()).ok).toBe(true);
+        expect(socket.closeReason).toBe("portal session ended");
+        expect(f.client.end).toHaveBeenCalledOnce();
+        expect((await f.consume(outstanding)).status).toBe(401);
+        const reissue = await f.route(
+          request("POST", path + "/connections/native-vnc", {
+            headers: { authorization: `Bearer ${f.token}` },
+          }),
+        );
+        expect(reissue.status).toBe(401);
+      });
+
+      it.each(["grant", "lease"])(
+        `expires the idle ${mode} at the earlier %s deadline`,
+        async (deadline) => {
+          vi.useFakeTimers();
+          const f = await fixture(deadline === "grant" ? 15 : 120, deadline === "lease" ? 15 : 120);
+          const { socket } = await f.attach(mode);
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(socket.closeCode).toBe(1008);
+          expect(socket.closeReason).toBe(
+            deadline === "lease" ? "workspace expired" : "user access expired",
+          );
+          expect(f.client.end).toHaveBeenCalledOnce();
+        },
+      );
+    }
+
+    it.each(modes)("delivers the final %s frame before normal channel close", async (mode) => {
+      const f = await fixture();
+      const { socket } = await f.attach(mode);
+      const sent = vi.spyOn(socket, "send");
+      const last = new Uint8Array([42]);
+      f.channel.emit("data", last);
+      f.channel.emit("close");
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1000));
+      expect(sent).toHaveBeenCalledWith(last);
+      expect(f.client.end).toHaveBeenCalledOnce();
+    });
+
+    it("withholds native VNC readiness if the issuer logs out while SSH reads the password", async () => {
+      const f = await fixture();
+      const password = new EventEmitter();
+      vi.spyOn(f.client, "exec").mockImplementation((_command, done) => done(null, password));
+      expect((await f.consume(await f.ticket())).ok).toBe(true);
+      await vi.waitUntil(() => password.listenerCount("data") > 0);
+      const socket = f.runtime.createdSockets[0]!;
+      expect((await f.logout()).ok).toBe(true);
+      password.emit("data", new TextEncoder().encode("fixture-password"));
+      password.emit("close");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(socket.closeReason).toBe("portal session ended");
+      expect(socket.sentJSON()).toEqual([]);
+    });
+
+    it("checks an idle terminal after membership is removed", async () => {
+      vi.useFakeTimers();
+      const f = await fixture();
+      const { socket } = await f.attach("terminal");
+      f.revokeMembership();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(socket.closeReason).toBe("user access revoked"));
+    });
+
+    it("closes an established terminal after shared credential rotation", async () => {
+      const f = await fixture();
+      const { socket, handlers } = await f.attach("terminal", f.env.CRABBOX_SHARED_TOKEN);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      f.env.CRABBOX_SHARED_TOKEN = "replacement";
+      f.channel.write.mockClear();
+      await handlers.message("after rotation");
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1008));
+      expect(f.channel.write).not.toHaveBeenCalled();
+    });
+
+    it("rechecks an existing admin grant after a new admin version reaches Fleet", async () => {
+      const f = await fixture();
+      const { socket } = await f.attach("terminal", f.env.CRABBOX_ADMIN_TOKEN);
+      f.env.CRABBOX_ADMIN_TOKEN = "replacement";
+      await f.route(request("GET", path, { headers: { authorization: "Bearer replacement" } }));
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      const sent = vi.spyOn(socket, "send");
+      f.channel.emit("data", new Uint8Array([1]));
+      await vi.waitFor(() => expect(socket.closeReason).toBe("admin access revoked"));
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it("binds native VNC service and proxy tickets to the issuing configuration", async () => {
+      const f = await fixture();
+      const proxy = await f.route(
+        request("POST", path + "/connections/native-vnc", {
+          headers: { "x-test-user": testGitHubOwner },
+        }),
+      );
+      expect(proxy.status).toBe(200);
+      const { ticket } = (await proxy.json()) as { ticket: string };
+      f.env.CRABBOX_TRUSTED_USER_HEADER = "replacement-header";
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect((await f.terminal(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN)).status).toBe(401);
+      const { socket } = await f.attach("native-vnc", f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.env.CRABBOX_RUNTIME_ADAPTER_OWNER = "another-owner";
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 2000);
+      const sent = vi.spyOn(socket, "send");
+      f.channel.emit("data", new Uint8Array([1]));
+      await vi.waitFor(() => expect(socket.closeCode).toBe(1008));
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it("reissues a stored v0.85.1 native VNC ticket for the same workspace after upgrade", async () => {
+      const f = await fixture();
+      const ticket = await f.ticket();
+      const key = `native-vnc-ticket:${ticket}`;
+      const now = Date.now();
+      f.storage.seed(key, {
+        ticket,
+        workspaceID,
+        leaseID: f.lease.id,
+        owner: f.lease.owner,
+        org: f.lease.org,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 60_000).toISOString(),
+      });
+      const rejected = await f.consume(ticket);
+      expect(rejected.status).toBe(401);
+      expect(await rejected.json()).toEqual({ error: "native_vnc_ticket_invalid" });
+      expect(f.storage.value(key)).toBeUndefined();
+      expect(f.runtime.createdSockets).toHaveLength(0);
+
+      await f.attach("native-vnc");
+      expect(f.runtime.createdSockets).toHaveLength(1);
+    });
+
+    it("consumes a ticket once and rejects a revoked membership", async () => {
+      const f = await fixture();
+      const ticket = await f.ticket();
+      const key = `native-vnc-ticket:${ticket}`;
+      const stored = f.storage.value<Record<string, unknown>>(key)!;
+      expect(stored).toMatchObject({ auth: "github", portalSessionHash: await sha256Hex(f.token) });
+      expect(JSON.stringify(stored)).not.toContain(f.token);
+      f.revokeMembership();
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect(f.storage.value(key)).toBeUndefined();
+      expect((await f.consume(ticket)).status).toBe(401);
+      expect(f.runtime.createdSockets).toHaveLength(0);
+    });
+
+    it("rejects a rotated service credential and a restricted lease at handoff", async () => {
+      const f = await fixture();
+      const first = await f.ticket(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN = "replacement";
+      expect((await f.consume(first)).status).toBe(401);
+      const second = await f.ticket(f.env.CRABBOX_RUNTIME_ADAPTER_TOKEN);
+      f.storage.seed(`runtime-adapter-requester-lease:v1:${f.lease.id}`, true);
+      expect((await f.consume(second)).status).toBe(401);
+      expect(f.runtime.createdSockets).toHaveLength(0);
+    });
+  });
+
   it("caps concurrent workspace terminal attachments before upgrading", async () => {
     const storage = new MemoryStorage();
     const fleet = testFleet(
       storage,
       {},
       {
+        CRABBOX_TRUSTED_USER_HEADER: "x-test-user",
         CRABBOX_PUBLIC_URL: "https://crabbox.example.com",
         CRABBOX_WORKSPACE_SSH_PRIVATE_KEY: "workspace-private-key",
       },
@@ -11067,6 +11498,7 @@ describe("fleet lease identity and idle", () => {
         headers: {
           connection: "upgrade",
           upgrade: "websocket",
+          "x-crabbox-auth": "proxy",
           "x-crabbox-owner": lease.owner,
           "x-crabbox-org": "example-org",
         },
@@ -16897,6 +17329,155 @@ describe("fleet lease identity and idle", () => {
     },
   );
 
+  it("keeps a new native cleanup wake when alarm planning scanned an older snapshot", async () => {
+    const storage = new MemoryStorage();
+    let initialized: Promise<unknown> | undefined;
+    const runtime = new CloudflareCoordinatorRuntime({
+      storage,
+      blockConcurrencyWhile<T>(callback: () => Promise<T>) {
+        initialized = callback();
+        return initialized;
+      },
+      waitUntil() {},
+    } as unknown as DurableObjectState);
+    const fleet = new FleetCoordinator(runtime, {} as Env);
+    await initialized;
+    const controller = fleet as unknown as {
+      scheduleAlarm(): Promise<void>;
+      commitProviderWake(
+        dueAt: number,
+        write: (transaction: CoordinatorStorageView) => Promise<boolean>,
+      ): Promise<boolean>;
+    };
+    const afterScan = deferred<void>();
+    const resume = deferred<void>();
+    storage.afterGet = (key) => {
+      if (key !== "checkpoint-image-backfill:v1") return;
+      storage.afterGet = undefined;
+      afterScan.resolve(undefined);
+      return resume.promise;
+    };
+    // Some callers have a separate request lock, so the planner must own its fence.
+    const stalePlan = controller.scheduleAlarm();
+    await afterScan.promise;
+
+    const dueAt = Date.now() + 60_000;
+    const key = awsTransientAMIKey({
+      accountID: "123456789012",
+      region: "eu-west-1",
+      snapshotID: "snap-000000000001",
+      nonce: "fenced-reservation",
+    });
+    const reserve = controller.commitProviderWake(dueAt, async (transaction) => {
+      await transaction.put(key, { retryAt: dueAt });
+      return true;
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await storage.get(key)).toBeUndefined();
+    } finally {
+      resume.resolve(undefined);
+      await Promise.all([stalePlan, reserve]);
+    }
+    expect(await storage.get(key)).toEqual({ retryAt: dueAt });
+    expect(await storage.getAlarm()).toBe(dueAt);
+  });
+
+  it("recovers a lost AWS AMI identity and waits for repeated absence before clearing it", async () => {
+    const storage = new MemoryStorage();
+    const now = Date.now();
+    let currentTime = now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => currentTime);
+    onTestFinished(() => clock.mockRestore());
+    const fleet = testFleet(
+      storage,
+      {},
+      { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "secret" },
+    );
+    await fleet.ready();
+    const recover = fleet as unknown as { runAWSTransientAMICleanups(): Promise<void> };
+    const record: AWSTransientAMIRecord = {
+      name: "crabbox-transient",
+      snapshotID: "snap-000000000001",
+      nonce: "registration",
+      accountID: "123456789012",
+      region: "eu-west-1",
+      leaseID: "cbx_000000000001",
+      leaseCreatedAt: new Date(now - 3600_000).toISOString(),
+      dispatchStartedAt: new Date(now - 3600_000).toISOString(),
+      coordinatorGeneration: "before-restart",
+      retryAt: now,
+    };
+    const key = awsTransientAMIKey(record);
+    storage.seed(key, record);
+    vi.stubGlobal("fetch", async () =>
+      ec2XMLResponse(
+        "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/test</Arn><UserId>TEST</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>",
+      ),
+    );
+    const imageID = "ami-000000000001";
+    const find = vi.spyOn(EC2SpotClient.prototype, "findTransientAMI");
+    const deregister = vi.spyOn(EC2SpotClient.prototype, "deregisterTransientAMI");
+    deregister.mockResolvedValue(undefined);
+
+    // A new owner observed during discovery takes precedence over the proposed deletion.
+    find.mockImplementationOnce(async () => {
+      storage.seed(
+        `lease:${record.leaseID}`,
+        testLease({
+          id: record.leaseID,
+          state: "released",
+          releaseDeletesServer: true,
+          createdAt: record.leaseCreatedAt,
+          provisioningRequestStartedAt: record.dispatchStartedAt,
+          provisioningCoordinatorVersion: record.coordinatorGeneration,
+        }),
+      );
+      return { id: imageID, deregistered: false };
+    });
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).not.toHaveBeenCalled();
+    expect(await storage.get(key)).toMatchObject({ retryAt: now + awsTransientAMIRetryMs });
+
+    // The original dispatch has settled, even while instance lookup backs off.
+    storage.seed(
+      `lease:${record.leaseID}`,
+      testLease({
+        id: record.leaseID,
+        provider: "aws",
+        cloudID: undefined,
+        state: "released",
+        releaseDeletesServer: true,
+        createdAt: record.leaseCreatedAt,
+        provisioningRequestStartedAt: record.dispatchStartedAt,
+        provisioningCoordinatorVersion: record.coordinatorGeneration,
+        provisioningRecoveryObservedAt: new Date(now).toISOString(),
+        cleanupRetryAt: new Date(now + 4 * awsTransientAMIRetryMs).toISOString(),
+      }),
+    );
+    currentTime += awsTransientAMIRetryMs;
+    find.mockResolvedValueOnce({ id: imageID, deregistered: false });
+    await recover.runAWSTransientAMICleanups();
+    expect(deregister).toHaveBeenCalledExactlyOnceWith(imageID);
+    expect(await storage.get(key)).toMatchObject({ imageID });
+
+    find.mockResolvedValue(undefined);
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toMatchObject({ firstAbsentAt: currentTime });
+
+    currentTime += awsTransientAMIRetryMs;
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+
+    // EC2 still returns an explicitly deregistered image for a short time.
+    storage.seed(key, { ...record, imageID, retryAt: currentTime });
+    find.mockResolvedValueOnce({ id: imageID, deregistered: true });
+    await recover.runAWSTransientAMICleanups();
+    expect(await storage.get(key)).toBeUndefined();
+    expect(deregister).toHaveBeenCalledOnce();
+  });
+
   it("does not postpone the first AWS orphan sweep alarm on repeated scheduling", async () => {
     const storage = new MemoryStorage();
     const now = new Date();
@@ -17064,6 +17645,58 @@ describe("fleet lease identity and idle", () => {
     expect(storage.alarm()).toBeGreaterThan(Date.now());
   });
 
+  it("lets queued work run during a sweep and still protects ownership on the last page", async () => {
+    const storage = new ObservedMemoryStorage();
+    const live = testLease({ provider: "aws", id: "cbx_ffffffffffff", cloudID: "i-live" });
+    const expired = String(Math.trunc(Date.now() / 1000) - 86400);
+    const machine = testMachine({
+      cloudID: live.cloudID,
+      labels: { crabbox: "true", lease: live.id, created_at: expired, expires_at: expired },
+    });
+    const fleet = testFleet(
+      storage,
+      { aws: fakeProvider(undefined, { provider: "aws", servers: [machine] }) },
+      {
+        AWS_ACCESS_KEY_ID: "test",
+        AWS_SECRET_ACCESS_KEY: "test",
+        CRABBOX_AWS_ORPHAN_SWEEP_GRACE_SECONDS: "1",
+      },
+    );
+    await fleet.ready();
+    for (let i = 0; i < 2048; i++) {
+      const id = "cbx_" + String(i).padStart(12, "0");
+      storage.seed("lease:" + id, testLease({ id, state: "expired" }));
+    }
+    storage.seed("lease:" + live.id, live);
+    let pages = 0;
+    let pagesAtYield = 0;
+    let releasedAtPage: number | undefined;
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.prefix !== "lease:" || ++pages !== 1) return;
+      setImmediate(() => {
+        pagesAtYield = pages;
+        void runtime.runExclusive(async () => {
+          releasedAtPage = pages;
+        });
+      });
+    });
+    try {
+      const res = await fleet.fetch(
+        request("POST", "/v1/admin/aws-orphan-sweep", { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        sweep: { scanned: 1, terminated: 0, candidates: [] },
+      });
+      expect(pagesAtYield).toBeGreaterThan(0);
+      expect(pagesAtYield).toBeLessThan(17);
+      expect(releasedAtPage).toBe(17);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
   it("reports AWS orphan sweep candidates from the coordinator alarm without delete enabled", async () => {
     const storage = new MemoryStorage();
     const deleted: string[] = [];
@@ -17170,6 +17803,88 @@ describe("fleet lease identity and idle", () => {
       cloudID: "i-orphan",
       ownership: "provider-tags-only",
       action: "reported",
+    });
+  });
+
+  it("reports expired kept AWS machines without quarantine or release in delete mode", async () => {
+    const storage = new MemoryStorage();
+    const now = Math.floor(Date.now() / 1000);
+    const past = String(now - 3600);
+    const kept = (cloudID: string, lease: string, expiresAt = past) =>
+      testMachine({
+        cloudID,
+        labels: {
+          crabbox: "true",
+          created_by: "crabbox",
+          provider: "aws",
+          lease,
+          slug: "blue-lobster",
+          owner: "alice_example.com",
+          keep: "true",
+          created_at: past,
+          expires_at: expiresAt,
+        },
+      });
+    const owned = kept("i-owned", "cbx_000000000001");
+    for (const [cloudID, id, state] of [
+      ["i-owned", "cbx_000000000001", "expired"],
+      ["i-live", "cbx_000000000002", "active"],
+      ["i-retained", "cbx_000000000003", "released"],
+    ] as const) {
+      storage.seed(
+        `lease:${id}`,
+        testLease({
+          id,
+          cloudID,
+          state,
+          provider: "aws",
+          region: "eu-west-1",
+          owner: "alice@example.com",
+          keep: false,
+          ...(state === "active"
+            ? { expiresAt: new Date(Date.now() + 3600_000).toISOString() }
+            : {}),
+          ...(state === "released" ? { releaseDeletesServer: false } : {}),
+        }),
+      );
+    }
+    // Even a prior eligible observation cannot turn a newly kept instance into a deletion.
+    seedProviderReconciliationEligible(storage, "aws", "eu-west-1", owned);
+    const release = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const fleet = testFleet(
+      storage,
+      {
+        aws: fakeProvider(
+          undefined,
+          {
+            provider: "aws",
+            servers: [
+              owned,
+              kept("i-missing", "cbx_missing"),
+              kept("i-grace", "cbx_grace", String(now - 5)),
+              kept("i-unknown", "cbx_unknown", ""),
+              kept("i-live", "cbx_stale"),
+              kept("i-mismatch", "cbx_000000000002"),
+              kept("i-retained", "cbx_000000000003"),
+            ],
+          },
+          release,
+        ),
+      },
+      {
+        AWS_ACCESS_KEY_ID: "test",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        CRABBOX_AWS_ORPHAN_SWEEP_DELETE: "1",
+      },
+    );
+    await fleet.alarm();
+    expect(release).not.toHaveBeenCalled();
+    expect(storage.value("aws-orphan-sweep:last")).toMatchObject({
+      terminated: 0,
+      candidates: [
+        { cloudID: "i-owned", ownership: "coordinator-lease", action: "reported", keep: true },
+        { cloudID: "i-missing", ownership: "provider-tags-only", action: "reported", keep: true },
+      ],
     });
   });
 
@@ -18898,6 +19613,36 @@ describe("fleet lease identity and idle", () => {
     }
   });
 
+  it("yields during a restart audit after saving its cursor and repairs later members", async () => {
+    const storage = new MemoryStorage();
+    for (let i = 0; i < 512; i++) {
+      const id = "cbx_" + String(i).padStart(12, "0");
+      storage.seed("lease:" + id, testLease({ id, state: "expired" }));
+    }
+    const member = testLease({ id: "cbx_ffffffffffff" });
+    storage.seed("lease:" + member.id, member);
+    storage.seed(leaseMaintenanceStateKey, {
+      version: leaseMaintenanceVersion,
+      complete: true,
+      generation: "older",
+    });
+    let progress: LeaseMaintenanceState | undefined;
+    setImmediate(() => {
+      progress = structuredClone(storage.value<LeaseMaintenanceState>(leaseMaintenanceStateKey));
+    });
+    await maintainLeaseMaintenanceIndex(storage, Date.now(), "newer");
+    expect(progress).toMatchObject({
+      auditScanned: 512,
+      auditStartAfter: "lease:cbx_000000000511",
+    });
+    expect(storage.value(leaseMaintenanceKey(member.id))).toBe(1);
+    expect(storage.value<LeaseMaintenanceState>(leaseMaintenanceStateKey)).toMatchObject({
+      generation: "newer",
+      auditScanned: 513,
+      auditAdded: 1,
+    });
+  });
+
   it("audits the lease maintenance index immediately when the runtime generation changes", async () => {
     const storage = new MemoryStorage();
     // A rolled-back runtime wrote this live lease without its index entry.
@@ -19451,27 +20196,32 @@ describe("fleet lease identity and idle", () => {
       { hetzner: fakeProvider() },
       { CRABBOX_MAX_MONTHLY_USD: "1.5" },
     );
-    const overBudget = await limitedFleet.fetch(
-      request("POST", "/v1/leases", {
-        headers: {
-          "x-crabbox-owner": "alice@example.com",
-          "x-crabbox-org": "example-org",
-        },
-        body: {
-          leaseID: "cbx_dddddddddddd",
-          provider: "hetzner",
-          class: "standard",
-          serverType: "cpx62",
-          ttlSeconds: 1200,
-          sshPublicKey: "ssh-ed25519 test",
-        },
-      }),
-    );
+    const attempt = (leaseID: string) =>
+      limitedFleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-owner": "alice@example.com",
+            "x-crabbox-org": "example-org",
+          },
+          body: {
+            leaseID,
+            provider: "hetzner",
+            class: "standard",
+            serverType: "cpx62",
+            ttlSeconds: 1200,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+    const overBudget = await attempt("cbx_dddddddddddd");
     expect(overBudget.status).toBe(429);
     expect(await overBudget.json()).toMatchObject({
       error: "cost_limit_exceeded",
       message: expect.stringContaining("monthly budget exceeded"),
     });
+    storage.resetListOptions();
+    expect((await attempt("cbx_cccccccccccc")).status).toBe(429);
+    expect(storage.listOptions.some(({ prefix }) => prefix === "lease:")).toBe(false);
   });
 
   it("runs alarm maintenance with bounded scans after bulky terminal history", async () => {
@@ -26650,6 +27400,240 @@ describe("fleet lease identity and idle", () => {
     expect(storage.value<LeaseRecord>(`lease:${owned.id}`)).toEqual(owned);
   });
 
+  it.each(["POST", "PUT"] as const)(
+    "suppresses brokered AWS keep on %s without turning release into deletion",
+    async (method) => {
+      const keepTags: Array<string | null> = [];
+      const fixture = awsIngressTestFleet(async (action, params) => {
+        if (action === "RunInstances") {
+          for (const [key, value] of params) {
+            if (key.endsWith(".Key") && value === "keep") {
+              keepTags.push(params.get(key.replace(/\.Key$/u, ".Value")));
+            }
+          }
+        }
+        return undefined;
+      });
+      const requestOptions = { keep: true };
+      const created = await fixture.create(requestOptions, method);
+      expect(created.status).toBe(201);
+      await expect(created.json()).resolves.toMatchObject({
+        lease: {
+          keep: false,
+          state: "active",
+          policyNotice: expect.stringContaining("active lease remains reusable"),
+        },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+      await expect((await fixture.create(requestOptions, method)).json()).resolves.toMatchObject({
+        lease: { keep: false, state: "active" },
+      });
+      expect(keepTags).toEqual(["false", "false"]);
+      const releasePath = `/v1/leases/${fixture.creatingID}/release`;
+      const invalidReleases = await Promise.all(
+        [{}, { delete: null }, { delete: "false" }].map(async (body) => {
+          const release = await fixture.fleet.fetch(
+            request("POST", releasePath, { headers: fixture.headers, body }),
+          );
+          return { status: release.status, body: await release.json() };
+        }),
+      );
+      expect(invalidReleases).toMatchObject(
+        Array.from({ length: 3 }, () => ({
+          status: 409,
+          body: { error: "explicit_release_required" },
+        })),
+      );
+      const retain = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: false } }),
+      );
+      expect(retain.status).toBe(409);
+      await expect(retain.json()).resolves.toMatchObject({ error: "lease_retention_not_allowed" });
+      const leaseKey = `lease:${fixture.creatingID}`;
+      const lease = fixture.storage.value<LeaseRecord>(leaseKey)!;
+      expect(lease).toMatchObject({ keep: true, keepSuppressed: true, state: "active" });
+
+      // The previous coordinator reads keep when delete is omitted and ignores
+      // the suppression marker. Exercise that interpretation against the stored row.
+      const legacyLease = { ...lease };
+      delete legacyLease.keepSuppressed;
+      fixture.storage.seed(leaseKey, legacyLease);
+      const legacyRelease = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: {} }),
+      );
+      expect(legacyRelease.status).toBe(409);
+      await expect(legacyRelease.json()).resolves.toMatchObject({
+        error: "lease_retention_not_allowed",
+      });
+      fixture.storage.seed(leaseKey, lease);
+      expect(leaseNeedsCleanup(lease, Date.parse(lease.expiresAt))).toBe(true);
+      expect(fixture.requests.some(({ action }) => action === "TerminateInstances")).toBe(false);
+
+      const stop = await fixture.fleet.fetch(
+        request("POST", releasePath, { headers: fixture.headers, body: { delete: true } }),
+      );
+      expect(stop.ok).toBe(true);
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)).toMatchObject({
+        state: "released",
+        releaseDeletesServer: true,
+      });
+    },
+  );
+
+  it("rejects changing a suppressed keep flag when replaying a fixed AWS lease", async () => {
+    const fixture = awsIngressTestFleet();
+    expect((await fixture.create({ keep: true }, "PUT")).status).toBe(201);
+    expect((await fixture.create({ keep: false }, "PUT")).status).toBe(409);
+    expect(fixture.requests.filter(({ action }) => action === "RunInstances")).toHaveLength(1);
+  });
+
+  it.each([
+    { keep: true, body: {}, state: "active" },
+    { keep: false, body: { delete: false }, state: "active" },
+    { keep: true, body: { delete: false }, state: "provisioning" },
+  ] as const)(
+    "blocks unbounded AWS retention for $state with keep=$keep",
+    async ({ keep, body, state }) => {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "aws",
+        cloudID: state === "active" ? "i-test" : "",
+        keep,
+        state,
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      storage.seed(`lease:${lease.id}`, lease);
+      const fleet = testFleet(storage);
+      const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+      const release = await fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/release`, { headers, body }),
+      );
+      expect(release.status).toBe(409);
+      expect(await release.json()).toMatchObject({ error: "lease_retention_not_allowed" });
+      const current = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+      expect(current.state).toBe(state);
+      expect(current.releaseDeletesServer).toBeUndefined();
+      expect(leaseNeedsCleanup(current, Date.parse(lease.expiresAt))).toBe(true);
+    },
+  );
+
+  it.each([
+    ["report", "enforce", "ready", 409],
+    ["enforce", "off", "ready", 409],
+    ["enforce", "enforce", "pending", 409],
+    ["enforce", "enforce", "failed", 409],
+    ["enforce", "enforce", "wrong-disk", 409],
+    ["enforce", "enforce", "expired", 409],
+    ["enforce", "enforce", "spot", 409],
+    ["enforce", "enforce", "ready", 200],
+  ] as const)(
+    "checks AWS lifetime %s against runtime %s with readiness %s before retained release",
+    async (mode, runtime, readiness, status) => {
+      const storage = new MemoryStorage();
+      const lease = testLease({
+        provider: "aws",
+        target: "windows",
+        cloudID: "i-0123456789abcdef0",
+        region: "eu-west-1",
+        market: readiness === "spot" ? "spot" : "on-demand",
+        providerScope: "aws:account:123456789012",
+        keep: true,
+        owner: "alice@example.com",
+        org: "example-org",
+        expiresAt: new Date(Date.now() + (readiness === "expired" ? -1 : 60_000)).toISOString(),
+        lifetimePolicy: {
+          mode,
+          workload: "batch",
+          deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+          retainSeconds: 300,
+        },
+      });
+      lease.awsOriginalRootDisk = {
+        leaseID: lease.id,
+        instanceID: lease.cloudID,
+        region: "eu-west-1",
+        providerScope: "aws:account:123456789012",
+        volumeID: "vol-0123456789abcdef0",
+        deviceName: "/dev/sda1",
+      };
+      if (readiness !== "pending") {
+        lease.lifetimePolicy!.readiness = {
+          status: readiness === "failed" ? "failed" : "ready",
+          checkedAt: new Date().toISOString(),
+          identity: [
+            lease.cloudID,
+            readiness === "wrong-disk" ? "vol-abc" : lease.awsOriginalRootDisk.volumeID,
+            "/dev/sda1",
+          ].join(":"),
+        };
+      }
+      storage.seed(`lease:${lease.id}`, lease);
+      const fleet = testFleet(storage, {}, { CRABBOX_LEASE_LIFETIME_MODE: runtime });
+      const headers = { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" };
+      const release = await fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/release`, { headers, body: { delete: false } }),
+      );
+      expect(release.status).toBe(status);
+      expect(storage.value<LeaseRecord>(`lease:${lease.id}`)?.state).toBe(
+        status === 200 ? "released" : "active",
+      );
+    },
+  );
+
+  it("replays an already retained AWS release without resetting lease history", async () => {
+    const { fleet, storage, headers, activeID, requests } = awsIngressTestFleet();
+    const key = `lease:${activeID}`;
+    const lease = {
+      ...storage.value<LeaseRecord>(key)!,
+      state: "released" as const,
+      releaseDeletesServer: false,
+      releasedAt: "2026-05-01T01:00:00.000Z",
+    };
+    storage.seed(key, lease);
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${activeID}/release`, { headers, body: { delete: false } }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      lease: { id: activeID, state: "released", releasedAt: lease.releasedAt },
+    });
+    expect(storage.value(key)).toEqual(lease);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("expires a kept AWS instance after refusing unbounded release", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const terminated: Array<string | null> = [];
+    const { fleet, storage, headers, activeID, requests } = awsIngressTestFleet(
+      async (action, params) => {
+        if (action === "TerminateInstances") {
+          terminated.push(params.get("InstanceId.1"));
+        }
+        if (action !== "DescribeInstances") return undefined;
+        return terminated.length
+          ? awsEmptyDescribeInstancesResponse()
+          : awsOwnedInstanceResponse("i-active-instance");
+      },
+    );
+    const key = `lease:${activeID}`;
+    const lease = storage.value<LeaseRecord>(key)!;
+    expect(lease.keep).toBe(true);
+    const response = await fleet.fetch(
+      request("POST", `/v1/leases/${activeID}/release`, { headers, body: {} }),
+    );
+    expect(response.status).toBe(409);
+    expect(requests).toHaveLength(0);
+    vi.setSystemTime(Date.parse(lease.expiresAt));
+    await fleet.alarm();
+    expect(terminated).toEqual([lease.cloudID]);
+    expect(storage.value<LeaseRecord>(key)?.state).toBe("expired");
+  });
+
   it("does not queue provider cleanup for a no-delete release", async () => {
     const storage = new MemoryStorage();
     const lease = testLease({
@@ -29625,52 +30609,55 @@ describe("fleet lease identity and idle", () => {
       let terminated = false;
       const terminations: Array<{ id: string | null; region: string }> = [];
       let fixture: ReturnType<typeof awsIngressTestFleet>;
-      fixture = awsIngressTestFleet(async (operation, params, region) => {
-        if (fallback && region === "eu-west-1" && operation === "RunInstances") {
+      fixture = awsIngressTestFleet(
+        async (operation, params, region) => {
+          if (fallback && region === "eu-west-1" && operation === "RunInstances") {
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              400,
+            );
+          }
+          if (operation === "TerminateInstances") {
+            terminations.push({ id: params.get("InstanceId.1"), region });
+            terminated = true;
+            deleting.resolve();
+            if (cleanupPending) await finishDelete.promise;
+            return ec2XMLResponse(
+              `<Response><instancesSet><item><instanceId>${params.get("InstanceId.1")}</instanceId></item></instancesSet></Response>`,
+            );
+          }
+          if (operation !== "DescribeInstances") return undefined;
+          const heldRead = firstRead;
+          firstRead = false;
+          if (heldRead) {
+            readingAddress.resolve();
+            await finishAddress.promise;
+            if (lateError) throw new Error("address read failed after release");
+          } else if (terminated) {
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
+              400,
+            );
+          }
           return ec2XMLResponse(
-            "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
-            400,
+            `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>${Object.entries(
+              {
+                crabbox: "true",
+                created_by: "crabbox",
+                lease: fixture.creatingID,
+                owner: "alice_example.com",
+                provider: "aws",
+                slug: "allocation-custody",
+              },
+            )
+              .map(([key, value]) => `<item><key>${key}</key><value>${value}</value></item>`)
+              .join(
+                "",
+              )}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
           );
-        }
-        if (operation === "TerminateInstances") {
-          terminations.push({ id: params.get("InstanceId.1"), region });
-          terminated = true;
-          deleting.resolve();
-          if (cleanupPending) await finishDelete.promise;
-          return ec2XMLResponse(
-            `<Response><instancesSet><item><instanceId>${params.get("InstanceId.1")}</instanceId></item></instancesSet></Response>`,
-          );
-        }
-        if (operation !== "DescribeInstances") return undefined;
-        const heldRead = firstRead;
-        firstRead = false;
-        if (heldRead) {
-          readingAddress.resolve();
-          await finishAddress.promise;
-          if (lateError) throw new Error("address read failed after release");
-        } else if (terminated) {
-          return ec2XMLResponse(
-            "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>",
-            400,
-          );
-        }
-        return ec2XMLResponse(
-          `<DescribeInstancesResponse><requestId>req-allocation</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping><tagSet>${Object.entries(
-            {
-              crabbox: "true",
-              created_by: "crabbox",
-              lease: fixture.creatingID,
-              owner: "alice_example.com",
-              provider: "aws",
-              slug: "allocation-custody",
-            },
-          )
-            .map(([key, value]) => `<item><key>${key}</key><value>${value}</value></item>`)
-            .join(
-              "",
-            )}</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
-        );
-      });
+        },
+        action === "retain" ? { CRABBOX_LEASE_LIFETIME_MODE: "enforce" } : {},
+      );
       const { fleet, storage, creatingID, createAttemptID, headers, requests } = fixture;
       const creating = fixture.create({
         slug: "allocation-custody",
@@ -29710,6 +30697,17 @@ describe("fleet lease identity and idle", () => {
             ),
           );
         }
+        expect(response.status).toBe(action === "retain" || action === "expire" ? 409 : 200);
+        if (action === "retain") {
+          // An in-flight allocation cannot prove stop readiness. It must stay
+          // under provisioning custody until an explicit delete or expiry.
+          response = await fleet.fetch(
+            request("POST", `/v1/leases/${creatingID}/release`, {
+              headers,
+              body: { delete: true },
+            }),
+          );
+        }
         expect(response.status).toBe(action === "expire" ? 409 : 200);
         cleanup = fleet.alarm();
         let claimBefore: string | undefined;
@@ -29728,7 +30726,7 @@ describe("fleet lease identity and idle", () => {
         expect(claimAfter).toBe(claimBefore);
         expect(deletesBeforeCleanup).toBe(cleanupPending ? 1 : undefined);
         await cleanup;
-        expect(terminated).toBe(action !== "retain");
+        expect(terminated).toBe(true);
         expect(storage.value<LeaseRecord>(`lease:${creatingID}`)?.cleanupError).toBeUndefined();
         const readsBeforeCompletion = requests.filter(
           ({ action: operation }) => operation === "DescribeInstances",
@@ -29738,17 +30736,15 @@ describe("fleet lease identity and idle", () => {
         expect(
           requests.filter(({ action: operation }) => operation === "DescribeInstances"),
         ).toHaveLength(readsBeforeCompletion);
-        expect(terminations).toEqual(
-          action === "retain"
-            ? []
-            : [{ id: "i-new-instance", region: fallback ? "us-east-1" : "eu-west-1" }],
-        );
+        expect(terminations).toEqual([
+          { id: "i-new-instance", region: fallback ? "us-east-1" : "eu-west-1" },
+        ]);
         const released = storage.value<LeaseRecord>(`lease:${creatingID}`);
         expect(released?.state).toBe(action === "expire" ? "failed" : "released");
         expect(released?.cleanupError).toBeUndefined();
         expect(released?.cleanupRetryAt).toBeUndefined();
         expect(released?.cleanupStartedAt).toBeUndefined();
-        expect(released?.releaseDeletesServer).toBe(action === "retain" ? false : undefined);
+        expect(released?.releaseDeletesServer).toBeUndefined();
       } finally {
         finishAddress.resolve();
         finishDelete.resolve();
@@ -31551,6 +32547,133 @@ describe("fleet lease identity and idle", () => {
       prepared.mockRestore();
     }
   });
+
+  it.each([
+    { alternative: "type", committed: 99, status: 429, fallback: [] },
+    { alternative: "market", committed: 99, status: 429, fallback: [] },
+    { alternative: "market", committed: 97, status: 201, fallback: [["eu-west-1", 3, 3]] },
+    { alternative: "region", committed: 99, status: 201, fallback: [["us-east-1", 1, 1]] },
+    { alternative: "region error", committed: 99, status: 422, fallback: [] },
+    { alternative: "retry", committed: 99, status: 201, fallback: [["eu-west-1", 1, 1]] },
+    {
+      alternative: "retry",
+      committed: 1,
+      extendOther: true,
+      status: 201,
+      fallback: [["eu-west-1", 1, 1]],
+    },
+    { alternative: "market", committed: 99, extend: true, status: 429, fallback: [] },
+    {
+      alternative: "market",
+      committed: 98,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 1.8, 1.8]],
+    },
+    {
+      alternative: "retry",
+      committed: 99,
+      extend: true,
+      status: 201,
+      fallback: [["eu-west-1", 0.6, 0.6]],
+    },
+  ])(
+    "reserves AWS fallback before dispatch ($alternative, $committed, extend=$extend)",
+    async ({ alternative, committed, extend, extendOther, status, fallback }) => {
+      const launches: [string, number, number][] = [];
+      const fixture = awsIngressTestFleet(
+        async (action, params, region) => {
+          const heartbeat = () =>
+            fixture.fleet.fetch(
+              request("POST", `/v1/leases/${fixture.creatingID}/heartbeat`, {
+                headers: fixture.headers,
+                body: { extendWhileRunning: true, idleTimeoutSeconds: 2160 },
+              }),
+            );
+          if (action === "DescribeSpotPriceHistory") {
+            const replacement = params.get("InstanceType.1") === "t3.medium";
+            if (replacement && extend) await heartbeat();
+            if (replacement && extendOther)
+              await fixture.fleet.fetch(
+                request("POST", `/v1/leases/${fixture.activeID}/extend`, {
+                  headers: fixture.headers,
+                  body: { ttlSeconds: 7200 },
+                }),
+              );
+            const price = region === "eu-central-1" || replacement ? 3 : 1;
+            return ec2XMLResponse(
+              `<Response><spotPriceHistorySet><item><spotPrice>${price}</spotPrice></item></spotPriceHistorySet></Response>`,
+            );
+          }
+          if (
+            action === "DescribeKeyPairs" &&
+            region === "us-east-1" &&
+            alternative === "region error"
+          )
+            return ec2XMLResponse("<Response><keySet /></Response>");
+          if (action !== "RunInstances") return undefined;
+          const reserved = (prefix: string) =>
+            fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!.maxEstimatedUSD;
+          launches.push([region, reserved("lease"), reserved("provider-access")]);
+          if (launches.length === 1 && alternative === "retry")
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
+          if (extend && launches.length === 1) await heartbeat();
+          if (launches.length === 1)
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
+              400,
+            );
+          return undefined;
+        },
+        { CRABBOX_MAX_MONTHLY_USD: extendOther ? "4" : "100" },
+      );
+      const active = () => fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!;
+      active().maxEstimatedUSD = committed;
+      if (extendOther) {
+        active().ttlSeconds = 3600;
+        active().createdAt = new Date().toISOString();
+      }
+      const response = await fixture.create({
+        ttlSeconds: extend ? 360 : 3600,
+        serverTypeExplicit: alternative === "market",
+        awsInstanceTypes:
+          alternative === "type" || alternative === "retry"
+            ? ["t3.small", "t3.medium"]
+            : ["t3.small"],
+        capacity: {
+          market: "spot",
+          fallback: alternative === "market" ? "on-demand" : "none",
+          regions: alternative.startsWith("region") ? ["eu-central-1", "us-east-1"] : [],
+        },
+      });
+      const keyFailure = {
+        error: "provisioning_failed",
+        message: expect.stringContaining("could not be read"),
+      };
+      expect(active().maxEstimatedUSD).toBe(extendOther ? 2 : committed);
+      const initial = extend ? 0.1 : 1;
+      expect(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!.ttlSeconds).toBe(
+        extend ? 2160 : 3600,
+      );
+      expect(launches).toEqual([["eu-west-1", initial, initial], ...fallback]);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject(
+        status === 429
+          ? { error: "cost_limit_exceeded" }
+          : status === 422
+            ? keyFailure
+            : {
+                lease: {
+                  market: alternative === "market" ? "on-demand" : "spot",
+                  maxEstimatedUSD: fallback[0]![1],
+                },
+              },
+      );
+    },
+  );
 
   it("keeps regionless AWS access in its original region during create fallback", async () => {
     const fixture = awsIngressTestFleet(async (action, _params, region) => {
@@ -33875,6 +34998,7 @@ describe("fleet lease identity and idle", () => {
       providers,
       env,
     );
+    await reopened.alarm();
     const usage = await reopened.fetch(request("GET", "/v1/usage", { headers }));
     await expect(usage.json()).resolves.toMatchObject({
       usage: { activeLeases: 0, reservedUSD: 10, committedUSD: 1 },
@@ -34011,7 +35135,7 @@ describe("fleet lease identity and idle", () => {
     expect(reopenedStorage.value(`lease:${leaseID}`)).toBeUndefined();
     const reopenedUsage = await reopened.fetch(request("GET", "/v1/usage", { headers }));
     await expect(reopenedUsage.json()).resolves.toMatchObject({
-      usage: { leases: 1, activeLeases: 0, reservedUSD: 1, committedUSD: 0 },
+      usage: { leases: 1, activeLeases: 0, reservedUSD: 1, committedUSD: 1 },
     });
     const fresh = await reopened.fetch(
       request("PUT", "/v1/leases/cbx_ca1100000042", { headers, body }),
@@ -36920,6 +38044,88 @@ describe("fleet lease identity and idle", () => {
     expect(failed.providerKeyCleanupPending).toBe(true);
     expect(Date.parse(failed.cleanupRetryAt!)).toBeGreaterThanOrEqual(now + 5 * 60_000);
     expect(releases).toBe(0);
+  });
+
+  it("preserves interrupted AWS recovery when a released lease has an owned key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const now = Date.now();
+    const storage = new MemoryStorage();
+    const lease = testLease({
+      id: "cbx_ca1100000055",
+      provider: "aws",
+      owner: "alice@example.com",
+      providerKey: "crabbox-cbx-ca1100000055",
+      state: "released",
+      cloudID: "",
+      serverID: 0,
+      serverName: "",
+      host: "",
+      expiresAt: new Date(now - 1).toISOString(),
+      releaseDeletesServer: true,
+      providerKeyCleanupOwned: true,
+      providerKeyCleanupPending: true,
+      provisioningRequestStartedAt: new Date(now - 60_000).toISOString(),
+      provisioningCoordinatorVersion: "old-version",
+      provisioningRecoveryObservedAt: new Date(now - 60_000).toISOString(),
+      provisioningResourceMayExist: true,
+      provisioningFailureRetryable: true,
+    });
+    storage.seed(`lease:${lease.id}`, lease);
+    const recover = vi.fn<() => ProviderMachine>(() => ({
+      provider: "aws",
+      id: 123,
+      cloudID: "i-late",
+      name: "crabbox-late",
+      status: "running",
+      serverType: "c7a.2xlarge",
+      host: "192.0.2.44",
+      labels: {
+        crabbox: "true",
+        created_by: "crabbox",
+        lease: lease.id,
+        owner: "alice_example.com",
+        provider: "aws",
+        slug: lease.slug,
+      },
+    }));
+    const deleted: string[] = [];
+    const fleet = testCoordinator(
+      storage,
+      {
+        aws: fakeProvider(undefined, {
+          provider: "aws",
+          onRecoverServer: recover,
+          onReleaseLease: (record) => {
+            deleted.push(record.cloudID);
+          },
+        }),
+      },
+      { CF_VERSION_METADATA: { id: "new-version", timestamp: new Date(now).toISOString() } },
+    );
+
+    await fleet.alarm();
+
+    expect(deleted).toEqual([]);
+    expect(recover).not.toHaveBeenCalled();
+    const pending = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+    expect(pending.cleanupCompletedAt).toBeUndefined();
+    expect(pending.provisioningResourceMayExist).toBe(true);
+    expect(nextLeaseAlarmTime(pending, "new-version")).toBe(now + 4 * 60_000);
+
+    vi.setSystemTime(now + 4 * 60_000);
+    await fleet.alarm();
+
+    expect(recover).toHaveBeenCalledOnce();
+    expect(deleted).toEqual(["i-late"]);
+    expect(storage.value<LeaseRecord>(`lease:${lease.id}`)).toMatchObject({
+      state: "released",
+      cloudID: "i-late",
+      cleanupCompletedAt: expect.any(String),
+      provisioningResourceMayExist: false,
+    });
   });
 
   it("ends an already-observed hostless AWS wait without waiting for its cleanup retry", async () => {
@@ -40664,6 +41870,67 @@ describe("fleet lease identity and idle", () => {
     expect(adminBody).not.toContain("daytona-live-ssh-token");
   });
 
+  it("reads one exact admin lease with list redaction and no history scan", async () => {
+    const storage = new MemoryStorage();
+    const refresh = vi.fn<(lease: LeaseRecord) => LeaseRecord>((lease) => lease);
+    const fleet = testFleet(storage, {
+      daytona: fakeProvider(undefined, {
+        provider: "daytona",
+        onRefreshLeaseAccessForResolution: refresh,
+      }),
+    });
+    const id = "cbx_000000000001";
+    storage.seed(
+      `lease:${id}`,
+      testLease({
+        id,
+        slug: "example-lease",
+        provider: "daytona",
+        state: "released",
+        cleanupStatus: "failed",
+        cloudID: "example-server",
+        sshUser: "fixture-token",
+        owner: "alice@example.com",
+      }),
+    );
+    const headers = { "x-crabbox-admin": "true" };
+    const expected = await (
+      await fleet.fetch(request("GET", "/v1/admin/leases", { headers }))
+    ).json<{ leases: LeaseRecord[] }>();
+    const list = vi.spyOn(storage, "list");
+    const read = vi.spyOn(storage, "get");
+    const write = vi.spyOn(storage, "put");
+    const path = `/v1/admin/leases/${id}`;
+    const found = await fleet.fetch(request("GET", path, { headers }));
+    expect(found.status).toBe(200);
+    const body = await found.json<{ lease: LeaseRecord }>();
+    expect(body.lease).toEqual(expected.leases[0]);
+    expect(body.lease).toMatchObject({
+      id,
+      state: "released",
+      cleanupStatus: "failed",
+      cloudID: "example-server",
+      sshUser: "<token>",
+    });
+    expect(read).toHaveBeenCalledWith(`lease:${id}`, { noCache: true, allowConcurrency: true });
+
+    const denied = await fleet.fetch(
+      request("GET", path, {
+        headers: { "x-crabbox-owner": "alice@example.com" },
+      }),
+    );
+    expect(denied.status).toBe(403);
+    const missing = await Promise.all(
+      ["example-lease", "cbx_000000000002"].map((missingID) =>
+        fleet.fetch(request("GET", `/v1/admin/leases/${missingID}`, { headers })),
+      ),
+    );
+    expect(missing.map((response) => response.status)).toEqual([404, 404]);
+    expect(list).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("returns a refreshed Daytona SSH token when resolving an expiring lease", async () => {
     const storage = new MemoryStorage();
     let refreshes = 0;
@@ -40784,6 +42051,12 @@ describe("fleet lease identity and idle", () => {
     expect(refreshes).toBe(0);
     expect(storage.value<LeaseRecord>("lease:cbx_000000000001")?.sshUser).toBe(storedToken);
 
+    await expectRedacted(
+      await fleet.fetch(
+        request("GET", "/v1/leases/cbx_000000000001?projection=summary", { headers: adminHeaders }),
+      ),
+    );
+    expect(refreshes).toBe(0);
     const adminResponse = await fleet.fetch(
       request("GET", "/v1/leases/shared-daytona", { headers: adminHeaders }),
     );
@@ -47900,12 +49173,7 @@ describe("fleet lease identity and idle", () => {
     expect(
       storage.value("image:aws:catalog:linux:x86_64:ubuntu26.04:eu-west-1:ami-candidate"),
     ).toBeUndefined();
-    expect(getImage.mock.calls.map(([imageID]) => imageID)).toEqual([
-      "ami-candidate",
-      "ami-candidate",
-      "ami-candidate",
-      "ami-candidate",
-    ]);
+    expect(getImage.mock.calls).toEqual([["ami-candidate"], ["ami-candidate"]]);
   });
 
   it.each([
@@ -48064,8 +49332,12 @@ describe("fleet lease identity and idle", () => {
         expect.soft(Date.parse(fresh.image.promotedAt)).toBe(Date.now() + 2);
         const next = await promote("ami-next", { expectedCurrent: { state: "capture" } });
         expect((await restore(next)).image).toEqual(fresh.image);
+        // Capture the old revisionless aliases again so the receipt belongs to this promotion.
+        storage.seed(portableKey, revisionless);
+        storage.seed(regionalKey, revisionless);
         const latest = await promote("ami-latest", { expectedCurrent: { state: "capture" } });
-        expect((await restore({ ...latest, previous: displaced.previous })).image).toMatchObject({
+        expect(latest.previous).toEqual(displaced.previous);
+        expect((await restore(latest)).image).toMatchObject({
           id: "none",
           state: "absent",
         });
@@ -51534,17 +52806,16 @@ describe("fleet run history", () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: "run_event_append_unavailable" });
+      expect(logged.mock.calls).toEqual([[expect.any(String)]]);
       expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
         {
           event: "coordinator.durable_object_failure",
           kind: "unavailable",
           method: "POST",
-          path: "/v1/runs/run_example/events",
+          context: "run_event_buffer",
           retryable: true,
           overloaded: false,
           remote: true,
-          name: "Error",
-          message: error.message,
         },
       ]);
       expect(JSON.stringify(logged.mock.calls)).not.toContain("private-");
@@ -51650,7 +52921,7 @@ describe("fleet run history", () => {
     }
   });
 
-  it("pages run history and lease detail scans while retaining only the newest matches", async () => {
+  it("shares a paged history index across run listings and lease details", async () => {
     const storage = new ObservedMemoryStorage();
     const fleet = testFleet(storage);
     await fleet.ready();
@@ -51711,6 +52982,10 @@ describe("fleet run history", () => {
       },
     ]);
 
+    let gets = 0;
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) gets++;
+    };
     storage.resetListOptions();
     const portal = await fleet.fetch(
       request("GET", `/portal/leases/${targetLeaseID}`, { headers: ownerHeaders }),
@@ -51721,23 +52996,366 @@ describe("fleet run history", () => {
     expect(portalHTML).toContain("run_000000000264");
     expect(portalHTML).not.toContain("run_000000000261");
     expect(portalHTML).not.toContain("run_000000000299");
-    expect(storage.listOptions).toEqual([
-      { prefix: "run:", limit: 128, noCache: true, allowConcurrency: true },
-      {
-        prefix: "run:",
-        limit: 128,
-        noCache: true,
-        allowConcurrency: true,
-        startAfter: "run:run_000000000127",
-      },
-      {
-        prefix: "run:",
-        limit: 128,
-        noCache: true,
-        allowConcurrency: true,
-        startAfter: "run:run_000000000255",
-      },
+    expect(storage.listOptions).toEqual([]);
+    expect(gets).toBe(12);
+  });
+
+  it("shares one cold scan across concurrent readers and refreshes changed visibility and state", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async (query = "") => {
+      const response = await fleet.fetch(request("GET", "/v1/runs?limit=2" + query, { headers }));
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((r) => r.id);
+    };
+    const run = (id: string, owner: string) =>
+      testRun({ id, leaseID: "", leaseIDs: [], leaseOwners: [], owner, org: "example-org" });
+    const alice = headers["x-crabbox-owner"];
+    const bob = "bob@example.com";
+    for (let i = 0; i < 300; i++) {
+      const id = "run_" + String(i).padStart(12, "0");
+      storage.seed("run:" + id, run(id, i >= 298 ? alice : bob));
+    }
+    storage.resetListOptions();
+    let reads = 0;
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) reads++;
+    };
+    const first = ["run_000000000298", "run_000000000299"];
+    const responses = await Promise.all(Array.from({ length: 8 }, () => list()));
+    expect(responses).toEqual(Array.from({ length: 8 }, () => first));
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(3);
+    // The first caller retains its matches during the scan. Seven reuse the index.
+    expect(reads).toBe(14);
+    storage.resetListOptions();
+
+    const shared = run("run_000000000001", bob);
+    await runtime.storage.transaction(async (tx) => {
+      await tx.put("run:" + first[0], run(first[0]!, bob));
+      await tx.put("run:" + shared.id, {
+        ...shared,
+        leaseOwners: [{ owner: alice, org: shared.org }],
+        state: "succeeded",
+      });
+    });
+    expect(await list("&state=succeeded")).toEqual([shared.id]);
+    expect(await list()).toEqual([shared.id, first[1]]);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.delete("run:" + shared.id);
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    expect(await list()).toEqual([shared.id, first[1]]);
+    await runtime.storage.delete("run:" + shared.id);
+    const id = "run_" + "a".repeat(32);
+    expect(
+      (await fleet.fetch(request("PUT", "/v1/runs/" + id, { headers, body: {} }))).status,
+    ).toBe(201);
+    expect(await list()).toEqual([id, first[1]]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toEqual([]);
+  });
+
+  it("reports the Fleet object's own version without a storage scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const version = { id: "version-id", tag: "b".repeat(40) };
+    const fleet = testFleet(
+      storage,
+      {},
+      { CF_VERSION_METADATA: { ...version, timestamp: "2026-10-13T00:00:00Z" } },
+    );
+    await fleet.ready();
+    storage.resetListOptions();
+    const result = await fleet.fetch(new Request("https://crabbox.internal/v1/health"));
+    expect(await result.json()).toEqual({ ok: true, fleet: "default", version });
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("skips legacy attribution for older rows and later ties during a cold run scan", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    for (const [index, time] of [2, 1, 2, 3].entries()) {
+      const run = testRun({
+        id: "run_" + String(index).padStart(12, "0"),
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseID: "",
+        leaseIDs: index === 1 || index === 2 ? undefined : [],
+        leaseOwners: [],
+        startedAt: new Date(1_000_000_000_000 + time).toISOString(),
+      });
+      storage.seed("run:" + run.id, run);
+    }
+    storage.resetListOptions();
+    const result = await fleet.fetch(request("GET", "/v1/runs?limit=1", { headers }));
+    expect(((await result.json()) as { runs: RunRecord[] }).runs.map((r) => r.id)).toEqual([
+      "run_000000000003",
     ]);
+    expect(storage.listOptions.filter((o) => o.prefix?.startsWith("runevent:"))).toEqual([]);
+  });
+
+  it("reads only the newest match when a warm run window can fill the page", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    for (let i = 0; i < 8193; i++) {
+      const run = testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i >= 8093 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+      storage.seed("run:" + run.id, run);
+    }
+    const latest = async () => {
+      const response = await fleet.fetch(
+        request("GET", "/v1/runs?state=failed&limit=1", { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const id = "run_000000008192";
+    expect(await latest()).toEqual([id]);
+    storage.resetListOptions();
+    const reads: string[] = [];
+    storage.beforeGet = async (key) => {
+      if (key.startsWith("run:")) reads.push(key);
+    };
+    expect(await latest()).toEqual([id]);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toBe("run:" + id);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toEqual([]);
+  });
+
+  it("reuses a complete filtered set beyond the recent window and rescans unknown filters", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async (query = "") => {
+      const response = await fleet.fetch(request("GET", "/v1/runs?limit=1" + query, { headers }));
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const row = (i: number) =>
+      testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        owner: "alice@example.com",
+        org: "example-org",
+        leaseID: "",
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i < 2 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+    for (let i = 0; i < 8200; i++) {
+      const run = row(i);
+      storage.seed("run:" + run.id, run);
+    }
+    storage.resetListOptions();
+    expect(await list("&state=failed")).toEqual([row(1).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    storage.resetListOptions();
+    // Updating an old run cannot move it ahead of a newer match outside the window.
+    await runtime.storage.put("run:" + row(0).id, row(0));
+    expect(await list()).toEqual([row(8199).id]);
+    expect(storage.listOptions).toHaveLength(0);
+    expect(await list("&state=running")).toEqual([]);
+    expect(storage.listOptions).toHaveLength(0);
+    await runtime.storage.put("run:" + row(0).id, { ...row(0), state: "running" });
+    expect(await list("&state=running")).toEqual([row(0).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    storage.resetListOptions();
+    expect(await list("&state=failed")).toEqual([row(1).id]);
+    expect(storage.listOptions).toEqual([]);
+    await runtime.storage.delete("run:" + row(1).id);
+    expect(await list("&state=failed")).toEqual([]);
+    await expect(
+      runtime.storage.transaction(async (tx) => {
+        await tx.put("run:" + row(1).id, row(1));
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow("abort");
+    expect(await list("&state=failed")).toEqual([]);
+    // Earlier ties and newly visible records must be considered, even when
+    // neither record matched the original query.
+    const a = { ...row(2), state: "failed" as const };
+    const b = { ...row(3), startedAt: a.startedAt, state: "failed" as const };
+    await runtime.storage.put("run:" + b.id, b);
+    await runtime.storage.put("run:" + a.id, a);
+    expect(await list("&state=failed")).toEqual([a.id]);
+    await runtime.storage.put("run:" + a.id, { ...a, owner: "bob@example.com" });
+    expect(await list("&state=failed")).toEqual([b.id]);
+    expect(storage.listOptions).toEqual([]);
+    const other = await fleet.fetch(
+      request("GET", "/v1/runs?state=failed&limit=1", {
+        headers: { ...headers, "x-crabbox-owner": "bob@example.com" },
+      }),
+    );
+    expect(((await other.json()) as { runs: RunRecord[] }).runs.map((r) => r.id)).toEqual([a.id]);
+    expect(await list("&state=failed")).toEqual([b.id]);
+  });
+
+  it("discards an oversized filter and tracks writes to already scanned pages", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-admin": "true" };
+    const list = async (state: string) => {
+      const response = await fleet.fetch(
+        request("GET", "/v1/runs?limit=1&state=" + state, { headers }),
+      );
+      return ((await response.json()) as { runs: RunRecord[] }).runs.map((run) => run.id);
+    };
+    const row = (i: number) =>
+      testRun({
+        id: "run_" + String(i).padStart(12, "0"),
+        leaseIDs: [],
+        leaseOwners: [],
+        state: i < 1025 ? "failed" : "succeeded",
+        startedAt: new Date(1_000_000_000_000 + i).toISOString(),
+      });
+    for (let i = 0; i < 8200; i++) {
+      const run = row(i);
+      storage.seed("run:" + run.id, run);
+    }
+    expect(await list("failed")).toEqual([row(1024).id]);
+    storage.resetListOptions();
+    expect(await list("failed")).toEqual([row(1024).id]);
+    expect(storage.listOptions.filter((o) => o.prefix === "run:")).toHaveLength(65);
+    const value = { ...row(0), state: "running" as const };
+    // Introduce an older running record, forcing a search beyond the recent window.
+    await runtime.storage.put("run:" + row(1).id, { ...row(1), state: "running" });
+    const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.startAfter === "run:" + row(127).id) {
+        await runtime.storage.put("run:" + value.id, { ...value, startedAt: row(2).startedAt });
+      }
+    });
+    try {
+      expect(await list("running")).toEqual([row(1).id]);
+    } finally {
+      hook.mockRestore();
+    }
+    storage.resetListOptions();
+    expect(await list("running")).toEqual([value.id]);
+    expect(storage.listOptions).toEqual([]);
+  });
+
+  it("lets queued work run during long run and admin listings and identifies the lease source", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage, {}, { CRABBOX_SESSION_SECRET: "test-session-secret" });
+    await fleet.ready();
+    const headers = { "x-crabbox-admin": "true" };
+    for (let i = 0; i < 640; i++) {
+      const n = String(i).padStart(12, "0");
+      storage.seed("run:run_" + n, testRun({ id: "run_" + n, leaseIDs: [], leaseOwners: [] }));
+      storage.seed("lease:cbx_" + n, testLease({ id: "cbx_" + n, state: "active" }));
+    }
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const sample = vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const read = async (path: string, prefix: string) => {
+        storage.resetListOptions();
+        let pagesBeforeYield = 0;
+        let pages = 0;
+        const hook = vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+          if (options?.prefix !== prefix) return;
+          if (++pages === 1)
+            setImmediate(() => {
+              pagesBeforeYield = pages;
+            });
+        });
+        try {
+          const res = await fleet.fetch(request("GET", path, { headers }));
+          expect(res.status).toBe(200);
+          expect(pages).toBeGreaterThanOrEqual(5);
+          expect(pagesBeforeYield).toBeGreaterThan(0);
+          expect(pagesBeforeYield).toBeLessThan(5);
+        } finally {
+          hook.mockRestore();
+        }
+      };
+      await read("/v1/runs?limit=1", "run:");
+      await read("/v1/admin/leases?limit=1", "lease:");
+      storage.seed(leaseCurrentIndex.stateKey, { version: 1, complete: true });
+      storage.seed(leaseCurrentIndex.prefix + "cbx_000000000000", 1);
+      const current = "/v1/admin/leases?view=current&limit=1";
+      await fleet.fetch(request("GET", current, { headers }));
+      await fleet.fetch(request("GET", current + "&pagination=keyset-v1", { headers }));
+      const logs = log.mock.calls
+        .map(([text]) => JSON.parse(String(text)))
+        .filter((item) => item.route === "adminLeases");
+      expect(logs).toMatchObject([
+        {
+          listing: { mode: "recent", source: "raw" },
+          scans: 1,
+          pages: 5,
+          rows: 640,
+          pointReads: 0,
+        },
+        {
+          listing: { mode: "recent", source: "current" },
+          scans: 1,
+          pages: 1,
+          rows: 1,
+          pointReads: 1,
+        },
+        {
+          listing: { mode: "page", source: "current" },
+          scans: 0,
+          pages: 1,
+          rows: 1,
+          pointReads: 1,
+        },
+      ]);
+      expect(JSON.stringify(logs)).not.toContain("cbx_");
+    } finally {
+      sample.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("retains run invalidations across a read before the writer commits", async () => {
+    const storage = new ObservedMemoryStorage();
+    const fleet = testFleet(storage);
+    await fleet.ready();
+    const { runtime } = fleet as unknown as { runtime: CloudflareCoordinatorRuntime };
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const list = async () =>
+      (
+        (await (await fleet.fetch(request("GET", "/v1/runs", { headers }))).json()) as {
+          runs: RunRecord[];
+        }
+      ).runs;
+    expect(await list()).toEqual([]);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const run = testRun({
+      owner: "alice@example.com",
+      org: "example-org",
+      leaseIDs: [],
+      leaseOwners: [],
+    });
+    const pending = runtime.storage.transaction(async (tx) => {
+      await tx.put("run:" + run.id, run);
+      entered.resolve();
+      await resume.promise;
+    });
+    await entered.promise;
+    try {
+      expect(await list()).toEqual([]);
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    expect(await list()).toMatchObject([{ id: run.id }]);
   });
 
   it("prunes 128 expired terminal log payloads per pass while preserving records and events", async () => {
@@ -51897,9 +53515,18 @@ describe("fleet run history", () => {
     const { run } = (await first.json()) as { run: RunRecord };
     expect(run.id).toBe(body.runID);
     expect(run).not.toHaveProperty("createRequestSHA256");
+    expect(run).not.toHaveProperty("source");
     const replay = await create();
     expect(replay.status).toBe(200);
     expect(await replay.json()).toEqual({ run });
+    const replayWithSource = await fleet.fetch(
+      request("PUT", `/v1/runs/${run.id}`, {
+        headers,
+        body: { ...body, source: { repository: "example/project" } },
+      }),
+    );
+    expect(replayWithSource.status).toBe(200);
+    expect(await replayWithSource.json()).toEqual({ run });
     const finish = await fleet.fetch(
       request("POST", `/v1/runs/${run.id}/finish`, {
         headers,
@@ -51914,6 +53541,33 @@ describe("fleet run history", () => {
     expect(
       ((await events.json()) as { events: RunEventRecord[] }).events.map((event) => event.type),
     ).toEqual(["run.started", "command.finished"]);
+  });
+
+  it("keeps the original normalized workload source across admission replays", async () => {
+    const fleet = testFleet(new MemoryStorage());
+    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+    const path = `/v1/runs/run_${"b".repeat(32)}`;
+    const head = "a".repeat(40);
+    const source = { repository: "Example/Project", head: head.toUpperCase() };
+    const create = (body: { source: unknown }) =>
+      fleet.fetch(request("PUT", path, { headers, body }));
+    expect((await create({ source })).status).toBe(201);
+    expect((await create({ source: { repository: "example/project", head } })).status).toBe(200);
+    expect((await create({ source: { repository: "example/other", head } })).status).toBe(200);
+    const read = await fleet.fetch(request("GET", path, { headers }));
+    expect(await read.json()).toMatchObject({
+      run: { source: { repository: "example/project", head } },
+    });
+
+    const invalid = await fleet.fetch(
+      request("PUT", `/v1/runs/run_${"c".repeat(32)}`, {
+        headers,
+        body: { source: { repository: "https://example.org/private", head: "main" } },
+      }),
+    );
+    expect(invalid.status).toBe(201);
+    const { run } = (await invalid.json()) as { run: RunRecord };
+    expect(run).not.toHaveProperty("source");
   });
 
   it.each([false, true])(
@@ -53224,6 +54878,13 @@ describe("fleet run history", () => {
       }),
     );
     expect(finish.status).toBe(200);
+
+    const hold = await fleet.fetch(
+      request("PUT", `/v1/admin/runs/${run.id}/log-hold`, {
+        headers: { "x-crabbox-admin": "true" },
+      }),
+    );
+    expect(hold.status).toBe(200);
 
     const recovered = await fleet.fetch(
       request("GET", `/v1/runs/${run.id}/receipt`, { headers: ownerHeaders }),
@@ -56406,7 +58067,7 @@ describe("AWS lease availability inspection", () => {
           { headers },
         ),
       );
-    return { lease, storage, read };
+    return { lease, storage, read, fleet };
   }
 
   function lookup(reply: () => Response | Promise<Response>) {
@@ -56450,6 +58111,22 @@ describe("AWS lease availability inspection", () => {
       expect(storage.value(`lease:${lease.id}`)).toEqual(lease);
     },
   );
+
+  it("reads the exact grant without provider inspection or widening visibility", async () => {
+    const { lease, fleet, read } = fixture();
+    const reads = lookup(awsEmptyDescribeInstancesResponse);
+    const path = `/v1/leases/${lease.id}?projection=summary`;
+    const hidden = await fleet.fetch(
+      request("GET", path, { headers: { ...headers, "x-crabbox-owner": "other@example.com" } }),
+    );
+    expect(hidden.status).toBe(404);
+    const summary = await fleet.fetch(request("GET", path, { headers }));
+    await expect(summary.json()).resolves.toMatchObject({
+      lease: { id: lease.id, state: "active", expiresAt: lease.expiresAt, cloudID: lease.cloudID },
+    });
+    expect(reads).not.toHaveBeenCalled();
+    expect((await (await read()).json()).lease.state).toBe("failed");
+  });
 
   it("bounds ordinary polls and detects loss at the ten-second refresh", async () => {
     const { lease, read } = fixture();
@@ -59947,6 +61624,7 @@ function awsIngressTestFleet(
   const activeID = "cbx_abcdef123456";
   const creatingID = "cbx_abcdef123457";
   const createAttemptID = "cat_00000000000000000000000000000179";
+  let launchedType = "t3.small";
   const requests: Array<{
     action: string;
     authorization: string;
@@ -59993,13 +61671,14 @@ function awsIngressTestFleet(
         );
       }
       if (action === "RunInstances") {
+        launchedType = params.get("InstanceType")!;
         return ec2XMLResponse(
-          "<Response><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><instanceState><name>pending</name></instanceState></item></instancesSet></Response>",
+          `<Response><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>${launchedType}</instanceType><instanceState><name>pending</name></instanceState></item></instancesSet></Response>`,
         );
       }
       if (action === "DescribeInstances") {
         return ec2XMLResponse(
-          "<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>t3.small</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>",
+          `<DescribeInstancesResponse><requestId>req-default</requestId><reservationSet><item><instancesSet><item><instanceId>i-new-instance</instanceId><instanceType>${launchedType}</instanceType><ipAddress>192.0.2.20</ipAddress><instanceState><name>running</name></instanceState><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeId>vol-0123456789abcdef0</volumeId></ebs></item></blockDeviceMapping></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
         );
       }
       if (
@@ -62593,13 +64272,91 @@ describe("provider deadlines and mutex ownership", () => {
     vi.useRealTimers();
   });
 
-  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+  function useProviderClock() {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const controller = new AbortController();
       setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
       return controller.signal;
     });
+  }
+
+  it.each([
+    { price: 1, status: 201, committed: 1 },
+    { price: 3, status: 429, committed: 0 },
+  ])(
+    "keeps a late capacity rejection definite while pricing a fallback at $price USD",
+    async ({ price, status, committed }) => {
+      useProviderClock();
+      const transport = vi.spyOn(RefreshingAWSFetchClient.prototype, "fetch");
+      const started = Promise.withResolvers<void>();
+      const delayed = Promise.withResolvers<Response>();
+      const spotPrice = (usd: number) =>
+        ec2XMLResponse(
+          `<Response><spotPriceHistorySet><item><spotPrice>${usd}</spotPrice></item></spotPriceHistorySet></Response>`,
+        );
+      let probing = true;
+      const fixture = awsIngressTestFleet(
+        async (action, params) => {
+          if (action === "RunInstances" && params.get("InstanceType") === "t3.small") {
+            vi.advanceTimersByTime(58_000);
+            return ec2XMLResponse(
+              "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code></Error></Errors></Response>",
+              503,
+            );
+          }
+          if (action !== "DescribeSpotPriceHistory") return undefined;
+          if (params.get("InstanceType.1") === "t3.small") return spotPrice(1);
+          if (probing) {
+            probing = false;
+            started.resolve();
+            return delayed.promise;
+          }
+          return spotPrice(price);
+        },
+        { CRABBOX_MAX_MONTHLY_USD: "100" },
+      );
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 99;
+      const pending = fixture.create({
+        ttlSeconds: 3600,
+        serverTypeExplicit: false,
+        awsInstanceTypes: ["t3.small", "t3.medium"],
+        capacity: { market: "spot", fallback: "none" },
+      });
+      await started.promise;
+      const launch = transport.mock.calls.findIndex(([, , inspect]) => Boolean(inspect));
+      const committedUSD = () =>
+        leaseUsage(fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`)!, new Date())
+          .committedUSD;
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(transport.mock.settledResults[launch]).toMatchObject({
+          type: "fulfilled",
+          value: { status: 503 },
+        });
+        expect((await pending).status).toBe(status);
+        expect(committedUSD()).toBe(committed);
+      } finally {
+        delayed.resolve(spotPrice(price === 1 ? 3 : 1));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+      }
+      expect(committedUSD()).toBe(committed);
+      // A stale probe must not replace the price that controls the next admission.
+      fixture.storage.value<LeaseRecord>(`lease:${fixture.activeID}`)!.maxEstimatedUSD = 98;
+      const next = await fixture.create({
+        leaseID: "cbx_abcdef123458",
+        createAttemptID: "cat_00000000000000000000000000000180",
+        ttlSeconds: 3600,
+        serverType: "t3.medium",
+        capacity: { market: "spot", fallback: "none" },
+      });
+      expect(next.status).toBe(status);
+    },
+  );
+
+  it("releases the lifecycle mutex after a stalled image promotion times out", async () => {
+    useProviderClock();
     vi.spyOn(AwsClient.prototype, "sign").mockImplementation(
       async (input, init) => new Request(input, init),
     );
@@ -64930,6 +66687,28 @@ describe("coordinator lease lifetime policy", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: "lease_extension_denied" });
   });
+  it("reserves both cleanup attempts once when extending a capped lease", async () => {
+    const { fleet, lease } = fixture(
+      {
+        estimatedHourlyUSD: 3,
+        maxEstimatedUSD: 3.25,
+        ttlSeconds: 3600,
+        pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+      },
+      { CRABBOX_MAX_MONTHLY_USD: "6.35" },
+    );
+    const extend = (ttlSeconds: number) =>
+      fleet.fetch(
+        request("POST", `/v1/leases/${lease.id}/extend`, { headers, body: { ttlSeconds } }),
+      );
+    expect(await (await extend(7200)).json()).toMatchObject({
+      lease: { ttlSeconds: 7200, maxEstimatedUSD: 6.35 },
+    });
+    expect(await (await extend(7201)).json()).toMatchObject({
+      error: "lease_extension_budget_exceeded",
+    });
+  });
+
   it("reserves the create-time cost at the recorded rate, charging only the increase", async () => {
     const { fleet, lease, storage } = fixture(
       { estimatedHourlyUSD: 1.13, maxEstimatedUSD: 0.57 },
@@ -66244,6 +68023,253 @@ describe("bounded cleanup refusal", () => {
   );
 });
 
+it.each(["activation", "workspace recovery"])(
+  "keeps the authorized price through %s when a second quote would time out",
+  async (phase) => {
+    const storage = new MemoryStorage();
+    const id = "cbx_abcdef123456";
+    const serverType = "cpx62";
+    const provider = fakeProvider(undefined, { serverType });
+    const quote = vi
+      .fn<() => Promise<number>>()
+      .mockRejectedValue(new DOMException("timeout", "TimeoutError"));
+    const fleet = testCoordinator(
+      storage,
+      {
+        hetzner: {
+          ...provider,
+          hourlyPriceUSD: quote,
+          recoveryIsAuthoritative: true,
+          recoverServer: () => provider.getServer("123"),
+        },
+      },
+      { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "2" },
+    );
+    const create = (owner: string, leaseID: string) =>
+      fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: { "x-crabbox-owner": owner, "x-crabbox-org": "example-org" },
+          body: {
+            leaseID,
+            provider: "hetzner",
+            serverType,
+            ttlSeconds: 3600,
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+    const owner = "alice@example.com";
+    if (phase === "activation") {
+      quote.mockResolvedValueOnce(1);
+      await create(owner, id);
+    } else {
+      const createdAt = new Date(Date.now() - 120_000).toISOString();
+      const workspaceID = "priced-workspace";
+      const common = {
+        owner,
+        org: "example-org",
+        provider: "hetzner" as const,
+        createdAt,
+        updatedAt: createdAt,
+        ttlSeconds: 3600,
+      };
+      storage.seed(workspaceFixtureKey(workspaceID), {
+        ...common,
+        id: workspaceID,
+        leaseID: id,
+        class: "standard",
+        profile: "default",
+        idleTimeoutSeconds: 3600,
+      });
+      storage.seed(
+        `lease:${id}`,
+        testLease({
+          ...common,
+          id,
+          workspaceID,
+          serverType,
+          state: "provisioning",
+          provisioningRequestStartedAt: createdAt,
+          expiresAt: new Date(Date.parse(createdAt) + 3600_000).toISOString(),
+          maxEstimatedUSD: 1,
+        }),
+      );
+      await fleet.alarm();
+    }
+    quote.mockResolvedValue(1);
+    expect((await create("bob@example.com", "cbx_abcdef123457")).status).toBe(201);
+    expect(quote).toHaveBeenCalledTimes(phase === "activation" ? 2 : 1);
+    expect(storage.value<LeaseRecord>(`lease:${id}`)).toMatchObject({
+      state: "active",
+      maxEstimatedUSD: 1,
+    });
+  },
+);
+
+it("keeps On-Demand fallback without a monthly budget after a failed Spot quote", async () => {
+  const launches: (string | null)[][] = [];
+  const fixture = awsIngressTestFleet(async (action, params) => {
+    if (action === "DescribeSpotPriceHistory") throw new DOMException("timeout", "TimeoutError");
+    if (action !== "RunInstances") return undefined;
+    launches.push([
+      params.get("InstanceMarketOptions.MarketType"),
+      params.get("InstanceMarketOptions.SpotOptions.MaxPrice"),
+    ]);
+    if (launches.length === 1)
+      return ec2XMLResponse(
+        "<Response><Errors><Error><Code>VcpuLimitExceeded</Code></Error></Errors></Response>",
+        400,
+      );
+    return undefined;
+  });
+  const response = await fixture.create({
+    serverType: "c7a.2xlarge",
+    capacity: { market: "spot", fallback: "on-demand" },
+  });
+  expect(launches).toEqual([
+    ["spot", null],
+    [null, null],
+  ]);
+  expect(response.status).toBe(201);
+});
+
+it("keeps capped compute on its expiry schedule when asked to retain it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = new MemoryStorage();
+  const fleet = testCoordinator(storage, { aws: fakeProvider(undefined, { provider: "aws" }) });
+  const lease = testLease({
+    provider: "aws",
+    org: "example-org",
+    ttlSeconds: 3600,
+    estimatedHourlyUSD: 3,
+    maxEstimatedUSD: cappedReservationUSD(3600, 3),
+    expiresAt: new Date(Date.now() + 3_000_000).toISOString(),
+    pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+  });
+  storage.seed(`lease:${lease.id}`, lease);
+  const retain = () =>
+    fleet.fetch(
+      request("POST", `/v1/leases/${lease.id}/release`, {
+        headers: { "x-crabbox-owner": lease.owner, "x-crabbox-org": "example-org" },
+        body: { delete: false },
+      }),
+    );
+  expect((await retain()).status).toBe(409);
+  vi.setSystemTime(Date.parse(lease.expiresAt));
+  await fleet.alarm();
+  await retain();
+  const completed = storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+  expect(completed.cleanupCompletedAt).toBe(lease.expiresAt);
+  expect(leaseUsage(completed, new Date()).committedUSD).toBe(3.35);
+});
+
+it("keeps the org under budget through a failed cleanup and one successful retry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date("2026-12-12T10:10:00Z"));
+  const storage = new MemoryStorage();
+  const lease = testLease({
+    provider: "aws",
+    org: "example-org",
+    ttlSeconds: 3600,
+    estimatedHourlyUSD: 3,
+    maxEstimatedUSD: cappedReservationUSD(3600, 3),
+    pricingFallback: { reason: "timeout", message: "timeout", maxHourlyUSD: 3 },
+    expiresAt: "2026-12-12T11:00:00.000Z",
+  });
+  storage.seed(`lease:${lease.id}`, lease);
+  const aws = fakeProvider(undefined, {
+    provider: "aws",
+    onReleaseLease(current) {
+      if (!current.cleanupAttempts) {
+        vi.setSystemTime(Date.now() + 60_000);
+        throw new Error("cleanup timed out");
+      }
+      vi.setSystemTime(Date.now() + 1000);
+    },
+  });
+  const fleet = testCoordinator(
+    storage,
+    { aws, hetzner: { ...fakeProvider(), hourlyPriceUSD: async () => 0.75 } },
+    { CRABBOX_MAX_MONTHLY_USD_PER_ORG: "4" },
+  );
+  const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+  const second = await fleet.fetch(
+    request("POST", "/v1/leases", {
+      headers,
+      body: {
+        provider: "hetzner",
+        ttlSeconds: 3600,
+        idleTimeoutSeconds: 3600,
+        sshPublicKey: "ssh-ed25519 test",
+      },
+    }),
+  );
+  vi.setSystemTime(Date.parse(lease.expiresAt));
+  await fleet.alarm();
+  const read = () => storage.value<LeaseRecord>(`lease:${lease.id}`)!;
+  vi.setSystemTime(Date.parse(read().cleanupRetryAt!));
+  await fleet.alarm();
+  expect(read().cleanupCompletedAt).toBe("2026-12-12T11:06:01.000Z");
+  const report = await fleet.fetch(
+    request("GET", "/v1/usage?scope=org", { headers: { ...headers, "x-crabbox-admin": "true" } }),
+  );
+  expect(await report.json()).toMatchObject({ usage: { committedUSD: 3.35 } });
+  expect(second.status).toBe(429);
+});
+
+it.each([
+  ["c7a.2xlarge", "2.51", 201, [["0.9", 1.01, 1.01]]],
+  ["c7a.2xlarge", "2.50", 429, []],
+  ["t3.small", "100", 429, []],
+] as const)(
+  "limits a failed Spot quote before launching %s under a $%s cap",
+  async (serverType, limit, status, expected) => {
+    const launches: [string | null, number, number][] = [];
+    const fixture = awsIngressTestFleet(
+      async (action, params) => {
+        if (action === "DescribeSpotPriceHistory")
+          throw new DOMException("timeout", "TimeoutError");
+        if (action === "RunInstances") {
+          const reserved = (prefix: string) =>
+            fixture.storage.value<LeaseRecord>(`${prefix}:${fixture.creatingID}`)!.maxEstimatedUSD;
+          launches.push([
+            params.get("InstanceMarketOptions.SpotOptions.MaxPrice"),
+            reserved("lease"),
+            reserved("provider-access"),
+          ]);
+        }
+        return undefined;
+      },
+      {
+        CRABBOX_MAX_MONTHLY_USD: limit,
+        CRABBOX_LEASE_LIFETIME_MODE: "enforce",
+        CRABBOX_BATCH_MAX_AGE_SECONDS: "1800",
+      },
+    );
+    const response = await fixture.create({
+      serverType,
+      ttlSeconds: 3600,
+      idleTimeoutSeconds: 3600,
+      capacity: { market: "spot", fallback: "on-demand" },
+    });
+    expect(response.status).toBe(status);
+    expect(launches).toEqual(expected);
+    const lease = fixture.storage.value<LeaseRecord>(`lease:${fixture.creatingID}`);
+    expect(lease?.lifetimePolicy).toBeUndefined();
+    expect(await response.json()).toMatchObject(
+      status === 201
+        ? { lease: { pricingFallback: { maxHourlyUSD: 0.9 }, maxEstimatedUSD: 1.01 } }
+        : { error: "cost_limit_exceeded" },
+    );
+  },
+);
+
 describe("AWS quote failure diagnostics", () => {
   const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
   it.each([
@@ -66279,7 +68305,7 @@ describe("AWS quote failure diagnostics", () => {
       const body = (await create.json()) as {
         lease: { id: string; pricingFallback: { reason: string }; estimatedHourlyUSD: number };
       };
-      expect(body.lease).toMatchObject({ estimatedHourlyUSD: 3, pricingFallback: { reason } });
+      expect(body.lease).toMatchObject({ estimatedHourlyUSD: 0.9, pricingFallback: { reason } });
       expect(storage.value<LeaseRecord>(`lease:${body.lease.id}`)).toMatchObject({
         pricingFallback: { reason },
       });
@@ -66420,6 +68446,488 @@ describe("bounded run log storage", () => {
     },
   );
 
+  it.each([testFleet, testCoordinator])(
+    "checks admin authority before observing or placing a log hold",
+    async (makeFleet) => {
+      const storage = new ObservedMemoryStorage();
+      const id = "run_000000000001";
+      seedLog(storage, id, "retained tail", 1);
+      const env = {
+        CRABBOX_ADMIN_TOKEN: "fixture-admin",
+        CRABBOX_SHARED_TOKEN: "fixture-user",
+      } as Env;
+      const fleet = makeFleet(storage, {}, env);
+      const call = (method: string, token: string, runID = id) =>
+        routeCoordinatorRequest(
+          request(method, `/v1/admin/runs/${runID}/log-hold`, {
+            headers: { authorization: `Bearer ${token}`, "x-crabbox-admin": "true" },
+          }),
+          env,
+          (req) => fleet.fetch(req),
+        );
+      for (const method of ["GET", "PUT"]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- exercise both authorization gates before placing the hold.
+        expect((await call(method, "fixture-user")).status).toBe(403);
+      }
+      expect((await call("PUT", "fixture-admin", "run_0000")).status).toBe(404);
+      expect((await call("GET", "fixture-admin", `run_${"b".repeat(32)}`)).status).toBe(404);
+      storage.beforeGet = async (key) => {
+        if (key.startsWith("runlog:") || key.startsWith("runevent:"))
+          throw new Error("payload read");
+      };
+      const report = { runID: id, status: "retained", held: false };
+      const bridges = vi
+        .spyOn(
+          fleet as unknown as { restoredBridgesReady(): Promise<boolean> },
+          "restoredBridgesReady",
+        )
+        .mockResolvedValue(false);
+      expect(await (await call("GET", "fixture-admin")).json()).toEqual(report);
+      expect(bridges).not.toHaveBeenCalled();
+      bridges.mockRestore();
+      expect(await (await call("PUT", "fixture-admin")).json()).toEqual({ ...report, held: true });
+      expect(await (await call("PUT", "fixture-admin")).json()).toEqual({ ...report, held: true });
+      expect(
+        storage.listOptions.some(({ prefix }) => /^(runlog|runevent):/.test(prefix ?? "")),
+      ).toBe(false);
+      const publicRun = await fleet.fetch(request("GET", `/v1/runs/${id}`, { headers }));
+      expect((await publicRun.json<{ run: RunRecord }>()).run).not.toHaveProperty(
+        "logIncidentHold",
+      );
+    },
+  );
+
+  it("preserves legacy holds across migration, eviction, and process restart", async () => {
+    const storage = new MemoryStorage();
+    const held = `run_${"a".repeat(32)}`;
+    const other = "run_000000000002";
+    const path = (id: string) => `/v1/admin/runs/${id}/log-hold`;
+    const admin = { headers: { "x-crabbox-admin": "true" } };
+    seedLog(storage, held, "held", 1);
+    seedLog(storage, other, "next", 2);
+    const fleet = testFleet(storage);
+    expect((await fleet.fetch(request("PUT", path(held), admin))).status).toBe(200);
+    const logs = new RunLogStorage(storage, 3, () => false);
+    expect(await logs.maintain()).toBe(false);
+    expect((await logs.capacity()).storedBytes).toBe(4);
+    expect(await logs.reserve("fixture", 1)).toBe(false);
+    expect(storage.value(`runlog:${other}`)).toBeUndefined();
+    expect((await storage.list({ prefix: "run-log-storage:terminal:" })).size).toBe(0);
+    expect(await logs.evict(held, "storage_pressure")).toBe(false);
+    expect(await logs.evict(held, "retention", Number.MAX_SAFE_INTEGER)).toBe(false);
+    const restarted = testFleet(storage);
+    await restarted.alarm();
+    expect(storage.value(`runlog:${held}`)).toBe("held");
+    expect(await (await restarted.fetch(request("GET", path(held), admin))).json()).toEqual({
+      runID: held,
+      held: true,
+      status: "retained",
+    });
+    for (const [day, status] of ["storage_pressure", "running", "empty", "retention"].entries()) {
+      const id =
+        status === "storage_pressure" ? other : `run_${String(day + 10).padStart(12, "0")}`;
+      if (id !== other)
+        seedLog(storage, id, status === "empty" ? "" : "x", 2, status === "running");
+      // oxlint-disable-next-line eslint/no-await-in-loop -- prepare the retention case before attempting its hold.
+      if (status === "retention") await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each placement is checked against its own recorded state.
+      const response = await restarted.fetch(request("PUT", path(id), admin));
+      expect(response.status).toBe(409);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- compare only the status and identity returned to the admin.
+      expect(await response.json()).toEqual({ runID: id, held: false, status });
+    }
+  });
+
+  it.each(["retention", "storage_pressure"] as const)(
+    "expires ordinary console events on %s eviction while preserving evidence",
+    async (reason) => {
+      const storage = new MemoryStorage();
+      const id = "run_000000000001";
+      const owner = headers["x-crabbox-owner"];
+      const org = headers["x-crabbox-org"];
+      const leaseOwner = "lessor@example.com";
+      const run = testRun({
+        id,
+        owner,
+        org,
+        startedAt: new Date().toISOString(),
+        leaseIDs: [],
+        leaseOwners: [{ owner: leaseOwner, org }],
+      });
+      storage.seed(`run:${id}`, run);
+      const env = {
+        CRABBOX_DEFAULT_ORG: org,
+        CRABBOX_SHARED_OWNER: owner,
+        CRABBOX_SHARED_TOKEN: "fixture-user",
+        CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      } as Env;
+      const fleet = testCoordinator(storage, {}, env);
+      const api = `/v1/runs/${id}`,
+        portal = `/portal/runs/${id}`;
+      const call = (method: string, path: string, body?: unknown, token = "fixture-user") =>
+        routeCoordinatorRequest(
+          request(method, path, {
+            headers: { authorization: `Bearer ${token}`, "x-crabbox-admin": "true" },
+            body,
+          }),
+          env,
+          (req) => fleet.fetch(req),
+        );
+      const output = {
+        id: "a".repeat(32),
+        type: "stdout",
+        phase: "command",
+        data: "synthetic event data",
+        message: "synthetic event message",
+      };
+      const original = await (
+        await call("PUT", api + "/events", output)
+      ).json<{ event: RunEventRecord }>();
+      expect(original.event).toMatchObject({ seq: 1, data: output.data, message: output.message });
+      const identityKey = `runevent-id:${id}:${output.id}`;
+      const identity = structuredClone(storage.value(identityKey));
+      expect(identity).toMatchObject({ seq: 1, fingerprint: expect.any(String) });
+      const finish = { exitCode: 0, commandMs: 1, syncMs: 0, log: "synthetic retained log" };
+      const receipt = await testTerminalReceipt({ run, ...finish });
+      expect((await call("POST", api + "/finish", { ...finish, receipt })).status).toBe(200);
+      const logs = new RunLogStorage(storage, 100, () => false);
+      expect(await logs.evict(id, reason, Number.MAX_SAFE_INTEGER)).toBe(true);
+      const { data: _data, ...metadata } = original.event;
+      const expired = { ...metadata, message: "[output expired]\n" };
+      const first = "?limit=1";
+      for (const path of [api, portal]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- compare the API and portal event views.
+        const response = await call("GET", path + "/events" + first);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- compare complete records including absent output fields.
+        expect(await response.json()).toEqual({ events: [expired] });
+      }
+      const html = await (await call("GET", portal)).text();
+      expect(html).toContain("[output expired]");
+      expect(html).not.toContain(output.data);
+      expect(html).not.toContain(output.message);
+      expect(
+        await (await call("GET", api + "/events" + first, undefined, "fixture-admin")).json(),
+      ).toEqual({ events: [original.event] });
+      const leaseRead = await fleet.fetch(
+        request("GET", api + "/events" + first, {
+          headers: { ...headers, "x-crabbox-owner": leaseOwner },
+        }),
+      );
+      expect(await leaseRead.json()).toEqual({ events: [expired] });
+      const denied = await fleet.fetch(
+        request("GET", api + "/events", {
+          headers: { ...headers, "x-crabbox-owner": "unrelated@example.com" },
+        }),
+      );
+      expect(denied.status).toBe(404);
+      const duplicate = await call("PUT", api + "/events", output);
+      expect(duplicate.status).toBe(200);
+      expect(await duplicate.json()).toEqual({ event: expired });
+      const adminReplay = await call("PUT", api + "/events", output, "fixture-admin");
+      expect(adminReplay.status).toBe(200);
+      expect(await adminReplay.json()).toEqual(original);
+      expect((await call("PUT", api + "/events", { ...output, data: "different" })).status).toBe(
+        409,
+      );
+      expect(storage.value(`runevent:${id}:000000000001`)).toEqual(original.event);
+      expect(storage.value(identityKey)).toEqual(identity);
+      expect(await (await call("GET", api + "/receipt")).json()).toEqual({ receipt });
+
+      const socket = new FakeWebSocket({
+        kind: "control",
+        clientID: "lease-auditor",
+        auth: "proxy",
+        owner: leaseOwner,
+        org,
+        subscriptions: {},
+      });
+      const reader = socket as unknown as WebSocket;
+      (fleet as unknown as { controlSockets: Map<string, WebSocket> }).controlSockets.set(
+        "lease-auditor",
+        reader,
+      );
+      await fleet.webSocketMessage(reader, JSON.stringify({ type: "subscribe_run", runID: id }));
+      expect(socket.sentJSON()).toEqual([
+        {
+          type: "run_events",
+          runID: id,
+          nextSeq: 2,
+          events: [expired, expect.objectContaining({ type: "command.finished" })],
+        },
+      ]);
+      const late = await call("POST", api + "/events", {
+        type: "chunk",
+        stream: "stderr",
+        message: "synthetic late text",
+      });
+      expect(late.status).toBe(201);
+      const { event } = await late.json<{ event: RunEventRecord }>();
+      expect(event).toMatchObject({
+        seq: 3,
+        type: "chunk",
+        stream: "stderr",
+        message: expired.message,
+      });
+      expect(socket.sentJSON().at(-1)).toEqual({
+        type: "run_events",
+        runID: id,
+        nextSeq: 3,
+        events: [event],
+      });
+      const diagnostic = { type: "output.truncated", message: "capture limit reached" };
+      expect(await (await call("POST", api + "/events", diagnostic)).json()).toMatchObject({
+        event: diagnostic,
+      });
+    },
+  );
+
+  it("observes eviction during an ordinary event page read", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const path = `/v1/runs/${id}/events`;
+    await fleet.fetch(
+      request("POST", path, { headers, body: { type: "stderr", data: "synthetic event" } }),
+    );
+    const logs = new RunLogStorage(storage, 100, () => false);
+    let evicted = false;
+    vi.spyOn(storage, "beforeList").mockImplementation(async (options) => {
+      if (options?.prefix === `runevent:${id}:` && options.startAfter)
+        evicted = await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER);
+    });
+    const page = await fleet.fetch(request("GET", path, { headers }));
+    const { events } = await page.json<{ events: RunEventRecord[] }>();
+    expect(evicted).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "stderr", message: "[output expired]\n" });
+    expect(events[0]).not.toHaveProperty("data");
+  });
+
+  it("rechecks a live event after grant validation when eviction races publication", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const control = fleet as unknown as {
+      controlSockets: Map<string, WebSocket>;
+      activeBridgeGrantIsCurrent(socket: WebSocket, attachment: unknown): Promise<boolean>;
+    };
+    const subscribe = (clientID: string) => {
+      const socket = new FakeWebSocket({
+        kind: "control",
+        clientID,
+        auth: "proxy",
+        owner: headers["x-crabbox-owner"],
+        org: headers["x-crabbox-org"],
+        subscriptions: { [id]: 0 },
+      });
+      control.controlSockets.set(clientID, socket as unknown as WebSocket);
+      return socket;
+    };
+    const before = subscribe("before"),
+      after = subscribe("after");
+    const logs = new RunLogStorage(storage, 100, () => false);
+    const validate = control.activeBridgeGrantIsCurrent.bind(fleet);
+    let evicted = false;
+    vi.spyOn(control, "activeBridgeGrantIsCurrent").mockImplementation(
+      async (socket, attachment) => {
+        if (socket === (after as unknown as WebSocket))
+          evicted = await logs.evict(id, "storage_pressure");
+        return validate(socket, attachment);
+      },
+    );
+    const output = { type: "stdout", stream: "stdout", data: "mid-broadcast fixture" };
+    const response = await fleet.fetch(
+      request("POST", `/v1/runs/${id}/events`, { headers, body: output }),
+    );
+    expect(evicted).toBe(true);
+    expect(before.sentJSON()).toMatchObject([{ events: [output] }]);
+    const { event } = await response.json<{ event: RunEventRecord }>();
+    expect(event.message).toBe("[output expired]\n");
+    expect(event).not.toHaveProperty("data");
+    expect(after.sentJSON()).toMatchObject([{ events: [event] }]);
+  });
+
+  it("acknowledges a committed legacy event when its retention read fails", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "synthetic tail", 1);
+    const fleet = testCoordinator(storage);
+    const key = `runevent:${id}:000000000001`;
+    storage.afterCommit = async (writes) => {
+      if (writes.has(key))
+        storage.beforeGet = async (read) => {
+          if (read === `run:${id}`) throw new Error("fixture read failure");
+        };
+    };
+    const body = { type: "stdout", data: "synthetic event" };
+    const response = await fleet.fetch(request("POST", `/v1/runs/${id}/events`, { headers, body }));
+    expect(response.status).toBe(201);
+    const { event } = await response.json<{ event: RunEventRecord }>();
+    expect(event).toMatchObject({ seq: 1, type: body.type, message: "[output unavailable]\n" });
+    expect(event).not.toHaveProperty("data");
+    expect(storage.value(key)).toMatchObject(body);
+  });
+
+  it("conceals restricted historical output even from an authenticated admin", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001",
+      leaseID = "cbx_000000000000";
+    seedLog(storage, id, "restricted tail", 1);
+    const fleet = testCoordinator(storage);
+    const path = `/v1/runs/${id}/events`;
+    const output = { type: "stderr", stream: "stderr", data: "restricted fixture" };
+    expect((await fleet.fetch(request("POST", path, { headers, body: output }))).status).toBe(201);
+    const logs = new RunLogStorage(storage, 100, () => false);
+    expect(await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER)).toBe(true);
+    storage.seed(`runtime-adapter-requester-lease:v1:${leaseID}`, true);
+    const env = {
+      CRABBOX_ADMIN_TOKEN: "fixture-admin",
+      CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "fixture",
+      CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: JSON.stringify({
+        adapterID: "fixture",
+        githubAccountID: 123,
+        githubOrg: "example-org",
+      }),
+    } as Env;
+    const restricted = testCoordinator(storage, {}, env);
+    const denied = await routeCoordinatorRequest(
+      request("GET", path, { headers: { authorization: "Bearer fixture-admin" } }),
+      env,
+      (req) => restricted.fetch(req),
+    );
+    expect(denied.status).toBe(404);
+    expect(await denied.text()).not.toContain(output.data);
+  });
+
+  it("discards the portal tail if eviction completes while the event table loads", async () => {
+    const storage = new MemoryStorage();
+    const id = "run_000000000001";
+    seedLog(storage, id, "previous log tail", 1);
+    const fleet = testCoordinator(storage);
+    const output = { type: "stdout", stream: "stdout", data: "previous event text" };
+    await fleet.fetch(request("POST", `/v1/runs/${id}/events`, { headers, body: output }));
+    const tail = fleet as unknown as { readRunLogTail(id: string, limit: number): Promise<string> };
+    const read = tail.readRunLogTail.bind(tail);
+    const logs = new RunLogStorage(storage, 100, () => false);
+    vi.spyOn(tail, "readRunLogTail").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      expect(result).toBe("previous log tail");
+      expect(await logs.evict(id, "retention", Number.MAX_SAFE_INTEGER)).toBe(true);
+      const current = storage.value<RunRecord>(`run:${id}`)!;
+      storage.seed(`run:${id}`, { ...current, phase: "subsequent-snapshot" });
+      return result;
+    });
+    const html = await (
+      await fleet.fetch(request("GET", `/portal/runs/${id}`, { headers }))
+    ).text();
+    expect(html).toContain("[output expired]");
+    expect(html).toContain("log expired under retention policy");
+    expect(html).not.toContain(output.data);
+    expect(html).not.toContain("previous log tail");
+    expect(html).not.toContain("subsequent-snapshot");
+  });
+
+  it("protects indexed logs during real finish admission and scheduled age cleanup", async () => {
+    const storage = new MemoryStorage();
+    const held = "run_000000000001",
+      oldestEligible = "run_000000000002",
+      incoming = "run_000000000003";
+    const admin = { headers: { "x-crabbox-admin": "true" } };
+    const fleet = testFleet(storage, {}, { CRABBOX_RUN_LOG_BUDGET_BYTES: "8" });
+    for (const id of [held, oldestEligible]) {
+      storage.seed(
+        `run:${id}`,
+        testRun({ id, state: "succeeded", logBytes: 4, endedAt: "2000-01-01T00:00:00Z" }),
+      );
+      storage.seed(`runlog:${id}`, "tail");
+    }
+    const logs = new RunLogStorage(storage, 8, () => false);
+    await logs.maintain();
+    expect((await storage.list({ prefix: "run-log-storage:terminal:" })).size).toBe(2);
+    expect(
+      (await fleet.fetch(request("PUT", `/v1/admin/runs/${held}/log-hold`, admin))).status,
+    ).toBe(200);
+    storage.seed(
+      `run:${incoming}`,
+      testRun({ id: incoming, owner: "alice@example.com", org: "example-org" }),
+    );
+    expect(
+      (
+        await fleet.fetch(
+          request("POST", `/v1/runs/${incoming}/finish`, {
+            headers,
+            body: { exitCode: 0, log: "next" },
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(storage.value<RunRecord>(`run:${oldestEligible}`)?.logEvicted).toBe("storage_pressure");
+    expect(storage.value<RunRecord>(`run:${incoming}`)?.logEvicted).toBeUndefined();
+    const ageNeighbor = "run_000000000004";
+    storage.seed(
+      `run:${ageNeighbor}`,
+      testRun({
+        id: ageNeighbor,
+        state: "succeeded",
+        endedAt: "2000-01-01T00:00:00Z",
+        logBytes: 1,
+      }),
+    );
+    storage.seed(`runlog:${ageNeighbor}`, "x");
+    await testFleet(storage).alarm();
+    expect(storage.value<RunRecord>(`run:${ageNeighbor}`)?.logEvicted).toBe("retention");
+    expect(storage.value(`runlog:${held}`)).toBe("tail");
+  });
+
+  it("hides restricted leases and unclassified legacy runs from hold requests", async () => {
+    const storage = new ObservedMemoryStorage();
+    const leaseID = "cbx_000000000001";
+    storage.seed(`runtime-adapter-requester-lease:v1:${leaseID}`, true);
+    const fleet = testCoordinator(
+      storage,
+      {},
+      {
+        CRABBOX_RUNTIME_ADAPTER_CONNECTOR_ID: "fixture",
+        CRABBOX_RUNTIME_ADAPTER_REQUESTER_JSON: JSON.stringify({
+          adapterID: "fixture",
+          githubAccountID: 123,
+          githubOrg: "example-org",
+        }),
+      },
+    );
+    const denied = await fleet.fetch(request("PUT", "/v1/admin/runs/run_000000000001/log-hold"));
+    expect(denied.status).toBe(403);
+    const coldRead = await fleet.fetch(
+      request("GET", "/v1/admin/runs/run_000000000001/log-hold", {
+        headers: { "x-crabbox-admin": "true" },
+      }),
+    );
+    expect(coldRead.status).toBe(503);
+    expect(storage.value("runtime-adapter-requester-bindings:v1")).toBeUndefined();
+    for (const attributed of [false, true]) {
+      const id = attributed ? "run_000000000001" : "run_000000000002";
+      storage.seed(
+        `run:${id}`,
+        testRun({
+          id,
+          state: "succeeded",
+          leaseID,
+          logBytes: 4,
+          ...(attributed ? { leaseIDs: [leaseID] } : {}),
+        }),
+      );
+      // oxlint-disable-next-line eslint/no-await-in-loop -- check both authorization paths against the same restrictions.
+      const response = await fleet.fetch(
+        request("PUT", `/v1/admin/runs/${id}/log-hold`, { headers: { "x-crabbox-admin": "true" } }),
+      );
+      expect(response.status).toBe(404);
+      expect(storage.value<RunRecord>(`run:${id}`)?.logIncidentHold).toBeUndefined();
+    }
+    expect(storage.listOptions.some(({ prefix }) => prefix?.startsWith("runevent:"))).toBe(false);
+  });
+
   it("converges legacy accounting in bounded pages while finishes continue", async () => {
     const storage = new ObservedMemoryStorage();
     for (let i = 0; i < 260; i++) seedLog(storage, `run_${String(i).padStart(3, "0")}`, "old", 1);
@@ -66480,7 +68988,7 @@ describe("bounded run log storage", () => {
     const storage = new MemoryStorage();
     seedLog(storage, "run_running", "running output", 1, true);
     const logs = new RunLogStorage(storage, 1, () => false);
-    expect(await logs.maintain()).toBe(true);
+    expect(await logs.maintain()).toBe(false);
     expect(await logs.reserve("runlog:run_new:finish:attempt:", 1)).toBe(false);
     expect(storage.value("runlog:run_running")).toBe("running output");
     expect(storage.value<RunRecord>("run:run_running")?.logEvicted).toBeUndefined();

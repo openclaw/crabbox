@@ -363,7 +363,7 @@ func (p testHetznerProvider) Configure(cfg Config, rt Runtime) (Backend, error) 
 	return testHetznerBackend{testSSHBackend{spec: p.Spec()}}, nil
 }
 func (p testHetznerProvider) ConfigureDoctor(Config, Runtime) (DoctorBackend, error) {
-	if _, err := newHetznerClient(); err != nil {
+	if _, err := NewHetznerClient(); err != nil {
 		return nil, err
 	}
 	return testDoctorDelegatedBackend{testDelegatedBackend{spec: p.Spec()}}, nil
@@ -374,7 +374,7 @@ type testHetznerBackend struct {
 }
 
 func (b testHetznerBackend) Acquire(ctx context.Context, req AcquireRequest) (LeaseTarget, error) {
-	if _, err := newHetznerClient(); err != nil {
+	if _, err := NewHetznerClient(); err != nil {
 		return LeaseTarget{}, err
 	}
 	return b.testSSHBackend.Acquire(ctx, req)

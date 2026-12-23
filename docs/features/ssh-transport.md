@@ -139,6 +139,17 @@ password retrieval, remote setup/cleanup, and sync need their own transport
 boundary. Native VNC handoff stdout still intentionally contains the viewer
 credentials documented by that command.
 
+## Managed command startup
+
+Coordinator-backed runs carry the confirmed lease expiry in the ordinary
+command payload. The remote handoff checks it after workdir, environment and
+login-shell setup, immediately before invoking user code, so slow SSH sign-in
+or staged setup cannot use an already-ended grant. POSIX
+targets conservatively use whole seconds; a command may be refused during the
+last fractional second. Native Windows uses UTC milliseconds. This assumes
+the coordinator and guest clocks agree. The check does not limit the lifetime
+of a command that has already started.
+
 ## Linux command lifetime
 
 With a complete release installation, ordinary Linux foreground commands use
@@ -260,6 +271,28 @@ Owner scripts travel as complete, length-checked stdin frames so long scripts
 do not exceed the macOS OpenSSH multiplexing message limit. Windows/WSL2,
 proxy/config-backed routes, provider-owned authoritative known-host files, and
 explicitly disabled multiplexing retain separate connections.
+
+### Supervised parents
+
+A parent that waits for every descendant of a Crabbox invocation, for example
+through a Linux child subreaper, would otherwise inherit the persistent SSH
+masters that OpenSSH places in the background. An integration that owns such a
+parent can run the hidden `crabbox __ssh-transport-owner` command outside the
+tree it waits for, with the same user, working directory, environment, and
+provider and target flags as the supervised command. Once the owner prints its
+ready socket path, pass that path as `CRABBOX_SSH_TRANSPORT_OWNER` to every
+supervised Crabbox command. The supervised command then never starts a
+persistent master itself. Before a new connection, it asks
+that owner to create or recreate the master on the usual socket and joins it.
+The owner resolves leases and the configured static host through the CLI's own
+configuration, lease lookup, and admission. It launches only a resolved route
+with matching credentials and endpoint. Its masters keep their usual idle
+expiry and cleanup. A command the owner cannot serve, or that gets no answer from it, uses its own
+connection without a persistent master. The owner prints its socket path on stdout once ready,
+lists the flags it accepts with `--help`, and exits when its stdin closes. It
+must not be a descendant of the waiting process, because daemonized masters
+reparent to the nearest subreaper. This interface is internal and changes with
+the CLI.
 
 Linux, macOS, and native Windows readiness checks execute the ready command
 without a separate successful-login probe. A failed direct readiness check

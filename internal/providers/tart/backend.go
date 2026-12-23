@@ -284,7 +284,7 @@ func (b *backend) List(ctx context.Context, _ core.ListRequest) ([]core.LeaseVie
 
 func (b *backend) Doctor(ctx context.Context, req core.DoctorRequest) (core.DoctorResult, error) {
 	cfg := b.configForRun()
-	version, err := b.tart(ctx, []string{"--version"}, nil, nil)
+	version, err := b.tart(ctx, []string{"--version"}, nil)
 	if err != nil {
 		return core.DoctorResult{}, shared.LocalCommandError("tart --version", version, err)
 	}
@@ -584,7 +584,7 @@ func (b *backend) Touch(ctx context.Context, req core.TouchRequest) (core.Server
 // cloneVM clones the base image to create a new VM.
 func (b *backend) cloneVM(ctx context.Context, cfg core.Config, name string) error {
 	args := []string{"clone", cfg.Tart.Image, name}
-	result, err := b.tart(ctx, args, nil, b.rt.Stderr)
+	result, err := b.tart(ctx, args, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("tart clone", result, err)
 	}
@@ -594,17 +594,17 @@ func (b *backend) cloneVM(ctx context.Context, cfg core.Config, name string) err
 // configureVM applies CPU, memory, and disk settings to the cloned VM before boot.
 func (b *backend) configureVM(ctx context.Context, cfg core.Config, name string) error {
 	if cfg.Tart.CPUs > 0 {
-		if _, err := b.tart(ctx, []string{"set", name, "--cpu", strconv.Itoa(cfg.Tart.CPUs)}, nil, b.rt.Stderr); err != nil {
+		if _, err := b.tart(ctx, []string{"set", name, "--cpu", strconv.Itoa(cfg.Tart.CPUs)}, b.rt.Stderr); err != nil {
 			return fmt.Errorf("tart set --cpu: %w", err)
 		}
 	}
 	if cfg.Tart.Memory > 0 {
-		if _, err := b.tart(ctx, []string{"set", name, "--memory", strconv.Itoa(cfg.Tart.Memory)}, nil, b.rt.Stderr); err != nil {
+		if _, err := b.tart(ctx, []string{"set", name, "--memory", strconv.Itoa(cfg.Tart.Memory)}, b.rt.Stderr); err != nil {
 			return fmt.Errorf("tart set --memory: %w", err)
 		}
 	}
 	if cfg.Tart.Disk > 0 && core.IsTartDiskExplicit(&cfg) {
-		if _, err := b.tart(ctx, []string{"set", name, "--disk-size", strconv.Itoa(cfg.Tart.Disk)}, nil, b.rt.Stderr); err != nil {
+		if _, err := b.tart(ctx, []string{"set", name, "--disk-size", strconv.Itoa(cfg.Tart.Disk)}, b.rt.Stderr); err != nil {
 			return fmt.Errorf("tart set --disk-size: %w", err)
 		}
 	}
@@ -635,7 +635,7 @@ func (b *backend) waitForIP(ctx context.Context, name string) (string, error) {
 	if err == nil {
 		result, err = shared.Poll(waitCtx, 0, 3*time.Second, waitForTick,
 			func(pollCtx context.Context) (observation, error) {
-				commandResult, commandErr := b.tart(pollCtx, []string{"ip", name}, nil, nil)
+				commandResult, commandErr := b.tart(pollCtx, []string{"ip", name}, nil)
 				return observation{result: commandResult, err: commandErr}, nil
 			},
 			func(_ context.Context, current observation, fetchErr error) (bool, error) {
@@ -680,7 +680,7 @@ func (b *backend) injectSSHKey(ctx context.Context, name string, user string, pu
 		`mkdir -p %s && chmod 700 %s && echo '%s' >> %s/authorized_keys && chmod 600 %s/authorized_keys`,
 		sshDir, sshDir, safeKey, sshDir, sshDir,
 	)
-	injectResult, err := b.tart(ctx, []string{"exec", name, "bash", "-c", injectScript}, nil, b.rt.Stderr)
+	injectResult, err := b.tart(ctx, []string{"exec", name, "bash", "-c", injectScript}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("ssh key injection", injectResult, err)
 	}
@@ -698,7 +698,7 @@ func (b *backend) waitForGuestAgent(ctx context.Context, name string) error {
 	}
 	_, err := shared.Poll(waitCtx, 0, 500*time.Millisecond, shared.SleepContext,
 		func(ctx context.Context) (observation, error) {
-			result, err := b.tart(ctx, []string{"exec", name, "/usr/bin/true"}, nil, nil)
+			result, err := b.tart(ctx, []string{"exec", name, "/usr/bin/true"}, nil)
 			return observation{result: result, err: err}, nil
 		},
 		func(ctx context.Context, current observation, _ error) (bool, error) {
@@ -743,7 +743,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 echo 'macOS Screen Sharing did not start (no VNC listener on 127.0.0.1:5900)' >&2
 exit 1`
-	result, err := b.tart(ctx, []string{"exec", name, "bash", "-c", script}, nil, b.rt.Stderr)
+	result, err := b.tart(ctx, []string{"exec", name, "bash", "-c", script}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("enable screen sharing", result, err)
 	}
@@ -752,7 +752,7 @@ exit 1`
 
 // stopVM stops a running VM.
 func (b *backend) stopVM(ctx context.Context, name string) error {
-	result, err := b.tart(ctx, []string{"stop", name}, nil, b.rt.Stderr)
+	result, err := b.tart(ctx, []string{"stop", name}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("tart stop", result, err)
 	}
@@ -761,7 +761,7 @@ func (b *backend) stopVM(ctx context.Context, name string) error {
 
 // deleteVM deletes a VM.
 func (b *backend) deleteVM(ctx context.Context, name string) error {
-	result, err := b.tart(ctx, []string{"delete", name}, nil, b.rt.Stderr)
+	result, err := b.tart(ctx, []string{"delete", name}, b.rt.Stderr)
 	if err != nil {
 		return shared.LocalCommandError("tart delete", result, err)
 	}
@@ -769,7 +769,7 @@ func (b *backend) deleteVM(ctx context.Context, name string) error {
 }
 
 func (b *backend) listInstances(ctx context.Context) ([]tartInstance, error) {
-	result, err := b.tart(ctx, []string{"list", "--source", "local", "--format", "json"}, nil, nil)
+	result, err := b.tart(ctx, []string{"list", "--source", "local", "--format", "json"}, nil)
 	if err != nil {
 		return nil, shared.LocalCommandError("tart list", result, err)
 	}
@@ -824,7 +824,7 @@ func (b *backend) resolveInstance(ctx context.Context, identifier string) (tartI
 }
 
 func (b *backend) getIP(ctx context.Context, name string) string {
-	result, err := b.tart(ctx, []string{"ip", name}, nil, nil)
+	result, err := b.tart(ctx, []string{"ip", name}, nil)
 	if err != nil {
 		return ""
 	}
@@ -948,7 +948,7 @@ func shouldCleanup(server core.Server, claim core.LeaseClaim, hasClaim bool, now
 	return shared.ClaimIdleExpiredAfterGrace(claim, now, 12*time.Hour)
 }
 
-func (b *backend) tart(ctx context.Context, args []string, stdout, stderr io.Writer) (core.LocalCommandResult, error) {
+func (b *backend) tart(ctx context.Context, args []string, stderr io.Writer) (core.LocalCommandResult, error) {
 	env, err := tartEnvironment()
 	if err != nil {
 		return core.LocalCommandResult{}, err
@@ -957,7 +957,6 @@ func (b *backend) tart(ctx context.Context, args []string, stdout, stderr io.Wri
 		Name:   "tart",
 		Args:   args,
 		Env:    env,
-		Stdout: stdout,
 		Stderr: stderr,
 	})
 }

@@ -159,14 +159,14 @@ func (c *ocAPIClient) doJSONWithTimeout(ctx context.Context, timeout time.Durati
 	}
 	req, err := c.newRequest(requestCtx, method, path, reader)
 	if err != nil {
-		return fmt.Errorf("opencomputer request %s: %w", path, err)
+		return core.HTTPRequestError("opencomputer", err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("opencomputer %s %s: %w", method, path, err)
+		return core.HTTPRequestError("opencomputer", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -262,12 +262,12 @@ func (c *ocAPIClient) uploadFile(ctx context.Context, id, remotePath string, con
 	path := fmt.Sprintf("/api/sandboxes/%s/files?path=%s", url.PathEscape(id), url.QueryEscape(remotePath))
 	req, err := c.newRequest(ctx, http.MethodPut, path, content)
 	if err != nil {
-		return fmt.Errorf("opencomputer file upload request: %w", err)
+		return core.HTTPRequestError("opencomputer", err)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("opencomputer file upload %s: %w", remotePath, err)
+		return core.HTTPRequestError("opencomputer file upload", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

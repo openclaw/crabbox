@@ -591,7 +591,7 @@ func TestConfigInputApplicationSources(t *testing.T) {
 
 func TestLocalContainerBaseConfig(t *testing.T) {
 	cfg := baseConfig()
-	_, _, _, _, _, image, _ := osImageDefaultProviderImages(cfg.OSImage)
+	_, _, _, _, _, image, _ := osImageDefaultProviderImagesForArchitecture(cfg.OSImage, ArchitectureAMD64)
 	want := LocalContainerConfig{Runtime: "docker", Image: image, User: "crabbox", Network: "bridge"}
 	if image == "" || !reflect.DeepEqual(cfg.LocalContainer, want) {
 		t.Fatalf("compiled local-container defaults=%#v, want %#v", cfg.LocalContainer, want)
@@ -13320,6 +13320,13 @@ func TestLookupEnvIntegerAcceptance(t *testing.T) {
 	}
 }
 
+func getenvFloat(name string, fallback float64) float64 {
+	if value, ok := lookupEnvFloat(name); ok {
+		return value
+	}
+	return fallback
+}
+
 func TestEnvHelperBranches(t *testing.T) {
 	t.Setenv("CRABBOX_INT", "42")
 	t.Setenv("CRABBOX_BAD_INT", "oops")
@@ -20001,7 +20008,7 @@ func TestIsloIntegerAcceptanceAndMarkers(t *testing.T) {
 func TestIsloCompleteBindingContract(t *testing.T) {
 	clearConfigEnv(t)
 	base := baseConfig()
-	_, _, _, _, image, _, err := osImageDefaultProviderImages(base.OSImage)
+	_, _, _, _, image, _, err := osImageDefaultProviderImagesForArchitecture(base.OSImage, ArchitectureAMD64)
 	if err != nil {
 		t.Fatal(err)
 	}
