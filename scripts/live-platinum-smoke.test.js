@@ -48,6 +48,11 @@ case "$1" in
             ;;
         esac
       done
+      if [[ "\${FAKE_CRABBOX_FAIL_UNCLAIMED:-0}" == "1" ]]; then
+        printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
+        printf 'platinum cleanup failed for sandbox sbx_test; delete it in the Platinum dashboard or wait for its TTL: unavailable\\n' >&2
+        exit 1
+      fi
       printf '%s\\n' "$requested_slug" >"${state}"
       printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL:-0}" == "1" ]]; then
@@ -87,6 +92,17 @@ case "$1" in
       exit 1
     else
       printf '[]\\n'
+    fi
+    ;;
+  claims)
+    if [[ "\${FAKE_CRABBOX_FAIL_CLAIMS:-0}" == "1" ]]; then
+      printf 'claims unavailable\\n' >&2
+      exit 1
+    fi
+    if [[ -f "${state}" ]]; then
+      printf '{"version":1,"source":"local-claims","claims":[{"leaseId":"pt_sbx_test","slug":"%s","provider":"platinum"}],"problems":[]}\\n' "$(cat "${state}")"
+    else
+      printf '{"version":1,"source":"local-claims","claims":[],"problems":[]}\\n'
     fi
     ;;
   stop)
@@ -465,6 +481,48 @@ test("fails after three targeted cleanup attempts", () => {
 	assert.ok(recover, result.stderr);
 	assert.ok(fs.existsSync(recover[2]), "the smoke repository was deleted");
 	assert.equal(recover[3], path.join(recover[1], "state"));
+	assert.doesNotMatch(result.stderr, /send DELETE/);
+	fs.rmSync(recover[1], { recursive: true, force: true });
+});
+
+test("names the unclaimed sandbox when allocation rollback fails", () => {
+	const fake = setupFakeCrabbox();
+	const secret = "pt_live_secret_value";
+	const result = runSmoke(fake, {
+		PLATINUM_API_KEY: secret,
+		FAKE_CRABBOX_BASE_URL: "https://platinum.example.test",
+		FAKE_CRABBOX_FAIL_UNCLAIMED: "1",
+		FAKE_CURL_SANDBOX_PRESENT: "1",
+	});
+
+	assert.equal(result.status, 1);
+	assert.match(result.stdout, /classification=diagnostic_only reason=initial_run_failed/);
+	assert.match(result.stderr, /^cleanup=failed provider=platinum slug=pt-live-\S+ attempts=3$/m);
+	assert.match(
+		result.stderr,
+		/^recover: no lease claim exists for slug=pt-live-\S+, so crabbox stop cannot resolve it; delete sandbox=sbx_test in the Platinum dashboard, or send DELETE https:\/\/platinum\.example\.test\/v1\/sandboxes\/sbx_test with the same API key$/m,
+	);
+	assert.doesNotMatch(result.stderr, /retry with:|lease state kept/);
+	assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^claims list --json$/m);
+});
+
+test("offers both recoveries when the lease claims cannot be read", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, {
+		PLATINUM_API_KEY: "pt_live_secret_value",
+		FAKE_CRABBOX_FAIL_INITIAL: "1",
+		FAKE_CRABBOX_FAIL_STOP: "1",
+		FAKE_CRABBOX_FAIL_CLAIMS: "1",
+	});
+
+	assert.equal(result.status, 1);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum pt-live-\S+\)$/m);
+	assert.ok(recover, result.stderr);
+	assert.match(
+		result.stderr,
+		/^recover: the lease claims could not be read; if that retry cannot resolve slug=pt-live-\S+; delete sandbox=sbx_test in the Platinum dashboard, or send DELETE https:\/\/api\.platinum\.dev\/v1\/sandboxes\/sbx_test with the same API key$/m,
+	);
 	fs.rmSync(recover[1], { recursive: true, force: true });
 });
 

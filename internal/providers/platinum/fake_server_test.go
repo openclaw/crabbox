@@ -25,6 +25,8 @@ const (
 type fakeCommandResult struct {
 	stdout, stderr string
 	exitCode       int
+	signal         int
+	timedOut       bool
 }
 
 type fakeSandbox struct {
@@ -320,7 +322,11 @@ func (f *fakePlatinum) stream(w http.ResponseWriter, r *http.Request, handle str
 	if stderrOffset < len(errOut) {
 		writeFrame("stderr", map[string]any{"type": "stderr", "data": base64.StdEncoding.EncodeToString(errOut[stderrOffset:]), "encoding": "base64", "offset": len(errOut)})
 	}
-	writeFrame("exit", map[string]any{"type": "exit", "exit_code": proc.result.exitCode, "timed_out": false, "stdout_offset": len(out), "stderr_offset": len(errOut)})
+	exitFrame := map[string]any{"type": "exit", "exit_code": proc.result.exitCode, "timed_out": proc.result.timedOut, "stdout_offset": len(out), "stderr_offset": len(errOut)}
+	if proc.result.signal != 0 {
+		exitFrame["signal"] = proc.result.signal
+	}
+	writeFrame("exit", exitFrame)
 }
 
 func (sb *fakeSandbox) row() map[string]any {

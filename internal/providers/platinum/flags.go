@@ -44,9 +44,6 @@ func validatePlatinumConfig(cfg core.Config) error {
 	if cfg.Platinum.CPU < 0 || cfg.Platinum.RAMMB < 0 || cfg.Platinum.DiskGB < 0 {
 		return core.Exit(2, "platinum cpu, ramMb, and diskGb must be non-negative")
 	}
-	if _, err := platinumSandboxTTLSeconds(cfg); err != nil {
-		return err
-	}
 	return nil
 }
 

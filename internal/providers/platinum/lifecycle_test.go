@@ -13,6 +13,7 @@ import (
 	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
+	"github.com/openclaw/crabbox/internal/providers/shared"
 )
 
 func TestLifecycleWarmupStatusRunListStop(t *testing.T) {
@@ -528,5 +529,96 @@ func TestCancellationDuringProcessStartStopsAdmittedProcess(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.killed) != 1 {
 		t.Fatalf("the admitted process was not stopped: killed=%v processes=%d", fake.killed, len(fake.processes))
+	}
+}
+
+func TestStopAndCleanupAcceptAnInheritedCreationTTLAboveTheCap(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	repo := tempGitRepo(t)
+	t.Chdir(repo)
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "my-app", Root: repo}, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+		t.Fatalf("Warmup: %v", err)
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	t.Setenv("CRABBOX_TTL", "25h")
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	if err := app.Run(context.Background(), []string{"cleanup", "--provider", "platinum", "--dry-run"}); err != nil {
+		t.Errorf("cleanup --dry-run with CRABBOX_TTL=25h: %v\n%s", err, out.String())
+	}
+	if err := app.Run(context.Background(), []string{"stop", "--provider", "platinum", "kept-crab"}); err != nil {
+		t.Fatalf("stop with CRABBOX_TTL=25h: %v\n%s", err, out.String())
+	}
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != sandboxID {
+		t.Fatalf("stop did not release the sandbox: deleted=%v output=%s", deleted, out.String())
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+		t.Fatalf("claim retained after stop: %#v", claims)
+	}
+}
+
+func TestCreationStillRejectsALifetimeAboveThePlatinumCap(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	b.cfg.TTL = 25 * time.Hour
+	err := b.Warmup(context.Background(), core.WarmupRequest{Repo: core.Repo{Name: "app", Root: t.TempDir()}, Keep: true})
+	if err == nil || !strings.Contains(err.Error(), "must not exceed 86400") {
+		t.Fatalf("Warmup with a 25h lifetime err=%v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.created) != 0 || fake.identities != 0 {
+		t.Fatalf("rejected creation reached the API: created=%d identities=%d", len(fake.created), fake.identities)
+	}
+}
+
+func TestRunReportsAProcessKilledAtItsDeadlineAsATimeout(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	var stdout, stderr bytes.Buffer
+	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'sleep' '30'" {
+			return fakeCommandResult{stdout: "started\n", exitCode: 137, signal: 9, timedOut: true}
+		}
+		return fakeCommandResult{}
+	}
+	result, err := b.Run(context.Background(), core.RunRequest{
+		Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, TimingJSON: true, Command: []string{"sleep", "30"},
+	})
+	want := shared.FinalizeDelegatedCommandOutcome(137, context.DeadlineExceeded)
+	if result.Status != core.RunStatusTimedOut || result.ErrorKind != core.RunErrorTimeout || result.ExitCode != want.ExitCode {
+		t.Fatalf("outcome status=%s kind=%s exit=%d, want %s/%s exit=%d (err=%v)", result.Status, result.ErrorKind, result.ExitCode, want.Status, want.ErrorKind, want.ExitCode, err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || core.ExitCodeForError(err, 0) != result.ExitCode || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err=%v exit=%d, want a timeout with exit %d", err, core.ExitCodeForError(err, 0), result.ExitCode)
+	}
+	var timing struct {
+		ExitCode  int    `json:"exitCode"`
+		RunStatus string `json:"runStatus"`
+		ErrorKind string `json:"errorKind"`
+	}
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(line, "{") {
+			if jsonErr := json.Unmarshal([]byte(line), &timing); jsonErr != nil {
+				t.Fatalf("timing line %q: %v", line, jsonErr)
+			}
+		}
+	}
+	if timing.RunStatus != string(core.RunStatusTimedOut) || timing.ErrorKind != string(core.RunErrorTimeout) || timing.ExitCode != result.ExitCode {
+		t.Fatalf("timing=%+v stderr=%s", timing, stderr.String())
+	}
+	if stdout.String() != "started\n" {
+		t.Fatalf("output before the timeout was lost: %q", stdout.String())
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.deleted) != 1 || result.Session == nil || result.Session.Kept {
+		t.Fatalf("one-shot sandbox not released after the timeout: deleted=%v session=%#v", fake.deleted, result.Session)
 	}
 }

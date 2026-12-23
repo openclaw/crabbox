@@ -112,7 +112,7 @@ func TestValidatePlatinumConfig(t *testing.T) {
 		{"broad workdir", func(c *core.Config) { c.Platinum.Workdir = "/workspace/" }, "too broad"},
 		{"region", func(c *core.Config) { c.Platinum.Region = "EU West" }, "lowercase letters"},
 		{"negative size", func(c *core.Config) { c.Platinum.RAMMB = -1 }, "non-negative"},
-		{"ttl above cap", func(c *core.Config) { c.TTL = 25 * time.Hour }, "must not exceed 86400"},
+		{"creation ttl above cap is not a release error", func(c *core.Config) { c.TTL = 25 * time.Hour }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()

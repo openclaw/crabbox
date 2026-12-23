@@ -478,7 +478,7 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 		return processExit{}, err
 	}
 	if exit.TimedOut {
-		return exit, core.Exit(124, "platinum process %s timed out", handle)
+		return exit, fmt.Errorf("platinum process %s timed out: %w", handle, context.DeadlineExceeded)
 	}
 	return exit, nil
 }

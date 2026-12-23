@@ -185,17 +185,59 @@ stop_and_confirm() {
   [[ $inventory_status -eq 1 ]] && provider_confirms_absence
 }
 
+# 0: a local lease claim names the slug; 1: none does; 2: the claims could not be read.
+lease_claim_state() {
+  local claims
+  if ! claims="$("$bin" claims list --json 2>/dev/null)"; then
+    return 2
+  fi
+  if jq -e --arg slug "$slug" 'any(.claims[]; .provider == "platinum" and .slug == $slug)' <<<"$claims" >/dev/null 2>&1; then
+    return 0
+  fi
+  if jq -e '.claims | type == "array"' <<<"$claims" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 2
+}
+
+# Without a claim, crabbox stop cannot resolve the slug: name each sandbox Platinum reported, never the key.
+print_sandbox_recovery() {
+  local lead="$1"
+  local id
+  if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
+    printf 'recover: %s; Platinum reported no sandbox id, so check the Platinum dashboard for a sandbox this run created\n' "$lead" >&2
+    return
+  fi
+  for id in "${sandbox_ids[@]}"; do
+    printf 'recover: %s; delete sandbox=%s in the Platinum dashboard, or send DELETE %s/v1/sandboxes/%s with the same API key\n' \
+      "$lead" "$id" "$api_base" "$id" >&2
+  done
+}
+
 cleanup() {
   local status=$?
   local keep_state=0
+  local claim_state
   trap - EXIT
   if [[ $cleanup_needed -eq 1 && -n "$bin" && -x "$bin" ]]; then
     if ! stop_and_confirm; then
-      keep_state=1
       printf 'cleanup=failed provider=platinum slug=%s attempts=3\n' "$slug" >&2
-      # Keep the isolated lease claim, or crabbox stop could no longer resolve the slug.
-      printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q CRABBOX_PLATINUM_BASE_URL=%q %q stop --provider platinum %q)\n' \
-        "$smoke_root" "$smoke_repo" "$smoke_root/state" "$api_base" "$bin" "$slug" >&2
+      if lease_claim_state; then
+        claim_state=0
+      else
+        claim_state=$?
+      fi
+      if [[ $claim_state -ne 1 ]]; then
+        keep_state=1
+        # Keep the isolated lease claim, or crabbox stop could no longer resolve the slug.
+        printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q CRABBOX_PLATINUM_BASE_URL=%q %q stop --provider platinum %q)\n' \
+          "$smoke_root" "$smoke_repo" "$smoke_root/state" "$api_base" "$bin" "$slug" >&2
+      fi
+      if [[ $claim_state -eq 1 ]]; then
+        print_sandbox_recovery "no lease claim exists for slug=$slug, so crabbox stop cannot resolve it"
+      elif [[ $claim_state -eq 2 ]]; then
+        print_sandbox_recovery "the lease claims could not be read; if that retry cannot resolve slug=$slug"
+      fi
       status=1
     fi
   fi
