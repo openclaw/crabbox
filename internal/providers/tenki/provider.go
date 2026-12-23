@@ -2,6 +2,7 @@ package tenki
 
 import (
 	"flag"
+	"slices"
 	"strings"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -19,10 +20,37 @@ func (Provider) ClaimScope(cfg core.Config) string {
 	// Workspace and project no longer select Tenki CLI inventory. Keep them in
 	// the local claim identity so older scoped leases can still be resolved and
 	// released without weakening their original ownership fence.
-	endpoint := strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/")
-	if endpoint == "" {
-		endpoint = "default"
+	endpoint := tenkiScopeEndpoint(cfg)
+	if endpoint == tenkiProductionAPI {
+		endpoint = tenkiLegacyProductionAPI
 	}
+	return tenkiClaimScope(cfg, endpoint)
+}
+
+func tenkiScopeEndpoint(cfg core.Config) string {
+	return core.Blank(strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/"), "default")
+}
+
+// Both production URLs reach the same service, so a claim recorded under either
+// one stays valid when the configured URL changes to the other.
+func tenkiClaimScopes(cfg core.Config) []string {
+	scopes := []string{(Provider{}).ClaimScope(cfg)}
+	switch tenkiScopeEndpoint(cfg) {
+	case tenkiProductionAPI, tenkiLegacyProductionAPI:
+		scopes = append(scopes, tenkiClaimScope(cfg, tenkiProductionAPI))
+	}
+	return scopes
+}
+
+func tenkiRecordedScope(cfg core.Config, recorded string) string {
+	scopes := tenkiClaimScopes(cfg)
+	if slices.Contains(scopes, recorded) {
+		return recorded
+	}
+	return scopes[0]
+}
+
+func tenkiClaimScope(cfg core.Config, endpoint string) string {
 	return "endpoint:" + endpoint + "|workspace:" + strings.TrimSpace(cfg.Tenki.Workspace) + "|project:" + strings.TrimSpace(cfg.Tenki.Project)
 }
 

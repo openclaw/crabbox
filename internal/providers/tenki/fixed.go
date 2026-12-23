@@ -51,15 +51,18 @@ type tenkiCreateAttempt struct {
 }
 
 func tenkiFixedRoutes(cfg core.Config) []string {
-	route := func(cli string) string {
-		data, _ := json.Marshal([]string{(Provider{}).ClaimScope(cfg), cli, strings.TrimSpace(cfg.Tenki.Gateway), tenkiWorkRoot(cfg)})
-		return fmt.Sprintf("%x", sha256.Sum256(data))
+	clis := []string{tenkiCLIPath(cfg)}
+	if clis[0] == core.TenkiConfigDefaultCLIPath || clis[0] == tenkiLuxorCLIPath {
+		clis = []string{core.TenkiConfigDefaultCLIPath, tenkiLuxorCLIPath}
 	}
-	cli := tenkiCLIPath(cfg)
-	if cli != core.TenkiConfigDefaultCLIPath && cli != tenkiLuxorCLIPath {
-		return []string{route(cli)}
+	var routes []string
+	for _, scope := range tenkiClaimScopes(cfg) {
+		for _, cli := range clis {
+			data, _ := json.Marshal([]string{scope, cli, strings.TrimSpace(cfg.Tenki.Gateway), tenkiWorkRoot(cfg)})
+			routes = append(routes, fmt.Sprintf("%x", sha256.Sum256(data)))
+		}
 	}
-	return []string{route(core.TenkiConfigDefaultCLIPath), route(tenkiLuxorCLIPath)}
+	return routes
 }
 
 func tenkiFixedRoute(cfg core.Config) string {
@@ -142,7 +145,7 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 		if err != nil {
 			return core.FixedLeaseBinding{}, err
 		}
-		binding := core.FixedLeaseBinding{ProviderScope: (Provider{}).ClaimScope(cfg), Fingerprint: fingerprint}
+		binding := core.FixedLeaseBinding{ProviderScope: tenkiRecordedScope(cfg, claim.ProviderScope), Fingerprint: fingerprint}
 		if !exists {
 			binding.Slug, err = core.AllocateClaimLeaseSlug(leaseID, req.RequestedSlug)
 		}
@@ -201,7 +204,7 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 
 func (b *tenkiBackend) fixedClaimRules(claim core.LeaseClaim) core.FixedClaimRules {
 	return core.FixedClaimRules{Kind: tenkiFixedKind, States: []string{"prepared", "acquired"},
-		Scope: (Provider{}).ClaimScope(b.configForRun()), IntentScope: claim.ProviderScope,
+		Scope: tenkiRecordedScope(b.configForRun(), claim.ProviderScope), IntentScope: claim.ProviderScope,
 		RequireCanonicalID: true, RequireSlug: true, RequireTimestamp: true, RequireSHA256: true,
 		NoCheckpoint: true, NoFailedAttempts: true, NoNumericID: true, SameImmutableID: true,
 		EmptyAttemptMustBePristine: true, UnboundMustBeBare: true,

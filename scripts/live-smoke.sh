@@ -961,7 +961,8 @@ tenki_smoke() {
   need_tool rg
 
   local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-$(config_value tenki.cliPath || true)}}"
-  read -r tenki_cli <<<"$tenki_cli"
+  tenki_cli="${tenki_cli#"${tenki_cli%%[![:space:]]*}"}"
+  tenki_cli="${tenki_cli%"${tenki_cli##*[![:space:]]}"}"
   tenki_cli="${tenki_cli:-tenki}"
   if [[ "$tenki_cli" == tenki ]] && ! resolve_tenki_cli tenki >/dev/null; then
     tenki_cli=luxor

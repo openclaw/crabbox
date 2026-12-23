@@ -130,7 +130,9 @@ before 2.10, Crabbox reads only `~/.config/tenki` and `TENKI_*`, with
 
 `TENKI_*` variables, `tk_` keys, and `api.tenki.cloud` stop working after
 December 31, 2026. Move to `LUXOR_*`, `lx_` keys, and `api.luxor.ai`,
-including any `api_endpoint` the CLI persisted in its config.
+including any `api_endpoint` the CLI persisted in its config. Leases created with
+`tenki.endpoint` set to either production URL stay valid when you change it to
+the other.
 
 The current Luxor CLI selects the workspace from the authenticated
 API key; it does not accept separate sandbox `--workspace` or `--project`

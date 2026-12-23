@@ -1336,6 +1336,7 @@ test("Tenki live smoke selects the same CLI as the adapter", () => {
     { installed: ["luxor"], config: '" tenki "', ran: "luxor" },
     { installed: ["luxor", "tenki"], env: { TENKI_CLI: "  " }, ran: "tenki" },
     { installed: ["luxor", "tenki"], env: { TENKI_CLI: " luxor " }, ran: "luxor" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "\n\tluxor\n" }, ran: "luxor" },
     { installed: [], relative: ["custom"], env: { TENKI_CLI: "relbin/custom" }, ran: "custom" },
     { installed: [], missing: "luxor" },
     { installed: [], relative: ["tenki", "luxor"], missing: "luxor" },
