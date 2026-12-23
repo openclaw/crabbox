@@ -14,6 +14,7 @@ import (
 
 	core "github.com/openclaw/crabbox/internal/cli"
 	"github.com/openclaw/crabbox/internal/providers/shared"
+	"github.com/openclaw/crabbox/internal/tailbuffer"
 )
 
 const (
@@ -492,8 +493,8 @@ func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxI
 }
 
 func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID, command string) error {
-	stdout, stderr := &tailBuffer{limit: platinumCaptureBytes}, &tailBuffer{limit: platinumCaptureBytes}
-	exit, err := b.runProcess(ctx, api, sandboxID, processRequest{Cmd: shellArgv(command), Cwd: "/"}, stdout, stderr)
+	stdout, stderr := tailbuffer.NewLimited(platinumCaptureBytes), tailbuffer.NewLimited(platinumCaptureBytes)
+	exit, err := b.runProcess(ctx, api, sandboxID, processRequest{Cmd: shellArgv(command), Cwd: "/"}, &stdout, &stderr)
 	if err != nil {
 		return err
 	}
@@ -697,18 +698,3 @@ func isTerminalState(state string) bool {
 func newSandboxName(repo core.Repo) string {
 	return namePrefix + shared.SandboxNameBase(repo.Name, namePrefix, 40) + "-" + shared.RandomSuffix()
 }
-
-type tailBuffer struct {
-	limit int
-	data  []byte
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.data = append(t.data, p...)
-	if len(t.data) > t.limit {
-		t.data = append([]byte(nil), t.data[len(t.data)-t.limit:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string { return string(t.data) }

@@ -114,8 +114,14 @@ case "$config" in
   *"Authorization: Bearer "*) ;;
   *) printf 'missing authorization config\\n' >&2; exit 7 ;;
 esac
+if [[ -n "\${FAKE_CURL_EXPECT_KEY:-}" && "$config" != "header = \\"Authorization: Bearer \${FAKE_CURL_EXPECT_KEY}\\"" ]]; then
+  printf '{"error":"unauthorized","code":"unauthorized"}\\n401'
+  exit 0
+fi
 if [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
   printf '{"id":"sbx_test","state":"running"}\\n200'
+elif [[ "\${FAKE_CURL_SPACED_JSON:-0}" == "1" ]]; then
+  printf '{\\n  "error": "sandbox not found",\\n  "code": "sandbox_not_found"\\n}\\n404'
 else
   printf '{"error":"sandbox not found","code":"sandbox_not_found"}\\n404'
 fi
@@ -290,6 +296,53 @@ test("stops before mutation when the CLI cannot report its endpoint", () => {
 	assert.match(result.stdout, /classification=diagnostic_only reason=endpoint_unresolved/);
 	const calls = fs.readFileSync(fake.calls, "utf8");
 	assert.doesNotMatch(calls, /^(doctor|run|stop) /m);
+});
+
+function runSmoke(fake, extraEnv) {
+	const env = {
+		...process.env,
+		PATH: `${fake.dir}:${process.env.PATH}`,
+		CRABBOX_BIN: path.relative(repoRoot, fake.fakeCrabbox),
+		CRABBOX_LIVE: "1",
+		CRABBOX_LIVE_PROVIDERS: "platinum",
+		CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS: "0",
+		...extraEnv,
+	};
+	for (const [k, v] of Object.entries(extraEnv)) if (v === undefined) delete env[k];
+	return spawnSync("bash", ["scripts/live-platinum-smoke.sh"], { cwd: repoRoot, env, encoding: "utf8" });
+}
+
+test("accepts any JSON encoding of the provider's absence response", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CURL_SPACED_JSON: "1" });
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	assert.match(result.stdout, /classification=live_platinum_smoke_passed/);
+});
+
+test("checks teardown with the same trimmed key the CLI resolves", () => {
+	const fake = setupFakeCrabbox();
+	const secret = "pt_live_secret_value";
+	const result = runSmoke(fake, {
+		CRABBOX_PLATINUM_API_KEY: "   ",
+		PLATINUM_API_KEY: ` ${secret}\t`,
+		FAKE_CURL_EXPECT_KEY: secret,
+	});
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
+	assert.doesNotMatch(fs.readFileSync(fake.curlCalls, "utf8"), new RegExp(secret));
+});
+
+test("treats a blank first key and no fallback as a missing key", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { CRABBOX_PLATINUM_API_KEY: "  ", PLATINUM_API_KEY: undefined });
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /classification=environment_blocked reason=missing_platinum_api_key/);
+	assert.equal(fs.existsSync(fake.calls) ? fs.readFileSync(fake.calls, "utf8") : "", "");
 });
 
 test("does not pass while the provider still reports the sandbox", () => {

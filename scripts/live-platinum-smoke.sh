@@ -11,6 +11,20 @@ smoke_repo=""
 slug="pt-live-$(date -u +%Y%m%d)-$(printf '%06x%06x' "$$" "$RANDOM")"
 cleanup_needed=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
+# The CLI's key: the first of CRABBOX_PLATINUM_API_KEY and PLATINUM_API_KEY that is not blank, trimmed (as
+# platinumAPIKey does). Resolved once so the lifecycle and the teardown checks use the same credential; it is only
+# ever written to curl's stdin, never to argv.
+trim_value() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+platinum_api_key="$(trim_value "${CRABBOX_PLATINUM_API_KEY:-}")"
+if [[ -z "$platinum_api_key" ]]; then
+  platinum_api_key="$(trim_value "${PLATINUM_API_KEY:-}")"
+fi
+
 # Replaced by the endpoint the CLI itself resolves, before anything is created.
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
 api_base="${api_base%/}"
@@ -110,15 +124,18 @@ provider_sandbox_absent() {
   local id="$1"
   local response
   local http_status
-  if ! response="$(printf 'header = "Authorization: Bearer %s"\n' "${CRABBOX_PLATINUM_API_KEY:-${PLATINUM_API_KEY:-}}" |
+  local body
+  if ! response="$(printf 'header = "Authorization: Bearer %s"\n' "$platinum_api_key" |
     curl -sS --max-time 30 -A crabbox-live-smoke --config - -w '\n%{http_code}' "$api_base/v1/sandboxes/$id" 2>/dev/null)"; then
     return 2
   fi
   http_status="${response##*$'\n'}"
-  if [[ "$http_status" == "404" ]] && grep -q '"code":"sandbox_not_found"' <<<"$response"; then
+  body="${response%$'\n'*}"
+  # Decode the JSON instead of matching bytes, so any valid encoding of the same fields is accepted.
+  if [[ "$http_status" == "404" ]] && jq -e 'type == "object" and .code == "sandbox_not_found"' <<<"$body" >/dev/null 2>&1; then
     return 0
   fi
-  if [[ "$http_status" == "200" ]] && grep -q '"state":"deleted"' <<<"$response"; then
+  if [[ "$http_status" == "200" ]] && jq -e 'type == "object" and (.state // .status) == "deleted"' <<<"$body" >/dev/null 2>&1; then
     return 0
   fi
   return 1
@@ -197,7 +214,7 @@ if [[ "$providers" != *",platinum,"* ]]; then
   classify_and_exit environment_blocked "set_CRABBOX_LIVE_PROVIDERS=platinum"
 fi
 
-if [[ -z "${CRABBOX_PLATINUM_API_KEY:-${PLATINUM_API_KEY:-}}" ]]; then
+if [[ -z "$platinum_api_key" ]]; then
   classify_and_exit environment_blocked "missing_platinum_api_key"
 fi
 
