@@ -20,7 +20,7 @@ type fileTenkiConfig struct {
 	DiskGB    int    `yaml:"diskGB,omitempty"`
 }
 
-const TenkiConfigDefaultCLIPath string = "luxor"
+const TenkiConfigDefaultCLIPath string = "tenki"
 const TenkiConfigDefaultWorkRoot string = "/home/tenki/crabbox"
 
 func defaultTenkiConfig() TenkiConfig {

@@ -309,7 +309,7 @@ func (b *tenkiBackend) ListJSON(ctx context.Context, req core.ListRequest) (any,
 
 func (b *tenkiBackend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.DoctorResult, error) {
 	if _, err := b.runTenki(ctx, []string{"--version"}, nil, nil); err != nil {
-		return core.DoctorResult{}, core.Exit(2, "provider=tenki requires the luxor CLI (or the legacy tenki command) on PATH and authenticated: %v", err)
+		return core.DoctorResult{}, core.Exit(2, "provider=tenki requires the luxor or tenki CLI on PATH and authenticated: %v", err)
 	}
 	servers, err := b.List(ctx, core.ListRequest{})
 	if err != nil {
@@ -1101,12 +1101,9 @@ func (b *tenkiBackend) runTenki(ctx context.Context, args []string, stdout, stde
 	cli := tenkiCLIPath(b.cfg)
 	result, err := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: cli, Args: args, Stdout: stdout, Stderr: stderr})
 	if cli == core.TenkiConfigDefaultCLIPath && tenkiCLIMissing(err) {
-		legacy, legacyErr := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: tenkiLegacyCLIPath, Args: args, Stdout: stdout, Stderr: stderr})
-		if !tenkiCLIMissing(legacyErr) {
-			result, err = legacy, legacyErr
-			if err != nil {
-				err = fmt.Errorf("%w (luxor is not on PATH, so the tenki command ran; versions before 2.10 do not accept lx_ API keys or LUXOR_* settings, install the Luxor CLI)", err)
-			}
+		luxor, luxorErr := b.rt.Exec.Run(ctx, core.LocalCommandRequest{Name: tenkiLuxorCLIPath, Args: args, Stdout: stdout, Stderr: stderr})
+		if !tenkiCLIMissing(luxorErr) {
+			result, err = luxor, luxorErr
 		}
 	}
 	if diagnostic := tenkiCLIContractDiagnostic(result); diagnostic != "" {
@@ -1260,7 +1257,9 @@ func tenkiWorkRoot(cfg core.Config) string {
 	return core.Blank(strings.TrimSpace(cfg.Tenki.WorkRoot), core.TenkiConfigDefaultWorkRoot)
 }
 
-const tenkiLegacyCLIPath = "tenki"
+// An installed tenki command wins over luxor: the two can be logged in to
+// different workspaces, and existing leases belong to the tenki one.
+const tenkiLuxorCLIPath = "luxor"
 
 func tenkiCLIMissing(err error) bool {
 	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, exec.ErrDot)

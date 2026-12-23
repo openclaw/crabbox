@@ -1324,15 +1324,18 @@ esac
   assert.doesNotMatch(tenkiCalls, /^sandbox /m);
 });
 
-test("Tenki live smoke prefers luxor and falls back to the legacy tenki command", () => {
+test("Tenki live smoke selects the same CLI as the adapter", () => {
   for (const tc of [
-    { installed: ["luxor", "tenki"], ran: "luxor" },
-    { installed: ["tenki"], ran: "tenki" },
-    { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "luxor" }, ran: "tenki" },
-    { installed: ["tenki"], env: { TENKI_CLI: "luxor" }, ran: "tenki" },
-    { installed: ["tenki"], config: "luxor", ran: "tenki" },
-    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "tenki" }, ran: "tenki" },
+    { installed: ["luxor", "tenki"], ran: "tenki" },
+    { installed: ["luxor"], ran: "luxor" },
+    { installed: ["luxor"], relative: ["tenki"], ran: "luxor" },
+    { installed: ["luxor", "tenki"], env: { CRABBOX_TENKI_CLI: "luxor" }, ran: "luxor" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "luxor" }, ran: "luxor" },
+    { installed: ["luxor", "tenki"], config: "luxor", ran: "luxor" },
+    { installed: [], relative: ["custom"], env: { TENKI_CLI: "relbin/custom" }, ran: "custom" },
     { installed: [], missing: "luxor" },
+    { installed: [], relative: ["tenki", "luxor"], missing: "luxor" },
+    { installed: ["tenki"], env: { TENKI_CLI: "luxor" }, missing: "luxor" },
     { installed: ["tenki"], env: { CRABBOX_TENKI_CLI: "/opt/luxor/bin/luxor" }, missing: "/opt/luxor/bin/luxor" },
   ]) {
     const name = JSON.stringify(tc);
@@ -1341,7 +1344,9 @@ test("Tenki live smoke prefers luxor and falls back to the legacy tenki command"
     const fakeCrabbox = path.join(bin, "crabbox");
     const cliLog = path.join(dir, "cli.log");
     const config = path.join(dir, "crabbox.yaml");
+    const repo = path.join(dir, "repo");
     fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(repo, "relbin"), { recursive: true });
     fs.writeFileSync(cliLog, "");
     fs.writeFileSync(config, tc.config ? `tenki:\n  cliPath: ${tc.config}\n` : "{}\n");
     writeExecutable(path.join(bin, "rg"), "#!/usr/bin/env bash\nexit 0\n");
@@ -1355,9 +1360,13 @@ printf 'unexpected crabbox args: %s\\n' "$*" >&2
 exit 99
 `,
     );
-    for (const cli of tc.installed) {
+    for (const file of [
+      ...tc.installed.map((cli) => path.join(bin, cli)),
+      ...(tc.relative ?? []).map((cli) => path.join(repo, "relbin", cli)),
+    ]) {
+      const cli = path.basename(file);
       writeExecutable(
-        path.join(bin, cli),
+        file,
         `#!/usr/bin/env bash
 printf '%s %s\\n' "${cli}" "$*" >>"${cliLog}"
 printf '{"status":"Logged out"}\\n'
@@ -1367,13 +1376,13 @@ printf '{"status":"Logged out"}\\n'
 
     const env = {
       ...process.env,
-      PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+      PATH: `relbin${path.delimiter}${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
       CRABBOX_BIN: fakeCrabbox,
       CRABBOX_CONFIG: config,
       CRABBOX_LIVE: "1",
       CRABBOX_LIVE_COORDINATOR: "0",
       CRABBOX_LIVE_PROVIDERS: "tenki",
-      CRABBOX_LIVE_REPO: repoRoot,
+      CRABBOX_LIVE_REPO: repo,
     };
     delete env.TENKI_CLI;
     delete env.CRABBOX_TENKI_CLI;

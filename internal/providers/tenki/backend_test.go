@@ -1267,8 +1267,8 @@ func TestTenkiBindingGuardsPrecedeForeignValues(t *testing.T) {
 
 func TestTenkiScalarFallbackValues(t *testing.T) {
 	for _, tc := range []struct{ cli, root, wantCLI, wantRoot string }{
-		{"", "", "luxor", "/home/tenki/crabbox"},
-		{"  ", "  ", "luxor", "/home/tenki/crabbox"},
+		{"", "", "tenki", "/home/tenki/crabbox"},
+		{"  ", "  ", "tenki", "/home/tenki/crabbox"},
 		{" custom-cli ", " /custom/root ", "custom-cli", "/custom/root"},
 	} {
 		cfg := core.Config{Tenki: core.TenkiConfig{CLIPath: tc.cli, WorkRoot: tc.root}}
@@ -1281,53 +1281,42 @@ func TestTenkiScalarFallbackValues(t *testing.T) {
 	}
 }
 
-func TestTenkiDefaultCLIFallsBackToLegacyCommand(t *testing.T) {
+func TestTenkiCLISelection(t *testing.T) {
+	missing := map[string]error{"tenki": exec.ErrNotFound}
 	for _, tc := range []struct {
-		name, cli     string
-		lookupErr     error
-		legacyMissing bool
-		want          []string
+		name, cli string
+		lookup    map[string]error
+		want      []string
+		wantErr   string
 	}{
-		{name: "luxor found", want: []string{"luxor"}},
-		{name: "luxor missing", lookupErr: exec.ErrNotFound, want: []string{"luxor", "tenki"}},
-		{name: "luxor relative to cwd", lookupErr: exec.ErrDot, want: []string{"luxor", "tenki"}},
-		{name: "both missing", lookupErr: exec.ErrNotFound, legacyMissing: true, want: []string{"luxor", "tenki"}},
-		{name: "explicit luxor missing", cli: "luxor", lookupErr: exec.ErrNotFound, want: []string{"luxor", "tenki"}},
-		{name: "explicit path missing", cli: "/opt/luxor/bin/luxor", lookupErr: exec.ErrNotFound, want: []string{"/opt/luxor/bin/luxor"}},
+		{name: "both installed keeps tenki", want: []string{"tenki"}},
+		{name: "only luxor installed", lookup: missing, want: []string{"tenki", "luxor"}},
+		{name: "tenki relative to cwd", lookup: map[string]error{"tenki": exec.ErrDot}, want: []string{"tenki", "luxor"}},
+		{name: "neither installed", lookup: map[string]error{"tenki": exec.ErrNotFound, "luxor": exec.ErrNotFound}, want: []string{"tenki", "luxor"}, wantErr: `"tenki"`},
+		{name: "explicit luxor", cli: "luxor", want: []string{"luxor"}},
+		{name: "explicit luxor missing", cli: "luxor", lookup: map[string]error{"luxor": exec.ErrNotFound}, want: []string{"luxor"}, wantErr: `"luxor"`},
+		{name: "explicit path missing", cli: "/opt/tenki", lookup: map[string]error{"/opt/tenki": exec.ErrNotFound}, want: []string{"/opt/tenki"}, wantErr: `"/opt/tenki"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var names []string
 			runner := &fakeRunner{run: func(req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-				if tc.lookupErr != nil && (req.Name != "tenki" || tc.legacyMissing) {
-					return core.LocalCommandResult{ExitCode: 1}, &exec.Error{Name: req.Name, Err: tc.lookupErr}
-				}
-				if req.Name == "tenki" && req.Args[0] == "status" {
-					return core.LocalCommandResult{ExitCode: 1}, core.Exit(1, "exit status 1")
+				names = append(names, req.Name)
+				if err := tc.lookup[req.Name]; err != nil {
+					return core.LocalCommandResult{ExitCode: 1}, &exec.Error{Name: req.Name, Err: err}
 				}
 				return core.LocalCommandResult{}, nil
-			}}
-			var names []string
-			recording := &fakeRunner{run: func(req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-				names = append(names, req.Name)
-				return runner.Run(context.Background(), req)
 			}}
 			cfg := core.BaseConfig()
 			if tc.cli != "" {
 				cfg.Tenki.CLIPath = tc.cli
 			}
-			backend := &tenkiBackend{cfg: cfg, rt: core.Runtime{Exec: recording, Stdout: io.Discard, Stderr: io.Discard}}
+			backend := &tenkiBackend{cfg: cfg, rt: core.Runtime{Exec: runner, Stdout: io.Discard, Stderr: io.Discard}}
 			_, err := backend.runTenki(context.Background(), []string{"sandbox", "list"}, io.Discard, io.Discard)
 			if !reflect.DeepEqual(names, tc.want) {
 				t.Fatalf("commands=%q want %q", names, tc.want)
 			}
-			if wantErr := (tc.cli != "" && tc.cli != "luxor" && tc.lookupErr != nil) || tc.legacyMissing; (err != nil) != wantErr {
-				t.Fatalf("err=%v", err)
-			}
-			if tc.legacyMissing && !strings.Contains(err.Error(), `"luxor"`) {
-				t.Fatalf("missing CLIs must report the luxor lookup: %v", err)
-			}
-			_, err = backend.runTenki(context.Background(), []string{"status"}, io.Discard, io.Discard)
-			if hinted := err != nil && strings.Contains(err.Error(), "install the Luxor CLI"); hinted != (len(tc.want) == 2 && !tc.legacyMissing) {
-				t.Fatalf("legacy CLI failure hint=%v for %q: %v", hinted, tc.name, err)
+			if (err != nil) != (tc.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err=%v want %q", err, tc.wantErr)
 			}
 		})
 	}
@@ -1341,7 +1330,7 @@ func TestTenkiFixedRouteStableAcrossCLIRename(t *testing.T) {
 		return tenkiFixedRoute(cfg)
 	}
 	if route("luxor") != route("tenki") || route("") != route("tenki") {
-		t.Fatal("default luxor CLI changed the pre-rebrand fixed route")
+		t.Fatal("luxor CLI changed the pre-rebrand fixed route")
 	}
 	if route("/opt/custom/luxor") == route("tenki") {
 		t.Fatal("custom CLI path must remain part of the fixed route")

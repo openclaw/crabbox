@@ -8,10 +8,11 @@ Read when:
 
 Tenki is now Luxor Agent Cloud (Luxor Sandbox); the provider keeps the `tenki`
 name so existing config, flags, and leases continue to work. The CLI command is
-now `luxor`. Crabbox runs `luxor` by default and falls back to the legacy `tenki`
-command when `luxor` is not on `PATH`. Pre-rebrand `tenki` installs (before
-2.10) do not accept `lx_` keys or `LUXOR_*` settings; upgrade to the Luxor CLI. Switching between
-the `luxor` and `tenki` commands keeps existing fixed leases.
+now `luxor`. Crabbox runs `tenki` when that command is installed and `luxor`
+otherwise, so an existing `tenki` login keeps its workspace and leases after you
+install `luxor` beside it. To switch, set `tenki.cliPath: luxor`; fixed leases
+stay valid when both commands use the same workspace. Pre-rebrand `tenki`
+installs (before 2.10) do not accept `lx_` keys or `LUXOR_*` settings.
 
 Tenki is an SSH-lease provider. Crabbox asks the Luxor CLI to create and delete
 sandbox sessions, then runs normal Crabbox sync/commands over SSH through
@@ -121,7 +122,8 @@ without an `lx_` or `tk_` prefix. The API endpoint must use HTTPS; Crabbox never
 follows authority requests to another origin. `LUXOR_API_URL`, `TENKI_API_URL`,
 and `XDG_CONFIG_HOME` do not change the native CLI's credential context.
 
-These rules follow the version of the CLI that runs, not its name. For CLIs
+These rules follow the version that the CLI reports for `--version`, not its
+name. Crabbox stops if it needs credentials and cannot recognize the version. For CLIs
 before 2.10, Crabbox reads only `~/.config/tenki` and `TENKI_*`, with
 `https://api.tenki.cloud` as the default endpoint. CLIs 2.10 through 2.12 read
 `LUXORAI_*` in place of `LUXOR_*`.
@@ -141,7 +143,7 @@ pass Luxor auth tokens as command-line arguments.
 provider: tenki
 target: linux
 tenki:
-  cliPath: luxor
+  cliPath: luxor # default: tenki if installed, otherwise luxor
   endpoint: https://api.example.test
   gateway: wss://sandbox-gateway.example.test
   image: ubuntu:tenki

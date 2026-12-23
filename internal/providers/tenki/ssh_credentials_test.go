@@ -38,7 +38,7 @@ func TestTenkiNativeCredentialPrecedence(t *testing.T) {
 			for name, value := range tc.env {
 				t.Setenv(name, value)
 			}
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			if tc.wantKey == "" {
 				assertTenkiCredentialFailure(t, got, err, 3, "tk_test_stored", "tk_test_api", "invalid_test_key")
 				return
@@ -62,7 +62,7 @@ func TestTenkiNativeCredentialConfigSelection(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(xdg, "tenki", "config.yaml"), []byte("auth_token: tk_test_wrong_home\napi_endpoint: https://wrong.example.test\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		if err != nil || got.key != "tk_test_native" || got.endpoint == nil || got.endpoint.String() != "https://native.example.test" {
 			t.Fatalf("native config not selected: key=%q endpoint=%v err=%v", got.key, got.endpoint, err)
 		}
@@ -72,7 +72,7 @@ func TestTenkiNativeCredentialConfigSelection(t *testing.T) {
 		writeTenkiCredentialTestConfig(t, home, "config.yaml", "auth_token: tk_test_default\n")
 		writeTenkiCredentialTestConfig(t, home, "custom.yaml", "auth_token: tk_test_custom\napi_endpoint: https://custom.example.test/api\n")
 		t.Setenv("TENKI_CONFIG_FILE", "custom.yaml")
-		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		if err != nil || got.key != "tk_test_custom" || got.endpoint == nil || got.endpoint.String() != "https://custom.example.test/api" {
 			t.Fatalf("custom config not selected: key=%q endpoint=%v err=%v", got.key, got.endpoint, err)
 		}
@@ -81,17 +81,17 @@ func TestTenkiNativeCredentialConfigSelection(t *testing.T) {
 		home := tenkiCredentialTestHome(t)
 		writeTenkiCredentialTestConfig(t, home, "config.yaml", "auth_token: tk_test_default\napi_endpoint: https://default.example.test\n")
 		t.Setenv("TENKI_CONFIG_FILE", "missing.yaml")
-		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		assertTenkiCredentialFailure(t, got, err, 3, "tk_test_default")
 		t.Setenv("TENKI_API_KEY", "tk_test_environment")
-		got, err = tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err = tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		if err != nil || got.key != "tk_test_environment" || got.endpoint == nil || got.endpoint.String() != tenkiProductionAPI {
 			t.Fatalf("missing custom config fell back: key=%q endpoint=%v err=%v", got.key, got.endpoint, err)
 		}
 	})
 	t.Run("missing default config", func(t *testing.T) {
 		tenkiCredentialTestHome(t)
-		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		assertTenkiCredentialFailure(t, got, err, 3)
 	})
 	for _, name := range []string{".", "..", "/absolute.yaml", "nested/config.yaml", `nested\config.yaml`, "config\r.yaml", "config\n.yaml"} {
@@ -99,7 +99,7 @@ func TestTenkiNativeCredentialConfigSelection(t *testing.T) {
 			tenkiCredentialTestHome(t)
 			t.Setenv("TENKI_CONFIG_FILE", name)
 			t.Setenv("TENKI_API_KEY", "tk_test_environment")
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			assertTenkiCredentialFailure(t, got, err, 2, "tk_test_environment")
 		})
 	}
@@ -119,7 +119,7 @@ func TestTenkiNativeCredentialMalformedConfig(t *testing.T) {
 			home := tenkiCredentialTestHome(t)
 			writeTenkiCredentialTestConfig(t, home, "config.yaml", tc.data)
 			t.Setenv("TENKI_API_KEY", "tk_test_environment")
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			assertTenkiCredentialFailure(t, got, err, 2, "tk_test_malformed", "tk_test_environment", "private_fixture")
 		})
 	}
@@ -129,7 +129,7 @@ func TestTenkiNativeCredentialMalformedConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("TENKI_API_KEY", "tk_test_environment")
-		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+		got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 		assertTenkiCredentialFailure(t, got, err, 2, "tk_test_environment")
 	})
 }
@@ -156,7 +156,7 @@ func TestTenkiNativeCredentialEndpointPrecedence(t *testing.T) {
 			for name, value := range tc.env {
 				t.Setenv(name, value)
 			}
-			got, err := tenkiNativeCredentialContext(core.Config{Tenki: core.TenkiConfig{Endpoint: tc.override}}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{Tenki: core.TenkiConfig{Endpoint: tc.override}}, tenkiCurrentTestCLI)
 			if err != nil || got.key != "tk_test_stored" || got.endpoint == nil || got.endpoint.String() != tc.want {
 				t.Fatalf("endpoint precedence: key=%q endpoint=%v err=%v", got.key, got.endpoint, err)
 			}
@@ -174,7 +174,7 @@ func TestTenkiNativeCredentialRejectsUnsafeEndpoints(t *testing.T) {
 			tenkiCredentialTestHome(t)
 			t.Setenv("TENKI_API_KEY", "tk_test_environment")
 			t.Setenv("TENKI_API_ENDPOINT", endpoint)
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			assertTenkiCredentialFailure(t, got, err, 2, "tk_test_environment", "api.example.test", "private-user", "private-password", "private_query", "private_fragment")
 		})
 	}
@@ -185,7 +185,7 @@ func TestTenkiNativeCredentialRejectsInvalidKeysWithoutEcho(t *testing.T) {
 		t.Run("invalid key", func(t *testing.T) {
 			tenkiCredentialTestHome(t)
 			t.Setenv("TENKI_API_KEY", key)
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			assertTenkiCredentialFailure(t, got, err, 3, key, "private", "Injected")
 		})
 	}
@@ -270,7 +270,7 @@ func TestTenkiNativeCredentialConfigDirectory(t *testing.T) {
 			if tc.tenki != "" {
 				writeTenkiCredentialTestConfig(t, home, "config.yaml", "auth_token: "+tc.tenki+"\n")
 			}
-			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+			got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 			if tc.wantKey == "" {
 				assertTenkiCredentialFailure(t, got, err, 3, "tk_test_legacy")
 				return
@@ -289,26 +289,48 @@ func TestTenkiNativeCredentialLuxorConfigFile(t *testing.T) {
 	writeTenkiCredentialTestConfigIn(t, home, "luxor", "tenki.yaml", "auth_token: tk_test_tenki_file\n")
 	t.Setenv("TENKI_CONFIG_FILE", "tenki.yaml")
 	t.Setenv("LUXOR_CONFIG_FILE", "luxor.yaml")
-	got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCLIGenerationFor(""))
+	got, err := tenkiNativeCredentialContext(core.Config{}, tenkiCurrentTestCLI)
 	if err != nil || got.key != "lx_test_luxor_file" {
 		t.Fatalf("credential context: key=%q err=%v", got.key, err)
 	}
 }
 
+var tenkiCurrentTestCLI = tenkiCLIGeneration{envPrefix: "LUXOR_", api: tenkiProductionAPI}
+
 func TestTenkiCLIGenerationFor(t *testing.T) {
-	for _, tc := range []struct{ output, prefix, api string }{
-		{"tenki version v2.9.3\n", "", tenkiLegacyProductionAPI},
-		{"tenki version v1.40.0", "", tenkiLegacyProductionAPI},
-		{"tenki version v2.10.0", "LUXORAI_", tenkiLegacyProductionAPI},
-		{"luxor version v2.12.0", "LUXORAI_", tenkiProductionAPI},
-		{"luxor version v2.13.0", "LUXOR_", tenkiProductionAPI},
-		{"tenki version 2.29.0", "LUXOR_", tenkiProductionAPI},
-		{"luxor version v3.0.0", "LUXOR_", tenkiProductionAPI},
-		{"luxor version dev", "LUXOR_", tenkiProductionAPI},
-		{"", "LUXOR_", tenkiProductionAPI},
+	for _, tc := range []struct{ stdout, stderr, prefix, api string }{
+		{stdout: "tenki version v2.9.3\n", api: tenkiLegacyProductionAPI},
+		{stdout: "tenki version v1.40.0", api: tenkiLegacyProductionAPI},
+		{stderr: "warning: wrapped\ntenki version v2.9.3\n", api: tenkiLegacyProductionAPI},
+		{stdout: "tenki version v2.9.3\n", stderr: "luxor version v2.31.0 is available", api: tenkiLegacyProductionAPI},
+		{stdout: "tenki version v2.10.0", prefix: "LUXORAI_", api: tenkiLegacyProductionAPI},
+		{stdout: "luxor version v2.12.0", prefix: "LUXORAI_", api: tenkiProductionAPI},
+		{stdout: "luxor version v2.13.0", prefix: "LUXOR_", api: tenkiProductionAPI},
+		{stdout: "tenki version 2.29.0", prefix: "LUXOR_", api: tenkiProductionAPI},
+		{stdout: "luxor version v3.0.0", prefix: "LUXOR_", api: tenkiProductionAPI},
+		{stdout: "luxor version dev", prefix: "LUXOR_", api: tenkiProductionAPI},
 	} {
-		if got := tenkiCLIGenerationFor(tc.output); got.envPrefix != tc.prefix || got.api != tc.api {
-			t.Errorf("generation for %q = %+v", tc.output, got)
+		got, err := tenkiCLIGenerationFor(core.LocalCommandResult{Stdout: tc.stdout, Stderr: tc.stderr})
+		if err != nil || got.envPrefix != tc.prefix || got.api != tc.api {
+			t.Errorf("generation for %q/%q = %+v err=%v", tc.stdout, tc.stderr, got, err)
+		}
+	}
+	for _, output := range []string{"", "wrapper 2.29.0", "luxor version unknown"} {
+		if got, err := tenkiCLIGenerationFor(core.LocalCommandResult{Stdout: output}); err == nil {
+			t.Errorf("unrecognized version %q accepted as %+v", output, got)
+		}
+	}
+}
+
+func TestTenkiMissingKeyNamesSettingTheCLIReads(t *testing.T) {
+	for version, want := range map[string]string{"v2.9.0": "TENKI_API_KEY", "v2.11.0": "LUXORAI_API_KEY", "v2.29.0": "LUXOR_API_KEY"} {
+		tenkiCredentialTestHome(t)
+		cli, err := tenkiCLIGenerationFor(core.LocalCommandResult{Stdout: "tenki version " + version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tenkiNativeCredentialContext(core.Config{}, cli); err == nil || !strings.HasSuffix(err.Error(), "set "+want) {
+			t.Errorf("%s remedy = %v, want %s", version, err, want)
 		}
 	}
 }
@@ -317,12 +339,15 @@ func TestTenkiCredentialContextFollowsExecutedCLI(t *testing.T) {
 	const legacyKey, luxorKey = "tk_test_legacy", "lx_test_luxor"
 	for _, tc := range []struct {
 		name, cli, version string
-		luxorMissing       bool
+		missing            string
+		versionOnStderr    bool
 		env                map[string]string
 		wantKey, wantAPI   string
 	}{
 		{name: "explicit pre-rebrand tenki", cli: "tenki", version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
-		{name: "fallback to pre-rebrand tenki", cli: "luxor", luxorMissing: true, version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
+		{name: "default keeps pre-rebrand tenki beside luxor", version: "tenki version v2.9.0", wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
+		{name: "default falls back to luxor", missing: "tenki", version: "luxor version v2.29.0", wantKey: luxorKey, wantAPI: "https://luxor.example.test"},
+		{name: "wrapper reports its version on stderr", cli: "/opt/wrapper", version: "tenki version v2.9.0", versionOnStderr: true, wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
 		{name: "pre-rebrand tenki ignores Luxor environment", cli: "tenki", version: "tenki version v2.9.0", env: map[string]string{"LUXOR_API_KEY": "lx_test_env", "LUXORAI_API_KEY": "lx_test_env", "LUXOR_API_ENDPOINT": "https://wrong.example.test"}, wantKey: legacyKey, wantAPI: "https://legacy.example.test"},
 		{name: "pre-rebrand empty endpoint selects its production", cli: "tenki", version: "tenki version v2.9.0", env: map[string]string{"TENKI_API_ENDPOINT": ""}, wantKey: legacyKey, wantAPI: tenkiLegacyProductionAPI},
 		{name: "pre-rebrand empty auth token clears stored key", cli: "tenki", version: "tenki version v2.9.0", env: map[string]string{"TENKI_AUTH_TOKEN": ""}},
@@ -338,8 +363,11 @@ func TestTenkiCredentialContextFollowsExecutedCLI(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			runner := &fakeRunner{run: func(req core.LocalCommandRequest) (core.LocalCommandResult, error) {
-				if tc.luxorMissing && req.Name == "luxor" {
+				if req.Name == tc.missing {
 					return core.LocalCommandResult{ExitCode: 1}, &exec.Error{Name: req.Name, Err: exec.ErrNotFound}
+				}
+				if tc.versionOnStderr {
+					return core.LocalCommandResult{Stderr: tc.version}, nil
 				}
 				return core.LocalCommandResult{Stdout: tc.version}, nil
 			}}

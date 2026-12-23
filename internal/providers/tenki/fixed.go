@@ -56,10 +56,10 @@ func tenkiFixedRoutes(cfg core.Config) []string {
 		return fmt.Sprintf("%x", sha256.Sum256(data))
 	}
 	cli := tenkiCLIPath(cfg)
-	if cli != tenkiLegacyCLIPath && cli != core.TenkiConfigDefaultCLIPath {
+	if cli != core.TenkiConfigDefaultCLIPath && cli != tenkiLuxorCLIPath {
 		return []string{route(cli)}
 	}
-	return []string{route(tenkiLegacyCLIPath), route(core.TenkiConfigDefaultCLIPath)}
+	return []string{route(core.TenkiConfigDefaultCLIPath), route(tenkiLuxorCLIPath)}
 }
 
 func tenkiFixedRoute(cfg core.Config) string {
