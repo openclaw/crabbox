@@ -92,7 +92,6 @@ func TestArtifactChangeSnapshots(t *testing.T) {
 			t.Errorf("%s=%s want %s", result.Path, result.Status, want[i])
 		}
 	}
-	// Collection must use the accepted snapshot, even if a later producer replaces it.
 	if err := os.WriteFile(filepath.Join(dir, "changed"), []byte("later"), 0600); err != nil {
 		t.Fatal(err)
 	}
