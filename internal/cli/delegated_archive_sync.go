@@ -210,8 +210,6 @@ func (req ArchiveWorkspace) Sync(ctx context.Context, prepared ...*PreparedArchi
 	start := now()
 	syncCtx := ctx
 	if preparedArchive == nil {
-		// Keep the live archive deadline through transfer; reporting durations
-		// must not restart the continuous budget of local preparation.
 		var cancel context.CancelFunc
 		var err error
 		preparedArchive, syncCtx, cancel, err = prepareDelegatedArchive(ctx, DelegatedArchivePreparationRequest{
@@ -229,7 +227,6 @@ func (req ArchiveWorkspace) Sync(ctx context.Context, prepared ...*PreparedArchi
 	preflightDuration := preparedArchive.PreflightDuration
 	archiveDuration := preparedArchive.ArchiveDuration
 
-	// A prepared archive has already consumed part of the original sync budget.
 	if preparedExternally && req.Config.Sync.Timeout > 0 {
 		remaining := req.Config.Sync.Timeout - archiveDuration
 		if remaining < 0 {
