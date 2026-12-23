@@ -25,9 +25,11 @@ func TestCheckpointPruneRejectsOverflowBeforeDeleting(t *testing.T) {
 			}
 			var stdout bytes.Buffer
 			app := App{Stdout: &stdout, Stderr: io.Discard}
-			// This value used to wrap to a positive duration of about 25 minutes.
-			if err := app.checkpointPrune(context.Background(), []string{flag, "213504d"}); err == nil {
-				t.Errorf("overflow accepted: %s", stdout.String())
+			err = app.checkpointPrune(context.Background(), []string{flag, "213504d"})
+			var got ExitError
+			want := flag + " day duration is too large"
+			if !AsExitError(err, &got) || got.Code != 2 || got.Message != want {
+				t.Errorf("got %v (code %d), want %q (code 2), stdout=%q", err, got.Code, want, stdout.String())
 			}
 			if _, _, err := store.Read(record.ID); err != nil {
 				t.Errorf("overflow removed checkpoint: %v", err)
