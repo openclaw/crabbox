@@ -187,7 +187,7 @@ func statusLeaseExactClaim(ctx context.Context, backend Backend, lease LeaseTarg
 		return claim, true, nil
 	}
 	resourceID := strings.TrimSpace(lease.Server.CloudID)
-	matched := claim.ProviderScope == providerScope &&
+	matched := claim.ProviderScope == recordedClaimScope(backend, claim, providerScope) &&
 		resourceID != "" && claim.CloudID == resourceID
 	if !matched {
 		return leaseClaim{}, false, nil
@@ -196,6 +196,13 @@ func statusLeaseExactClaim(ctx context.Context, backend Backend, lease LeaseTarg
 		return leaseClaim{}, false, nil
 	}
 	return claim, true, nil
+}
+
+func recordedClaimScope(backend Backend, claim leaseClaim, providerScope string) string {
+	if scoped, ok := backend.(RecordedClaimScopeBackend); ok {
+		return scoped.RecordedClaimScope(claim.ProviderScope)
+	}
+	return providerScope
 }
 
 func statusWaitTerminalError(id string, state statusView) error {
@@ -498,10 +505,12 @@ func resolveSSHLeaseTarget(ctx context.Context, backend SSHLoginBackend, req Res
 		return LeaseTarget{}, err
 	}
 	resolvedLeaseID := lease.LeaseID
+	configuredScope := req.Options.ProviderScope
 	resolvedClaimExistedBefore := false
 	for _, claim := range claimsBefore.claims {
 		if claim.LeaseID == resolvedLeaseID {
 			resolvedClaimExistedBefore = true
+			req.Options.ProviderScope = recordedClaimScope(backend, claim, req.Options.ProviderScope)
 			break
 		}
 	}
@@ -567,8 +576,12 @@ func resolveSSHLeaseTarget(ctx context.Context, backend SSHLoginBackend, req Res
 		}
 	}
 	lease.Server.claimSnapshotSet = true
+	attestedBefore := claimBefore
+	if claimAfter.ProviderScope == configuredScope && recordedClaimScope(backend, claimBefore, configuredScope) == claimBefore.ProviderScope {
+		attestedBefore.ProviderScope = configuredScope
+	}
 	if claimExistsAfter && ((claimExistedBefore && reflect.DeepEqual(claimBefore, claimAfter)) ||
-		(claimExistedBefore && resolvedLeaseClaimMutationAttests(claimBefore, claimAfter, lease.Server, expectedRepoRoot)) ||
+		(claimExistedBefore && resolvedLeaseClaimMutationAttests(attestedBefore, claimAfter, lease.Server, expectedRepoRoot)) ||
 		(!claimExistedBefore && resolvedLeaseClaimAttestsResult(claimAfter, lease.Server, expectedRepoRoot, req.Options.ProviderScope))) {
 		lease.Server.claimSnapshot = cloneLeaseClaim(claimAfter)
 		lease.Server.claimSnapshotExists = true

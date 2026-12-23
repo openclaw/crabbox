@@ -204,7 +204,7 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 
 func (b *tenkiBackend) fixedClaimRules(claim core.LeaseClaim) core.FixedClaimRules {
 	return core.FixedClaimRules{Kind: tenkiFixedKind, States: []string{"prepared", "acquired"},
-		Scope: tenkiRecordedScope(b.configForRun(), claim.ProviderScope), IntentScope: claim.ProviderScope,
+		Scope: b.RecordedClaimScope(claim.ProviderScope), IntentScope: claim.ProviderScope,
 		RequireCanonicalID: true, RequireSlug: true, RequireTimestamp: true, RequireSHA256: true,
 		NoCheckpoint: true, NoFailedAttempts: true, NoNumericID: true, SameImmutableID: true,
 		EmptyAttemptMustBePristine: true, UnboundMustBeBare: true,

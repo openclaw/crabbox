@@ -960,7 +960,11 @@ tenki_smoke() {
   need_tool jq
   need_tool rg
 
-  local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-$(config_value tenki.cliPath || true)}}"
+  local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-}}"
+  if [[ -z "$tenki_cli" ]]; then
+    need_tool ruby
+    tenki_cli="$(config_value tenki.cliPath || true)"
+  fi
   tenki_cli="${tenki_cli#"${tenki_cli%%[![:space:]]*}"}"
   tenki_cli="${tenki_cli%"${tenki_cli##*[![:space:]]}"}"
   tenki_cli="${tenki_cli:-tenki}"

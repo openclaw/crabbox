@@ -1324,6 +1324,15 @@ esac
   assert.doesNotMatch(tenkiCalls, /^sandbox /m);
 });
 
+function rubyFreeTools(dir) {
+  const tools = path.join(dir, "tools");
+  fs.mkdirSync(tools);
+  for (const tool of ["bash", "cat", "dirname", "env", "mktemp", "rm"]) {
+    fs.symlinkSync(["/usr/bin", "/bin"].map((root) => path.join(root, tool)).find(fs.existsSync), path.join(tools, tool));
+  }
+  return tools;
+}
+
 test("Tenki live smoke selects the same CLI as the adapter", () => {
   for (const tc of [
     { installed: ["luxor", "tenki"], ran: "tenki" },
@@ -1338,6 +1347,8 @@ test("Tenki live smoke selects the same CLI as the adapter", () => {
     { installed: ["luxor", "tenki"], env: { TENKI_CLI: " luxor " }, ran: "luxor" },
     { installed: ["luxor", "tenki"], env: { TENKI_CLI: "\n\tluxor\n" }, ran: "luxor" },
     { installed: [], relative: ["custom"], env: { TENKI_CLI: "relbin/custom" }, ran: "custom" },
+    { installed: ["luxor", "tenki"], config: "luxor", noRuby: true, missing: "ruby" },
+    { installed: ["luxor", "tenki"], config: "tenki", env: { TENKI_CLI: "luxor" }, noRuby: true, ran: "luxor" },
     { installed: [], missing: "luxor" },
     { installed: [], relative: ["tenki", "luxor"], missing: "luxor" },
     { installed: ["tenki"], env: { TENKI_CLI: "luxor" }, missing: "luxor" },
@@ -1381,7 +1392,7 @@ printf '{"status":"Logged out"}\\n'
 
     const env = {
       ...process.env,
-      PATH: `relbin${path.delimiter}${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
+      PATH: ["relbin", bin, ...(tc.noRuby ? [rubyFreeTools(dir)] : ["/usr/bin", "/bin"])].join(path.delimiter),
       CRABBOX_BIN: fakeCrabbox,
       CRABBOX_CONFIG: config,
       CRABBOX_LIVE: "1",

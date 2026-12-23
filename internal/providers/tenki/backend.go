@@ -361,12 +361,16 @@ func (b *tenkiBackend) releaseOrdinaryLease(ctx context.Context, req core.Releas
 	return nil
 }
 
+func (b *tenkiBackend) RecordedClaimScope(recorded string) string {
+	return tenkiRecordedScope(b.configForRun(), recorded)
+}
+
 func (b *tenkiBackend) claimBinding(leaseID, slug, sessionID string) shared.ClaimBinding {
 	// RequireExactClaim reports a missing or unreadable claim.
 	claim, _, _ := core.ReadLeaseClaimWithPresence(leaseID)
 	return shared.ClaimBinding{
 		Provider:           tenkiProvider,
-		ProviderScope:      tenkiRecordedScope(b.configForRun(), claim.ProviderScope),
+		ProviderScope:      b.RecordedClaimScope(claim.ProviderScope),
 		ExactProviderScope: true,
 		LeaseID:            leaseID,
 		Slug:               slug,

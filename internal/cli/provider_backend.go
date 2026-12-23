@@ -154,6 +154,13 @@ type ProviderClaimScoper interface {
 	ClaimScope(cfg Config) string
 }
 
+// RecordedClaimScopeBackend accepts claims recorded under another scope for the
+// same destination. It returns recorded when equivalent to the configured scope,
+// and the configured scope otherwise.
+type RecordedClaimScopeBackend interface {
+	RecordedClaimScope(recorded string) string
+}
+
 // RunLeaseClaimResolver prepares an already-bound canonical lease while core
 // holds its claim lock. It must honor cancellation and must not acquire claim
 // locks or publish local claims; core validates and publishes the result once.

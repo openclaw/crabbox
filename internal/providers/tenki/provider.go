@@ -20,26 +20,26 @@ func (Provider) ClaimScope(cfg core.Config) string {
 	// Workspace and project no longer select Tenki CLI inventory. Keep them in
 	// the local claim identity so older scoped leases can still be resolved and
 	// released without weakening their original ownership fence.
-	endpoint := tenkiScopeEndpoint(cfg)
-	if endpoint == tenkiProductionAPI {
-		endpoint = tenkiLegacyProductionAPI
+	endpoint := strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/")
+	if endpoint == "" {
+		endpoint = "default"
 	}
-	return tenkiClaimScope(cfg, endpoint)
-}
-
-func tenkiScopeEndpoint(cfg core.Config) string {
-	return core.Blank(strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/"), "default")
+	return "endpoint:" + endpoint + "|workspace:" + strings.TrimSpace(cfg.Tenki.Workspace) + "|project:" + strings.TrimSpace(cfg.Tenki.Project)
 }
 
 // Both production URLs reach the same service, so a claim recorded under either
 // one stays valid when the configured URL changes to the other.
 func tenkiClaimScopes(cfg core.Config) []string {
 	scopes := []string{(Provider{}).ClaimScope(cfg)}
-	switch tenkiScopeEndpoint(cfg) {
-	case tenkiProductionAPI, tenkiLegacyProductionAPI:
-		scopes = append(scopes, tenkiClaimScope(cfg, tenkiProductionAPI))
+	switch strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/") {
+	case tenkiProductionAPI:
+		cfg.Tenki.Endpoint = tenkiLegacyProductionAPI
+	case tenkiLegacyProductionAPI:
+		cfg.Tenki.Endpoint = tenkiProductionAPI
+	default:
+		return scopes
 	}
-	return scopes
+	return append(scopes, (Provider{}).ClaimScope(cfg))
 }
 
 func tenkiRecordedScope(cfg core.Config, recorded string) string {
@@ -48,10 +48,6 @@ func tenkiRecordedScope(cfg core.Config, recorded string) string {
 		return recorded
 	}
 	return scopes[0]
-}
-
-func tenkiClaimScope(cfg core.Config, endpoint string) string {
-	return "endpoint:" + endpoint + "|workspace:" + strings.TrimSpace(cfg.Tenki.Workspace) + "|project:" + strings.TrimSpace(cfg.Tenki.Project)
 }
 
 func (Provider) Spec() core.ProviderSpec {
