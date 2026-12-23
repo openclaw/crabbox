@@ -12,8 +12,6 @@ func RejectServiceRunOptions(req core.RunRequest, provider, lifecycleReason, she
 		return core.Exit(2, "provider=%s %s; --reclaim is not supported", provider, lifecycleReason)
 	}
 	if !req.NoSync {
-		// Services expose no workspace-sync surface. Require --no-sync explicitly:
-		// a deployment runs what the service is already configured to run.
 		return core.Exit(2, "provider=%s does not support workspace sync; pass --no-sync", provider)
 	}
 	if req.SyncOnly {
