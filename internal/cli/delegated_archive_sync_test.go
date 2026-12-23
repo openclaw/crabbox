@@ -650,8 +650,6 @@ func TestArchiveWorkspacePreparesBeforeBindingTransport(t *testing.T) {
 	cfg.Sync.FailFiles = 1
 	req := RunRequest{Repo: Repo{Root: root}, ForceSyncLarge: true}
 	workspace := NewArchiveWorkspace(cfg, Runtime{}, req, "fixture-provider", "/workspace/project")
-	// Preparation must need neither a resource nor its transport. It carries the
-	// same guardrail override and file selection into the later upload.
 	archive, err := workspace.PrepareArchive(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -671,22 +669,31 @@ func TestArchiveWorkspacePreparesBeforeBindingTransport(t *testing.T) {
 			return err
 		}
 		defer gz.Close()
+		remaining := map[string]string{"one.txt": "one\n", "two.txt": "two\n"}
 		reader := tar.NewReader(gz)
 		for {
 			header, err := reader.Next()
 			if errors.Is(err, io.EOF) {
-				t.Fatal("one.txt missing from prepared snapshot")
+				if len(remaining) != 0 {
+					t.Fatalf("missing prepared files: %v", remaining)
+				}
+				return nil
 			}
 			if err != nil {
 				return err
 			}
-			if header.Name == "one.txt" {
-				data, err := io.ReadAll(reader)
-				if string(data) != "one\n" {
-					t.Fatalf("uploaded changed checkout instead of prepared snapshot: %q", data)
-				}
+			want, ok := remaining[header.Name]
+			if !ok {
+				t.Fatalf("unexpected prepared file %q", header.Name)
+			}
+			data, err := io.ReadAll(reader)
+			if err != nil {
 				return err
 			}
+			if string(data) != want {
+				t.Fatalf("prepared %s = %q, want %q", header.Name, data, want)
+			}
+			delete(remaining, header.Name)
 		}
 	}
 	workspace.Exec = func(context.Context, string) error { return nil }
