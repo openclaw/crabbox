@@ -1105,7 +1105,7 @@ func (b *tenkiBackend) runTenki(ctx context.Context, args []string, stdout, stde
 		if !tenkiCLIMissing(legacyErr) {
 			result, err = legacy, legacyErr
 			if err != nil {
-				err = fmt.Errorf("%w (luxor is not on PATH, so the legacy tenki command ran; it does not accept lx_ API keys or LUXORAI_* settings, install the Luxor CLI)", err)
+				err = fmt.Errorf("%w (luxor is not on PATH, so the tenki command ran; versions before 2.10 do not accept lx_ API keys or LUXOR_* settings, install the Luxor CLI)", err)
 			}
 		}
 	}

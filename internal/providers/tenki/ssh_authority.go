@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,34 +25,128 @@ import (
 )
 
 const tenkiProductionAPI = "https://api.luxor.ai"
+const tenkiLegacyProductionAPI = "https://api.tenki.cloud"
 const tenkiSSHAuthorityService = "/tenki.sandbox.v1.SSHGatewayClientService/"
 
 var tenkiGatewayIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+var tenkiCLIVersion = regexp.MustCompile(`\bv?(\d+)\.(\d+)\.\d+`)
 
 type tenkiCredentialContext struct {
 	key      string
 	endpoint *url.URL
 }
 
+// envPrefix is empty for CLIs from before the Luxor rebrand, which read only
+// TENKI_* and ~/.config/tenki. The executable name cannot tell them apart.
+type tenkiCLIGeneration struct {
+	envPrefix string
+	api       string
+}
+
+func tenkiCLIGenerationFor(versionOutput string) tenkiCLIGeneration {
+	current := tenkiCLIGeneration{envPrefix: "LUXOR_", api: tenkiProductionAPI}
+	match := tenkiCLIVersion.FindStringSubmatch(versionOutput)
+	if match == nil {
+		return current
+	}
+	major, majorErr := strconv.Atoi(match[1])
+	minor, minorErr := strconv.Atoi(match[2])
+	switch {
+	case majorErr != nil || minorErr != nil || major > 2 || (major == 2 && minor >= 13):
+		return current
+	case major == 2 && minor == 12:
+		return tenkiCLIGeneration{envPrefix: "LUXORAI_", api: tenkiProductionAPI}
+	case major == 2 && minor >= 10:
+		return tenkiCLIGeneration{envPrefix: "LUXORAI_", api: tenkiLegacyProductionAPI}
+	default:
+		return tenkiCLIGeneration{api: tenkiLegacyProductionAPI}
+	}
+}
+
+func (g tenkiCLIGeneration) rebranded() bool { return g.envPrefix != "" }
+
+func (g tenkiCLIGeneration) primaryEnv(name string) string {
+	if !g.rebranded() {
+		return ""
+	}
+	value := os.Getenv(g.envPrefix + name)
+	trimmed := strings.TrimSpace(value)
+	// LUXOR_API_KEY also names the unrelated Luxor mining pool key.
+	if trimmed == "" || (g.envPrefix+name == "LUXOR_API_KEY" && !tenkiAPIKey(trimmed)) {
+		return ""
+	}
+	return value
+}
+
+func (g tenkiCLIGeneration) env(name string) string {
+	if value := g.primaryEnv(name); value != "" {
+		return value
+	}
+	return os.Getenv("TENKI_" + name)
+}
+
+func (g tenkiCLIGeneration) configDir(configRoot string) string {
+	if !g.rebranded() {
+		return filepath.Join(configRoot, "tenki")
+	}
+	return tenkiNativeConfigDir(configRoot)
+}
+
+func (g tenkiCLIGeneration) credentials(storedKey, storedEndpoint string) (key, endpoint string) {
+	key, endpoint = storedKey, storedEndpoint
+	if !g.rebranded() {
+		auth, authSet := os.LookupEnv("TENKI_AUTH_TOKEN")
+		if authSet {
+			key = auth
+		}
+		if apiKey := strings.TrimSpace(os.Getenv("TENKI_API_KEY")); auth == "" && apiKey != "" {
+			key = apiKey
+		}
+		if value, set := os.LookupEnv("TENKI_API_ENDPOINT"); set {
+			endpoint = value
+		}
+		return key, endpoint
+	}
+	for _, value := range []string{g.primaryEnv("AUTH_TOKEN"), g.primaryEnv("API_KEY"), os.Getenv("TENKI_AUTH_TOKEN"), os.Getenv("TENKI_API_KEY")} {
+		if strings.TrimSpace(value) != "" {
+			key = value
+			break
+		}
+	}
+	if value := g.env("API_ENDPOINT"); strings.TrimSpace(value) != "" {
+		endpoint = value
+	}
+	return key, endpoint
+}
+
+func (b *tenkiBackend) nativeCredentialContext(ctx context.Context, cfg core.Config) (tenkiCredentialContext, error) {
+	result, err := b.runTenki(ctx, []string{"--version"}, nil, nil)
+	if err != nil {
+		return tenkiCredentialContext{}, fmt.Errorf("identify Luxor CLI version: %w", err)
+	}
+	return tenkiNativeCredentialContext(cfg, tenkiCLIGenerationFor(result.Stdout))
+}
+
 // Read the native CLI's credential context as a pair. In particular, SDK
 // environment defaults differ from the CLI, and must not redirect this key.
-func tenkiNativeCredentialContext(cfg core.Config) (tenkiCredentialContext, error) {
+func tenkiNativeCredentialContext(cfg core.Config, cli tenkiCLIGeneration) (tenkiCredentialContext, error) {
 	var stored struct {
 		Token    string `yaml:"auth_token"`
 		Endpoint string `yaml:"api_endpoint"`
 	}
-	name := tenkiNativeEnv("CONFIG_FILE")
+	name := cli.env("CONFIG_FILE")
 	if name == "" {
 		name = "config.yaml"
 	}
 	if name == "." || name == ".." || strings.ContainsAny(name, "/\\\r\n\x00") {
-		return tenkiCredentialContext{}, core.Exit(2, "LUXORAI_CONFIG_FILE must be a filename inside the Luxor config directory")
+		return tenkiCredentialContext{}, core.Exit(2, "LUXOR_CONFIG_FILE must be a filename inside the Luxor config directory")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return tenkiCredentialContext{}, fmt.Errorf("resolve Luxor config directory: %w", err)
 	}
-	file, err := os.Open(filepath.Join(tenkiNativeConfigDir(filepath.Join(home, ".config")), name))
+	file, err := os.Open(filepath.Join(cli.configDir(filepath.Join(home, ".config")), name))
 	if err == nil {
 		defer file.Close()
 		data, readErr := io.ReadAll(io.LimitReader(file, 1<<20+1))
@@ -62,41 +157,22 @@ func tenkiNativeCredentialContext(cfg core.Config) (tenkiCredentialContext, erro
 		return tenkiCredentialContext{}, core.Exit(2, "cannot read Luxor credential config")
 	}
 
-	key := stored.Token
-	for _, name := range []string{"LUXORAI_AUTH_TOKEN", "LUXORAI_API_KEY", "TENKI_AUTH_TOKEN", "TENKI_API_KEY"} {
-		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
-			key = value
-			break
-		}
-	}
+	key, endpoint := cli.credentials(stored.Token, stored.Endpoint)
 	key = strings.TrimSpace(key)
 	if !tenkiAPIKey(key) || strings.ContainsAny(key, " \t\r\n") {
-		return tenkiCredentialContext{}, core.Exit(3, "Luxor SSH authority requires a workspace API key; run luxor onboard or set LUXORAI_API_KEY")
-	}
-	endpoint := stored.Endpoint
-	for _, name := range []string{"TENKI_API_ENDPOINT", "LUXORAI_API_ENDPOINT"} {
-		if value := os.Getenv(name); strings.TrimSpace(value) != "" {
-			endpoint = value
-		}
+		return tenkiCredentialContext{}, core.Exit(3, "Luxor SSH authority requires a workspace API key; run luxor onboard or set LUXOR_API_KEY")
 	}
 	if cfg.Tenki.Endpoint != "" {
 		endpoint = cfg.Tenki.Endpoint
 	}
 	if endpoint == "" {
-		endpoint = tenkiProductionAPI
+		endpoint = cli.api
 	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return tenkiCredentialContext{}, core.Exit(2, "Luxor SSH authority requires an HTTPS API endpoint without userinfo, query, or fragment")
 	}
 	return tenkiCredentialContext{key: key, endpoint: parsed}, nil
-}
-
-func tenkiNativeEnv(name string) string {
-	if value := os.Getenv("LUXORAI_" + name); strings.TrimSpace(value) != "" {
-		return value
-	}
-	return os.Getenv("TENKI_" + name)
 }
 
 func tenkiAPIKey(key string) bool {
@@ -216,7 +292,7 @@ func (b *tenkiBackend) prepareSSHAuthority(ctx context.Context, cfg core.Config,
 	if reported := strings.TrimSpace(output.KnownHostsFile); reported != "" {
 		return reported, "", nil
 	}
-	credential, err := tenkiNativeCredentialContext(cfg)
+	credential, err := b.nativeCredentialContext(ctx, cfg)
 	if err != nil {
 		return "", "", err
 	}

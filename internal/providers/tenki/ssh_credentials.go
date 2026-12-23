@@ -126,7 +126,7 @@ func (b *tenkiBackend) refreshSSHCertificate(ctx context.Context, output tenkiSS
 }
 
 func (b *tenkiBackend) issueSSHCertificate(ctx context.Context, output tenkiSSHCommandOutput, key ssh.PublicKey) (*ssh.Certificate, error) {
-	credential, err := tenkiNativeCredentialContext(b.cfg)
+	credential, err := b.nativeCredentialContext(ctx, b.cfg)
 	if err != nil {
 		return nil, err
 	}

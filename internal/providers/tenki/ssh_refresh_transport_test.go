@@ -109,7 +109,7 @@ func TestTenkiSSHRefreshKeepsRunningCommandAlive(t *testing.T) {
 			}()
 		}
 	}()
-	backend := &tenkiBackend{cfg: core.Config{Tenki: core.TenkiConfig{Endpoint: authority.URL}}, rt: core.Runtime{Clock: clock, HTTP: authority.Client()}}
+	backend := &tenkiBackend{cfg: core.Config{Tenki: core.TenkiConfig{Endpoint: authority.URL}}, rt: core.Runtime{Exec: tenkiVersionRunner{}, Clock: clock, HTTP: authority.Client()}}
 	trust := filepath.Join(t.TempDir(), "known_hosts")
 	// OpenSSH's nonstandard-port host pattern is [host]:port.
 	hostname, port, _ := net.SplitHostPort(listener.Addr().String())

@@ -136,7 +136,7 @@ func TestTenkiSSHCredentialRefresh(t *testing.T) {
 				}
 				return connect.NewResponse(&tenkiproto.IssueSandboxSSHCertResponse{SshCert: string(data), CaPub: string(ssh.MarshalAuthorizedKey(ca.PublicKey()))}), nil
 			}, nil)
-			backend := &tenkiBackend{cfg: core.Config{Tenki: core.TenkiConfig{Endpoint: server.URL}}, rt: core.Runtime{Clock: clock, HTTP: server.Client()}}
+			backend := &tenkiBackend{cfg: core.Config{Tenki: core.TenkiConfig{Endpoint: server.URL}}, rt: core.Runtime{Exec: tenkiVersionRunner{}, Clock: clock, HTTP: server.Client()}}
 			target := backend.sshTarget(material.output, "authority", "")
 			if err := target.PrepareConnection(context.Background()); err != nil {
 				t.Fatal(err)
