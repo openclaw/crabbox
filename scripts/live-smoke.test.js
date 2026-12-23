@@ -1307,7 +1307,7 @@ esac
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(
     result.stderr,
-    /tenki smoke requires an authenticated Luxor CLI; run luxor login/,
+    new RegExp(`tenki smoke requires an authenticated CLI; run ${fakeTenki} login`),
   );
   const crabboxCalls = fs.readFileSync(crabboxLog, "utf8");
   assert.match(crabboxCalls, /^config path$/m);
@@ -1332,6 +1332,10 @@ test("Tenki live smoke selects the same CLI as the adapter", () => {
     { installed: ["luxor", "tenki"], env: { CRABBOX_TENKI_CLI: "luxor" }, ran: "luxor" },
     { installed: ["luxor", "tenki"], env: { TENKI_CLI: "luxor" }, ran: "luxor" },
     { installed: ["luxor", "tenki"], config: "luxor", ran: "luxor" },
+    { installed: ["luxor", "tenki"], config: '" tenki "', ran: "tenki" },
+    { installed: ["luxor"], config: '" tenki "', ran: "luxor" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: "  " }, ran: "tenki" },
+    { installed: ["luxor", "tenki"], env: { TENKI_CLI: " luxor " }, ran: "luxor" },
     { installed: [], relative: ["custom"], env: { TENKI_CLI: "relbin/custom" }, ran: "custom" },
     { installed: [], missing: "luxor" },
     { installed: [], relative: ["tenki", "luxor"], missing: "luxor" },
@@ -1395,6 +1399,7 @@ printf '{"status":"Logged out"}\\n'
       assert.equal(fs.readFileSync(cliLog, "utf8"), "", name);
     } else {
       assert.equal(fs.readFileSync(cliLog, "utf8"), `${tc.ran} status --json\n`, name);
+      assert.match(result.stderr, new RegExp(`run \\S*/${tc.ran} login$`, "m"), name);
     }
   }
 });

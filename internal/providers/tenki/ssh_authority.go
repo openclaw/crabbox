@@ -30,7 +30,7 @@ const tenkiSSHAuthorityService = "/tenki.sandbox.v1.SSHGatewayClientService/"
 
 var tenkiGatewayIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
-var tenkiCLIVersion = regexp.MustCompile(`(?m)^\S+ version (?:v?(\d+)\.(\d+)\.\d+|dev\b)`)
+var tenkiCLIVersion = regexp.MustCompile(`(?m)^\s*(?:(?:\S+ )?version |(?:tenki|luxor)\S* )?(?:v?(\d+)\.(\d+)\.\d+(?:[-+][^\s,]*)?|dev)(?:\s*$|,|\s+\()`)
 
 type tenkiCredentialContext struct {
 	key      string
@@ -70,9 +70,9 @@ func (g tenkiCLIGeneration) rebranded() bool { return g.envPrefix != "" }
 
 func (g tenkiCLIGeneration) keyRemedy() string {
 	if !g.rebranded() {
-		return "run tenki login or set TENKI_API_KEY"
+		return "run the CLI's onboard command or set TENKI_API_KEY"
 	}
-	return "run luxor onboard or set " + g.envPrefix + "API_KEY"
+	return "run the CLI's onboard command or set " + g.envPrefix + "API_KEY"
 }
 
 func (g tenkiCLIGeneration) primaryEnv(name string) string {

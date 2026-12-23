@@ -961,6 +961,7 @@ tenki_smoke() {
   need_tool rg
 
   local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-$(config_value tenki.cliPath || true)}}"
+  read -r tenki_cli <<<"$tenki_cli"
   tenki_cli="${tenki_cli:-tenki}"
   if [[ "$tenki_cli" == tenki ]] && ! resolve_tenki_cli tenki >/dev/null; then
     tenki_cli=luxor
@@ -979,7 +980,7 @@ tenki_smoke() {
   local auth
   capture_stdout auth run_in_repo "$tenki_cli" status --json
   if ! printf '%s\n' "$auth" | jq -e '.status | startswith("Logged in")' >/dev/null; then
-    echo "tenki smoke requires an authenticated Luxor CLI; run luxor login" >&2
+    echo "tenki smoke requires an authenticated CLI; run $tenki_cli login" >&2
     return 2
   fi
   run_in_repo "$tenki_cli" --version

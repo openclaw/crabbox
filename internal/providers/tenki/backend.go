@@ -103,7 +103,7 @@ func validateTenkiAcquireScope(cfg core.Config) error {
 	if len(legacy) == 0 {
 		return nil
 	}
-	return core.Exit(2, "provider=tenki cannot use %s for a new lease: the current Tenki CLI selects its workspace from the authenticated API key; remove the legacy setting and run `luxor login` for the intended workspace (legacy values remain accepted only to resolve or release existing leases)", strings.Join(legacy, " and "))
+	return core.Exit(2, "provider=tenki cannot use %s for a new lease: the current Tenki CLI selects its workspace from the authenticated API key; remove the legacy setting and run the CLI's `login` command for the intended workspace (legacy values remain accepted only to resolve or release existing leases)", strings.Join(legacy, " and "))
 }
 
 func normalizeTenkiProviderConfig(cfg *core.Config) {

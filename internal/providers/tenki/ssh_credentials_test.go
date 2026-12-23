@@ -300,6 +300,10 @@ var tenkiCurrentTestCLI = tenkiCLIGeneration{envPrefix: "LUXOR_", api: tenkiProd
 func TestTenkiCLIGenerationFor(t *testing.T) {
 	for _, tc := range []struct{ stdout, stderr, prefix, api string }{
 		{stdout: "tenki version v2.9.3\n", api: tenkiLegacyProductionAPI},
+		{stdout: "v2.9.3\n", api: tenkiLegacyProductionAPI},
+		{stderr: "2.9.3\r\n", api: tenkiLegacyProductionAPI},
+		{stdout: "tenki v2.9.3 (wrapped)", api: tenkiLegacyProductionAPI},
+		{stdout: "v2.29.0", prefix: "LUXOR_", api: tenkiProductionAPI},
 		{stdout: "tenki version v1.40.0", api: tenkiLegacyProductionAPI},
 		{stderr: "warning: wrapped\ntenki version v2.9.3\n", api: tenkiLegacyProductionAPI},
 		{stdout: "tenki version v2.9.3\n", stderr: "luxor version v2.31.0 is available", api: tenkiLegacyProductionAPI},
@@ -315,7 +319,7 @@ func TestTenkiCLIGenerationFor(t *testing.T) {
 			t.Errorf("generation for %q/%q = %+v err=%v", tc.stdout, tc.stderr, got, err)
 		}
 	}
-	for _, output := range []string{"", "wrapper 2.29.0", "luxor version unknown"} {
+	for _, output := range []string{"", "wrapper 2.29.0", "luxor version unknown", "v2.31.0 is available", "10.2.9.3"} {
 		if got, err := tenkiCLIGenerationFor(core.LocalCommandResult{Stdout: output}); err == nil {
 			t.Errorf("unrecognized version %q accepted as %+v", output, got)
 		}
