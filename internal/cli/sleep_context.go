@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// SleepContext waits for delay and preserves ctx.Err as the cancellation result.
 func SleepContext(ctx context.Context, delay time.Duration) error {
 	return sleepContext(ctx, delay)
 }
