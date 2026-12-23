@@ -1281,6 +1281,23 @@ func TestTenkiScalarFallbackValues(t *testing.T) {
 	}
 }
 
+func TestTenkiConfigShowReportsEffectiveCLI(t *testing.T) {
+	for _, tc := range []struct{ cli, endpoint, want string }{
+		{"", "", "tenki cli=tenki endpoint=-"},
+		{"\n luxor ", "https://api.luxor.ai", "tenki cli=luxor endpoint=https://api.luxor.ai"},
+		{"/opt/luxor", "https://user:secret@api.example.test/v1?token=secret", "tenki cli=/opt/luxor endpoint=https://<redacted>@api.example.test/v1"},
+	} {
+		section := (Provider{}).ConfigShowSection(core.Config{Tenki: core.TenkiConfig{CLIPath: tc.cli, Endpoint: tc.endpoint}})
+		got := section.TextLabel
+		for _, field := range section.Fields {
+			got += " " + field.TextName + "=" + field.TextValue
+		}
+		if got != tc.want || section.Fields[0].JSONValue != section.Fields[0].TextValue {
+			t.Errorf("section=%q fields=%+v, want %q", got, section.Fields, tc.want)
+		}
+	}
+}
+
 func TestTenkiCLISelection(t *testing.T) {
 	missing := map[string]error{"tenki": exec.ErrNotFound}
 	for _, tc := range []struct {

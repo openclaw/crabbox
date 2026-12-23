@@ -960,14 +960,14 @@ tenki_smoke() {
   need_tool jq
   need_tool rg
 
-  local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-}}"
+  local tenki_config tenki_cli tenki_endpoint
+  capture_stdout tenki_config run_in_repo "$cb" config show --provider tenki --json
+  tenki_cli="$(jq -r '.tenki.cliPath // empty' <<<"$tenki_config")"
+  tenki_endpoint="$(jq -r '.tenki.endpoint // empty' <<<"$tenki_config")"
   if [[ -z "$tenki_cli" ]]; then
-    need_tool ruby
-    tenki_cli="$(config_value tenki.cliPath || true)"
+    echo "tenki smoke requires a crabbox build whose config show reports tenki.cliPath" >&2
+    exit 2
   fi
-  tenki_cli="${tenki_cli#"${tenki_cli%%[![:space:]]*}"}"
-  tenki_cli="${tenki_cli%"${tenki_cli##*[![:space:]]}"}"
-  tenki_cli="${tenki_cli:-tenki}"
   if [[ "$tenki_cli" == tenki ]] && ! resolve_tenki_cli tenki >/dev/null; then
     tenki_cli=luxor
   fi
@@ -976,7 +976,6 @@ tenki_smoke() {
     exit 2
   fi
   tenki_cli="$(resolve_tenki_cli "$tenki_cli")"
-  local tenki_endpoint="${CRABBOX_TENKI_ENDPOINT:-${TENKI_ENDPOINT:-$(config_value tenki.endpoint || true)}}"
   local tenki_sandbox_args=()
   if [[ -n "$tenki_endpoint" ]]; then
     tenki_sandbox_args+=(--endpoint "$tenki_endpoint")

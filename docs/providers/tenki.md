@@ -187,6 +187,8 @@ CRABBOX_TENKI_MEMORY_MB
 CRABBOX_TENKI_DISK_GB
 ```
 
+`crabbox config show --provider tenki` reports the configured CLI and endpoint.
+
 `tenki.image` and `tenki.snapshot` are mutually exclusive.
 
 Workspace and project settings are retained only to match claims created by
