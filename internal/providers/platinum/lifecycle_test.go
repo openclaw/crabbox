@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -691,5 +692,46 @@ func TestCreateWithAnUncertainOutcomeNamesTheSandbox(t *testing.T) {
 				t.Fatalf("claims=%#v", claims)
 			}
 		})
+	}
+}
+
+func TestWorkloadAdmissionIsMarkedOnlyForTheWorkload(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	var stderr bytes.Buffer
+	b.rt.Stderr = &stderr
+	if _, err := b.Run(context.Background(), core.RunRequest{Repo: core.Repo{Name: "my-app", Root: tempGitRepo(t)}, Command: []string{"true"}}); err != nil {
+		t.Fatalf("Run: %v\n%s", err, stderr.String())
+	}
+	fake.mu.Lock()
+	processes := len(fake.processes)
+	fake.mu.Unlock()
+	workload := fmt.Sprintf("p_%016d", processes)
+	if processes < 2 || strings.Count(stderr.String(), "platinum workload started handle=") != 1 ||
+		!strings.Contains(stderr.String(), "platinum workload started handle="+workload+"\n") {
+		t.Fatalf("want one admission marker for the workload %s among %d processes:\n%s", workload, processes, stderr.String())
+	}
+}
+
+func TestProcessStartDeadlineIsNotAnAdmittedWorkload(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	b.cleanupTimeoutOverride = 100 * time.Millisecond
+	var stderr bytes.Buffer
+	b.rt.Stderr = &stderr
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'sleep' '30'" {
+			time.Sleep(400 * time.Millisecond)
+		}
+		return fakeCommandResult{}
+	}
+	result, err := b.Run(context.Background(), core.RunRequest{
+		Repo: core.Repo{Name: "app", Root: t.TempDir()}, NoSync: true, TimingJSON: true, Command: []string{"sleep", "30"},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || result.ErrorKind != core.RunErrorTimeout || result.Command <= 0 {
+		t.Fatalf("err=%v kind=%s command=%s, want a start deadline timed with the command", err, result.ErrorKind, result.Command)
+	}
+	if strings.Contains(stderr.String(), "platinum workload started") {
+		t.Fatalf("a start request that never returned a handle was reported as admitted:\n%s", stderr.String())
 	}
 }

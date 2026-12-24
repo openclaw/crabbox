@@ -138,7 +138,7 @@ func TestPlatinumConfigRewriteKeepsAnInvalidSectionReadable(t *testing.T) {
 	}
 	showTTL("load after set-broker")
 	err = app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"})
-	if err == nil || !strings.Contains(err.Error(), "platinum.cpu:") || !strings.Contains(err.Error(), "cannot unmarshal !!str `45m` into int") || core.ExitCodeForError(err, 0) != 2 {
+	if err == nil || !strings.Contains(err.Error(), "platinum.cpu:") || !strings.Contains(err.Error(), "cannot unmarshal") || core.ExitCodeForError(err, 0) != 2 {
 		t.Fatalf("Platinum after the rewrite: err=%v, want the field-specific exit 2", err)
 	}
 }

@@ -167,7 +167,8 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    the workdir.
 5. The command runs as a [managed process](https://www.platinum.dev/docs/processes)
    in the workdir, with `bash -c` when the template has bash and `sh -c`
-   otherwise. Its stdin is `/dev/null`, so commands that read until end of
+   otherwise. Once Platinum returns the process handle, Crabbox prints
+   `platinum workload started handle=<id>` on stderr. Its stdin is `/dev/null`, so commands that read until end of
    input, such as `cat`, finish. Its stdout and stderr stream back separately
    and keep their exit code. When the stream connection ends early, Crabbox reconnects at the last
    byte offset, so output is neither repeated nor skipped. If Platinum's
@@ -241,11 +242,12 @@ provider selection, or an API key is missing. Authentication, DNS, TLS, and
 connectivity failures before a command runs are also classified as environment
 blocked. Quota, capacity, admission, and rate-limit failures are classified
 separately. A failed run is judged by its `--timing-json` record: when the
-workload ran and failed (`errorKind` `command-exit`, or `timeout` with a
-nonzero `commandMs`), the run is classified `diagnostic_only` and exits nonzero,
-whatever the command printed. A failure without a workload exit, such as a 429
-on the process start or a timeout during archive sync, keeps the classification
-of the provider error. The smoke sets `CRABBOX_SYNC_DELETE=true` for its own
+workload ran and failed (`errorKind` `command-exit`, or `timeout` after the CLI
+printed `platinum workload started handle=...`), the run is classified
+`diagnostic_only` and exits nonzero, whatever the command printed. A failure
+without a workload exit, such as a 429 on the process start, a process-start
+request that hits its deadline before Platinum returns a handle, or a timeout
+during archive sync, keeps the classification of the provider error. The smoke sets `CRABBOX_SYNC_DELETE=true` for its own
 runs, because its reuse check needs the second sync to remove a stale file. A
 successful live proof prints `classification=live_platinum_smoke_passed`.
 

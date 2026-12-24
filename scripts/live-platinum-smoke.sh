@@ -90,27 +90,29 @@ print_debug_detail() {
   fi
 }
 
-# The run's last --timing-json record says how it ended. errorKind command-exit means the workload ran and failed;
-# timeout means that only when commandMs > 0, which the runner records once the command phase started (a timeout
-# during archive sync or setup has commandMs 0). Either is a diagnostic failure, whatever phrases the workload printed.
-# Any other errorKind (provider-error, canceled) has no workload exit, for example a 429 on the process start, so the
-# provider error is classified as usual. After the run summary line, only the CLI's own "run failed" line is
-# classified, never the workload's output; before it, no workload output exists.
-run_outcome() {
+# The run's last --timing-json record says how it ended. errorKind command-exit means the workload ran and failed.
+# timeout means that only when the CLI also printed "platinum workload started handle=...", which the adapter writes
+# once Platinum returns the process handle: commandMs alone is not proof, because the runner times the bounded
+# process-start request together with the command, so a start deadline without a handle also has commandMs > 0.
+# Either workload case is a diagnostic failure, whatever phrases the workload printed. Any other errorKind
+# (provider-error, canceled) has no workload exit, for example a 429 on the process start, so the provider error
+# is classified as usual. After the run summary line, only the CLI's own "run failed" line is classified, never
+# the workload's output; before it, no workload output exists.
+run_error_kind() {
   local record
   record="$(grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true)"
   if [[ -n "$record" ]]; then
-    jq -r 'if type == "object" then "\(.errorKind // "-") \(((.commandMs // 0) | numbers) > 0)" else "" end' <<<"$record" 2>/dev/null || true
+    jq -r 'if type == "object" then (.errorKind // "") else "" end' <<<"$record" 2>/dev/null || true
   fi
 }
 
 classify_run_failure() {
   local output="$1"
   local step="$2"
-  local kind=""
-  local command_started=""
-  read -r kind command_started <<<"$(run_outcome "$output")" || true
-  if [[ "$kind" == "command-exit" || ("$kind" == "timeout" && "$command_started" == "true") ]]; then
+  local kind
+  kind="$(run_error_kind "$output")"
+  if [[ "$kind" == "command-exit" ]] ||
+    { [[ "$kind" == "timeout" ]] && grep -q '^platinum workload started handle=' <<<"$output"; }; then
     print_debug_detail "$output"
     classify_and_exit diagnostic_only "${step}_workload_failed"
   fi

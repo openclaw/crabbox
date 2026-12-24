@@ -24,11 +24,13 @@ type PlatinumConfig struct {
 }
 
 // platinumFileSection decodes the platinum: section on its own: a malformed value there must not stop the rest of
-// the file from loading. The raw section is kept so a rewritten user config preserves it unchanged.
+// the file from loading. The raw section is kept so a rewritten user config preserves it.
 type platinumFileSection struct {
 	filePlatinumConfig
 	raw       *yaml.Node
 	decodeErr error
+	// aliased marks a platinum: value that is itself an alias, so none of its content is lexically in the section.
+	aliased bool
 }
 
 func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
@@ -41,21 +43,70 @@ func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 
 func (s platinumFileSection) MarshalYAML() (any, error) {
 	if s.decodeErr != nil && s.raw != nil {
+		if s.aliased {
+			return unresolvedYAMLAlias(), nil
+		}
 		return selfContainedYAMLNode(s.raw), nil
 	}
 	return s.filePlatinumConfig, nil
 }
 
-// selfContainedYAMLNode copies a subtree so it can be written without the rest of its document. Each node is copied
-// once, in emission order; a node reached again (through an alias, a target shared with another alias, or a cycle)
-// is written as an alias to its first copy, which gets a fresh anchor. Targets outside the subtree are copied in
-// where they are first reached. The copy is linear in size, keeps the original sharing and cycles, puts every
-// anchor before its aliases, and cannot fail to serialize or to parse back.
+// notePlatinumSectionAlias records whether the document's platinum: value is an alias. The decoder hands
+// UnmarshalYAML the alias target, which lies elsewhere in the file, so only the document shows this.
+func notePlatinumSectionAlias(file *fileConfig, data []byte) {
+	if file.Platinum == nil || file.Platinum.decodeErr == nil {
+		return
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 {
+		file.Platinum.aliased = true
+		return
+	}
+	root := yamlAliasTarget(doc.Content[0])
+	if root == nil || root.Kind != yaml.MappingNode {
+		file.Platinum.aliased = true
+		return
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "platinum" {
+			file.Platinum.aliased = root.Content[i+1].Kind == yaml.AliasNode
+		}
+	}
+}
+
+// selfContainedYAMLNode copies an invalid platinum: subtree so it can be written without the rest of its document,
+// and never copies anything from outside the subtree: other sections can hold credentials that a rewrite replaces.
+// Each node of the subtree is copied once, in emission order; a node reached again (through an alias to it, a
+// target shared by two aliases, or a cycle) is written as an alias to its first copy, which gets a fresh anchor.
+// An alias to a node outside the subtree is written as an empty sequence, which carries no data and keeps the
+// section invalid: it cannot decode into any Platinum field, as a key it cannot decode into a field name, and as a
+// merge value it is written as [[]], which is not a mergeable map. The copy cannot fail to serialize or to parse back.
 func selfContainedYAMLNode(root *yaml.Node) *yaml.Node {
+	inside := map[*yaml.Node]bool{}
+	var mark func(*yaml.Node)
+	mark = func(node *yaml.Node) {
+		if node == nil || inside[node] {
+			return
+		}
+		inside[node] = true
+		if node.Kind == yaml.AliasNode {
+			return
+		}
+		for _, child := range node.Content {
+			mark(child)
+		}
+	}
+	mark(root)
+	target := func(node *yaml.Node) *yaml.Node {
+		if resolved := yamlAliasTarget(node); resolved != nil && inside[resolved] {
+			return resolved
+		}
+		return nil
+	}
 	visits := map[*yaml.Node]int{}
 	var count func(*yaml.Node)
 	count = func(node *yaml.Node) {
-		node = yamlAliasTarget(node)
+		node = target(node)
 		if node == nil {
 			return
 		}
@@ -70,9 +121,9 @@ func selfContainedYAMLNode(root *yaml.Node) *yaml.Node {
 	anchors := map[*yaml.Node]*yaml.Node{}
 	var emit func(*yaml.Node) *yaml.Node
 	emit = func(node *yaml.Node) *yaml.Node {
-		node = yamlAliasTarget(node)
+		node = target(node)
 		if node == nil {
-			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+			return unresolvedYAMLAlias()
 		}
 		if copied, ok := anchors[node]; ok {
 			return &yaml.Node{Kind: yaml.AliasNode, Value: copied.Anchor, Alias: copied}
@@ -83,7 +134,15 @@ func selfContainedYAMLNode(root *yaml.Node) *yaml.Node {
 			copied.Anchor = "pt" + strconv.Itoa(len(anchors)+1)
 			anchors[node] = &copied
 		}
-		for _, child := range node.Content {
+		for i, child := range node.Content {
+			if node.Kind == yaml.MappingNode && i%2 == 1 && target(child) == nil {
+				if key := target(node.Content[i-1]); key != nil && key.Kind == yaml.ScalarNode && (key.Tag == "!!merge" || key.Value == "<<") {
+					merge := unresolvedYAMLAlias()
+					merge.Content = []*yaml.Node{unresolvedYAMLAlias()}
+					copied.Content = append(copied.Content, merge)
+					continue
+				}
+			}
 			copied.Content = append(copied.Content, emit(child))
 		}
 		return &copied
@@ -99,6 +158,10 @@ func yamlAliasTarget(node *yaml.Node) *yaml.Node {
 		node = node.Alias
 	}
 	return node
+}
+
+func unresolvedYAMLAlias() *yaml.Node {
+	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
 }
 
 func platinumFileDecodeError(node *yaml.Node, err error) error {

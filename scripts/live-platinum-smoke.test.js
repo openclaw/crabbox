@@ -72,6 +72,7 @@ case "$1" in
         exit 1
       fi
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_WORKLOAD:-0}" == "1" ]]; then
+        printf 'platinum workload started handle=p_test\\n' >&2
         printf 'cat: proof.txt: Permission denied\\n' >&2
         printf 'platinum run summary sync=12ms command=40ms total=1.2s exit=1\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"command-exit"}\\n' >&2
@@ -81,6 +82,12 @@ case "$1" in
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_SYNC_TIMEOUT:-0}" == "1" ]]; then
         printf 'platinum PUT: context deadline exceeded\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncMs":120000,"commandMs":0,"exitCode":1,"runStatus":"timed-out","errorKind":"timeout"}\\n' >&2
+        exit 1
+      fi
+      if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_START_DEADLINE:-0}" == "1" ]]; then
+        printf 'platinum run summary sync=12ms command=30.001s total=31s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncMs":12,"commandMs":30001,"exitCode":1,"runStatus":"timed-out","errorKind":"timeout"}\\n' >&2
+        printf 'platinum run failed: platinum POST: context deadline exceeded\\n' >&2
         exit 1
       fi
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_ADMISSION:-0}" == "1" ]]; then
@@ -96,6 +103,7 @@ case "$1" in
     elif [[ "$*" == *"PLATINUM_SMOKE_V2_OK"* ]]; then
       test -f "${state}"
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_WORKLOAD:-0}" == "1" ]]; then
+        printf 'platinum workload started handle=p_test\\n' >&2
         printf 'cat: proof.txt: Permission denied\\n' >&2
         printf 'disk quota exceeded; 429 retries in the workload log\\n' >&2
         printf 'platinum run summary sync=12ms command=40ms total=0.4s exit=1\\n' >&2
@@ -108,7 +116,14 @@ case "$1" in
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncMs":120000,"commandMs":0,"exitCode":1,"runStatus":"timed-out","errorKind":"timeout"}\\n' >&2
         exit 1
       fi
+      if [[ "\${FAKE_CRABBOX_FAIL_REUSE_START_DEADLINE:-0}" == "1" ]]; then
+        printf 'platinum run summary sync=120ms command=30.001s total=31s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncMs":120,"commandMs":30001,"exitCode":1,"runStatus":"timed-out","errorKind":"timeout"}\\n' >&2
+        printf 'platinum run failed: platinum POST: context deadline exceeded\\n' >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_WORKLOAD_TIMEOUT:-0}" == "1" ]]; then
+        printf 'platinum workload started handle=p_test\\n' >&2
         printf 'platinum run summary sync=120ms command=3.001s total=3.4s exit=1\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncMs":120,"commandMs":3001,"exitCode":1,"runStatus":"timed-out","errorKind":"timeout"}\\n' >&2
         printf 'platinum run failed: platinum process p_test timed out: context deadline exceeded\\n' >&2
@@ -714,6 +729,21 @@ for (const step of ["initial", "reuse"]) {
 		const result = runSmoke(fake, {
 			PLATINUM_API_KEY: "pt_live_secret_value",
 			[`FAKE_CRABBOX_FAIL_${step.toUpperCase()}_SYNC_TIMEOUT`]: "1",
+		});
+
+		assert.match(result.stdout, new RegExp(`^classification=\\S+ reason=${step}_run_failed$`, "m"), result.stdout + result.stderr);
+		assert.doesNotMatch(result.stdout, /workload_failed/);
+		assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+		assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	});
+}
+
+for (const step of ["initial", "reuse"]) {
+	test(`keeps a ${step} process-start deadline without a handle a run failure`, () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, {
+			PLATINUM_API_KEY: "pt_live_secret_value",
+			[`FAKE_CRABBOX_FAIL_${step.toUpperCase()}_START_DEADLINE`]: "1",
 		});
 
 		assert.match(result.stdout, new RegExp(`^classification=\\S+ reason=${step}_run_failed$`, "m"), result.stdout + result.stderr);

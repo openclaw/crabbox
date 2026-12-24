@@ -188,7 +188,9 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 				Run: func(ctx context.Context, stdout, stderr io.Writer) (int, error) {
 					exit, err := b.runProcess(ctx, api, sandboxID, processRequest{
 						Cmd: shellArgv(source), Cwd: workdir, Env: commandEnv,
-					}, stdout, stderr)
+					}, stdout, stderr, func(handle string) {
+						fmt.Fprintf(b.rt.Stderr, "platinum workload started handle=%s\n", handle)
+					})
 					return exit.ExitCode, err
 				},
 			}, nil
@@ -468,7 +470,9 @@ func (b *backend) waitRunning(ctx context.Context, api *platinumClient, sandboxI
 	return sb, nil
 }
 
-func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID string, req processRequest, stdout, stderr io.Writer) (processExit, error) {
+// runProcess calls admitted, when set, once Platinum has returned the process handle: the only proof the process
+// was admitted, since the start request is timed together with the command.
+func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID string, req processRequest, stdout, stderr io.Writer, admitted func(handle string)) (processExit, error) {
 	// The start request is bounded but not cancelled with the run: Platinum may admit the process before its
 	// response arrives, so a cancel mid-request must still receive the handle and stop that process.
 	startCtx, cancelStart := b.cleanupContext(ctx)
@@ -479,6 +483,9 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 			return processExit{}, ctxErr
 		}
 		return processExit{}, err
+	}
+	if admitted != nil {
+		admitted(handle)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		b.stopProcess(ctx, api, sandboxID, handle)
@@ -506,7 +513,7 @@ func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxI
 
 func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID, command string) error {
 	stdout, stderr := tailbuffer.NewLimited(platinumCaptureBytes), tailbuffer.NewLimited(platinumCaptureBytes)
-	exit, err := b.runProcess(ctx, api, sandboxID, processRequest{Cmd: shellArgv(command), Cwd: "/"}, &stdout, &stderr)
+	exit, err := b.runProcess(ctx, api, sandboxID, processRequest{Cmd: shellArgv(command), Cwd: "/"}, &stdout, &stderr, nil)
 	if err != nil {
 		return err
 	}
