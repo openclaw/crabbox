@@ -239,6 +239,60 @@ it("persists atomic AWS scope recovery across real PostgreSQL reopen beside a sc
   }
 }, 60_000);
 
+it("upgrades stored keys and replaces only pending alarms on the recovery database", async () => {
+  const runtime = new NodeCoordinatorRuntime(database.href);
+  const { pool } = runtime.storage;
+  try {
+    await runtime.storage.initialize();
+    await runtime.storage.put("upgrade:sample", { value: "original" });
+    await pool.query(
+      "create index coordinator_kv_updated_at_idx on crabbox.coordinator_kv (updated_at)",
+    );
+    await runtime.start(async () => {});
+    const index = await pool.query(
+      "select to_regclass('crabbox.coordinator_kv_updated_at_idx') as remaining",
+    );
+    expect(index.rows[0]?.remaining).toBeNull();
+    expect(await runtime.storage.get("upgrade:sample")).toEqual({ value: "original" });
+    await runtime.storage.put("upgrade:sample", { value: "updated" });
+    expect(await runtime.storage.get("upgrade:sample")).toEqual({ value: "updated" });
+
+    const first = Date.now() + 3_600_000;
+    const next = first - 60_000;
+    await runtime.scheduleAlarm(first);
+    await pool.query(
+      `insert into crabbox_jobs.job (name, state, start_after, singleton_key) values
+        ('coordinator-alarm', 'retry', $1, 'fleet'),
+        ('coordinator-alarm', 'active', $1, 'fleet'),
+        ('coordinator-alarm', 'completed', $1, 'fleet'),
+        ('coordinator-reconcile', 'created', $1, 'unrelated')`,
+      [new Date(first)],
+    );
+    const jobs = async () =>
+      (
+        await pool.query(
+          `select name, state, start_after from crabbox_jobs.job
+           where start_after in ($1, $2) order by name, state`,
+          [new Date(first), new Date(next)],
+        )
+      ).rows;
+    const preserved = [
+      { name: "coordinator-alarm", state: "active", start_after: new Date(first) },
+      { name: "coordinator-alarm", state: "completed", start_after: new Date(first) },
+      { name: "coordinator-reconcile", state: "created", start_after: new Date(first) },
+    ];
+    await runtime.scheduleAlarm(next);
+    expect(await jobs()).toEqual([
+      { name: "coordinator-alarm", state: "created", start_after: new Date(next) },
+      ...preserved,
+    ]);
+    await runtime.clearAlarm();
+    expect(await jobs()).toEqual(preserved);
+  } finally {
+    await runtime.stop();
+  }
+}, 30_000);
+
 async function physicalScopes(runtime: NodeCoordinatorRuntime, keys: string[]) {
   // Independently inspect the real compatibility table, not a coordinator cache or a fake Pool.
   const result = await runtime.storage.pool.query<{ key: string; scope: string | null }>(

@@ -21,6 +21,7 @@ import {
 import { AsyncOperationTracker } from "./async-operation-tracker";
 import { PostgresCoordinatorStorage } from "./postgres-storage";
 
+const jobSchema = "crabbox_jobs";
 const alarmQueue = "coordinator-alarm";
 const alarmTimeStorageKey = "node-runtime:alarm-time";
 const reconcileQueue = "coordinator-reconcile";
@@ -92,7 +93,7 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     this.storage = new PostgresCoordinatorStorage(connectionString);
     this.boss = new PgBoss({
       connectionString,
-      schema: "crabbox_jobs",
+      schema: jobSchema,
       application_name: "crabbox-coordinator-jobs",
     });
     this.boss.on("error", (error) => {
@@ -319,7 +320,7 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
   private async sendWakeHint(): Promise<void> {
     try {
       const time = await this.getAlarm();
-      await this.boss.deleteQueuedJobs(alarmQueue);
+      await this.removePendingAlarms();
       if (time !== undefined) {
         await this.boss.send(alarmQueue, null, {
           startAfter: new Date(Math.max(Date.now(), time)),
@@ -332,6 +333,23 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
     } catch {
       console.error("coordinator wake hint failed; committed due work remains scheduled");
     }
+  }
+
+  private async removePendingAlarms(): Promise<void> {
+    await this.boss.getDb().executeSql(
+      `
+        with removed as (
+          delete from ${jobSchema}.job
+          where name = $1 and state in ('created', 'retry')
+          returning 1
+        )
+        update ${jobSchema}.queue
+        set total_count = greatest(total_count - removed_count.n, 0)
+        from (select count(*) as n from removed) removed_count
+        where name = $1 and removed_count.n > 0
+      `,
+      [alarmQueue],
+    );
   }
 
   registerProvisioningTick(tick: () => Promise<void>): void {

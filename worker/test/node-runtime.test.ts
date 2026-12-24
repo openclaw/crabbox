@@ -25,6 +25,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 const mocks = vi.hoisted(() => {
+  const executeSql = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
   const boss = {
     on: vi.fn<(...args: unknown[]) => unknown>(),
     start: vi.fn<() => Promise<void>>(async () => {}),
@@ -33,7 +34,7 @@ const mocks = vi.hoisted(() => {
     work: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "worker-id"),
     schedule: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
     send: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "job-id"),
-    deleteQueuedJobs: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+    getDb: () => ({ executeSql }),
   };
   const storage = {
     transaction:
@@ -48,7 +49,7 @@ const mocks = vi.hoisted(() => {
     delete: vi.fn<(key: string) => Promise<void>>(async () => {}),
     take: vi.fn<(key: string) => Promise<unknown>>(async () => undefined),
   };
-  return { boss, storage };
+  return { boss, storage, executeSql };
 });
 
 vi.mock("pg-boss", () => ({
@@ -367,6 +368,12 @@ describe("NodeCoordinatorRuntime", () => {
 
     await expect(runtime.getAlarm()).resolves.toBeUndefined();
     expect(mocks.storage.transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.executeSql).toHaveBeenCalledTimes(2);
+    for (const [sql, params] of mocks.executeSql.mock.calls) {
+      expect(params).toEqual(["coordinator-alarm"]);
+      expect(sql).toContain("state in ('created', 'retry')");
+      expect(sql).not.toMatch(/\boffset\b/i);
+    }
   });
 
   it("repairs a committed due marker with no queued job at startup and during slow maintenance", async () => {
@@ -405,7 +412,7 @@ describe("NodeCoordinatorRuntime", () => {
     runtime.registerProvisioningTick(ticks);
     await runtime.start(async () => {});
     const stalled = deferred<void>();
-    mocks.boss.deleteQueuedJobs.mockImplementationOnce(() => stalled.promise);
+    mocks.executeSql.mockImplementationOnce(() => stalled.promise);
     const at = Date.now();
     const committed = runtime.commitAndWake(async (transaction) => {
       await transaction.put(`provisioning-due:${at.toString().padStart(16, "0")}:lease`, {
