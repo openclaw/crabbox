@@ -197,7 +197,7 @@ func TestInspectMachineDecodesAppleJSON(t *testing.T) {
 }
 
 func TestRunUsesHomeMountedRepoAndEnv(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir()) // claims (and their lock files) must stay out of the real state dir
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	originalGOOS, originalGOARCH := hostGOOS, hostGOARCH
 	hostGOOS, hostGOARCH = "darwin", "arm64"
 	t.Cleanup(func() { hostGOOS, hostGOARCH = originalGOOS, originalGOARCH })
@@ -232,6 +232,9 @@ func TestRunUsesHomeMountedRepoAndEnv(t *testing.T) {
 	}
 	if result.Session.CleanupCommand != "crabbox stop --provider apple-machine --id "+core.ShellQuote(leaseID) {
 		t.Fatalf("cleanup command=%q", result.Session.CleanupCommand)
+	}
+	if claim, ok, err := core.ReadLeaseClaimWithPresence(leaseID); err != nil || !ok || claim.Slug != slug {
+		t.Fatalf("kept lease %q: claim present=%t slug=%q err=%v", leaseID, ok, claim.Slug, err)
 	}
 	req := runner.requests[len(runner.requests)-1]
 	got := strings.Join(req.Args, " ")
@@ -291,7 +294,7 @@ func TestRunTimingJSONClassifiesCommandFailure(t *testing.T) {
 }
 
 func TestRunDeletesOneShotMachineSession(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir()) // one-shot Run claims a generated lease id; keep the claim lock out of the real state dir
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	originalGOOS, originalGOARCH := hostGOOS, hostGOARCH
 	hostGOOS, hostGOARCH = "darwin", "arm64"
 	t.Cleanup(func() { hostGOOS, hostGOARCH = originalGOOS, originalGOARCH })
@@ -319,6 +322,12 @@ func TestRunDeletesOneShotMachineSession(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(args, "\n"), "machine rm crabbox-") {
 		t.Fatalf("remove command not recorded: %v", args)
+	}
+	if !core.IsCanonicalLeaseID(result.LeaseID) {
+		t.Fatalf("one-shot lease ID = %q", result.LeaseID)
+	}
+	if _, ok, err := core.ReadLeaseClaimWithPresence(result.LeaseID); err != nil || ok {
+		t.Fatalf("one-shot lease %q: claim present=%t err=%v", result.LeaseID, ok, err)
 	}
 }
 
