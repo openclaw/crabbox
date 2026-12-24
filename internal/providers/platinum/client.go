@@ -525,15 +525,23 @@ func (c *platinumClient) apiError(method, apiPath string, resp *http.Response) e
 		msg = core.Blank(strings.TrimSpace(wrapped.Error), core.Blank(strings.TrimSpace(wrapped.Message), msg))
 		code = strings.TrimSpace(wrapped.Code)
 	}
-	msg = shared.RedactErrorSecrets(msg, c.apiKey)
-	if code != "" {
-		msg += " [" + code + "]"
-	}
+	msg = strings.Join(strings.Fields(shared.RedactErrorSecrets(msg, c.apiKey)), " ")
+	// The fixed trailer closes every provider error, so tools can read the status and code without parsing the
+	// message; the code is limited to [a-z0-9_] so a message can never forge a later trailer.
 	return &platinumAPIError{
 		StatusCode: resp.StatusCode,
 		Code:       code,
-		err:        core.Exit(5, "platinum %s %s failed: %s: %s", method, apiPath, resp.Status, msg),
+		err:        core.Exit(5, "platinum %s %s failed: %s: %s (platinum status=%d code=%s)", method, apiPath, resp.Status, msg, resp.StatusCode, platinumErrorCodeToken(code)),
 	}
+}
+
+func platinumErrorCodeToken(code string) string {
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return "invalid"
+		}
+	}
+	return code
 }
 
 func isPlatinumSandboxNotFound(err error) bool {

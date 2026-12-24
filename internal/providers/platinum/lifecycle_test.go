@@ -814,3 +814,39 @@ func TestCancelledRetainedRunWithALostHandleKeepsCancellationAndRecovery(t *test
 		}
 	}
 }
+
+func TestRetainedSyncWithALostExtractionHandleExplainsRecovery(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	repo := core.Repo{Name: "my-app", Root: tempGitRepo(t)}
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+		t.Fatal(err)
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	b.cleanupTimeoutOverride = 100 * time.Millisecond
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.HasPrefix(source, "tar -xzf ") {
+			time.Sleep(400 * time.Millisecond)
+		}
+		return fakeCommandResult{}
+	}
+	result, err := b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", Command: []string{"true"}})
+	for _, want := range []string{"the start outcome is unknown", "lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum kept-crab`", "/v1/sandboxes/" + sandboxID + "/processes"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("retained sync err=%v\nwant %q", err, want)
+		}
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || result.ErrorKind != core.RunErrorTimeout || result.Session == nil || !result.Session.Kept {
+		t.Fatalf("classification changed: kind=%s session=%#v err=%v", result.ErrorKind, result.Session, err)
+	}
+	for _, source := range processSources(fake.processRequests()) {
+		if strings.HasPrefix(source, "exec ") {
+			t.Fatalf("the workload started after the sync failed: %q", source)
+		}
+	}
+
+	_, err = b.Run(context.Background(), core.RunRequest{Repo: repo, Command: []string{"true"}})
+	if err == nil || strings.Contains(err.Error(), "start outcome is unknown") {
+		t.Fatalf("a one-shot sandbox is deleted, so it needs no recovery hint: %v", err)
+	}
+}

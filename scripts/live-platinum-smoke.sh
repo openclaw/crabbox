@@ -58,25 +58,35 @@ classify_and_exit() {
   esac
 }
 
-# A Platinum API answer reaches the CLI output as "platinum <METHOD> <path> failed: <status> <text>: <message>
-# [<code>]", possibly followed by "; <guidance>". Classify it by that status and code only, never by text elsewhere on the line: a path or message can
-# contain unrelated numbers and words (a sandbox id with 429 in it). 429 (rate limits, in-flight caps), 402 (usage
-# limits) and 503 with code capacity are quota; 401 and 403 are authentication; any other answer is a diagnostic
-# failure. Only output with no API answer (configuration, DNS, TLS, connection errors) is matched by phrase, with
-# sandbox, lease and process ids removed first.
+# The CLI closes every Platinum API error with a fixed trailer, "(platinum status=<NNN> code=<code>)". Status and
+# code are read only from the last trailer on the provider-error line, never from the message before it or the
+# guidance after it. 429 (rate limits, in-flight caps), 402 (usage limits) and 503 with code capacity are quota;
+# 401 and 403 are authentication; any other answer is a diagnostic failure. Only output with no API answer
+# (configuration, DNS, TLS, connection errors) is matched by phrase, with sandbox, lease and process ids removed.
+provider_trailer_re='\(platinum status=[0-9]{3} code=[a-z0-9_]*\)'
+
+provider_answer() {
+  local lines
+  local line
+  lines="$(grep -E "platinum [A-Z]+ /[^ ]* failed: .*$provider_trailer_re" <<<"$1" | grep -v '^warning:' || true)"
+  line="$(grep -E '^platinum run failed: ' <<<"$lines" | tail -n 1 || true)"
+  if [[ -z "$line" ]]; then
+    line="$(head -n 1 <<<"$lines")"
+  fi
+  if [[ -n "$line" ]]; then
+    grep -oE "$provider_trailer_re" <<<"$line" | tail -n 1 | sed -E 's/^\(platinum status=([0-9]{3}) code=([a-z0-9_]*)\)$/\1 \2/'
+  fi
+}
+
 classify_failure() {
   local output="$1"
   local reason="$2"
-  local answer
-  local status
-  local code
+  local status=""
+  local code=""
   local text
   print_debug_detail "$output"
-  answer="$(grep -oE 'platinum [A-Z]+ /[^ ]* failed: [0-9]{3} .*' <<<"$output" | tail -n 1 || true)"
-  if [[ -n "$answer" ]]; then
-    status="$(sed -E 's#^platinum [A-Z]+ /[^ ]* failed: ([0-9]{3}) .*#\1#' <<<"$answer")"
-    # The code closes the provider's message; text the CLI appends (such as start-recovery guidance) follows a ";".
-    code="$(grep -oE '\[[a-z0-9_]+\](;|$)' <<<"$answer" | head -n 1 | grep -oE '[a-z0-9_]+' || true)"
+  read -r status code <<<"$(provider_answer "$output")" || true
+  if [[ -n "$status" ]]; then
     case "$status:$code" in
       429:* | 402:* | 503:capacity) classify_and_exit quota_blocked "$reason" ;;
       401:* | 403:*) classify_and_exit environment_blocked "$reason" ;;
@@ -459,7 +469,7 @@ if [[ $run_status -ne 0 ]]; then
   # The CLI prints the provisioning line just before POST /v1/sandboxes. Without a sandbox id or an explicit 4xx answer
   # to that request, Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
   if [[ ${#sandbox_ids[@]} -eq 0 ]] && grep -q '^provisioning provider=platinum ' <<<"$run_output" &&
-    ! grep -Eq 'platinum POST /v1/sandboxes[^ ]* failed: 4[0-9][0-9] ' <<<"$run_output"; then
+    ! grep -E "platinum POST /v1/sandboxes(\?[^ ]*)? failed: " <<<"$run_output" | grep -oE "$provider_trailer_re" | tail -n 1 | grep -q 'status=4'; then
     create_outcome_unknown=1
     print_debug_detail "$run_output"
     classify_and_exit diagnostic_only "create_outcome_unknown"

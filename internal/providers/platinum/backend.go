@@ -115,6 +115,18 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 		}
 	}
 	workdir, workdirErr := platinumWorkdir(b.cfg)
+	// A process start that ended without a handle may still have started the process. When the sandbox outlives
+	// the run, say so and how to stop it, for workspace commands and the workload alike; %w keeps the original
+	// failure classification.
+	recoverUnknownStart := func(err error) error {
+		var unknown processStartUnknownError
+		if !errors.As(err, &unknown) || (req.ID == "" && !req.Keep && !req.KeepOnFailure) {
+			return err
+		}
+		return fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the process in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
+			"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
+			err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
+	}
 	return shared.RunDelegatedSandbox(ctx, req, shared.DelegatedSandboxLifecycle{
 		Provider: providerName, Runtime: b.rt, Workdir: workdir,
 		IdleTimeout: b.cfg.IdleTimeout, TTL: b.cfg.TTL, CleanupTimeout: b.cleanupTimeout(),
@@ -132,7 +144,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 			api, err = b.client()
 			return err
 		},
-		Workspace: func() shared.SandboxWorkspace { return b.workspace(api, sandboxID, req, workdir) },
+		Workspace: func() shared.SandboxWorkspace { return b.workspace(api, sandboxID, req, workdir, recoverUnknownStart) },
 		Acquire: func(ctx context.Context) (shared.DelegatedSandbox, error) {
 			var unlock func()
 			var err error
@@ -191,13 +203,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 					}, stdout, stderr, func(handle string) {
 						fmt.Fprintf(b.rt.Stderr, "platinum workload started handle=%s\n", handle)
 					})
-					var unknown processStartUnknownError
-					if errors.As(err, &unknown) && (req.ID != "" || req.Keep || req.KeepOnFailure) {
-						err = fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the command in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
-							"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
-							err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
-					}
-					return exit.ExitCode, err
+					return exit.ExitCode, recoverUnknownStart(err)
 				},
 			}, nil
 		},
@@ -555,7 +561,7 @@ func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID,
 	return nil
 }
 
-func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunRequest, workdir string) core.ArchiveWorkspace {
+func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunRequest, workdir string, recoverUnknownStart func(error) error) core.ArchiveWorkspace {
 	workspace := core.NewArchiveWorkspace(b.cfg, b.rt, req, providerName, workdir)
 	workspace.RemoteArchiveDir = "/tmp"
 	workspace.RemoteArchivePrefix = "crabbox-sync-"
@@ -564,7 +570,7 @@ func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunR
 		return api.UploadFile(ctx, sandboxID, remoteArchive, body)
 	}
 	workspace.Exec = func(ctx context.Context, command string) error {
-		return b.execShell(ctx, api, sandboxID, command)
+		return recoverUnknownStart(b.execShell(ctx, api, sandboxID, command))
 	}
 	return workspace
 }

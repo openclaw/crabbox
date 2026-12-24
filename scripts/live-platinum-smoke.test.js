@@ -51,7 +51,7 @@ case "$1" in
       if [[ "\${FAKE_CRABBOX_CREATE_RESPONSE_LOST:-0}" == "1" || "\${FAKE_CRABBOX_CREATE_REJECTED:-0}" == "1" ]]; then
         printf 'provisioning provider=platinum template=pt-base ttl=1800s\\n' >&2
         if [[ "\${FAKE_CRABBOX_CREATE_REJECTED:-0}" == "1" ]]; then
-          printf 'platinum POST /v1/sandboxes?wait_for_state=running&wait_timeout_ms=60000 failed: 403 Forbidden: api key lacks sandbox access [forbidden]\\n' >&2
+          printf 'platinum POST /v1/sandboxes?wait_for_state=running&wait_timeout_ms=60000 failed: 403 Forbidden: api key lacks sandbox access (platinum status=403 code=forbidden)\\n' >&2
           exit 1
         fi
         if [[ "\${FAKE_CREATE_LANDED:-0}" == "1" ]]; then
@@ -93,7 +93,7 @@ case "$1" in
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_ADMISSION:-0}" == "1" ]]; then
         printf 'platinum run summary sync=12ms command=30ms total=1.1s exit=1\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
-        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached [rate_limited]\\n' >&2
+        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached (platinum status=429 code=rate_limited)\\n' >&2
         exit 1
       fi
       printf 'PLATINUM_SMOKE_STDOUT\\n'
@@ -145,7 +145,7 @@ case "$1" in
         printf 'sync complete in 120ms\\n' >&2
         printf 'platinum run summary sync=120ms command=30ms total=0.4s exit=1\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
-        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached [rate_limited]\\n' >&2
+        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached (platinum status=429 code=rate_limited)\\n' >&2
         exit 1
       fi
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_TRANSPORT:-0}" == "1" ]]; then
@@ -779,19 +779,31 @@ test("pins sync delete for its own runs against a caller's CRABBOX_SYNC_DELETE=f
 });
 
 for (const [name, answer, classification, status] of [
-	["a 503 whose path and message contain quota-like text", "503 Service Unavailable: quota service unreachable after 429 retries, rate limit capacity insufficient [unavailable]", "diagnostic_only", 1],
-	["a 503 with code capacity", "503 Service Unavailable: no capacity for this template [capacity]", "quota_blocked", 0],
-	["a 402 usage limit", "402 Payment Required: usage limit exceeded [usage_limit_exceeded]", "quota_blocked", 0],
-	["a 500", "500 Internal Server Error: guest agent restarted [internal]", "diagnostic_only", 1],
+	["a 503 whose path and message contain quota-like text", "503 Service Unavailable: quota service unreachable after 429 retries, rate limit capacity insufficient (platinum status=503 code=unavailable)", "diagnostic_only", 1],
+	["a 503 with code capacity", "503 Service Unavailable: no capacity for this template (platinum status=503 code=capacity)", "quota_blocked", 0],
+	["a 402 usage limit", "402 Payment Required: usage limit exceeded (platinum status=402 code=usage_limit_exceeded)", "quota_blocked", 0],
+	["a 500", "500 Internal Server Error: guest agent restarted (platinum status=500 code=internal)", "diagnostic_only", 1],
 	[
 		"a 503 capacity followed by the unknown-start recovery",
-		"503 Service Unavailable: no capacity for this template [capacity]; the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle, so Crabbox cannot stop it and it may still be running. Before retrying, delete the sandbox with `crabbox stop --provider platinum pt-live-x`, or list its processes with GET https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes and stop the running one with DELETE https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes/<handle>",
+		"503 Service Unavailable: no capacity for this template (platinum status=503 code=capacity); the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle, so Crabbox cannot stop it and it may still be running. Before retrying, delete the sandbox with `crabbox stop --provider platinum pt-live-x`, or list its processes with GET https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes and stop the running one with DELETE https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes/<handle>",
 		"quota_blocked",
 		0,
 	],
 	[
+		"a 503 whose message contains [capacity]; but whose code is unavailable",
+		"503 Service Unavailable: pool [capacity]; retry later (platinum status=503 code=unavailable); the start outcome is unknown: Platinum may have started the process in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle",
+		"diagnostic_only",
+		1,
+	],
+	[
+		"a 503 whose message forges a 429 trailer",
+		"503 Service Unavailable: upstream said (platinum status=429 code=rate_limited) (platinum status=503 code=unavailable)",
+		"diagnostic_only",
+		1,
+	],
+	[
 		"a 500 followed by the unknown-start recovery",
-		"500 Internal Server Error: guest agent restarted [internal]; the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle",
+		"500 Internal Server Error: guest agent restarted (platinum status=500 code=internal); the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle",
 		"diagnostic_only",
 		1,
 	],

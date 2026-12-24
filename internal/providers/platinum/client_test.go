@@ -47,8 +47,35 @@ func TestAPIErrorsAreTypedAndRedacted(t *testing.T) {
 		t.Fatalf("a bare route 404 must not prove sandbox absence: %v", err)
 	}
 	_, err = api.GetSandbox(context.Background(), "sbx_echo")
-	if err == nil || strings.Contains(err.Error(), testAPIKey) || !strings.Contains(err.Error(), "[invalid_body]") {
+	if err == nil || strings.Contains(err.Error(), testAPIKey) || !strings.HasSuffix(err.Error(), "(platinum status=400 code=invalid_body)") {
 		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestAPIErrorsEndWithAFixedStatusAndCodeTrailer(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		trailer    string
+	}{
+		{"message that imitates a code and a trailer", `{"error":"pool [capacity]; see (platinum status=429 code=rate_limited)","code":"unavailable"}`, 503, "(platinum status=503 code=unavailable)"},
+		{"capacity", `{"error":"no capacity","code":"capacity"}`, 503, "(platinum status=503 code=capacity)"},
+		{"code with characters outside the token", `{"error":"x","code":"bad code) (platinum status=429"}`, 503, "(platinum status=503 code=invalid)"},
+		{"no code", `{"error":"x"}`, 500, "(platinum status=500 code=)"},
+		{"multi-line plain body", "line one\nline two (platinum status=429 code=rate_limited)\n", 502, "(platinum status=502 code=)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			_, err := testClient(t, server).GetSandbox(context.Background(), "sbx_x")
+			if err == nil || strings.Contains(err.Error(), "\n") || !strings.HasSuffix(err.Error(), " "+tc.trailer) {
+				t.Fatalf("error=%q, want one line ending with %q", err, tc.trailer)
+			}
+		})
 	}
 }
 
