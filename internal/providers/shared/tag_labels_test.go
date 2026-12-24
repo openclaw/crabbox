@@ -61,7 +61,6 @@ func TestTagLabelReducerOwnershipConflictsAreSticky(t *testing.T) {
 				for _, value := range values {
 					r.Apply(key, value)
 				}
-				// A complete newer encoding cannot erase contradictory ownership.
 				r.Overlay(key, "first", false)
 				got := r.Finish("conflicts")
 				if _, exists := got[key]; exists || got["conflicts"] != key {
