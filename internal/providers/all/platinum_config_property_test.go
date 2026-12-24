@@ -482,8 +482,10 @@ func checkPlatinumConfigRewrite(t *testing.T, source []byte, id int, kept bool, 
 	if kept && beforeErr != nil {
 		fail("valid literal section", beforeErr)
 	}
-	if !kept && beforeErr == nil {
-		fail("rejected section", fmt.Errorf("config show --provider platinum succeeded: %s", before))
+	// A rejected section fails every Platinum command, or (an invalid provisioning setting) is reported by config
+	// show and fails only run and warmup.
+	if !kept && beforeErr == nil && !strings.Contains(before, `"provisioningInputError":`) {
+		fail("rejected section", fmt.Errorf("config show --provider platinum succeeded without an error: %s", before))
 	}
 	for _, step := range []struct{ flag, secret, old string }{
 		{"--token-stdin", fmt.Sprintf("new-broker-token-%d", id), token},

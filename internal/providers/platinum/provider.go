@@ -90,5 +90,11 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 			JSONName: "inputError", JSONValue: c.InputError.Error(), TextName: "input_error", TextValue: c.InputError.Error(),
 		})
 	}
+	if c.ProvisioningInputError != nil {
+		section.Fields = append(section.Fields, core.ProviderConfigShowField{
+			JSONName: "provisioningInputError", JSONValue: c.ProvisioningInputError.Error(),
+			TextName: "provisioning_input_error", TextValue: c.ProvisioningInputError.Error(),
+		})
+	}
 	return section
 }

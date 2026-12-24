@@ -111,7 +111,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 	var leaseID, sandboxID, slug string
 	handle := func(unlock func()) shared.DelegatedSandbox {
 		return shared.DelegatedSandbox{
-			LeaseID: leaseID, Slug: slug, CleanupCommand: platinumCleanupCommand(leaseID), Unlock: unlock,
+			LeaseID: leaseID, Slug: slug, CleanupCommand: platinumStopCommand(b.cfg.Platinum.BaseURL, leaseID), Unlock: unlock,
 		}
 	}
 	workdir, workdirErr := platinumWorkdir(b.cfg)
@@ -125,14 +125,14 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 		var unknown processStartUnknownError
 		if errors.As(err, &unknown) {
 			return fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the process in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
-				"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
-				err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
+				"Before retrying, delete the sandbox with `%s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
+				err, leaseID, slug, sandboxID, platinumStopCommand(api.BaseURL(), slug), api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
 		}
 		var stopFailed processStopFailedError
 		if errors.As(err, &stopFailed) {
 			return fmt.Errorf("%w; process %s may still be running in lease %s (slug %s, sandbox %s), because Platinum did not confirm stopping it. "+
-				"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or retry stopping the process with DELETE %s/v1/sandboxes/%s/processes/%s",
-				err, stopFailed.handle, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, stopFailed.handle)
+				"Before retrying, delete the sandbox with `%s`, or retry stopping the process with DELETE %s/v1/sandboxes/%s/processes/%s",
+				err, stopFailed.handle, leaseID, slug, sandboxID, platinumStopCommand(api.BaseURL(), slug), api.BaseURL(), sandboxID, stopFailed.handle)
 		}
 		return err
 	}

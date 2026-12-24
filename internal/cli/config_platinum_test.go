@@ -27,11 +27,14 @@ func readPlatinumTestConfig(t *testing.T, source string) (fileConfig, string) {
 func TestPlatinumFileSectionDefersErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, section, want string
+		// provisioning: the error fails only run and warmup (ProvisioningInputError), and the section's other
+		// settings still apply; otherwise it fails every Platinum command (InputError).
+		provisioning bool
 	}{
-		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: expected a non-negative integer, found a string (line 2); set platinum.cpu to a non-negative integer"},
-		{"shape", "oops", "parse config: platinum: expected a mapping of Platinum settings, found a string (line 2)"},
-		{"value", "{template: py313, cpu: -1}", "platinum cpu must be non-negative"},
-		{"valid", "{template: py313, cpu: 2}", ""},
+		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: expected a non-negative integer, found a string (line 2); set platinum.cpu to a non-negative integer", true},
+		{"shape", "oops", "parse config: platinum: expected a mapping of Platinum settings, found a string (line 2)", false},
+		{"value", "{template: py313, cpu: -1}", "platinum cpu must be non-negative", true},
+		{"valid", "{template: py313, cpu: 2}", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file, _ := readPlatinumTestConfig(t, "ttl: 45m\nplatinum: "+tc.section+"\nidleTimeout: 12m\n")
@@ -46,8 +49,17 @@ func TestPlatinumFileSectionDefersErrors(t *testing.T) {
 				if cfg.Platinum.InputError != nil || cfg.Platinum.CPU != 2 || cfg.Platinum.Template != "py313" {
 					t.Fatalf("valid section: %#v", cfg.Platinum)
 				}
-			} else if cfg.Platinum.InputError == nil || !strings.Contains(cfg.Platinum.InputError.Error(), tc.want) || ExitCodeForError(cfg.Platinum.InputError, 0) != 2 {
-				t.Fatalf("deferred error=%v, want exit 2 %q", cfg.Platinum.InputError, tc.want)
+				return
+			}
+			got, other := cfg.Platinum.InputError, cfg.Platinum.ProvisioningInputError
+			if tc.provisioning {
+				got, other = other, got
+				if cfg.Platinum.Template != "py313" {
+					t.Fatalf("a provisioning error kept template from applying: %#v", cfg.Platinum)
+				}
+			}
+			if got == nil || other != nil || !strings.Contains(got.Error(), tc.want) || ExitCodeForError(got, 0) != 2 {
+				t.Fatalf("deferred error=%v (other scope %v), want exit 2 %q", got, other, tc.want)
 			}
 		})
 	}
@@ -64,8 +76,8 @@ func TestPlatinumInputErrorKeepsTheFirstFailure(t *testing.T) {
 	if err := applyPlatinumEnvironmentConfig(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Platinum.InputError == nil || !strings.Contains(cfg.Platinum.InputError.Error(), "platinum cpu must be non-negative") {
-		t.Fatalf("a later valid or failing source replaced the first error: %v", cfg.Platinum.InputError)
+	if got := cfg.Platinum.ProvisioningInputError; got == nil || !strings.Contains(got.Error(), "platinum cpu must be non-negative") {
+		t.Fatalf("a later valid or failing source replaced the first error: %v", got)
 	}
 }
 
@@ -279,4 +291,92 @@ func TestPlatinumSectionDecodesOnlyASanitizedCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEveryPlatinumSettingHasAScope keeps platinumSettingScopes complete: a new setting must be classified as access
+// (checked by every Platinum command) or provisioning (checked only by run and warmup).
+func TestEveryPlatinumSettingHasAScope(t *testing.T) {
+	settings := platinumConfigSettings()
+	if len(settings) != len(platinumSettingScopes) {
+		t.Fatalf("%d settings, %d classified", len(settings), len(platinumSettingScopes))
+	}
+	for _, field := range settings {
+		if _, ok := platinumSettingScopes[field.Name]; !ok {
+			t.Fatalf("setting %s has no scope", field.Name)
+		}
+	}
+	if platinumSettingScopes["BaseURL"] != platinumAccess {
+		t.Fatal("the endpoint must be an access setting")
+	}
+}
+
+// TestInvalidProvisioningSettingsNeverBlockAccessSettings: each setting applies on its own, so an invalid
+// provisioning value in the environment or a config section is recorded as a provisioning error while the access
+// settings (and the other valid settings) still apply.
+func TestInvalidProvisioningSettingsNeverBlockAccessSettings(t *testing.T) {
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("CRABBOX_PLATINUM_BASE_URL", "https://platinum.example.test")
+		t.Setenv("CRABBOX_PLATINUM_CPU", "oops")
+		t.Setenv("CRABBOX_PLATINUM_DISK_GB", "40")
+		cfg := baseConfig()
+		if err := applyPlatinumEnvironmentConfig(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Platinum.InputError != nil || cfg.Platinum.ProvisioningInputError == nil || !strings.Contains(cfg.Platinum.ProvisioningInputError.Error(), "CRABBOX_PLATINUM_CPU") {
+			t.Fatalf("access error=%v provisioning error=%v", cfg.Platinum.InputError, cfg.Platinum.ProvisioningInputError)
+		}
+		if cfg.Platinum.BaseURL != "https://platinum.example.test" || cfg.Platinum.DiskGB != 40 {
+			t.Fatalf("baseUrl=%q diskGb=%d, want both applied", cfg.Platinum.BaseURL, cfg.Platinum.DiskGB)
+		}
+	})
+	for _, tc := range []struct{ name, section, wantErr string }{
+		{"type error", "{baseUrl: https://platinum.example.test, cpu: oops, diskGb: 40}", "platinum.cpu: expected a non-negative integer, found a string (line 1)"},
+		{"negative value", "{baseUrl: https://platinum.example.test, cpu: -1, diskGb: 40}", "platinum cpu must be non-negative"},
+		{"repeated key", "{baseUrl: https://platinum.example.test, cpu: 2, cpu: 4, diskGb: 40}", "platinum.cpu is set more than once (line 1)"},
+		{"bad value from an inside merge", "{x-sizes: &s {cpu: oops}, <<: *s, baseUrl: https://platinum.example.test, diskGb: 40}", "platinum.cpu: a merge in the section (line 1) sets it to something other than a non-negative integer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, _ := readPlatinumTestConfig(t, "platinum: "+tc.section+"\n")
+			cfg := baseConfig()
+			if err := applyFileConfig(&cfg, file); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Platinum.InputError != nil || cfg.Platinum.ProvisioningInputError == nil || !strings.Contains(cfg.Platinum.ProvisioningInputError.Error(), tc.wantErr) {
+				t.Fatalf("access error=%v provisioning error=%v, want %q", cfg.Platinum.InputError, cfg.Platinum.ProvisioningInputError, tc.wantErr)
+			}
+			if cfg.Platinum.BaseURL != "https://platinum.example.test" || cfg.Platinum.DiskGB != 40 || cfg.Platinum.CPU != 0 {
+				t.Fatalf("baseUrl=%q diskGb=%d cpu=%d, want the valid settings applied and cpu left out", cfg.Platinum.BaseURL, cfg.Platinum.DiskGB, cfg.Platinum.CPU)
+			}
+		})
+	}
+	t.Run("a repeated unknown key is a provisioning error", func(t *testing.T) {
+		file, _ := readPlatinumTestConfig(t, "platinum: {baseUrl: https://platinum.example.test, x-note: a, x-note: b}\n")
+		cfg := baseConfig()
+		if err := applyFileConfig(&cfg, file); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Platinum.InputError != nil || cfg.Platinum.ProvisioningInputError == nil || !strings.Contains(cfg.Platinum.ProvisioningInputError.Error(), "the key at line 1 is repeated") || cfg.Platinum.BaseURL != "https://platinum.example.test" {
+			t.Fatalf("access error=%v provisioning error=%v baseUrl=%q", cfg.Platinum.InputError, cfg.Platinum.ProvisioningInputError, cfg.Platinum.BaseURL)
+		}
+	})
+	t.Run("a repeated endpoint stays an access error", func(t *testing.T) {
+		file, _ := readPlatinumTestConfig(t, "platinum: {baseUrl: https://a.example.test, baseUrl: https://b.example.test}\n")
+		cfg := baseConfig()
+		if err := applyFileConfig(&cfg, file); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Platinum.InputError == nil || !strings.Contains(cfg.Platinum.InputError.Error(), "platinum.baseUrl is set more than once") {
+			t.Fatalf("access error=%v", cfg.Platinum.InputError)
+		}
+	})
+	t.Run("an untrusted section stays an access error", func(t *testing.T) {
+		file, _ := readPlatinumTestConfig(t, "x: &t 2\nplatinum: {cpu: *t}\n")
+		cfg := baseConfig()
+		if err := applyFileConfig(&cfg, file); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Platinum.InputError == nil {
+			t.Fatal("a section referencing outside nodes must fail every Platinum command")
+		}
+	})
 }

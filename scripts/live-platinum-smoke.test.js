@@ -24,6 +24,10 @@ case "$1" in
     printf '{"provider":"platinum","platinum":{"baseUrl":"%s"}}\\n' "\${FAKE_CRABBOX_BASE_URL-https://api.platinum.dev}"
     ;;
   doctor)
+    if [[ -n "\${FAKE_CRABBOX_DOCTOR_OUTPUT:-}" ]]; then
+      printf '%s\\n' "\${FAKE_CRABBOX_DOCTOR_OUTPUT}" >&2
+      exit 1
+    fi
     if [[ "\${FAKE_CRABBOX_FAIL_DOCTOR:-0}" == "1" ]]; then
       printf 'forbidden api key\\n' >&2
       exit 1
@@ -32,6 +36,10 @@ case "$1" in
     ;;
   run)
     if [[ "$*" == *"PLATINUM_SMOKE_V1_OK"* ]]; then
+      if [[ -n "\${FAKE_CRABBOX_INITIAL_PREFLIGHT_OUTPUT:-}" ]]; then
+        printf '%s\\n' "\${FAKE_CRABBOX_INITIAL_PREFLIGHT_OUTPUT}" >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_BEFORE_CREATE:-0}" == "1" ]]; then
         printf 'unauthorized api key\\n' >&2
         exit 1
@@ -67,6 +75,10 @@ case "$1" in
       fi
       printf '%s\\n' "$requested_slug" >"${state}"
       printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
+      if [[ -n "\${FAKE_CRABBOX_INITIAL_OUTPUT:-}" ]]; then
+        printf '%s\\n' "\${FAKE_CRABBOX_INITIAL_OUTPUT}" >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL:-0}" == "1" ]]; then
         printf 'unexpected create failure\\n' >&2
         exit 1
@@ -146,6 +158,10 @@ case "$1" in
         printf 'platinum run summary sync=120ms command=30ms total=0.4s exit=1\\n' >&2
         printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
         printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached (platinum status=429 code=rate_limited)\\n' >&2
+        exit 1
+      fi
+      if [[ -n "\${FAKE_CRABBOX_REUSE_OUTPUT:-}" ]]; then
+        printf '%s\\n' "\${FAKE_CRABBOX_REUSE_OUTPUT}" >&2
         exit 1
       fi
       if [[ -n "\${FAKE_CRABBOX_REUSE_RUN_STDERR_FILE:-}" ]]; then
@@ -594,11 +610,28 @@ test("fails after three targeted cleanup attempts", () => {
 		.split("\n")
 		.filter((line) => line.startsWith("stop --provider platinum pt-live-"));
 	assert.equal(stopCalls.length, 3);
-	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd (\S+) && XDG_STATE_HOME=(\S+) CRABBOX_PLATINUM_BASE_URL=\S+ \S+ stop --provider platinum pt-live-\S+\)$/m);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd (\S+) && XDG_STATE_HOME=(\S+) \S+ stop --provider platinum --id pt-live-\S+\)$/m);
 	assert.ok(recover, result.stderr);
 	assert.ok(fs.existsSync(recover[2]), "the smoke repository was deleted");
 	assert.equal(recover[3], path.join(recover[1], "state"));
 	assert.doesNotMatch(result.stderr, /send DELETE/);
+	fs.rmSync(recover[1], { recursive: true, force: true });
+});
+
+test("names a non-default endpoint, and never the key, in the printed stop command", () => {
+	const fake = setupFakeCrabbox();
+	const secret = "pt_live_secret_value";
+	const result = runSmoke(fake, {
+		PLATINUM_API_KEY: secret,
+		FAKE_CRABBOX_BASE_URL: "https://platinum.example.test/",
+		FAKE_CRABBOX_FAIL_INITIAL: "1",
+		FAKE_CRABBOX_FAIL_STOP: "1",
+	});
+
+	assert.equal(result.status, 1);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd \S+ && XDG_STATE_HOME=\S+ \S+ stop --provider platinum --platinum-base-url https:\/\/platinum\.example\.test --id pt-live-\S+\)$/m);
+	assert.ok(recover, result.stderr);
+	assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
 	fs.rmSync(recover[1], { recursive: true, force: true });
 });
 
@@ -634,7 +667,7 @@ test("offers both recoveries when the lease claims cannot be read", () => {
 	});
 
 	assert.equal(result.status, 1);
-	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum pt-live-\S+\)$/m);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum --id pt-live-\S+\)$/m);
 	assert.ok(recover, result.stderr);
 	assert.match(
 		result.stderr,
@@ -840,15 +873,91 @@ for (const [name, answer, classification, status] of [
 	});
 }
 
-test("keeps a reuse failure before the workload an environment blocker and still tears down", () => {
+test("classifies a reuse failure before the workload without an API answer as diagnostic and still tears down", () => {
 	const fake = setupFakeCrabbox();
 	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_FAIL_REUSE_TRANSPORT: "1" });
 
-	assert.equal(result.status, 0, result.stdout + result.stderr);
-	assert.match(result.stdout, /classification=environment_blocked reason=reuse_run_failed/);
+	assert.equal(result.status, 1, result.stdout + result.stderr);
+	assert.match(result.stdout, /^failure_phase=allocation provider_answer=$/m);
+	assert.match(result.stdout, /classification=diagnostic_only reason=reuse_run_failed/);
 	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
 	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
+
+// The phase table: every phase times every kind of failure. Phrases are read only in preflight; once anything may be
+// allocated, a failure without a provider answer is diagnostic_only with a nonzero exit.
+{
+	const failed = (detail) => `platinum run failed: ${detail}`;
+	const stream = "platinum GET /v1/sandboxes/sbx_test/processes/p_test/stream failed: ";
+	const kinds = {
+		quota: { line: failed(`${stream}429 Too Many Requests: slow down (platinum status=429 code=rate_limited)`), answer: "429:rate_limited" },
+		auth: { line: failed(`${stream}403 Forbidden: key lacks access (platinum status=403 code=forbidden)`), answer: "403:forbidden" },
+		provider_other: { line: failed(`${stream}503 Service Unavailable: busy (platinum status=503 code=unavailable)`), answer: "503:unavailable" },
+		connection_refused: { line: failed("platinum process p_test output stream kept dropping: platinum process stream: dial tcp: connect: connection refused"), answer: "" },
+		eof: { line: failed("platinum process p_test output stream kept dropping: platinum process stream: unexpected EOF"), answer: "" },
+		tls: { line: failed("platinum process p_test output stream kept dropping: tls: failed to verify certificate: x509: certificate signed by unknown authority"), answer: "" },
+		unknown: { line: failed("something unexpected happened"), answer: "" },
+	};
+	const blocked = { quota: ["quota_blocked", 0], auth: ["environment_blocked", 0] };
+	const expected = {
+		preflight: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["environment_blocked", 0], eof: ["diagnostic_only", 1], tls: ["environment_blocked", 0], unknown: ["diagnostic_only", 1] },
+		allocation: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
+		workload: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
+	};
+	const summary = (step) => [
+		"platinum run summary sync=12ms command=2.1s total=2.5s exit=1",
+		`{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}`,
+	].join("\n");
+	const scenarios = [
+		{ name: "doctor", phase: "preflight", reason: "doctor_failed", env: (out) => ({ FAKE_CRABBOX_DOCTOR_OUTPUT: out }), raw: true },
+		{ name: "initial run before provisioning", phase: "preflight", reason: "initial_run_failed", env: (out) => ({ FAKE_CRABBOX_INITIAL_PREFLIGHT_OUTPUT: out }), raw: true },
+		{ name: "initial run after allocation", phase: "allocation", reason: "initial_run_failed", env: (out) => ({ FAKE_CRABBOX_INITIAL_OUTPUT: `${summary()}\n${out}` }) },
+		{ name: "reuse run before the workload", phase: "allocation", reason: "reuse_run_failed", env: (out) => ({ FAKE_CRABBOX_REUSE_OUTPUT: `${summary()}\n${out}` }) },
+		{ name: "initial run after the workload handle", phase: "workload", reason: "initial_run_failed", env: (out) => ({ FAKE_CRABBOX_INITIAL_OUTPUT: `platinum workload started handle=p_test\n${summary()}\n${out}` }) },
+		{ name: "reuse run after the workload handle", phase: "workload", reason: "reuse_run_failed", env: (out) => ({ FAKE_CRABBOX_REUSE_OUTPUT: `platinum workload started handle=p_test\n${summary()}\n${out}` }) },
+	];
+	for (const scenario of scenarios) {
+		for (const [kind, { line, answer }] of Object.entries(kinds)) {
+			const [classification, status] = expected[scenario.phase][kind];
+			test(`phase table: ${scenario.name} (${scenario.phase}), ${kind} -> ${classification}`, () => {
+				const fake = setupFakeCrabbox();
+				const output = scenario.raw ? line.replace(/^platinum run failed: /, "") : line;
+				const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", ...scenario.env(output) });
+
+				assert.equal(result.status, status, result.stdout + result.stderr);
+				assert.match(result.stdout, new RegExp(`^failure_phase=${scenario.phase} provider_answer=${answer}$`, "m"));
+				assert.match(result.stdout, new RegExp(`^classification=${classification} reason=${scenario.reason}$`, "m"));
+				if (scenario.phase !== "preflight") {
+					assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+					assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+				}
+			});
+		}
+	}
+	test("phase table: a workload exit is a workload failure before any trailer", () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, {
+			PLATINUM_API_KEY: "pt_live_secret_value",
+			FAKE_CRABBOX_REUSE_OUTPUT: [
+				"platinum workload started handle=p_test",
+				"platinum run summary sync=12ms command=40ms total=0.4s exit=1",
+				`{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"command-exit"}`,
+				kinds.quota.line,
+			].join("\n"),
+		});
+
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.match(result.stdout, /^classification=diagnostic_only reason=reuse_workload_failed$/m);
+	});
+	test("phase table: teardown that cannot be confirmed is diagnostic", () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CURL_SANDBOX_PRESENT: "1" });
+
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.match(result.stdout, /^failure_phase=teardown provider_answer=$/m);
+		assert.match(result.stdout, /^classification=diagnostic_only reason=lease_cleanup_unconfirmed$/m);
+	});
+}
 
 test("strips every trailing slash from the resolved endpoint", () => {
 	const fake = setupFakeCrabbox();

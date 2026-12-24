@@ -30,10 +30,10 @@ func ApplyPlatinumProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 	return validatePlatinumAccess(*cfg)
 }
 
-// validatePlatinumAccess checks what every Platinum command needs: a valid config (a deferred input error fails
-// every Platinum command, and no flag can override it) and the endpoint. Stop, cleanup, list and status need only
-// this, the API key and the lease claim, so a sandbox setting that a run overrode with a flag, such as an invalid
-// repo-config workdir, cannot keep them from reaching a retained sandbox.
+// validatePlatinumAccess checks only the access inputs (core.PlatinumConfig's platinumSettingScopes): a deferred
+// access error (an untrusted platinum: section or an invalid endpoint; no flag can override it) and the endpoint.
+// Stop, cleanup, list, status and doctor need only these, the API key and the lease claim, so no provisioning
+// setting, wherever it is set and however invalid, can keep them from reaching a retained sandbox.
 func validatePlatinumAccess(cfg core.Config) error {
 	if err := cfg.Platinum.InputError; err != nil {
 		return err
@@ -42,10 +42,14 @@ func validatePlatinumAccess(cfg core.Config) error {
 	return err
 }
 
-// validatePlatinumSandboxConfig also checks the settings that shape a sandbox and the commands run in it (workdir,
-// region and sizing); only run and warmup use them.
+// validatePlatinumSandboxConfig checks every setting: the access inputs, then the provisioning settings (a deferred
+// provisioning error, workdir, region and sizing; the lifetime is checked when the sandbox is created). Only run
+// and warmup use them.
 func validatePlatinumSandboxConfig(cfg core.Config) error {
 	if err := validatePlatinumAccess(cfg); err != nil {
+		return err
+	}
+	if err := cfg.Platinum.ProvisioningInputError; err != nil {
 		return err
 	}
 	if _, err := platinumWorkdir(cfg); err != nil {

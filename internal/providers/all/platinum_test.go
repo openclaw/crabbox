@@ -35,9 +35,14 @@ func TestPlatinumEnvironmentErrorsFailOnlyPlatinum(t *testing.T) {
 					t.Errorf("config show --provider %s with CRABBOX_PLATINUM_CPU=%s: %v\n%s", provider, tc.value, err, out.String())
 				}
 			}
+			// cpu is a provisioning setting: config show reports it, and only run and warmup fail on it.
+			out.Reset()
+			if err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil || !strings.Contains(out.String(), `"provisioningInputError":"`+tc.want) {
+				t.Errorf("config show --provider platinum with CRABBOX_PLATINUM_CPU=%s: err=%v, want provisioningInputError %q\n%s", tc.value, err, tc.want, out.String())
+			}
 			for _, args := range [][]string{
-				{"config", "show", "--provider", "platinum", "--json"},
 				{"run", "--provider", "platinum", "--no-sync", "--", "true"},
+				{"warmup", "--provider", "platinum"},
 			} {
 				err := app.Run(t.Context(), args)
 				if err == nil || !strings.Contains(err.Error(), tc.want) || core.ExitCodeForError(err, 0) != 2 {
@@ -50,10 +55,14 @@ func TestPlatinumEnvironmentErrorsFailOnlyPlatinum(t *testing.T) {
 
 func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 	for _, location := range []string{"user", "repo"} {
-		for _, tc := range []struct{ name, section, want string }{
-			{"value", "{cpu: -1}", "platinum cpu must be non-negative"},
-			{"type", "{template: py313, cpu: abc}", "platinum.cpu: expected a non-negative integer, found a string (line 3)"},
-			{"shape", "oops", "platinum: expected a mapping of Platinum settings, found a string (line 3)"},
+		for _, tc := range []struct {
+			name, section, want string
+			// provisioning: config show reports the error and only run fails; otherwise every Platinum command fails.
+			provisioning bool
+		}{
+			{"value", "{cpu: -1}", "platinum cpu must be non-negative", true},
+			{"type", "{template: py313, cpu: abc}", "platinum.cpu: expected a non-negative integer, found a string (line 3)", true},
+			{"shape", "oops", "platinum: expected a mapping of Platinum settings, found a string (line 3)", false},
 		} {
 			t.Run(location+"/"+tc.name, func(t *testing.T) {
 				testutil.IsolateUserDirs(t)
@@ -90,9 +99,16 @@ func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 				if err := json.Unmarshal([]byte(out.String()), &shown); err != nil || shown.TTL != "45m0s" || shown.IdleTimeout != "12m0s" {
 					t.Fatalf("the rest of the %s config was not applied: %+v err=%v\n%s", location, shown, err, out.String())
 				}
+				out.Reset()
 				err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"})
+				if tc.provisioning {
+					if err != nil || !strings.Contains(out.String(), `"provisioningInputError":"parse config: `+tc.want) && !strings.Contains(out.String(), `"provisioningInputError":"`+tc.want) {
+						t.Fatalf("config show --provider platinum: err=%v, want provisioningInputError %q\n%s", err, tc.want, out.String())
+					}
+					err = app.Run(t.Context(), []string{"run", "--provider", "platinum", "--no-sync", "--", "true"})
+				}
 				if err == nil || !strings.Contains(err.Error(), tc.want) || core.ExitCodeForError(err, 0) != 2 {
-					t.Fatalf("config show --provider platinum: err=%v, want exit 2 %q", err, tc.want)
+					t.Fatalf("Platinum command: err=%v, want exit 2 %q", err, tc.want)
 				}
 			})
 		}

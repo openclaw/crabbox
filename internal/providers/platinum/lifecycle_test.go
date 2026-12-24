@@ -758,7 +758,7 @@ func TestRetainedRunWithALostProcessHandleExplainsRecovery(t *testing.T) {
 	result, err := b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "30"}})
 	for _, want := range []string{
 		"the start outcome is unknown", "lease " + leaseID, "slug kept-crab", "sandbox " + sandboxID,
-		"`crabbox stop --provider platinum kept-crab`",
+		"`crabbox stop --provider platinum --platinum-base-url '" + fake.server.URL + "' --id 'kept-crab'`",
 		"GET " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes",
 		"DELETE " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes/<handle>",
 	} {
@@ -809,7 +809,7 @@ func TestCancelledRetainedRunWithALostHandleKeepsCancellationAndRecovery(t *test
 	if !errors.Is(err, context.Canceled) || result.ErrorKind != core.RunErrorCanceled {
 		t.Fatalf("err=%v kind=%s, want the cancellation", err, result.ErrorKind)
 	}
-	for _, want := range []string{"the start outcome is unknown", "`crabbox stop --provider platinum kept-crab`", "/processes/<handle>"} {
+	for _, want := range []string{"the start outcome is unknown", "`crabbox stop --provider platinum --platinum-base-url '" + fake.server.URL + "' --id 'kept-crab'`", "/processes/<handle>"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("cancelled retained run lost the recovery %q: %v", want, err)
 		}
@@ -832,7 +832,7 @@ func TestRetainedSyncWithALostExtractionHandleExplainsRecovery(t *testing.T) {
 		return fakeCommandResult{}
 	}
 	result, err := b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", Command: []string{"true"}})
-	for _, want := range []string{"the start outcome is unknown", "lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum kept-crab`", "/v1/sandboxes/" + sandboxID + "/processes"} {
+	for _, want := range []string{"the start outcome is unknown", "lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum --platinum-base-url '" + fake.server.URL + "' --id 'kept-crab'`", "/v1/sandboxes/" + sandboxID + "/processes"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("retained sync err=%v\nwant %q", err, want)
 		}
@@ -901,7 +901,7 @@ func TestCancelledRetainedRunWhoseStopFailsExplainsRecovery(t *testing.T) {
 			fake.mu.Unlock()
 			recovery := []string{
 				"process " + handle + " may still be running in lease " + leasePrefix + sandboxID, "Platinum did not confirm stopping it",
-				"`crabbox stop --provider platinum kept-crab`", "DELETE " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes/" + handle,
+				"`crabbox stop --provider platinum --platinum-base-url '" + fake.server.URL + "' --id 'kept-crab'`", "DELETE " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes/" + handle,
 			}
 			for _, want := range recovery {
 				if strings.Contains(err.Error(), want) != tc.stillRunning {
@@ -955,7 +955,7 @@ func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
 	fake.mu.Lock()
 	handle := fmt.Sprintf("p_%016d", len(fake.processes))
 	fake.mu.Unlock()
-	for _, want := range []string{"process " + handle + " may still be running in lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum kept-crab`", "/v1/sandboxes/" + sandboxID + "/processes/" + handle} {
+	for _, want := range []string{"process " + handle + " may still be running in lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum --platinum-base-url '" + fake.server.URL + "' --id 'kept-crab'`", "/v1/sandboxes/" + sandboxID + "/processes/" + handle} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("run error lacks %q:\n%s", want, line)
 		}
@@ -969,7 +969,7 @@ func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
 	if !strings.Contains(transcript, "warning: platinum could not stop process "+handle+" in sandbox "+sandboxID+": stop failed: HTTP 429, code rate_limited: ") || trailer.MatchString(transcript) {
 		t.Fatalf("stop warning must give the 429 without a provider trailer:\n%s", transcript)
 	}
-	transcript = strings.ReplaceAll(transcript+line+"\n", fake.server.URL, defaultBaseURL)
+	transcript = strings.ReplaceAll(transcript+line+"\n", fake.server.URL, "https://platinum.example.test")
 	golden := filepath.Join("testdata", "stream-503-stop-429.stderr")
 	if os.Getenv("PLATINUM_UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(golden, []byte(transcript), 0o644); err != nil {
@@ -1040,5 +1040,200 @@ func TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings(t *testing.
 	}
 	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
 		t.Fatalf("claim retained after stop: %#v", claims)
+	}
+}
+
+// TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint: with the endpoint given only by --platinum-base-url, every
+// command the adapter prints (the lease output's cleanupCommand, the unknown-start recovery and the failed-stop
+// recovery) names that endpoint and no credential, and the printed recovery, run verbatim, deletes the sandbox.
+func TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint(t *testing.T) {
+	previous := platinumStreamRetryDelay
+	platinumStreamRetryDelay = 0
+	defer func() { platinumStreamRetryDelay = previous }()
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", "")
+	t.Setenv("PLATINUM_BASE_URL", "")
+	t.Chdir(tempGitRepo(t))
+	endpoint := fake.server.URL
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.Contains(source, "START_LOST") {
+			return fakeCommandResult{startStatus: http.StatusServiceUnavailable}
+		}
+		return fakeCommandResult{}
+	}
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return app.Run(context.Background(), args)
+	}
+	printed := func(err error) string {
+		t.Helper()
+		if err == nil {
+			t.Fatal("the run succeeded, want a recovery")
+		}
+		_, rest, found := strings.Cut(err.Error(), "`crabbox stop")
+		command, _, closed := strings.Cut(rest, "`")
+		if !found || !closed {
+			t.Fatalf("no crabbox stop command in: %v", err)
+		}
+		return "crabbox stop" + command
+	}
+	leaseFile := filepath.Join(t.TempDir(), "lease.json")
+	if err := run("run", "--provider", "platinum", "--platinum-base-url", endpoint, "--keep", "--slug", "flag-ep", "--no-sync", "--lease-output", leaseFile, "--", "true"); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	data, err := os.ReadFile(leaseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lease struct {
+		LeaseID        string `json:"leaseId"`
+		CleanupCommand string `json:"cleanupCommand"`
+	}
+	if err := json.Unmarshal(data, &lease); err != nil {
+		t.Fatalf("lease output %s: %v", data, err)
+	}
+	commands := map[string]string{"lease output cleanupCommand": lease.CleanupCommand}
+	commands["unknown-start recovery"] = printed(run("run", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "flag-ep", "--no-sync", "--", "echo", "START_LOST"))
+	fake.mu.Lock()
+	fake.streamStatus, fake.streamCode, fake.streamMatch = http.StatusServiceUnavailable, "unavailable", "STREAM_FAILS"
+	fake.killStatus, fake.killCode = http.StatusTooManyRequests, "rate_limited"
+	fake.mu.Unlock()
+	commands["failed-stop recovery"] = printed(run("run", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "flag-ep", "--no-sync", "--", "echo", "STREAM_FAILS"))
+	want := map[string]string{
+		"lease output cleanupCommand": "crabbox stop --provider platinum --platinum-base-url '" + endpoint + "' --id '" + lease.LeaseID + "'",
+		"unknown-start recovery":      "crabbox stop --provider platinum --platinum-base-url '" + endpoint + "' --id 'flag-ep'",
+		"failed-stop recovery":        "crabbox stop --provider platinum --platinum-base-url '" + endpoint + "' --id 'flag-ep'",
+	}
+	for name, command := range commands {
+		if command != want[name] || strings.Contains(command, testAPIKey) {
+			t.Fatalf("%s=%q, want %q", name, command, want[name])
+		}
+	}
+	// Run the printed recovery verbatim (shell words: plain or single-quoted).
+	var words []string
+	for _, word := range regexp.MustCompile(`'[^']*'|\S+`).FindAllString(commands["failed-stop recovery"], -1) {
+		words = append(words, strings.Trim(word, "'"))
+	}
+	if err := run(words[1:]...); err != nil {
+		t.Fatalf("printed command %q: %v\n%s", commands["failed-stop recovery"], err, out.String())
+	}
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(deleted) != 1 || leasePrefix+deleted[0] != lease.LeaseID {
+		t.Fatalf("the printed command did not delete the sandbox: deleted=%v lease=%s", deleted, lease.LeaseID)
+	}
+}
+
+func TestStopCommandNamesOnlyANonDefaultEndpoint(t *testing.T) {
+	for _, tc := range []struct{ baseURL, want string }{
+		{"", "crabbox stop --provider platinum --id 'quiet-river'"},
+		{defaultBaseURL, "crabbox stop --provider platinum --id 'quiet-river'"},
+		{defaultBaseURL + "/", "crabbox stop --provider platinum --id 'quiet-river'"},
+		{"https://platinum.example.test/", "crabbox stop --provider platinum --platinum-base-url 'https://platinum.example.test' --id 'quiet-river'"},
+		{"http://127.0.0.1:8080", "crabbox stop --provider platinum --platinum-base-url 'http://127.0.0.1:8080' --id 'quiet-river'"},
+	} {
+		if got := platinumStopCommand(tc.baseURL, "quiet-river"); got != tc.want {
+			t.Errorf("platinumStopCommand(%q)=%q, want %q", tc.baseURL, got, tc.want)
+		}
+	}
+}
+
+// TestAccessCommandsIgnoreEveryInvalidProvisioningSetting sets each provisioning setting (core.PlatinumConfig's
+// platinumSettingScopes, plus the core lifetime) to an invalid value in the environment, the user config and the
+// repo config, after a retained sandbox was created. Run still refuses each one; list, status, doctor, cleanup and
+// stop, which need only the endpoint, the API key and the claim, all succeed against the fake API.
+func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
+	// mentions: a lowercase word that run's refusal must contain, so it refuses for this setting.
+	type setting struct{ name, env, envValue, file, mentions string }
+	settings := []setting{
+		{"template", "", "", "platinum: {template: [a]}", "template"},
+		{"region", "CRABBOX_PLATINUM_REGION", "EU West", "platinum: {region: EU West}", "region"},
+		{"cpu", "CRABBOX_PLATINUM_CPU", "oops", "platinum: {cpu: oops}", "cpu"},
+		{"ramMb", "CRABBOX_PLATINUM_RAM_MB", "-1", "platinum: {ramMb: -1}", "ram"},
+		{"diskGb", "CRABBOX_PLATINUM_DISK_GB", "1.5", "platinum: {diskGb: [1]}", "disk"},
+		{"workdir", "CRABBOX_PLATINUM_WORKDIR", "app", "platinum: {workdir: /}", "workdir"},
+		{"ttl", "CRABBOX_TTL", "30s", "ttl: 30s", "lifetime"},
+		{"repeated cpu", "", "", "platinum: {cpu: 2, cpu: 4}", "cpu"},
+		{"repeated unknown key", "", "", "platinum: {x-note: a, x-note: b}", "repeated"},
+	}
+	for _, s := range settings {
+		for _, source := range []string{"env", "user", "repo"} {
+			if source == "env" && s.env == "" {
+				continue // no environment value makes this setting invalid (any string is a template; YAML-only shapes)
+			}
+			t.Run(s.name+"/"+source, func(t *testing.T) {
+				fake := newFakePlatinum(t)
+				newTestBackend(t, fake)
+				repo := tempGitRepo(t)
+				t.Chdir(repo)
+				t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+				t.Setenv("CRABBOX_CONFIG", "")
+				dir, err := os.UserConfigDir()
+				if err != nil {
+					t.Fatal(err)
+				}
+				userConfig := filepath.Join(dir, "crabbox", "config.yaml")
+				if err := os.MkdirAll(filepath.Dir(userConfig), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(userConfig) })
+				var out strings.Builder
+				app := core.App{Stdout: &out, Stderr: &out}
+				run := func(args ...string) error {
+					t.Helper()
+					out.Reset()
+					return app.Run(context.Background(), args)
+				}
+				if err := run("run", "--provider", "platinum", "--keep", "--slug", "kept-sz", "--no-sync", "--", "true"); err != nil {
+					t.Fatalf("creating the retained sandbox: %v\n%s", err, out.String())
+				}
+				switch source {
+				case "env":
+					t.Setenv(s.env, s.envValue)
+				case "user":
+					if err := os.WriteFile(userConfig, []byte(s.file+"\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "repo":
+					if err := os.WriteFile(filepath.Join(repo, ".crabbox.yaml"), []byte(s.file+"\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fake.mu.Lock()
+				created := len(fake.created)
+				fake.mu.Unlock()
+				if err := run("run", "--provider", "platinum", "--no-sync", "--", "true"); err == nil || core.ExitCodeForError(err, 0) != 2 || !strings.Contains(strings.ToLower(err.Error()), s.mentions) {
+					t.Fatalf("run accepted the invalid %s from %s: err=%v\n%s", s.name, source, err, out.String())
+				}
+				fake.mu.Lock()
+				createdAfter := len(fake.created)
+				fake.mu.Unlock()
+				if createdAfter != created {
+					t.Fatalf("run with an invalid %s from %s reached the create API", s.name, source)
+				}
+				for _, args := range [][]string{
+					{"list", "--provider", "platinum"},
+					{"status", "--provider", "platinum", "--id", "kept-sz"},
+					{"doctor", "--provider", "platinum"},
+					{"cleanup", "--provider", "platinum"},
+					{"stop", "--provider", "platinum", "--id", "kept-sz"},
+				} {
+					if err := run(args...); err != nil {
+						t.Fatalf("%v with an invalid %s from %s: %v\n%s", args, s.name, source, err, out.String())
+					}
+				}
+				fake.mu.Lock()
+				deleted := len(fake.deleted)
+				fake.mu.Unlock()
+				if deleted != 1 {
+					t.Fatalf("stop deleted %d sandboxes, want 1", deleted)
+				}
+			})
+		}
 	}
 }

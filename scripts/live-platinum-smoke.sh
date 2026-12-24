@@ -60,9 +60,7 @@ classify_and_exit() {
 
 # The CLI closes every Platinum API error with a fixed trailer, "(platinum status=<NNN> code=<code>)". Status and
 # code are read only from the last trailer on the provider-error line, never from the message before it or the
-# guidance after it. 429 (rate limits, in-flight caps), 402 (usage limits) and 503 with code capacity are quota;
-# 401 and 403 are authentication; any other answer is a diagnostic failure. Only output with no API answer
-# (configuration, DNS, TLS, connection errors) is matched by phrase, with sandbox, lease and process ids removed.
+# guidance after it.
 provider_trailer_re='\(platinum status=[0-9]{3} code=[a-z0-9_]*\)'
 
 provider_answer() {
@@ -78,14 +76,33 @@ provider_answer() {
   fi
 }
 
-classify_failure() {
-  local output="$1"
-  local reason="$2"
+# Every failure is classified by its phase first and by the provider trailer second:
+#
+#   phase       when                                               provider trailer          no provider trailer
+#   preflight   nothing allocated yet: endpoint, doctor, and an    429, 402, 503 capacity:   phrase table below (the
+#               initial run that ends before "provisioning"        quota_blocked; 401, 403:  only phase that reads
+#                                                                  environment_blocked;      phrases)
+#                                                                  any other: diagnostic_only
+#   allocation  an initial run from "provisioning", or a reuse     same as preflight         diagnostic_only
+#               run, until the workload handle is reported
+#   workload    a run after "platinum workload started handle="    same as preflight         diagnostic_only
+#               (a workload exit, or a timeout, is <step>_workload_failed, diagnostic_only, before the trailer)
+#   teardown    stop, inventory and absence checks                 diagnostic_only           diagnostic_only
+#
+# Once anything may be allocated, output without an API answer (connection refused, EOF, TLS, a lost handle) is a
+# diagnostic failure with a nonzero exit: only an explicit provider answer can mark a later failure as blocked.
+classify_phase_failure() {
+  local phase="$1"
+  local output="$2"
+  local reason="$3"
   local status=""
   local code=""
   local text
   print_debug_detail "$output"
-  read -r status code <<<"$(provider_answer "$output")" || true
+  if [[ "$phase" != teardown ]]; then
+    read -r status code <<<"$(provider_answer "$output")" || true
+  fi
+  printf 'failure_phase=%s provider_answer=%s\n' "$phase" "${status:+$status:$code}"
   if [[ -n "$status" ]]; then
     case "$status:$code" in
       429:* | 402:* | 503:capacity) classify_and_exit quota_blocked "$reason" ;;
@@ -93,6 +110,10 @@ classify_failure() {
     esac
     classify_and_exit diagnostic_only "$reason"
   fi
+  if [[ "$phase" != preflight ]]; then
+    classify_and_exit diagnostic_only "$reason"
+  fi
+  # Preflight only: no API answer, so match the output by phrase, with sandbox, lease and process ids removed.
   text="$(sed -E 's/(pt_)?(sbx|p)_[A-Za-z0-9]+//g; s/(lease|slug|sandbox|handle)=[^ ]*//g' <<<"$output")"
   if grep -Eiq 'quota|capacity|admission|rate limit|too many requests|insufficient|limit exceeded' <<<"$text"; then
     classify_and_exit quota_blocked "$reason"
@@ -126,10 +147,6 @@ print_debug_detail() {
 # timeout means that only when the CLI also printed "platinum workload started handle=...", which the adapter writes
 # once Platinum returns the process handle: commandMs alone is not proof, because the runner times the bounded
 # process-start request together with the command, so a start deadline without a handle also has commandMs > 0.
-# Either workload case is a diagnostic failure, whatever phrases the workload printed. Any other errorKind
-# (provider-error, canceled) has no workload exit, for example a 429 on the process start, so the provider error
-# is classified as usual. After the run summary line, only the CLI's own "run failed" line is classified, never
-# the workload's output; before it, no workload output exists.
 run_error_kind() {
   local record
   record="$(grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true)"
@@ -138,20 +155,38 @@ run_error_kind() {
   fi
 }
 
+# The phase a failed run reached (see classify_phase_failure).
+run_phase() {
+  local output="$1"
+  local step="$2"
+  if grep -q '^platinum workload started handle=' <<<"$output"; then
+    printf 'workload\n'
+  elif [[ "$step" == initial && ${#sandbox_ids[@]} -eq 0 ]] && ! grep -q '^provisioning provider=platinum ' <<<"$output"; then
+    printf 'preflight\n'
+  else
+    printf 'allocation\n'
+  fi
+}
+
+# A workload that ran and failed is diagnostic, whatever phrases it printed. Otherwise the run's phase decides. After
+# the run summary line, only the CLI's own "run failed" line is classified, never the workload's output; before it,
+# no workload output exists.
 classify_run_failure() {
   local output="$1"
   local step="$2"
   local kind
+  local phase
   kind="$(run_error_kind "$output")"
-  if [[ "$kind" == "command-exit" ]] ||
-    { [[ "$kind" == "timeout" ]] && grep -q '^platinum workload started handle=' <<<"$output"; }; then
+  phase="$(run_phase "$output" "$step")"
+  if [[ "$kind" == "command-exit" ]] || [[ "$kind" == "timeout" && "$phase" == workload ]]; then
     print_debug_detail "$output"
+    printf 'failure_phase=workload provider_answer=\n'
     classify_and_exit diagnostic_only "${step}_workload_failed"
   fi
   if grep -q '^platinum run summary ' <<<"$output"; then
-    classify_failure "$(grep -E 'platinum run failed: ' <<<"$output" || true)" "${step}_run_failed"
+    output="$(grep -E 'platinum run failed: ' <<<"$output" || true)"
   fi
-  classify_failure "$output" "${step}_run_failed"
+  classify_phase_failure "$phase" "$output" "${step}_run_failed"
 }
 
 unexpected_failure() {
@@ -306,6 +341,19 @@ lease_claim_state() {
   return 2
 }
 
+# The one formatter for every crabbox command the smoke prints, with the same rule as the adapter's
+# platinumStopCommand: a lease claim is bound to its endpoint, so the command names the resolved endpoint with
+# --platinum-base-url whenever it is not the default. It never carries a credential (the CLI reads the key from the
+# environment, and the resolved endpoint has no userinfo or query).
+stop_command() {
+  local command
+  command="$(printf '%q stop --provider platinum' "$bin")"
+  if [[ "$api_base" != "https://api.platinum.dev" ]]; then
+    command+="$(printf ' --platinum-base-url %q' "$api_base")"
+  fi
+  printf '%s --id %q' "$command" "$1"
+}
+
 # Without a claim, crabbox stop cannot resolve the slug: name each sandbox Platinum reported, never the key.
 print_sandbox_recovery() {
   local lead="$1"
@@ -345,8 +393,8 @@ cleanup() {
       if [[ $claim_state -ne 1 ]]; then
         keep_state=1
         # Keep the isolated lease claim, or crabbox stop could no longer resolve the slug.
-        printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q CRABBOX_PLATINUM_BASE_URL=%q %q stop --provider platinum %q)\n' \
-          "$smoke_root" "$smoke_repo" "$smoke_root/state" "$api_base" "$bin" "$slug" >&2
+        printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q %s)\n' \
+          "$smoke_root" "$smoke_repo" "$smoke_root/state" "$(stop_command "$slug")" >&2
       fi
       if [[ $claim_state -eq 1 ]]; then
         print_sandbox_recovery "no lease claim exists for slug=$slug, so crabbox stop cannot resolve it"
@@ -450,7 +498,7 @@ else
 fi
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $doctor_status -ne 0 ]]; then
-  classify_failure "$doctor_output" "doctor_failed"
+  classify_phase_failure preflight "$doctor_output" "doctor_failed"
 fi
 step_passed doctor
 
@@ -532,7 +580,7 @@ fi
 step_passed exit_propagation
 
 if ! stop_and_confirm; then
-  classify_and_exit diagnostic_only "lease_cleanup_unconfirmed"
+  classify_phase_failure teardown "" "lease_cleanup_unconfirmed"
 fi
 cleanup_needed=0
 step_passed stop_confirmed

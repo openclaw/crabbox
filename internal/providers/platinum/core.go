@@ -26,8 +26,19 @@ func listPlatinumLeaseClaims() ([]core.LeaseClaim, error) {
 	return core.ListLeaseClaimsWithPrefix(leasePrefix)
 }
 
-func platinumCleanupCommand(leaseID string) string {
-	return "crabbox stop --provider " + providerName + " --id " + core.ShellQuote(leaseID)
+// platinumStopCommand is the one formatter for every crabbox command the adapter prints: the lease output's
+// cleanupCommand and the recovery in run errors. target is a lease id or slug. A lease claim is bound to its
+// endpoint, so the command names the resolved endpoint with --platinum-base-url whenever it is not the default,
+// however it was chosen (flag, environment or user config). It never carries a credential: the API key is read
+// from the environment, and a valid endpoint has no userinfo, query or fragment.
+func platinumStopCommand(baseURL, target string) string {
+	command := "crabbox stop --provider " + providerName
+	if endpoint, err := validatePlatinumBaseURL(baseURL); err == nil {
+		if standard, _ := validatePlatinumBaseURL(defaultBaseURL); endpoint != standard {
+			command += " --platinum-base-url " + core.ShellQuote(endpoint)
+		}
+	}
+	return command + " --id " + core.ShellQuote(target)
 }
 
 func sandboxIDForLease(leaseID string) string {
