@@ -191,6 +191,12 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 					}, stdout, stderr, func(handle string) {
 						fmt.Fprintf(b.rt.Stderr, "platinum workload started handle=%s\n", handle)
 					})
+					var unknown processStartUnknownError
+					if errors.As(err, &unknown) && (req.ID != "" || req.Keep || req.KeepOnFailure) {
+						err = fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the command in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
+							"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
+							err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
+					}
 					return exit.ExitCode, err
 				},
 			}, nil
@@ -482,7 +488,11 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return processExit{}, ctxErr
 		}
-		return processExit{}, err
+		var apiErr *platinumAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+			return processExit{}, err
+		}
+		return processExit{}, processStartUnknownError{cause: err}
 	}
 	if admitted != nil {
 		admitted(handle)
@@ -501,6 +511,14 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 	}
 	return exit, nil
 }
+
+// processStartUnknownError marks a process start that ended without a handle and without an explicit 4xx answer
+// (a timeout, a transport failure, a 5xx or an unreadable body): Platinum may have started the process anyway.
+type processStartUnknownError struct{ cause error }
+
+func (e processStartUnknownError) Error() string { return e.cause.Error() }
+
+func (e processStartUnknownError) Unwrap() error { return e.cause }
 
 // stopProcess kills a started process with a fresh bounded context, so it runs even after the run was cancelled.
 func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxID, handle string) {

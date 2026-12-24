@@ -58,14 +58,35 @@ classify_and_exit() {
   esac
 }
 
+# A Platinum API answer reaches the CLI output as "platinum <METHOD> <path> failed: <status> <text>: <message>
+# [<code>]". Classify it by that status and code only, never by text elsewhere on the line: a path or message can
+# contain unrelated numbers and words (a sandbox id with 429 in it). 429 (rate limits, in-flight caps), 402 (usage
+# limits) and 503 with code capacity are quota; 401 and 403 are authentication; any other answer is a diagnostic
+# failure. Only output with no API answer (configuration, DNS, TLS, connection errors) is matched by phrase, with
+# sandbox, lease and process ids removed first.
 classify_failure() {
   local output="$1"
   local reason="$2"
+  local answer
+  local status
+  local code
+  local text
   print_debug_detail "$output"
-  if grep -Eiq 'quota|capacity|admission|rate limit|too many requests|429|insufficient|limit exceeded' <<<"$output"; then
+  answer="$(grep -oE 'platinum [A-Z]+ /[^ ]* failed: [0-9]{3} .*' <<<"$output" | tail -n 1 || true)"
+  if [[ -n "$answer" ]]; then
+    status="$(sed -E 's#^platinum [A-Z]+ /[^ ]* failed: ([0-9]{3}) .*#\1#' <<<"$answer")"
+    code="$(grep -oE '\[[a-z0-9_]+\]$' <<<"$answer" | tr -d '[]' || true)"
+    case "$status:$code" in
+      429:* | 402:* | 503:capacity) classify_and_exit quota_blocked "$reason" ;;
+      401:* | 403:*) classify_and_exit environment_blocked "$reason" ;;
+    esac
+    classify_and_exit diagnostic_only "$reason"
+  fi
+  text="$(sed -E 's/(pt_)?(sbx|p)_[A-Za-z0-9]+//g; s/(lease|slug|sandbox|handle)=[^ ]*//g' <<<"$output")"
+  if grep -Eiq 'quota|capacity|admission|rate limit|too many requests|insufficient|limit exceeded' <<<"$text"; then
     classify_and_exit quota_blocked "$reason"
   fi
-  if grep -Eiq 'api key|unauthorized|forbidden|connection refused|no such host|timeout|timed out|TLS|x509|certificate|authentication|permission denied' <<<"$output"; then
+  if grep -Eiq 'api key|unauthorized|forbidden|connection refused|no such host|timeout|timed out|TLS|x509|certificate|authentication|permission denied' <<<"$text"; then
     classify_and_exit environment_blocked "$reason"
   fi
   classify_and_exit diagnostic_only "$reason"

@@ -173,7 +173,15 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    and keep their exit code. When the stream connection ends early, Crabbox reconnects at the last
    byte offset, so output is neither repeated nor skipped. If Platinum's
    256 KiB output buffer overflowed before Crabbox read it, Crabbox prints how
-   many bytes were dropped. Cancelling the run stops the remote process.
+   many bytes were dropped. Cancelling the run stops the remote process. One case
+   is an exception: when the process-start request itself times out or fails in transport (or gets a
+   5xx), Platinum may have started the process without returning its handle, so
+   Crabbox cannot stop it. A one-shot sandbox is deleted as usual. For a
+   retained sandbox, the error says the start outcome is unknown, names the
+   lease, slug and sandbox, and gives the recovery: `crabbox stop --provider
+   platinum <slug>`, or list the sandbox's processes with
+   `GET /v1/sandboxes/<id>/processes` and stop the running one with
+   `DELETE /v1/sandboxes/<id>/processes/<handle>`.
 6. One-shot sandboxes are deleted after `run` unless `--keep` is set. Retained
    sandboxes can be reused with `--id` and later removed with `stop`. Process
    and file calls pass `resume=true`, so a sandbox that was stopped in the
@@ -240,8 +248,10 @@ its arguments. Each completed stage prints `step=<name> status=pass`.
 The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. Authentication, DNS, TLS, and
 connectivity failures before a command runs are also classified as environment
-blocked. Quota, capacity, admission, and rate-limit failures are classified
-separately. A failed run is judged by its `--timing-json` record: when the
+blocked. A Platinum API answer is classified by its HTTP status and error code
+only: 429, 402 and 503 `capacity` are `quota_blocked`, 401 and 403 are
+`environment_blocked`, and any other answer is `diagnostic_only` with a nonzero
+exit, whatever else its message or request path contains. A failed run is judged by its `--timing-json` record: when the
 workload ran and failed (`errorKind` `command-exit`, or `timeout` after the CLI
 printed `platinum workload started handle=...`), the run is classified
 `diagnostic_only` and exits nonzero, whatever the command printed. A failure

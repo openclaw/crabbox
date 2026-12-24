@@ -27,6 +27,7 @@ type fakeCommandResult struct {
 	exitCode       int
 	signal         int
 	timedOut       bool
+	startStatus    int
 }
 
 type fakeSandbox struct {
@@ -268,6 +269,10 @@ func (f *fakePlatinum) startProcess(w http.ResponseWriter, r *http.Request, id s
 	result := fakeCommandResult{}
 	if onCommand != nil {
 		result = onCommand(source, req)
+	}
+	if result.startStatus != 0 {
+		writeFakeError(w, result.startStatus, "process limit reached", "rate_limited")
+		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

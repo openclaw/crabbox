@@ -135,6 +135,12 @@ case "$1" in
         printf 'platinum run exited 1\\n' >&2
         exit 1
       fi
+      if [[ -n "\${FAKE_CRABBOX_REUSE_START_ANSWER:-}" ]]; then
+        printf 'platinum run summary sync=120ms command=30ms total=0.4s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_01AB429CD","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
+        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_01AB429CD/processes?resume=true failed: %s\\n' "\${FAKE_CRABBOX_REUSE_START_ANSWER}" >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_ADMISSION:-0}" == "1" ]]; then
         printf 'sync complete in 120ms\\n' >&2
         printf 'platinum run summary sync=120ms command=30ms total=0.4s exit=1\\n' >&2
@@ -771,6 +777,23 @@ test("pins sync delete for its own runs against a caller's CRABBOX_SYNC_DELETE=f
 	assert.ok(seen.length > 0);
 	for (const line of seen) assert.match(line, / sync_delete=true /);
 });
+
+for (const [name, answer, classification, status] of [
+	["a 503 whose path and message contain quota-like text", "503 Service Unavailable: quota service unreachable after 429 retries, rate limit capacity insufficient [unavailable]", "diagnostic_only", 1],
+	["a 503 with code capacity", "503 Service Unavailable: no capacity for this template [capacity]", "quota_blocked", 0],
+	["a 402 usage limit", "402 Payment Required: usage limit exceeded [usage_limit_exceeded]", "quota_blocked", 0],
+	["a 500", "500 Internal Server Error: guest agent restarted [internal]", "diagnostic_only", 1],
+]) {
+	test(`classifies ${name} on the process start by its status and code`, () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_REUSE_START_ANSWER: answer });
+
+		assert.equal(result.status, status, result.stdout + result.stderr);
+		assert.match(result.stdout, new RegExp(`^classification=${classification} reason=reuse_run_failed$`, "m"));
+		assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+		assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	});
+}
 
 test("keeps a reuse failure before the workload an environment blocker and still tears down", () => {
 	const fake = setupFakeCrabbox();

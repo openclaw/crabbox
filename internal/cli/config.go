@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -2439,11 +2440,12 @@ func readFileConfig(path string) (fileConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, Exit(2, "parse config %s: %v", path, err)
 	}
-	notePlatinumSectionAlias(&cfg, data)
+	notePlatinumSectionOrigin(&cfg, data)
 	return cfg, nil
 }
 
-func writeUserFileConfig(cfg fileConfig) (string, error) {
+// writeUserFileConfig writes the user config; warnings, when given, receive notes about sections it did not write.
+func writeUserFileConfig(cfg fileConfig, warnings ...io.Writer) (string, error) {
 	path := writableConfigPath()
 	if path == "" {
 		return "", Exit(2, "user config directory is unavailable")
@@ -2457,6 +2459,9 @@ func writeUserFileConfig(cfg fileConfig) (string, error) {
 	}
 	if err := writeUserFileConfigAtomic(path, data, replaceClaimFile, fsyncDir); err != nil {
 		return "", Exit(2, "write config %s: %v", path, err)
+	}
+	for _, w := range warnings {
+		warnUnwrittenPlatinumSection(w, cfg)
 	}
 	return path, nil
 }

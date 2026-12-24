@@ -95,7 +95,7 @@ func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 	}
 }
 
-func TestPlatinumConfigRewriteKeepsAnInvalidSectionReadable(t *testing.T) {
+func TestPlatinumConfigRewriteDropsAnInvalidSectionWithAWarning(t *testing.T) {
 	testutil.IsolateUserDirs(t)
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
@@ -136,9 +136,14 @@ func TestPlatinumConfigRewriteKeepsAnInvalidSectionReadable(t *testing.T) {
 	if err := app.Run(t.Context(), []string{"config", "set-broker", "--url", "https://broker.example.test"}); err != nil {
 		t.Fatalf("config set-broker: %v\n%s", err, out.String())
 	}
+	if !strings.Contains(out.String(), "warning: platinum: section was invalid (parse config: platinum.cpu:") || !strings.Contains(out.String(), "was not written; set it again") {
+		t.Fatalf("config set-broker dropped the invalid section without the warning:\n%s", out.String())
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "platinum") {
+		t.Fatalf("the invalid section was written back:\n%s", data)
+	}
 	showTTL("load after set-broker")
-	err = app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"})
-	if err == nil || !strings.Contains(err.Error(), "platinum.cpu:") || !strings.Contains(err.Error(), "cannot unmarshal") || core.ExitCodeForError(err, 0) != 2 {
-		t.Fatalf("Platinum after the rewrite: err=%v, want the field-specific exit 2", err)
+	if err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil {
+		t.Fatalf("Platinum after the invalid section was dropped: %v", err)
 	}
 }

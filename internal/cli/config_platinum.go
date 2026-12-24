@@ -2,7 +2,8 @@ package cli
 
 import (
 	"errors"
-	"strconv"
+	"fmt"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -23,145 +24,100 @@ type PlatinumConfig struct {
 	InputError error `sources:"runtime"`
 }
 
-// platinumFileSection decodes the platinum: section on its own: a malformed value there must not stop the rest of
-// the file from loading. The raw section is kept so a rewritten user config preserves it.
+// platinumFileSection decodes the platinum: section on its own: an invalid value there must not stop the rest of
+// the file from loading. A rewritten user config keeps the section only when it decoded and passed the value checks,
+// and it is the document's literal top-level platinum: mapping with every alias inside it. Anything else (an
+// invalid section, or one inherited through a YAML merge, an aliased key or an alias to another node) is omitted,
+// so a rewrite can never copy content from elsewhere in the file, such as a broker token it is replacing.
 type platinumFileSection struct {
 	filePlatinumConfig
-	raw       *yaml.Node
-	decodeErr error
-	// aliased marks a platinum: value that is itself an alias, so none of its content is lexically in the section.
-	aliased bool
+	line, column int
+	decodeErr    error
+	literal      bool
 }
 
 func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
-	s.raw = node
+	s.line, s.column = node.Line, node.Column
 	if err := node.Decode(&s.filePlatinumConfig); err != nil {
 		s.decodeErr = platinumFileDecodeError(node, err)
+		return nil
+	}
+	var check PlatinumConfig
+	snapshot := platinumFileSnapshot(s.filePlatinumConfig)
+	if _, err := check.applyFile(&snapshot, true); err != nil {
+		s.decodeErr = err
 	}
 	return nil
 }
 
+// IsZero makes yaml omitempty drop the section from a rewritten config unless it is literal and valid.
+func (s *platinumFileSection) IsZero() bool {
+	return s == nil || s.decodeErr != nil || !s.literal
+}
+
 func (s platinumFileSection) MarshalYAML() (any, error) {
-	if s.decodeErr != nil && s.raw != nil {
-		if s.aliased {
-			return unresolvedYAMLAlias(), nil
-		}
-		return selfContainedYAMLNode(s.raw), nil
-	}
 	return s.filePlatinumConfig, nil
 }
 
-// notePlatinumSectionAlias records whether the document's platinum: value is an alias. The decoder hands
-// UnmarshalYAML the alias target, which lies elsewhere in the file, so only the document shows this.
-func notePlatinumSectionAlias(file *fileConfig, data []byte) {
-	if file.Platinum == nil || file.Platinum.decodeErr == nil {
+// notePlatinumSectionOrigin marks the section literal when the document has a top-level platinum: key whose value
+// is the mapping the decoder read (same position) and every alias in it points inside it. The decoder resolves
+// merges and aliases before UnmarshalYAML runs, so only the document shows where the section came from.
+func notePlatinumSectionOrigin(file *fileConfig, data []byte) {
+	if file.Platinum == nil {
 		return
 	}
+	file.Platinum.literal = false
 	var doc yaml.Node
-	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 {
-		file.Platinum.aliased = true
+	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return
 	}
-	root := yamlAliasTarget(doc.Content[0])
-	if root == nil || root.Kind != yaml.MappingNode {
-		file.Platinum.aliased = true
-		return
-	}
+	root := doc.Content[0]
+	var section *yaml.Node
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == "platinum" {
-			file.Platinum.aliased = root.Content[i+1].Kind == yaml.AliasNode
+		if key := root.Content[i]; key.Kind == yaml.ScalarNode && key.Tag != "!!merge" && key.Value == "platinum" {
+			section = root.Content[i+1]
 		}
 	}
-}
-
-// selfContainedYAMLNode copies an invalid platinum: subtree so it can be written without the rest of its document,
-// and never copies anything from outside the subtree: other sections can hold credentials that a rewrite replaces.
-// Each node of the subtree is copied once, in emission order; a node reached again (through an alias to it, a
-// target shared by two aliases, or a cycle) is written as an alias to its first copy, which gets a fresh anchor.
-// An alias to a node outside the subtree is written as an empty sequence, which carries no data and keeps the
-// section invalid: it cannot decode into any Platinum field, as a key it cannot decode into a field name, and as a
-// merge value it is written as [[]], which is not a mergeable map. The copy cannot fail to serialize or to parse back.
-func selfContainedYAMLNode(root *yaml.Node) *yaml.Node {
+	if section == nil || section.Kind != yaml.MappingNode || section.Line != file.Platinum.line || section.Column != file.Platinum.column {
+		return
+	}
 	inside := map[*yaml.Node]bool{}
 	var mark func(*yaml.Node)
 	mark = func(node *yaml.Node) {
-		if node == nil || inside[node] {
+		if inside[node] {
 			return
 		}
 		inside[node] = true
-		if node.Kind == yaml.AliasNode {
-			return
-		}
 		for _, child := range node.Content {
 			mark(child)
 		}
 	}
-	mark(root)
-	target := func(node *yaml.Node) *yaml.Node {
-		if resolved := yamlAliasTarget(node); resolved != nil && inside[resolved] {
-			return resolved
-		}
-		return nil
-	}
-	visits := map[*yaml.Node]int{}
-	var count func(*yaml.Node)
-	count = func(node *yaml.Node) {
-		node = target(node)
-		if node == nil {
+	mark(section)
+	for node := range inside {
+		if node.Kind == yaml.AliasNode && !inside[node.Alias] {
 			return
 		}
-		if visits[node]++; visits[node] > 1 {
-			return
-		}
-		for _, child := range node.Content {
-			count(child)
-		}
 	}
-	count(root)
-	anchors := map[*yaml.Node]*yaml.Node{}
-	var emit func(*yaml.Node) *yaml.Node
-	emit = func(node *yaml.Node) *yaml.Node {
-		node = target(node)
-		if node == nil {
-			return unresolvedYAMLAlias()
-		}
-		if copied, ok := anchors[node]; ok {
-			return &yaml.Node{Kind: yaml.AliasNode, Value: copied.Anchor, Alias: copied}
-		}
-		copied := *node
-		copied.Anchor, copied.Alias, copied.Content = "", nil, nil
-		if visits[node] > 1 {
-			copied.Anchor = "pt" + strconv.Itoa(len(anchors)+1)
-			anchors[node] = &copied
-		}
-		for i, child := range node.Content {
-			if node.Kind == yaml.MappingNode && i%2 == 1 && target(child) == nil {
-				if key := target(node.Content[i-1]); key != nil && key.Kind == yaml.ScalarNode && (key.Tag == "!!merge" || key.Value == "<<") {
-					merge := unresolvedYAMLAlias()
-					merge.Content = []*yaml.Node{unresolvedYAMLAlias()}
-					copied.Content = append(copied.Content, merge)
-					continue
-				}
-			}
-			copied.Content = append(copied.Content, emit(child))
-		}
-		return &copied
-	}
-	return emit(root)
+	file.Platinum.literal = true
 }
 
-func yamlAliasTarget(node *yaml.Node) *yaml.Node {
-	for hops := 0; node != nil && node.Kind == yaml.AliasNode; hops++ {
-		if hops > 64 {
-			return nil
-		}
-		node = node.Alias
+// warnUnwrittenPlatinumSection tells the operator that a rewrite dropped the platinum: section.
+func warnUnwrittenPlatinumSection(w io.Writer, file fileConfig) {
+	if w == nil || file.Platinum == nil || !file.Platinum.IsZero() {
+		return
 	}
-	return node
+	if file.Platinum.decodeErr != nil {
+		fmt.Fprintf(w, "warning: platinum: section was invalid (%v) and was not written; set it again\n", file.Platinum.decodeErr)
+		return
+	}
+	fmt.Fprintln(w, "warning: platinum: section came through a YAML merge or alias rather than a literal platinum: mapping and was not written; set it again")
 }
 
-func unresolvedYAMLAlias() *yaml.Node {
-	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+func platinumFileSnapshot(file filePlatinumConfig) filePlatinumConfig {
+	if strings.TrimSpace(file.BaseURL) == "" {
+		file.BaseURL = ""
+	}
+	return file
 }
 
 func platinumFileDecodeError(node *yaml.Node, err error) error {
@@ -196,10 +152,7 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 		deferPlatinumInputError(cfg, file.decodeErr)
 		return nil
 	}
-	snapshot := file.filePlatinumConfig
-	if strings.TrimSpace(snapshot.BaseURL) == "" {
-		snapshot.BaseURL = ""
-	}
+	snapshot := platinumFileSnapshot(file.filePlatinumConfig)
 	applied, err := cfg.Platinum.applyFile(&snapshot, trusted)
 	recordConfigInput(cfg, "platinum", source, applied.InputAccepted)
 	deferPlatinumInputError(cfg, err)

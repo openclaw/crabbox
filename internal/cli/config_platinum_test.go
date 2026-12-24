@@ -9,21 +9,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestPlatinumFileSectionDefersErrorsAndRoundTrips(t *testing.T) {
+func readPlatinumTestConfig(t *testing.T, source string) (fileConfig, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := readFileConfig(path)
+	if err != nil {
+		t.Fatalf("a platinum section stopped the file from loading: %v", err)
+	}
+	return file, path
+}
+
+func TestPlatinumFileSectionDefersErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name, section, want, rewritten string
+		name, section, want string
 	}{
-		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: line 2: cannot unmarshal !!str `abc` into int", "cpu: abc"},
-		{"shape", "oops", "parse config: platinum: line 2: cannot unmarshal !!str `oops`", "platinum: oops"},
-		{"value", "{template: py313, cpu: -1}", "platinum cpu must be non-negative", "cpu: -1"},
-		{"valid", "{template: py313, cpu: 2}", "", "cpu: 2"},
+		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: line 2: cannot unmarshal !!str `abc` into int"},
+		{"shape", "oops", "parse config: platinum: line 2: cannot unmarshal !!str `oops`"},
+		{"value", "{template: py313, cpu: -1}", "platinum cpu must be non-negative"},
+		{"valid", "{template: py313, cpu: 2}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := "ttl: 45m\nplatinum: " + tc.section + "\nidleTimeout: 12m\n"
-			var file fileConfig
-			if err := yaml.Unmarshal([]byte(source), &file); err != nil {
-				t.Fatalf("a platinum section stopped the file from decoding: %v", err)
-			}
+			file, _ := readPlatinumTestConfig(t, "ttl: 45m\nplatinum: "+tc.section+"\nidleTimeout: 12m\n")
 			if file.TTL != "45m" || file.IdleTimeout != "12m" || file.Platinum == nil {
 				t.Fatalf("rest of the file lost: ttl=%q idle=%q platinum=%v", file.TTL, file.IdleTimeout, file.Platinum)
 			}
@@ -38,17 +47,6 @@ func TestPlatinumFileSectionDefersErrorsAndRoundTrips(t *testing.T) {
 			} else if cfg.Platinum.InputError == nil || !strings.Contains(cfg.Platinum.InputError.Error(), tc.want) || ExitCodeForError(cfg.Platinum.InputError, 0) != 2 {
 				t.Fatalf("deferred error=%v, want exit 2 %q", cfg.Platinum.InputError, tc.want)
 			}
-			out, err := yaml.Marshal(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var again fileConfig
-			if err := yaml.Unmarshal(out, &again); err != nil || again.Platinum == nil || !strings.Contains(string(out), tc.rewritten) {
-				t.Fatalf("platinum section not preserved by a rewrite (err %v):\n%s", err, out)
-			}
-			if (again.Platinum.decodeErr != nil) != (file.Platinum.decodeErr != nil) {
-				t.Fatalf("rewrite changed the decode outcome:\n%s", out)
-			}
 		})
 	}
 }
@@ -56,10 +54,7 @@ func TestPlatinumFileSectionDefersErrorsAndRoundTrips(t *testing.T) {
 func TestPlatinumInputErrorKeepsTheFirstFailure(t *testing.T) {
 	t.Setenv("CRABBOX_PLATINUM_CPU", "")
 	t.Setenv("CRABBOX_PLATINUM_RAM_MB", "abc")
-	var file fileConfig
-	if err := yaml.Unmarshal([]byte("platinum: {cpu: -1}\n"), &file); err != nil {
-		t.Fatal(err)
-	}
+	file, _ := readPlatinumTestConfig(t, "platinum: {cpu: -1}\n")
 	cfg := baseConfig()
 	if err := applyFileConfig(&cfg, file); err != nil {
 		t.Fatal(err)
@@ -72,37 +67,44 @@ func TestPlatinumInputErrorKeepsTheFirstFailure(t *testing.T) {
 	}
 }
 
-func TestPlatinumRawSectionRewriteIsSelfContained(t *testing.T) {
+func TestPlatinumRewriteWritesOnlyALiteralValidSection(t *testing.T) {
 	for _, tc := range []struct {
-		name, source, want string
+		name, source, warning, kept string
 	}{
-		{"alias to an anchor outside the section", "ttl: &duration 45m\nplatinum: {cpu: *duration}\n", "platinum.cpu:"},
-		{"merge key from outside the section", "ttl: 45m\nbase: &base {cpu: abc}\nplatinum:\n  <<: *base\n  template: py313\n", "platinum.<<:"},
-		{"alias inside the section", "ttl: 45m\nplatinum: {template: &t py313, region: *t, cpu: abc}\n", "platinum.cpu:"},
-		{"recursive alias inside the section", "ttl: 45m\nplatinum: &p {cpu: abc, self: *p}\n", "platinum.cpu:"},
-		{"recursive alias in a known field", "ttl: 45m\nplatinum: &p {cpu: *p}\n", "platinum.cpu:"},
-		{"cycle through another section", "ttl: 45m\nother: &o {deep: &d {back: *o}}\nplatinum: {cpu: *d, keep: *o}\n", "platinum.cpu:"},
-		{"cycle through the document root", "&root\nttl: 45m\nplatinum: {cpu: abc, up: *root}\n", "platinum.cpu:"},
+		{"valid literal section", "ttl: 45m\nplatinum: {template: py313, cpu: 2}\n", "", "cpu: 2"},
+		{"valid literal section with aliases inside it", "ttl: 45m\nplatinum: {template: &t py313, region: *t, cpu: &n 2, diskGb: *n}\n", "", "diskGb: 2"},
+		{"invalid type", "ttl: 45m\nplatinum: {cpu: abc}\n", "section was invalid (parse config: platinum.cpu:", ""},
+		{"invalid value", "ttl: 45m\nplatinum: {cpu: -1}\n", "section was invalid (platinum cpu must be non-negative)", ""},
+		{"valid field aliasing another section", "ttl: &t 45m\nplatinum: {template: *t}\n", "came through a YAML merge or alias", ""},
+		{"merge from another section into platinum", "ttl: 45m\nbase: &b {template: py313}\nplatinum: {<<: *b}\n", "came through a YAML merge or alias", ""},
+		{"whole section is an alias", "ttl: 45m\nbase: &b {template: py313}\nplatinum: *b\n", "came through a YAML merge or alias", ""},
+		{"root merge supplies platinum", "ttl: 45m\ndefaults: &d {platinum: {template: py313}}\n<<: *d\n", "came through a YAML merge or alias", ""},
+		{"aliased key names platinum", "ttl: 45m\nx-name: &k platinum\n*k : {template: py313}\n", "came through a YAML merge or alias", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var file fileConfig
-			if err := yaml.Unmarshal([]byte(tc.source), &file); err != nil || file.Platinum == nil || file.Platinum.decodeErr == nil {
-				t.Fatalf("decode: err=%v section=%#v", err, file.Platinum)
+			file, path := readPlatinumTestConfig(t, tc.source)
+			if file.Platinum == nil {
+				t.Fatalf("the platinum section was not decoded from:\n%s", tc.source)
 			}
-			text := string(tc.source)
-			for round := 1; round <= 2; round++ {
-				out, err := yaml.Marshal(file)
-				if err != nil {
-					t.Fatalf("rewrite %d of\n%s\nfailed: %v", round, text, err)
+			out, err := yaml.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var warning strings.Builder
+			warnUnwrittenPlatinumSection(&warning, file)
+			if tc.kept != "" {
+				if !strings.Contains(string(out), "platinum:") || !strings.Contains(string(out), tc.kept) || warning.Len() != 0 {
+					t.Fatalf("valid literal section not kept (warning %q):\n%s", warning.String(), out)
 				}
-				var again fileConfig
-				if err := yaml.Unmarshal(out, &again); err != nil {
-					t.Fatalf("rewrite %d does not load: %v\n%s", round, err, out)
-				}
-				if again.TTL != "45m" || again.Platinum == nil || again.Platinum.decodeErr == nil || !strings.Contains(again.Platinum.decodeErr.Error(), tc.want) {
-					t.Fatalf("after rewrite %d ttl=%q section=%#v, want the deferred %q\n%s", round, again.TTL, again.Platinum, tc.want, out)
-				}
-				file, text = again, string(out)
+			} else if strings.Contains(string(out), "platinum") || !strings.Contains(warning.String(), tc.warning) || !strings.Contains(warning.String(), "was not written; set it again") {
+				t.Fatalf("section written or warning %q missing %q:\n%s", warning.String(), tc.warning, out)
+			}
+			if err := os.WriteFile(path, out, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			again, err := readFileConfig(path)
+			if err != nil || again.TTL != "45m" {
+				t.Fatalf("rewritten config does not load: err=%v ttl=%q\n%s", err, again.TTL, out)
 			}
 		})
 	}
@@ -112,19 +114,15 @@ func TestPlatinumRewriteNeverCopiesOutsideData(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
 		{"alias to the document root", "&root\nttl: 45m\nbroker: {url: https://broker.example.test, token: OLD-BROKER-TOKEN, adminToken: OLD-ADMIN-TOKEN}\nplatinum: {cpu: abc, up: *root}\n"},
 		{"field aliasing another section", "ttl: 45m\nbroker: &b {url: https://broker.example.test, token: OLD-BROKER-TOKEN}\nplatinum: {cpu: *b}\n"},
+		{"valid field aliasing a credential", "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok OLD-BROKER-TOKEN}\nplatinum: {template: *tok}\n"},
 		{"merge key from another section", "ttl: 45m\nbroker: &b {token: OLD-BROKER-TOKEN, cpu: abc}\nplatinum: {<<: *b, template: py313}\n"},
 		{"alias as a key", "ttl: 45m\nx-note: &k OLD-SECRET-KEY\nplatinum: {*k : 1, cpu: abc}\n"},
 		{"the whole section is an alias", "ttl: 45m\nbroker: &b {token: OLD-BROKER-TOKEN, cpu: abc}\nplatinum: *b\n"},
+		{"root merge carrying the broker", "ttl: 45m\nshared: &s {broker: {url: https://broker.example.test, token: OLD-BROKER-TOKEN}, platinum: {cpu: abc}}\n<<: *s\n"},
+		{"aliased platinum key", "ttl: 45m\nbroker: &b {url: https://broker.example.test, token: OLD-BROKER-TOKEN, cpu: abc}\nx-name: &k platinum\n*k : *b\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			file, err := readFileConfig(path)
-			if err != nil || file.Platinum == nil || file.Platinum.decodeErr == nil {
-				t.Fatalf("read: err=%v section=%#v", err, file.Platinum)
-			}
+			file, path := readPlatinumTestConfig(t, tc.source)
 			for round := 1; round <= 2; round++ {
 				if file.Broker != nil {
 					file.Broker.Token, file.Broker.AdminToken = "NEW-BROKER-TOKEN", "NEW-ADMIN-TOKEN"
@@ -134,16 +132,13 @@ func TestPlatinumRewriteNeverCopiesOutsideData(t *testing.T) {
 					t.Fatalf("rewrite %d: %v", round, err)
 				}
 				if strings.Contains(string(out), "OLD-") {
-					t.Fatalf("rewrite %d copied outside data into the file:\n%s", round, out)
+					t.Fatalf("rewrite %d kept outside data:\n%s", round, out)
 				}
 				if err := os.WriteFile(path, out, 0o600); err != nil {
 					t.Fatal(err)
 				}
 				if file, err = readFileConfig(path); err != nil || file.TTL != "45m" {
-					t.Fatalf("rewrite %d does not load: err=%v ttl=%q\n%s", round, err, file.TTL, out)
-				}
-				if file.Platinum == nil || file.Platinum.decodeErr == nil || !strings.Contains(file.Platinum.decodeErr.Error(), "platinum") {
-					t.Fatalf("rewrite %d made the invalid section valid:\n%s", round, out)
+					t.Fatalf("rewrite %d does not load: err=%v\n%s", round, err, out)
 				}
 			}
 		})

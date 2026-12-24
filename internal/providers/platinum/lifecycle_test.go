@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -733,5 +734,54 @@ func TestProcessStartDeadlineIsNotAnAdmittedWorkload(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "platinum workload started") {
 		t.Fatalf("a start request that never returned a handle was reported as admitted:\n%s", stderr.String())
+	}
+}
+
+func TestRetainedRunWithALostProcessHandleExplainsRecovery(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	repo := core.Repo{Name: "app", Root: t.TempDir()}
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+		t.Fatal(err)
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	leaseID := leasePrefix + sandboxID
+	b.cleanupTimeoutOverride = 100 * time.Millisecond
+	slowStart := func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'sleep' '30'" {
+			time.Sleep(400 * time.Millisecond)
+		}
+		return fakeCommandResult{}
+	}
+	fake.onCommand = slowStart
+	result, err := b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "30"}})
+	for _, want := range []string{
+		"the start outcome is unknown", "lease " + leaseID, "slug kept-crab", "sandbox " + sandboxID,
+		"`crabbox stop --provider platinum kept-crab`",
+		"GET " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes",
+		"DELETE " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes/<handle>",
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("retained run err=%v\nwant %q", err, want)
+		}
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || result.ErrorKind != core.RunErrorTimeout || result.Session == nil || !result.Session.Kept {
+		t.Fatalf("kind=%s session=%#v err=%v", result.ErrorKind, result.Session, err)
+	}
+
+	_, err = b.Run(context.Background(), core.RunRequest{Repo: repo, NoSync: true, Command: []string{"sleep", "30"}})
+	if err == nil || strings.Contains(err.Error(), "start outcome is unknown") {
+		t.Fatalf("a one-shot sandbox is deleted, so it needs no recovery hint: %v", err)
+	}
+
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'sleep' '30'" {
+			return fakeCommandResult{startStatus: http.StatusTooManyRequests}
+		}
+		return fakeCommandResult{}
+	}
+	_, err = b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "30"}})
+	if err == nil || !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "start outcome is unknown") {
+		t.Fatalf("an explicit 4xx means nothing started, so no recovery hint: %v", err)
 	}
 }
