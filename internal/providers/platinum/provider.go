@@ -53,7 +53,7 @@ func (Provider) CreationOnlyFlagNames() []string {
 }
 
 func (Provider) ValidateConfig(cfg core.Config) error {
-	return validatePlatinumConfig(cfg)
+	return validatePlatinumAccess(cfg)
 }
 
 func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, error) {

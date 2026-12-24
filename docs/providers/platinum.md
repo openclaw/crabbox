@@ -144,6 +144,11 @@ template's own size and region, and workdir `/workspace/crabbox`. The base URL
 must be absolute, must not include userinfo, query parameters, or a fragment,
 and must use HTTPS except for loopback development endpoints.
 
+`run` and `warmup` check the workdir, region and sizing. `stop`, `cleanup`,
+`list` and `status` need only the endpoint, the API key and the lease claim.
+They therefore still reach a sandbox that was created while a flag overrode an
+invalid config value, such as a relative workdir in the repo config.
+
 `--class` and `--type` are rejected; size a sandbox with `--platinum-cpu`,
 `--platinum-ram-mb`, and `--platinum-disk-gb`, or pick a template with
 `--platinum-template`. Platinum enforces its own per-sandbox and per-tier
@@ -202,8 +207,11 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    `DELETE /v1/sandboxes/<id>/processes/<handle>`. Stopping can also fail:
    when Platinum refuses the stop request (for example with a 503) or does not
    answer it, the process may still be running. A one-shot sandbox is deleted
-   as usual. For a retained sandbox, the error names the process, lease, slug
-   and sandbox, says the process may still be running, and gives the recovery:
+   as usual. The stop's own answer is printed on a separate
+   `warning: platinum could not stop process ...: stop failed: HTTP <NNN>, code <code>: ...`
+   line, so the run error keeps only the primary failure's status and code. For
+   a retained sandbox, the run error names the process, lease, slug and sandbox,
+   says the process may still be running, and gives the recovery:
    `crabbox stop --provider platinum <slug>`, or retry
    `DELETE /v1/sandboxes/<id>/processes/<handle>`.
 6. One-shot sandboxes are deleted after `run` unless `--keep` is set. Retained
@@ -273,8 +281,10 @@ The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. Authentication, DNS, TLS, and
 connectivity failures before a command runs are also classified as environment
 blocked. The CLI ends every Platinum API error with a fixed trailer,
-`(platinum status=<NNN> code=<code>)`, and the smoke classifies an API answer
-by that status and code only: 429, 402 and 503 `capacity` are `quota_blocked`, 401 and 403 are
+`(platinum status=<NNN> code=<code>)`. A run error carries only its primary
+failure's trailer; a failed cleanup step, such as a process stop, is reported on
+its own warning line without one. The smoke classifies an API answer by that
+status and code only: 429, 402 and 503 `capacity` are `quota_blocked`, 401 and 403 are
 `environment_blocked`, and any other answer is `diagnostic_only` with a nonzero
 exit, whatever else its message or request path contains. A failed run is judged by its `--timing-json` record: when the
 workload ran and failed (`errorKind` `command-exit`, or `timeout` after the CLI

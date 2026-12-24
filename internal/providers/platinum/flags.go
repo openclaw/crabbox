@@ -27,14 +27,25 @@ func ApplyPlatinumProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 	if ok, err := core.ApplyProviderConfigFlags[core.PlatinumConfigFlagValues](cfg, fs, values, &cfg.Platinum, providerName); !ok || err != nil {
 		return err
 	}
-	return validatePlatinumConfig(*cfg)
+	return validatePlatinumAccess(*cfg)
 }
 
-func validatePlatinumConfig(cfg core.Config) error {
+// validatePlatinumAccess checks what every Platinum command needs: a valid config (a deferred input error fails
+// every Platinum command, and no flag can override it) and the endpoint. Stop, cleanup, list and status need only
+// this, the API key and the lease claim, so a sandbox setting that a run overrode with a flag, such as an invalid
+// repo-config workdir, cannot keep them from reaching a retained sandbox.
+func validatePlatinumAccess(cfg core.Config) error {
 	if err := cfg.Platinum.InputError; err != nil {
 		return err
 	}
-	if _, err := validatePlatinumBaseURL(cfg.Platinum.BaseURL); err != nil {
+	_, err := validatePlatinumBaseURL(cfg.Platinum.BaseURL)
+	return err
+}
+
+// validatePlatinumSandboxConfig also checks the settings that shape a sandbox and the commands run in it (workdir,
+// region and sizing); only run and warmup use them.
+func validatePlatinumSandboxConfig(cfg core.Config) error {
+	if err := validatePlatinumAccess(cfg); err != nil {
 		return err
 	}
 	if _, err := platinumWorkdir(cfg); err != nil {

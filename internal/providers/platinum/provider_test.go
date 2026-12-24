@@ -1,6 +1,7 @@
 package platinum
 
 import (
+	"context"
 	"flag"
 	"io"
 	"path"
@@ -104,23 +105,30 @@ func TestValidatePlatinumConfig(t *testing.T) {
 		name   string
 		mutate func(*core.Config)
 		want   string
+		// sandboxOnly: only run and warmup check it; stop, cleanup, list and status (validatePlatinumAccess) do not.
+		sandboxOnly bool
 	}{
-		{"defaults", func(*core.Config) {}, ""},
-		{"loopback http", func(c *core.Config) { c.Platinum.BaseURL = "http://127.0.0.1:8080" }, ""},
-		{"plain http", func(c *core.Config) { c.Platinum.BaseURL = "http://api.example.test" }, "must use HTTPS"},
-		{"query", func(c *core.Config) { c.Platinum.BaseURL = "https://api.example.test/?token=x" }, "must not contain userinfo"},
-		{"relative workdir", func(c *core.Config) { c.Platinum.Workdir = "work" }, "must resolve to an absolute path"},
-		{"broad workdir", func(c *core.Config) { c.Platinum.Workdir = "/workspace/" }, "too broad"},
-		{"region", func(c *core.Config) { c.Platinum.Region = "EU West" }, "lowercase letters"},
-		{"negative size", func(c *core.Config) { c.Platinum.RAMMB = -1 }, "non-negative"},
-		{"creation ttl above cap is not a release error", func(c *core.Config) { c.TTL = 25 * time.Hour }, ""},
+		{"defaults", func(*core.Config) {}, "", false},
+		{"loopback http", func(c *core.Config) { c.Platinum.BaseURL = "http://127.0.0.1:8080" }, "", false},
+		{"plain http", func(c *core.Config) { c.Platinum.BaseURL = "http://api.example.test" }, "must use HTTPS", false},
+		{"query", func(c *core.Config) { c.Platinum.BaseURL = "https://api.example.test/?token=x" }, "must not contain userinfo", false},
+		{"deferred input error", func(c *core.Config) { c.Platinum.InputError = core.Exit(2, "parse config: platinum.cpu: bad") }, "platinum.cpu", false},
+		{"relative workdir", func(c *core.Config) { c.Platinum.Workdir = "work" }, "must resolve to an absolute path", true},
+		{"broad workdir", func(c *core.Config) { c.Platinum.Workdir = "/workspace/" }, "too broad", true},
+		{"region", func(c *core.Config) { c.Platinum.Region = "EU West" }, "lowercase letters", true},
+		{"negative size", func(c *core.Config) { c.Platinum.RAMMB = -1 }, "non-negative", true},
+		{"creation ttl above cap is not a release error", func(c *core.Config) { c.TTL = 25 * time.Hour }, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
 			tc.mutate(&cfg)
-			err := validatePlatinumConfig(cfg)
+			err := validatePlatinumSandboxConfig(cfg)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Fatalf("err=%v want %q", err, tc.want)
+				t.Fatalf("run and warmup: err=%v want %q", err, tc.want)
+			}
+			err = validatePlatinumAccess(cfg)
+			if wantAccess := tc.want != "" && !tc.sandboxOnly; (err != nil) != wantAccess {
+				t.Fatalf("stop, cleanup, list and status: err=%v, want an error: %t", err, wantAccess)
 			}
 		})
 	}
@@ -183,9 +191,20 @@ func TestConfigShowSectionAndDiagnosticSecrets(t *testing.T) {
 
 func TestConfigureRejectsInvalidConfigBeforeClient(t *testing.T) {
 	cfg := testConfig()
-	cfg.Platinum.Workdir = "/"
+	cfg.Platinum.BaseURL = "http://api.example.test"
 	if _, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}); err == nil {
-		t.Fatal("Configure accepted a root workdir")
+		t.Fatal("Configure accepted a plain-HTTP endpoint")
+	}
+	// A sandbox-only setting does not stop Configure, so stop and cleanup still work; run and warmup refuse it
+	// before any API request.
+	cfg = testConfig()
+	cfg.Platinum.Workdir = "/"
+	configured, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatalf("Configure refused a root workdir that only run and warmup use: %v", err)
+	}
+	if err := configured.(*backend).Warmup(context.Background(), core.WarmupRequest{}); err == nil || !strings.Contains(err.Error(), "platinum workdir") {
+		t.Fatalf("Warmup with a root workdir: err=%v, want the workdir diagnostic", err)
 	}
 }
 

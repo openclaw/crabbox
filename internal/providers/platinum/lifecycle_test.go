@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -911,5 +912,133 @@ func TestCancelledRetainedRunWhoseStopFailsExplainsRecovery(t *testing.T) {
 				t.Fatalf("stderr=%q, want the stop warning only when the stop failed", stderr.String())
 			}
 		})
+	}
+}
+
+// TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails: the workload's output stream fails with 503 unavailable and
+// the process stop then gets 429 rate_limited. The run error must carry only the stream's provider trailer (the live
+// smoke reads the last one on the line and must classify a 503 stream failure as diagnostic_only, not a 429 quota
+// block), keep the lease recovery, and leave the stop's answer to the warning line, without a trailer. The
+// transcript is checked against testdata/stream-503-stop-429.stderr, which scripts/live-platinum-smoke.test.js
+// replays through the smoke.
+func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
+	previous := platinumStreamRetryDelay
+	platinumStreamRetryDelay = 0
+	defer func() { platinumStreamRetryDelay = previous }()
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	var stderr strings.Builder
+	b.rt.Stderr = &stderr
+	repo := core.Repo{Name: "app", Root: t.TempDir()}
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.streamStatus, fake.streamCode, fake.streamMatch = http.StatusServiceUnavailable, "unavailable", "'sleep' '600'"
+	fake.killStatus, fake.killCode = http.StatusTooManyRequests, "rate_limited"
+	fake.mu.Unlock()
+	result, err := b.Run(context.Background(), core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "600"}})
+	if err == nil {
+		t.Fatal("the run succeeded although its output stream failed")
+	}
+	// The CLI prints this error as the run's last stderr line, which the smoke reads first.
+	line := err.Error()
+	if !strings.HasPrefix(line, "platinum run failed: ") {
+		t.Fatalf("run error=%q, want the platinum run failed line", line)
+	}
+	// The live smoke's provider_trailer_re.
+	trailer := regexp.MustCompile(`\(platinum status=[0-9]{3} code=[a-z0-9_]*\)`)
+	if got := trailer.FindAllString(line, -1); len(got) != 1 || got[0] != "(platinum status=503 code=unavailable)" {
+		t.Fatalf("run error trailers=%q, want only the stream's 503 unavailable:\n%s", got, line)
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	fake.mu.Lock()
+	handle := fmt.Sprintf("p_%016d", len(fake.processes))
+	fake.mu.Unlock()
+	for _, want := range []string{"process " + handle + " may still be running in lease " + leasePrefix + sandboxID, "`crabbox stop --provider platinum kept-crab`", "/v1/sandboxes/" + sandboxID + "/processes/" + handle} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("run error lacks %q:\n%s", want, line)
+		}
+	}
+	transcript := ""
+	for _, l := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(l, "platinum workload started handle=") || strings.HasPrefix(l, "warning: platinum could not stop process") {
+			transcript += l + "\n"
+		}
+	}
+	if !strings.Contains(transcript, "warning: platinum could not stop process "+handle+" in sandbox "+sandboxID+": stop failed: HTTP 429, code rate_limited: ") || trailer.MatchString(transcript) {
+		t.Fatalf("stop warning must give the 429 without a provider trailer:\n%s", transcript)
+	}
+	transcript = strings.ReplaceAll(transcript+line+"\n", fake.server.URL, defaultBaseURL)
+	golden := filepath.Join("testdata", "stream-503-stop-429.stderr")
+	if os.Getenv("PLATINUM_UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(golden, []byte(transcript), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil || string(want) != transcript {
+		t.Fatalf("transcript differs from %s (err %v; PLATINUM_UPDATE_GOLDEN=1 rewrites it):\n%s", golden, err, transcript)
+	}
+	if result.ErrorKind != core.RunErrorProvider {
+		t.Fatalf("errorKind=%s, want %s", result.ErrorKind, core.RunErrorProvider)
+	}
+}
+
+// TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings: a kept sandbox created while flags overrode an
+// invalid repo-config workdir and region can still be listed, inspected, stopped and cleaned up with the repo config
+// unchanged. Those commands need only the endpoint, the API key and the claim; run still refuses the invalid
+// workdir when no flag overrides it.
+func TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings(t *testing.T) {
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	repo := tempGitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".crabbox.yaml"), []byte("platinum:\n  workdir: app\n  region: EU West\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+	var cwd []string
+	fake.onCommand = func(source string, req processRequest) fakeCommandResult {
+		if source == "exec 'true'" {
+			cwd = append(cwd, req.Cwd)
+		}
+		return fakeCommandResult{}
+	}
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return app.Run(context.Background(), args)
+	}
+	if err := run("run", "--provider", "platinum", "--keep", "--slug", "kept-wd", "--platinum-workdir", "/workspace/app", "--platinum-region", "eu-west", "--no-sync", "--", "true"); err != nil {
+		t.Fatalf("run with flag overrides: %v\n%s", err, out.String())
+	}
+	if len(cwd) != 1 || cwd[0] != "/workspace/app" {
+		t.Fatalf("workload cwd=%q, want the --platinum-workdir override", cwd)
+	}
+	if err := run("run", "--provider", "platinum", "--id", "kept-wd", "--no-sync", "--", "true"); err == nil || !strings.Contains(err.Error(), "platinum workdir") {
+		t.Fatalf("run without the override: err=%v, want the workdir diagnostic\n%s", err, out.String())
+	}
+	for _, args := range [][]string{
+		{"list", "--provider", "platinum"},
+		{"status", "--provider", "platinum", "--id", "kept-wd"},
+		{"cleanup", "--provider", "platinum"},
+		{"stop", "--provider", "platinum", "kept-wd"},
+	} {
+		if err := run(args...); err != nil {
+			t.Fatalf("%v with workdir: app and region: EU West in the repo config: %v\n%s", args, err, out.String())
+		}
+	}
+	sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != sandboxID {
+		t.Fatalf("stop did not delete the kept sandbox: deleted=%v", deleted)
+	}
+	if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+		t.Fatalf("claim retained after stop: %#v", claims)
 	}
 }

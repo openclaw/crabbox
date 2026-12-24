@@ -81,7 +81,12 @@ type fakePlatinum struct {
 	// killStatus, when set, answers every process DELETE with this status (and killCode) instead of stopping it.
 	killStatus int
 	killCode   string
-	failGets   int
+	// streamStatus, when set, answers the output stream of every process whose command contains streamMatch with
+	// this status and streamCode.
+	streamStatus int
+	streamCode   string
+	streamMatch  string
+	failGets     int
 }
 
 func newFakePlatinum(t *testing.T) *fakePlatinum {
@@ -309,7 +314,15 @@ func (f *fakePlatinum) stream(w http.ResponseWriter, r *http.Request, handle str
 	}
 	hang := f.hangStreams
 	started := f.streamStarted
+	streamStatus, streamCode := f.streamStatus, f.streamCode
+	if proc == nil || len(proc.req.Cmd) == 0 || !strings.Contains(proc.req.Cmd[len(proc.req.Cmd)-1], f.streamMatch) {
+		streamStatus = 0
+	}
 	f.mu.Unlock()
+	if streamStatus != 0 {
+		writeFakeError(w, streamStatus, "process output unavailable", streamCode)
+		return
+	}
 	if proc == nil {
 		writeFakeError(w, http.StatusNotFound, "no such process in this sandbox", platinumProcessMissing)
 		return

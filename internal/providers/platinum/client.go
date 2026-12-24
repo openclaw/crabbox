@@ -114,7 +114,9 @@ type processExit struct {
 type platinumAPIError struct {
 	StatusCode int
 	Code       string
-	err        error
+	// Message is the provider's message, whitespace-collapsed and with the API key redacted.
+	Message string
+	err     error
 }
 
 func (e *platinumAPIError) Error() string { return e.err.Error() }
@@ -531,6 +533,7 @@ func (c *platinumClient) apiError(method, apiPath string, resp *http.Response) e
 	return &platinumAPIError{
 		StatusCode: resp.StatusCode,
 		Code:       code,
+		Message:    msg,
 		err:        core.Exit(5, "platinum %s %s failed: %s: %s (platinum status=%d code=%s)", method, apiPath, resp.Status, msg, resp.StatusCode, platinumErrorCodeToken(code)),
 	}
 }

@@ -81,7 +81,7 @@ func (b *backend) Warmup(ctx context.Context, req core.WarmupRequest) error {
 	if req.Options.Tailscale.Enabled {
 		return core.Exit(2, "provider=platinum is delegated-run only and does not support Tailscale options")
 	}
-	if err := validatePlatinumConfig(b.cfg); err != nil {
+	if err := validatePlatinumSandboxConfig(b.cfg); err != nil {
 		return err
 	}
 	started := core.ClockNow(b.rt.Clock)
@@ -146,7 +146,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 			if workdirErr != nil {
 				return workdirErr
 			}
-			if err := validatePlatinumConfig(b.cfg); err != nil {
+			if err := validatePlatinumSandboxConfig(b.cfg); err != nil {
 				return err
 			}
 			var err error
@@ -391,7 +391,7 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 }
 
 func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo core.Repo, reclaim bool, requestedSlug string) (string, string, string, func(), error) {
-	if err := validatePlatinumConfig(b.cfg); err != nil {
+	if err := validatePlatinumSandboxConfig(b.cfg); err != nil {
 		return "", "", "", nil, err
 	}
 	ttlSeconds, err := platinumSandboxTTLSeconds(b.cfg)
@@ -559,15 +559,26 @@ func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxI
 	if killErr == nil || errors.As(killErr, &apiErr) && apiErr.Code == platinumProcessMissing {
 		return nil
 	}
-	fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: %v\n", handle, sandboxID, killErr)
+	fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: stop failed: %s\n", handle, sandboxID, platinumStopFailure(killErr))
 	return killErr
 }
 
+// platinumStopFailure describes a failed process stop for its warning line, without the "(platinum status=…
+// code=…)" trailer: that trailer belongs only to the run's primary failure, which tools read from the run error.
+func platinumStopFailure(err error) string {
+	var apiErr *platinumAPIError
+	if errors.As(err, &apiErr) {
+		return fmt.Sprintf("HTTP %d, code %s: %s", apiErr.StatusCode, platinumErrorCodeToken(apiErr.Code), apiErr.Message)
+	}
+	return err.Error()
+}
+
 // stopAfter stops a process Crabbox no longer waits for and returns cause; when Platinum does not confirm the stop,
-// the error also says the process may still be running (errors.Is still matches cause).
+// the error also says the process may still be running (errors.Is still matches cause). The stop's own response is
+// only in stopProcess's warning line, so the error keeps cause's status and code as its only provider trailer.
 func (b *backend) stopAfter(ctx context.Context, api *platinumClient, sandboxID, handle string, cause error) error {
-	if stopErr := b.stopProcess(ctx, api, sandboxID, handle); stopErr != nil {
-		return processStopFailedError{cause: cause, handle: handle, detail: stopErr.Error()}
+	if b.stopProcess(ctx, api, sandboxID, handle) != nil {
+		return processStopFailedError{cause: cause, handle: handle}
 	}
 	return cause
 }
@@ -577,11 +588,10 @@ func (b *backend) stopAfter(ctx context.Context, api *platinumClient, sandboxID,
 type processStopFailedError struct {
 	cause  error
 	handle string
-	detail string
 }
 
 func (e processStopFailedError) Error() string {
-	return e.cause.Error() + " (stopping process " + e.handle + " failed: " + e.detail + ")"
+	return e.cause.Error() + "; stopping process " + e.handle + " was not confirmed (see the warning above)"
 }
 
 func (e processStopFailedError) Unwrap() error { return e.cause }

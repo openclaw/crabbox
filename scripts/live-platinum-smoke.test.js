@@ -148,6 +148,13 @@ case "$1" in
         printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached (platinum status=429 code=rate_limited)\\n' >&2
         exit 1
       fi
+      if [[ -n "\${FAKE_CRABBOX_REUSE_RUN_STDERR_FILE:-}" ]]; then
+        printf 'sync complete in 120ms\\n' >&2
+        printf 'platinum run summary sync=120ms command=2.1s total=2.5s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
+        cat "\${FAKE_CRABBOX_REUSE_RUN_STDERR_FILE}" >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_TRANSPORT:-0}" == "1" ]]; then
         printf 'platinum GET /v1/auth/me: dial tcp: connection refused\\n' >&2
         exit 1
@@ -758,6 +765,20 @@ for (const step of ["initial", "reuse"]) {
 		assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 	});
 }
+
+test("keeps a 503 stream failure diagnostic when the process stop then gets a 429", () => {
+	// The CLI's own stderr for this case, from TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails.
+	const transcript = path.join(repoRoot, "internal/providers/platinum/testdata/stream-503-stop-429.stderr");
+	assert.match(fs.readFileSync(transcript, "utf8"), /stop failed: HTTP 429, code rate_limited/);
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_REUSE_RUN_STDERR_FILE: transcript });
+
+	assert.notEqual(result.status, 0, result.stdout + result.stderr);
+	assert.match(result.stdout, /^classification=diagnostic_only reason=reuse_run_failed$/m);
+	assert.doesNotMatch(result.stdout, /quota_blocked/);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+});
 
 test("reports a workload that timed out after it started as a workload failure", () => {
 	const fake = setupFakeCrabbox();
