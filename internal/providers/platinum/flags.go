@@ -32,6 +32,9 @@ func ApplyPlatinumProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 }
 
 func validatePlatinumConfig(cfg core.Config) error {
+	if err := cfg.Platinum.EnvironmentError; err != nil {
+		return err
+	}
 	if _, err := validatePlatinumBaseURL(cfg.Platinum.BaseURL); err != nil {
 		return err
 	}
@@ -79,16 +82,19 @@ func platinumWorkdir(cfg core.Config) (string, error) {
 	return clean, nil
 }
 
+// Rounded down and never raised to Platinum's minimum, so ttl_seconds stays within the clamped lease lifetime.
 func platinumSandboxTTLSeconds(cfg core.Config) (int, error) {
 	ttl := cfg.TTL
 	if ttl <= 0 {
-		ttl = 90 * time.Minute
+		ttl = min(core.BaseConfig().TTL, core.EffectiveMaxTTL(cfg))
 	}
 	if ttl > maxSandboxTTL {
 		return 0, core.Exit(2, "platinum sandbox lifetime must not exceed %d seconds (24 hours); lower --ttl", int(maxSandboxTTL/time.Second))
 	}
-	if ttl < minSandboxTTL {
-		ttl = minSandboxTTL
+	seconds := int(ttl / time.Second)
+	if seconds < int(minSandboxTTL/time.Second) {
+		return 0, core.Exit(2, "platinum sandbox lifetime %s is below Platinum's %d-second minimum; set --ttl and maxTTL (CRABBOX_MAX_TTL) to at least %s",
+			ttl, int(minSandboxTTL/time.Second), minSandboxTTL)
 	}
-	return int((ttl + time.Second - 1) / time.Second), nil
+	return seconds, nil
 }

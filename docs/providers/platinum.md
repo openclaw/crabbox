@@ -140,8 +140,10 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    `ttl_seconds` set from Crabbox's TTL. Platinum deletes the sandbox at the end
    of that hard lifetime, whatever its state
    ([auto-stop and cleanup](https://www.platinum.dev/docs/sandboxes-auto-stop)).
-   The lifetime must be 24 hours or less; shorter values are raised to 60
-   seconds.
+   `ttl_seconds` is the lease lifetime after the `maxTTL` clamp, rounded down to
+   whole seconds, so it never exceeds that ceiling. Platinum accepts 60 seconds
+   to 24 hours; a lifetime outside that range (for example with
+   `CRABBOX_MAX_TTL=30s`) is refused before anything is allocated.
 2. The create request carries Crabbox ownership metadata: provider, API
    endpoint scope, a random ownership token, repo marker, and pond. Platinum
    cannot change metadata after create, so the lease ID derives from the sandbox
@@ -233,6 +235,13 @@ connectivity failures are also classified as environment blocked. Quota,
 capacity, admission, and rate-limit failures are classified separately. A
 successful live proof prints `classification=live_platinum_smoke_passed`.
 
+If the create request was sent but the CLI never received a sandbox ID (for
+example, a lost or timed-out response), the run is classified
+`create_outcome_unknown` rather than environment blocked. The smoke then lists
+the API for live sandboxes named `crabbox-<slug>-*` (its repository directory is
+named after the slug) and reports teardown as failed or unconfirmed, naming
+each sandbox it finds and how to delete it.
+
 If the smoke is interrupted, remove the sandbox with
 `crabbox stop --provider platinum <slug>`. Every sandbox it creates also carries
 the 30-minute default TTL, after which Platinum deletes it.
@@ -246,7 +255,8 @@ the 30-minute default TTL, after which Platinum deletes it.
   rejected, including script injection, fresh PR hydration, full rsync, env
   helpers, output capture artifacts, downloads, artifact globs, emitted proof
   bundles, and `--stop-after`.
-- Sandbox lifetimes above 24 hours are rejected; lower `--ttl`.
+- Sandbox lifetimes outside Platinum's 60-second to 24-hour range are refused
+  before allocation; adjust `--ttl` or `maxTTL`.
 - IDs must be a Crabbox slug, a `pt_sbx_...` lease ID, or a raw Platinum
   sandbox ID that has a matching local claim.
 

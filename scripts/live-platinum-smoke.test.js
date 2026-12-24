@@ -48,6 +48,18 @@ case "$1" in
             ;;
         esac
       done
+      if [[ "\${FAKE_CRABBOX_CREATE_RESPONSE_LOST:-0}" == "1" || "\${FAKE_CRABBOX_CREATE_REJECTED:-0}" == "1" ]]; then
+        printf 'provisioning provider=platinum template=pt-base ttl=1800s\\n' >&2
+        if [[ "\${FAKE_CRABBOX_CREATE_REJECTED:-0}" == "1" ]]; then
+          printf 'platinum POST /v1/sandboxes?wait_for_state=running&wait_timeout_ms=60000 failed: 403 Forbidden: api key lacks sandbox access [forbidden]\\n' >&2
+          exit 1
+        fi
+        if [[ "\${FAKE_CREATE_LANDED:-0}" == "1" ]]; then
+          printf 'crabbox-%s-a1b2c3\\n' "$(basename "$PWD")" >"${state}.lost"
+        fi
+        printf 'platinum POST: request timed out\\n' >&2
+        exit 1
+      fi
       if [[ "\${FAKE_CRABBOX_FAIL_UNCLAIMED:-0}" == "1" ]]; then
         printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
         printf 'platinum cleanup failed for sandbox sbx_test; delete it in the Platinum dashboard or wait for its TTL: unavailable\\n' >&2
@@ -134,6 +146,29 @@ if [[ -n "\${FAKE_CURL_EXPECT_KEY:-}" && "$config" != "header = \\"Authorization
   printf '{"error":"unauthorized","code":"unauthorized"}\\n401'
   exit 0
 fi
+case "$*" in
+  *"/v1/sandboxes?"*)
+    if [[ "\${FAKE_CURL_LIST_FAIL:-0}" == "1" ]]; then
+      printf '{"error":"unavailable"}\\n503'
+      exit 0
+    fi
+    other='{"id":"sbx_other","name":"crabbox-pt-live-other-d4e5f6","state":"running","metadata":{"crabbox.provider":"platinum"}}'
+    if [[ -f "${state}.lost" ]]; then
+      printf '{"rows":[%s,{"id":"sbx_lost","name":"%s","state":"running","metadata":{"crabbox.provider":"platinum"}}],"has_more":false}\\n200' "$other" "$(cat "${state}.lost")"
+    else
+      printf '{"rows":[%s],"has_more":false}\\n200' "$other"
+    fi
+    exit 0
+    ;;
+  *"/v1/sandboxes/sbx_lost")
+    if [[ -f "${state}.lost" ]]; then
+      printf '{"id":"sbx_lost","state":"running"}\\n200'
+    else
+      printf '{"error":"sandbox not found","code":"sandbox_not_found"}\\n404'
+    fi
+    exit 0
+    ;;
+esac
 if [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
   printf '{"id":"sbx_test","state":"running"}\\n200'
 elif [[ "\${FAKE_CURL_SPACED_JSON:-0}" == "1" ]]; then
@@ -524,6 +559,61 @@ test("offers both recoveries when the lease claims cannot be read", () => {
 		/^recover: the lease claims could not be read; if that retry cannot resolve slug=pt-live-\S+; delete sandbox=sbx_test in the Platinum dashboard, or send DELETE https:\/\/api\.platinum\.dev\/v1\/sandboxes\/sbx_test with the same API key$/m,
 	);
 	fs.rmSync(recover[1], { recursive: true, force: true });
+});
+
+test("names a sandbox whose create response was lost and reports unconfirmed teardown", () => {
+	const fake = setupFakeCrabbox();
+	const secret = "pt_live_secret_value";
+	const result = runSmoke(fake, {
+		PLATINUM_API_KEY: secret,
+		FAKE_CRABBOX_BASE_URL: "https://platinum.example.test",
+		FAKE_CRABBOX_CREATE_RESPONSE_LOST: "1",
+		FAKE_CREATE_LANDED: "1",
+	});
+
+	assert.equal(result.status, 1);
+	assert.match(result.stdout, /classification=diagnostic_only reason=create_outcome_unknown/);
+	assert.match(result.stdout, /^provider_check name=crabbox-pt-live-\S+-\* sandbox=sbx_lost result=listed$/m);
+	assert.match(result.stderr, /^cleanup=failed provider=platinum slug=pt-live-\S+ attempts=3$/m);
+	assert.match(
+		result.stderr,
+		/^recover: no lease claim exists for slug=pt-live-\S+, so crabbox stop cannot resolve it; delete sandbox=sbx_lost in the Platinum dashboard, or send DELETE https:\/\/platinum\.example\.test\/v1\/sandboxes\/sbx_lost with the same API key$/m,
+	);
+	assert.doesNotMatch(result.stdout + result.stderr, /sbx_other/);
+	assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
+	assert.doesNotMatch(fs.readFileSync(fake.curlCalls, "utf8"), new RegExp(secret));
+});
+
+test("does not confirm teardown when a lost create is not listed", () => {
+	for (const [extra, lead] of [
+		[{}, /the create response was lost and no sandbox named crabbox-pt-live-\S+-\* is listed yet/],
+		[{ FAKE_CURL_LIST_FAIL: "1" }, /the create response was lost and the sandbox inventory could not be read/],
+	]) {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, {
+			PLATINUM_API_KEY: "pt_live_secret_value",
+			FAKE_CRABBOX_BASE_URL: "https://platinum.example.test",
+			FAKE_CRABBOX_CREATE_RESPONSE_LOST: "1",
+			...extra,
+		});
+
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.match(result.stdout, /classification=diagnostic_only reason=create_outcome_unknown/);
+		assert.match(result.stderr, /^cleanup=unconfirmed provider=platinum slug=pt-live-\S+ reason=create_outcome_unknown$/m);
+		const recover = result.stderr.match(/^recover: (.*); check the Platinum dashboard for a sandbox named crabbox-pt-live-\S+-\* and delete it there, or send DELETE https:\/\/platinum\.example\.test\/v1\/sandboxes\/<id> with the same API key$/m);
+		assert.ok(recover, result.stderr);
+		assert.match(recover[1], lead);
+	}
+});
+
+test("keeps an explicit create rejection a pre-allocation blocker", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_CREATE_REJECTED: "1" });
+
+	assert.equal(result.status, 0, result.stderr || result.stdout);
+	assert.match(result.stdout, /classification=environment_blocked reason=initial_run_failed/);
+	assert.doesNotMatch(result.stderr, /cleanup=|recover:/);
+	assert.doesNotMatch(fs.existsSync(fake.curlCalls) ? fs.readFileSync(fake.curlCalls, "utf8") : "", /\/v1\/sandboxes\?/);
 });
 
 test("strips every trailing slash from the resolved endpoint", () => {

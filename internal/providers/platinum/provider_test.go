@@ -125,21 +125,35 @@ func TestValidatePlatinumConfig(t *testing.T) {
 	}
 }
 
-func TestSandboxTTLSecondsFollowsCrabboxTTLWithinPlatinumBounds(t *testing.T) {
+func TestSandboxTTLSecondsNeverExceedsTheEffectiveLifetime(t *testing.T) {
 	for _, tc := range []struct {
-		ttl  time.Duration
-		want int
+		ttl     time.Duration
+		want    int
+		wantErr string
 	}{
-		{0, 5400},
-		{10 * time.Second, 60},
-		{30*time.Minute + 500*time.Millisecond, 1801},
-		{24 * time.Hour, 86400},
+		{0, 1800, ""},
+		{time.Minute, 60, ""},
+		{30*time.Minute + 500*time.Millisecond, 1800, ""},
+		{24 * time.Hour, 86400, ""},
+		{30 * time.Second, 0, "below Platinum's 60-second minimum"},
+		{time.Minute - time.Millisecond, 0, "below Platinum's 60-second minimum"},
+		{25 * time.Hour, 0, "must not exceed 86400"},
 	} {
 		cfg := testConfig()
 		cfg.TTL = tc.ttl
 		got, err := platinumSandboxTTLSeconds(cfg)
-		if err != nil || got != tc.want {
-			t.Fatalf("ttl=%s got=%d err=%v want %d", tc.ttl, got, err, tc.want)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || core.ExitCodeForError(err, 0) != 2 {
+				t.Errorf("ttl=%s got=%d err=%v, want exit 2 %q", tc.ttl, got, err, tc.wantErr)
+			}
+			continue
+		}
+		ceiling := tc.ttl
+		if ceiling == 0 {
+			ceiling = core.BaseConfig().TTL
+		}
+		if err != nil || got != tc.want || time.Duration(got)*time.Second > ceiling {
+			t.Errorf("ttl=%s got=%d err=%v, want %d within %s", tc.ttl, got, err, tc.want, ceiling)
 		}
 	}
 }

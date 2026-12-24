@@ -12,6 +12,9 @@ type PlatinumConfig struct {
 	RAMMB    int    `config:"ramMb" env:"CRABBOX_PLATINUM_RAM_MB" flag:"platinum-ram-mb" sources:"user,repo,env,flag" help:"Platinum memory per sandbox in MB (0 = template default)" nonnegative:"true"`
 	DiskGB   int    `config:"diskGb" env:"CRABBOX_PLATINUM_DISK_GB" flag:"platinum-disk-gb" sources:"user,repo,env,flag" help:"Platinum disk per sandbox in GB (0 = template default)" nonnegative:"true"`
 	Workdir  string `config:"workdir" env:"CRABBOX_PLATINUM_WORKDIR" flag:"platinum-workdir" sources:"user,repo,env,flag" help:"Absolute working directory inside the sandbox" default:"/workspace/crabbox"`
+	// EnvironmentError keeps a CRABBOX_PLATINUM_* parse failure for the Platinum provider's validation, so it
+	// cannot fail commands for other providers.
+	EnvironmentError error `sources:"runtime"`
 }
 
 func applyPlatinumFileConfig(cfg *Config, file *filePlatinumConfig, trusted bool, source configInputSource) error {
@@ -30,5 +33,6 @@ func applyPlatinumFileConfig(cfg *Config, file *filePlatinumConfig, trusted bool
 func applyPlatinumEnvironmentConfig(cfg *Config) error {
 	applied, err := cfg.Platinum.applyEnv()
 	recordConfigInput(cfg, "platinum", configInputEnvironment, applied.InputAccepted)
-	return err
+	cfg.Platinum.EnvironmentError = err
+	return nil
 }

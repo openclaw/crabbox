@@ -622,3 +622,25 @@ func TestRunReportsAProcessKilledAtItsDeadlineAsATimeout(t *testing.T) {
 		t.Fatalf("one-shot sandbox not released after the timeout: deleted=%v session=%#v", fake.deleted, result.Session)
 	}
 }
+
+func TestCreationRefusesALifetimeCeilingBelowPlatinumsMinimum(t *testing.T) {
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	t.Chdir(tempGitRepo(t))
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+	t.Setenv("CRABBOX_MAX_TTL", "30s")
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	err := app.Run(context.Background(), []string{"run", "--provider", "platinum", "--no-sync", "--", "true"})
+	if err == nil || !strings.Contains(err.Error(), "below Platinum's 60-second minimum") || core.ExitCodeForError(err, 0) != 2 {
+		t.Errorf("run with CRABBOX_MAX_TTL=30s: err=%v\n%s", err, out.String())
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, created := range fake.created {
+		t.Errorf("sandbox requested with ttl_seconds=%d above the 30s lifetime ceiling", created.TTLSeconds)
+	}
+	if fake.identities != 0 {
+		t.Errorf("the refusal reached the API: identities=%d", fake.identities)
+	}
+}

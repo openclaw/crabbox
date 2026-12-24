@@ -10,6 +10,7 @@ smoke_root=""
 smoke_repo=""
 slug="pt-live-$(date -u +%Y%m%d)-$(printf '%06x%06x' "$$" "$RANDOM")"
 cleanup_needed=0
+create_outcome_unknown=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
 # The CLI's key: the first of CRABBOX_PLATINUM_API_KEY and PLATINUM_API_KEY that is not blank, trimmed (as
 # platinumAPIKey does). Resolved once so the lifecycle and the teardown checks use the same credential; it is only
@@ -24,6 +25,10 @@ platinum_api_key="$(trim_value "${CRABBOX_PLATINUM_API_KEY:-}")"
 if [[ -z "$platinum_api_key" ]]; then
   platinum_api_key="$(trim_value "${PLATINUM_API_KEY:-}")"
 fi
+
+# The adapter names a sandbox crabbox-<repository directory>-<suffix>, and the smoke repository directory is the slug,
+# so a sandbox whose create response was lost can still be found by name.
+sandbox_name_prefix="crabbox-$slug-"
 
 # Replaced by the endpoint the CLI itself resolves, before anything is created.
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
@@ -141,6 +146,43 @@ provider_sandbox_absent() {
   return 1
 }
 
+# 0: a live sandbox named for this run is listed (recorded); 1: none is; 2: the inventory could not be read.
+record_named_sandboxes() {
+  local offset=0
+  local page
+  local response
+  local http_status
+  local body
+  local id
+  local listed=1
+  for page in $(seq 1 50); do
+    if ! response="$(printf 'header = "Authorization: Bearer %s"\n' "$platinum_api_key" |
+      curl -sS --max-time 30 -A crabbox-live-smoke --config - -w '\n%{http_code}' "$api_base/v1/sandboxes?paginated=true&limit=200&offset=$offset" 2>/dev/null)"; then
+      return 2
+    fi
+    http_status="${response##*$'\n'}"
+    body="${response%$'\n'*}"
+    if [[ "$http_status" != "200" ]] || ! jq -e 'type == "object" and (.rows | type == "array")' <<<"$body" >/dev/null 2>&1; then
+      return 2
+    fi
+    while read -r id; do
+      [[ -n "$id" ]] || continue
+      listed=0
+      printf 'provider_check name=%s* sandbox=%s result=listed\n' "$sandbox_name_prefix" "$id"
+      record_sandboxes "sandbox=$id"
+    done < <(jq -r --arg prefix "$sandbox_name_prefix" '.rows[]
+      | select((.metadata["crabbox.provider"] // "") == "platinum")
+      | select((.name // .metadata["crabbox.name"] // "") | startswith($prefix))
+      | select(((.state // .status) // "") != "deleted")
+      | .id // empty' <<<"$body")
+    if ! jq -e '.has_more == true and (.rows | length) > 0' <<<"$body" >/dev/null 2>&1; then
+      return "$listed"
+    fi
+    offset=$((offset + 200))
+  done
+  return 2
+}
+
 provider_confirms_absence() {
   local id
   local attempt
@@ -218,8 +260,17 @@ cleanup() {
   local status=$?
   local keep_state=0
   local claim_state
+  local named_state=0
+  local lead
   trap - EXIT
   if [[ $cleanup_needed -eq 1 && -n "$bin" && -x "$bin" ]]; then
+    if [[ $create_outcome_unknown -eq 1 ]]; then
+      if record_named_sandboxes; then
+        named_state=0
+      else
+        named_state=$?
+      fi
+    fi
     if ! stop_and_confirm; then
       printf 'cleanup=failed provider=platinum slug=%s attempts=3\n' "$slug" >&2
       if lease_claim_state; then
@@ -238,6 +289,17 @@ cleanup() {
       elif [[ $claim_state -eq 2 ]]; then
         print_sandbox_recovery "the lease claims could not be read; if that retry cannot resolve slug=$slug"
       fi
+      status=1
+    elif [[ $create_outcome_unknown -eq 1 && $named_state -ne 0 ]]; then
+      # Nothing found by name is not proof of absence: the create may still land, or the inventory was unreadable.
+      printf 'cleanup=unconfirmed provider=platinum slug=%s reason=create_outcome_unknown\n' "$slug" >&2
+      if [[ $named_state -eq 1 ]]; then
+        lead="the create response was lost and no sandbox named $sandbox_name_prefix* is listed yet"
+      else
+        lead="the create response was lost and the sandbox inventory could not be read"
+      fi
+      printf 'recover: %s; check the Platinum dashboard for a sandbox named %s* and delete it there, or send DELETE %s/v1/sandboxes/<id> with the same API key\n' \
+        "$lead" "$sandbox_name_prefix" "$api_base" >&2
       status=1
     fi
   fi
@@ -279,7 +341,7 @@ if [[ -z "${CRABBOX_BIN:-}" ]]; then
 fi
 
 smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/crabbox-platinum-smoke.XXXXXX")"
-smoke_repo="$smoke_root/repo"
+smoke_repo="$smoke_root/$slug"
 export XDG_STATE_HOME="$smoke_root/state"
 export CRABBOX_PLATINUM_SMOKE_VALUE="forwarded-ok"
 
@@ -337,6 +399,14 @@ fi
 record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
+  # The CLI prints the provisioning line just before POST /v1/sandboxes. Without a sandbox id or an explicit 4xx answer
+  # to that request, Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
+  if [[ ${#sandbox_ids[@]} -eq 0 ]] && grep -q '^provisioning provider=platinum ' <<<"$run_output" &&
+    ! grep -Eq 'platinum POST /v1/sandboxes[^ ]* failed: 4[0-9][0-9] ' <<<"$run_output"; then
+    create_outcome_unknown=1
+    print_debug_detail "$run_output"
+    classify_and_exit diagnostic_only "create_outcome_unknown"
+  fi
   classify_failure "$run_output" "initial_run_failed"
 fi
 if ! grep -q 'PLATINUM_SMOKE_V1_OK' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDOUT' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDERR' <<<"$run_output"; then
