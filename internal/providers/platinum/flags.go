@@ -2,7 +2,6 @@ package platinum
 
 import (
 	"flag"
-	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -66,20 +65,16 @@ func validatePlatinumBaseURL(raw string) (string, error) {
 	})
 }
 
+// Roots Platinum refuses as workdirs in addition to the shared broad system roots; /workspace is the parent of the
+// default workdir.
+var platinumReservedWorkdirRoots = []string{"/boot", "/run", "/srv", "/workspace"}
+
 func platinumWorkdir(cfg core.Config) (string, error) {
 	workdir := strings.TrimSpace(cfg.Platinum.Workdir)
 	if workdir == "" {
 		workdir = defaultWorkdir
 	}
-	if !path.IsAbs(workdir) {
-		return "", core.Exit(2, "platinum workdir must be absolute")
-	}
-	clean := path.Clean(workdir)
-	switch clean {
-	case "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", "/workspace":
-		return "", core.Exit(2, "platinum workdir %q is too broad; choose a dedicated subdirectory", clean)
-	}
-	return clean, nil
+	return shared.CleanPOSIXWorkspacePath("platinum workdir", workdir, platinumReservedWorkdirRoots...)
 }
 
 // Rounded down and never raised to Platinum's minimum, so ttl_seconds stays within the clamped lease lifetime.

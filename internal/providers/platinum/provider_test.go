@@ -3,6 +3,7 @@ package platinum
 import (
 	"flag"
 	"io"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -108,7 +109,7 @@ func TestValidatePlatinumConfig(t *testing.T) {
 		{"loopback http", func(c *core.Config) { c.Platinum.BaseURL = "http://127.0.0.1:8080" }, ""},
 		{"plain http", func(c *core.Config) { c.Platinum.BaseURL = "http://api.example.test" }, "must use HTTPS"},
 		{"query", func(c *core.Config) { c.Platinum.BaseURL = "https://api.example.test/?token=x" }, "must not contain userinfo"},
-		{"relative workdir", func(c *core.Config) { c.Platinum.Workdir = "work" }, "must be absolute"},
+		{"relative workdir", func(c *core.Config) { c.Platinum.Workdir = "work" }, "must resolve to an absolute path"},
 		{"broad workdir", func(c *core.Config) { c.Platinum.Workdir = "/workspace/" }, "too broad"},
 		{"region", func(c *core.Config) { c.Platinum.Region = "EU West" }, "lowercase letters"},
 		{"negative size", func(c *core.Config) { c.Platinum.RAMMB = -1 }, "non-negative"},
@@ -230,6 +231,51 @@ func TestConfigShowReportsTheNormalizedEndpoint(t *testing.T) {
 		}
 		if client, err := validatePlatinumBaseURL(raw); err != nil || client != got {
 			t.Fatalf("config show %q differs from the client endpoint %q (err %v)", got, client, err)
+		}
+	}
+}
+
+// legacyPlatinumWorkdir is the adapter's own validator before it moved to shared.CleanPOSIXWorkspacePath.
+func legacyPlatinumWorkdir(cfg core.Config) (string, error) {
+	workdir := strings.TrimSpace(cfg.Platinum.Workdir)
+	if workdir == "" {
+		workdir = defaultWorkdir
+	}
+	if !path.IsAbs(workdir) {
+		return "", core.Exit(2, "platinum workdir must be absolute")
+	}
+	clean := path.Clean(workdir)
+	switch clean {
+	case "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", "/workspace":
+		return "", core.Exit(2, "platinum workdir %q is too broad; choose a dedicated subdirectory", clean)
+	}
+	return clean, nil
+}
+
+func TestWorkdirMatchesTheLegacyValidator(t *testing.T) {
+	inputs := []string{
+		"", "   ", "/workspace/crabbox", " /workspace/crabbox/ ", "/workspace", "/workspace/", "/workspace/.", "/workspace/app/..",
+		"/srv", "/srv/app", "/boot", "/boot/efi", "/run", "/run/user/1000", "/", "//", "/./", "/..", "/etc", "/etc/app",
+		"/tmp", "/tmp/build", "/tmp/../etc", "/home", "/home/dev/project", "/var", "/var/lib/app", "/opt/", "/usr/local",
+		"/lib64", "/proc/1", "/root/x", "/sbin", "/sys/", "/dev", "/bin", "/lib", "/workspace/crabbox/../..",
+		"work", "./work", "../work", "~/work", "workspace/crabbox", "/a/b/../../workspace", "/data/checkout",
+	}
+	for _, input := range inputs {
+		cfg := testConfig()
+		cfg.Platinum.Workdir = input
+		got, gotErr := platinumWorkdir(cfg)
+		want, wantErr := legacyPlatinumWorkdir(cfg)
+		if got != want || (gotErr == nil) != (wantErr == nil) {
+			t.Errorf("workdir %q: shared=(%q, %v) legacy=(%q, %v)", input, got, gotErr, want, wantErr)
+			continue
+		}
+		if gotErr != nil {
+			if core.ExitCodeForError(gotErr, 0) != 2 || !strings.HasPrefix(gotErr.Error(), "platinum workdir") {
+				t.Errorf("workdir %q: error %v, want exit 2 naming the platinum workdir", input, gotErr)
+			}
+			if strings.Contains(wantErr.Error(), "too broad") && gotErr.Error() != wantErr.Error() {
+				t.Errorf("workdir %q: broad-root message changed: %q, was %q", input, gotErr, wantErr)
+			}
 		}
 	}
 }

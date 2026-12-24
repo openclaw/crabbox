@@ -90,15 +90,32 @@ print_debug_detail() {
   fi
 }
 
-# The CLI prints its run summary only after the command ran. A nonzero exit after that is a workload (or later)
-# failure, never an environment blocker, whatever phrases the command itself printed.
-workload_ran() {
-  grep -q '^platinum run summary ' <<<"$1"
+# The run's last --timing-json record says how it ended. errorKind command-exit or timeout means the workload ran
+# and failed: a diagnostic failure, whatever phrases the workload printed. provider-error or canceled means there is
+# no workload exit (for example, Platinum refused to start the process with a 429), so the provider error is
+# classified as usual. After the run summary line, only the CLI's own "run failed" line is classified, never the
+# workload's output; before it, no workload output exists.
+run_error_kind() {
+  local record
+  record="$(grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true)"
+  if [[ -n "$record" ]]; then
+    jq -r 'if type == "object" then (.errorKind // "") else "" end' <<<"$record" 2>/dev/null || true
+  fi
 }
 
-fail_after_workload() {
-  print_debug_detail "$1"
-  classify_and_exit diagnostic_only "$2"
+classify_run_failure() {
+  local output="$1"
+  local step="$2"
+  case "$(run_error_kind "$output")" in
+    command-exit | timeout)
+      print_debug_detail "$output"
+      classify_and_exit diagnostic_only "${step}_workload_failed"
+      ;;
+  esac
+  if grep -q '^platinum run summary ' <<<"$output"; then
+    classify_failure "$(grep -E 'platinum run failed: ' <<<"$output" || true)" "${step}_run_failed"
+  fi
+  classify_failure "$output" "${step}_run_failed"
 }
 
 unexpected_failure() {
@@ -410,9 +427,6 @@ fi
 record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
-  if workload_ran "$run_output"; then
-    fail_after_workload "$run_output" "initial_workload_failed"
-  fi
   # The CLI prints the provisioning line just before POST /v1/sandboxes. Without a sandbox id or an explicit 4xx answer
   # to that request, Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
   if [[ ${#sandbox_ids[@]} -eq 0 ]] && grep -q '^provisioning provider=platinum ' <<<"$run_output" &&
@@ -421,7 +435,7 @@ if [[ $run_status -ne 0 ]]; then
     print_debug_detail "$run_output"
     classify_and_exit diagnostic_only "create_outcome_unknown"
   fi
-  classify_failure "$run_output" "initial_run_failed"
+  classify_run_failure "$run_output" "initial"
 fi
 if ! grep -q 'PLATINUM_SMOKE_V1_OK' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDOUT' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDERR' <<<"$run_output"; then
   classify_and_exit diagnostic_only "initial_run_proof_incomplete"
@@ -458,10 +472,7 @@ fi
 record_sandboxes "$reuse_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $reuse_status -ne 0 ]]; then
-  if workload_ran "$reuse_output"; then
-    fail_after_workload "$reuse_output" "reuse_workload_failed"
-  fi
-  classify_failure "$reuse_output" "reuse_run_failed"
+  classify_run_failure "$reuse_output" "reuse"
 fi
 if ! grep -q 'PLATINUM_SMOKE_V2_OK' <<<"$reuse_output" || ! grep -q '"provider":"platinum"' <<<"$reuse_output"; then
   classify_and_exit diagnostic_only "reuse_run_proof_incomplete"

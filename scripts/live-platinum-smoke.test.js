@@ -74,6 +74,14 @@ case "$1" in
       if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_WORKLOAD:-0}" == "1" ]]; then
         printf 'cat: proof.txt: Permission denied\\n' >&2
         printf 'platinum run summary sync=12ms command=40ms total=1.2s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"command-exit"}\\n' >&2
+        printf 'platinum run exited 1\\n' >&2
+        exit 1
+      fi
+      if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_ADMISSION:-0}" == "1" ]]; then
+        printf 'platinum run summary sync=12ms command=30ms total=1.1s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
+        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached [rate_limited]\\n' >&2
         exit 1
       fi
       printf 'PLATINUM_SMOKE_STDOUT\\n'
@@ -84,7 +92,17 @@ case "$1" in
       test -f "${state}"
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_WORKLOAD:-0}" == "1" ]]; then
         printf 'cat: proof.txt: Permission denied\\n' >&2
+        printf 'disk quota exceeded; 429 retries in the workload log\\n' >&2
         printf 'platinum run summary sync=12ms command=40ms total=0.4s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"command-exit"}\\n' >&2
+        printf 'platinum run exited 1\\n' >&2
+        exit 1
+      fi
+      if [[ "\${FAKE_CRABBOX_FAIL_REUSE_ADMISSION:-0}" == "1" ]]; then
+        printf 'sync complete in 120ms\\n' >&2
+        printf 'platinum run summary sync=120ms command=30ms total=0.4s exit=1\\n' >&2
+        printf '{"provider":"platinum","leaseId":"pt_sbx_test","exitCode":1,"runStatus":"failed","errorKind":"provider-error"}\\n' >&2
+        printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached [rate_limited]\\n' >&2
         exit 1
       fi
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_TRANSPORT:-0}" == "1" ]]; then
@@ -651,6 +669,22 @@ test("fails the smoke when the initial workload check fails", () => {
 	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
 	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
+
+for (const step of ["initial", "reuse"]) {
+	test(`classifies a 429 on the ${step} process start as quota blocked, not a workload failure`, () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, {
+			PLATINUM_API_KEY: "pt_live_secret_value",
+			[`FAKE_CRABBOX_FAIL_${step.toUpperCase()}_ADMISSION`]: "1",
+		});
+
+		assert.equal(result.status, 0, result.stdout + result.stderr);
+		assert.match(result.stdout, new RegExp(`classification=quota_blocked reason=${step}_run_failed`));
+		assert.doesNotMatch(result.stdout, /workload_failed/);
+		assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+		assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	});
+}
 
 test("keeps a reuse failure before the workload an environment blocker and still tears down", () => {
 	const fake = setupFakeCrabbox();
