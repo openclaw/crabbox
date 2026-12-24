@@ -33,7 +33,10 @@ type platinumFileSection struct {
 	filePlatinumConfig
 	line, column int
 	decodeErr    error
-	literal      bool
+	// verified: notePlatinumSectionOrigin accepted the section's origin, so its values may be applied.
+	verified bool
+	// literal: verified and every alias in it points inside it, so a rewrite may write it back.
+	literal bool
 }
 
 func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
@@ -59,46 +62,98 @@ func (s platinumFileSection) MarshalYAML() (any, error) {
 	return s.filePlatinumConfig, nil
 }
 
-// notePlatinumSectionOrigin marks the section literal when the document has a top-level platinum: key whose value
-// is the mapping the decoder read (same position) and every alias in it points inside it. The decoder resolves
-// merges and aliases before UnmarshalYAML runs, so only the document shows where the section came from.
+// notePlatinumSectionOrigin checks, while the file loads, that the platinum: settings were written in the file's
+// literal top-level platinum: mapping. A section that came from elsewhere (a root merge, an aliased key, or a
+// platinum: value that is itself an alias), or a setting whose key or value, or a merge, references a node outside
+// the section, is rejected with a value-free diagnostic and none of its values are applied: a reference can resolve
+// to another section's credential, which must never reach Platinum settings, their display, or the Platinum API.
+// Aliases between nodes inside the section stay allowed. The decoder resolves merges and aliases before
+// UnmarshalYAML runs, so only the document shows where the section came from.
 func notePlatinumSectionOrigin(file *fileConfig, data []byte) {
-	if file.Platinum == nil {
+	section := file.Platinum
+	if section == nil {
 		return
 	}
-	file.Platinum.literal = false
+	section.verified, section.literal = false, false
+	reject := func(err error) {
+		if section.decodeErr == nil {
+			section.decodeErr = err
+		}
+	}
 	var doc yaml.Node
 	if yaml.Unmarshal(data, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		reject(Exit(2, "parse config: platinum: the section's origin cannot be verified; write the settings in a literal top-level platinum: mapping"))
 		return
 	}
 	root := doc.Content[0]
-	var section *yaml.Node
+	var node *yaml.Node
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if key := root.Content[i]; key.Kind == yaml.ScalarNode && key.Tag != "!!merge" && key.Value == "platinum" {
-			section = root.Content[i+1]
+			node = root.Content[i+1]
 		}
 	}
-	if section == nil || section.Kind != yaml.MappingNode || section.Line != file.Platinum.line || section.Column != file.Platinum.column {
+	if node == nil || node.Kind != yaml.MappingNode || node.Line != section.line || node.Column != section.column {
+		reject(Exit(2, "parse config: platinum must be written as a literal mapping under the top-level platinum: key, not referenced from elsewhere in the config (line %d)", section.line))
 		return
 	}
 	inside := map[*yaml.Node]bool{}
 	var mark func(*yaml.Node)
-	mark = func(node *yaml.Node) {
-		if inside[node] {
+	mark = func(n *yaml.Node) {
+		if inside[n] {
 			return
 		}
-		inside[node] = true
-		for _, child := range node.Content {
+		inside[n] = true
+		for _, child := range n.Content {
 			mark(child)
 		}
 	}
-	mark(section)
-	for node := range inside {
-		if node.Kind == yaml.AliasNode && !inside[node.Alias] {
+	mark(node)
+	referencesOutside := func(n *yaml.Node) bool {
+		seen := map[*yaml.Node]bool{}
+		var walk func(*yaml.Node) bool
+		walk = func(n *yaml.Node) bool {
+			if n == nil || seen[n] {
+				return false
+			}
+			seen[n] = true
+			if n.Kind == yaml.AliasNode {
+				return !inside[n.Alias] || walk(n.Alias)
+			}
+			for _, child := range n.Content {
+				if walk(child) {
+					return true
+				}
+			}
+			return false
+		}
+		return walk(n)
+	}
+	fields := platinumFieldTypes()
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		name := yamlNodeTarget(key)
+		if name != nil && name.Kind == yaml.ScalarNode && name.ShortTag() == "!!merge" {
+			if referencesOutside(value) {
+				reject(Exit(2, "parse config: platinum: the merge at line %d brings settings in from elsewhere in the config; write them in the platinum section", key.Line))
+				return
+			}
+			continue
+		}
+		if name == nil || name.Kind != yaml.ScalarNode {
+			continue
+		}
+		if _, known := fields[name.Value]; known && (referencesOutside(key) || referencesOutside(value)) {
+			reject(Exit(2, "parse config: platinum.%s must be set in the platinum section, not referenced from elsewhere in the config (line %d)", name.Value, value.Line))
 			return
 		}
 	}
-	file.Platinum.literal = true
+	section.verified = true
+	for n := range inside {
+		if n.Kind == yaml.AliasNode && !inside[n.Alias] {
+			return
+		}
+	}
+	section.literal = true
 }
 
 // warnUnwrittenPlatinumSection tells the operator that a rewrite dropped the platinum: section.
@@ -110,7 +165,7 @@ func warnUnwrittenPlatinumSection(w io.Writer, file fileConfig) {
 		fmt.Fprintf(w, "warning: platinum: section was invalid (%v) and was not written; set it again\n", file.Platinum.decodeErr)
 		return
 	}
-	fmt.Fprintln(w, "warning: platinum: section came through a YAML merge or alias rather than a literal platinum: mapping and was not written; set it again")
+	fmt.Fprintln(w, "warning: platinum: section has a key that references a node outside the section and was not written; set it again")
 }
 
 func platinumFileSnapshot(file filePlatinumConfig) filePlatinumConfig {
@@ -224,6 +279,10 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 	}
 	if file.decodeErr != nil {
 		deferPlatinumInputError(cfg, file.decodeErr)
+		return nil
+	}
+	if !file.verified {
+		deferPlatinumInputError(cfg, Exit(2, "parse config: platinum: the section's origin was not verified; write the settings in a literal top-level platinum: mapping"))
 		return nil
 	}
 	snapshot := platinumFileSnapshot(file.filePlatinumConfig)

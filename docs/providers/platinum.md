@@ -95,6 +95,18 @@ Trusted user config may also set `platinum.baseUrl`. Repository config cannot
 set the base URL, because redirecting API-key traffic from a checked-in file is
 not trusted.
 
+Write the settings in a literal top-level `platinum:` mapping. YAML anchors and
+aliases between nodes inside the section work. A section that comes from
+elsewhere (a root `<<:` merge, an aliased key, or `platinum: *other`), or a
+setting or merge that references a node outside the section, is rejected with a
+diagnostic that never shows the referenced value, and none of its values are
+used. This keeps values such as a broker token out of Platinum settings, their
+display and the Platinum API. An invalid section fails only Platinum commands;
+other providers keep working, and `config show` reports it as `inputError`
+without the value. A command that rewrites the user config, such as
+`config set-broker`, does not write an invalid or referenced section back, and
+says so on stderr.
+
 Provider flags, each overriding the matching config key:
 
 ```text

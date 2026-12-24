@@ -71,7 +71,7 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 	if normalized, err := validatePlatinumBaseURL(c.BaseURL); err == nil {
 		baseURL = normalized
 	}
-	return core.ProviderConfigShowSection{
+	section := core.ProviderConfigShowSection{
 		JSONKey: "platinum", TextLabel: "platinum", Providers: []string{providerName},
 		Fields: []core.ProviderConfigShowField{
 			{JSONName: "baseUrl", JSONValue: baseURL, TextName: "base_url", TextValue: baseURL},
@@ -83,4 +83,12 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 			{JSONName: "workdir", JSONValue: c.Workdir, TextName: "workdir", TextValue: c.Workdir},
 		},
 	}
+	// A rejected setting is never applied, so the fields above never show its value; the error says what failed,
+	// and every source of it is value-free.
+	if c.InputError != nil {
+		section.Fields = append(section.Fields, core.ProviderConfigShowField{
+			JSONName: "inputError", JSONValue: c.InputError.Error(), TextName: "input_error", TextValue: c.InputError.Error(),
+		})
+	}
+	return section
 }

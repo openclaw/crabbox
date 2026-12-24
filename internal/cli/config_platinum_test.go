@@ -76,11 +76,12 @@ func TestPlatinumRewriteWritesOnlyALiteralValidSection(t *testing.T) {
 		{"valid literal section with aliases inside it", "ttl: 45m\nplatinum: {template: &t py313, region: *t, cpu: &n 2, diskGb: *n}\n", "", "diskGb: 2"},
 		{"invalid type", "ttl: 45m\nplatinum: {cpu: abc}\n", "section was invalid (parse config: platinum.cpu:", ""},
 		{"invalid value", "ttl: 45m\nplatinum: {cpu: -1}\n", "section was invalid (platinum cpu must be non-negative)", ""},
-		{"valid field aliasing another section", "ttl: &t 45m\nplatinum: {template: *t}\n", "came through a YAML merge or alias", ""},
-		{"merge from another section into platinum", "ttl: 45m\nbase: &b {template: py313}\nplatinum: {<<: *b}\n", "came through a YAML merge or alias", ""},
-		{"whole section is an alias", "ttl: 45m\nbase: &b {template: py313}\nplatinum: *b\n", "came through a YAML merge or alias", ""},
-		{"root merge supplies platinum", "ttl: 45m\ndefaults: &d {platinum: {template: py313}}\n<<: *d\n", "came through a YAML merge or alias", ""},
-		{"aliased key names platinum", "ttl: 45m\nx-name: &k platinum\n*k : {template: py313}\n", "came through a YAML merge or alias", ""},
+		{"valid field aliasing another section", "ttl: &t 45m\nplatinum: {template: *t}\n", "section was invalid (parse config: platinum.template must be set in the platinum section, not referenced from elsewhere in the config (line 2))", ""},
+		{"merge from another section into platinum", "ttl: 45m\nbase: &b {template: py313}\nplatinum: {<<: *b}\n", "section was invalid (parse config: platinum: the merge at line 3 brings settings in from elsewhere in the config", ""},
+		{"whole section is an alias", "ttl: 45m\nbase: &b {template: py313}\nplatinum: *b\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
+		{"root merge supplies platinum", "ttl: 45m\ndefaults: &d {platinum: {template: py313}}\n<<: *d\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
+		{"aliased key names platinum", "ttl: 45m\nx-name: &k platinum\n*k : {template: py313}\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
+		{"unknown key aliasing another section", "ttl: &t 45m\nplatinum: {template: py313, x-note: *t}\n", "section has a key that references a node outside the section", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file, path := readPlatinumTestConfig(t, tc.source)
@@ -181,5 +182,38 @@ func TestPlatinumRewriteWarningNeverQuotesConfigValues(t *testing.T) {
 				t.Fatalf("%s quoted %q from a config value: %q", name, secret[i:i+4], warning.String())
 			}
 		}
+	}
+}
+
+func TestPlatinumSettingsMustBeWrittenInTheSection(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, wantErr, template, region string
+	}{
+		{"value aliasing another section", "broker: {url: https://broker.example.test, token: &tok OLD-TOKEN}\nplatinum: {template: *tok}\n", "platinum.template must be set in the platinum section, not referenced from elsewhere in the config (line 2)", "pt-base", ""},
+		{"key aliasing another section", "x-name: &k template\nplatinum: {*k : py313}\n", "platinum.template must be set in the platinum section", "pt-base", ""},
+		{"merge from another section", "base: &b {template: OLD-TOKEN}\nplatinum: {<<: *b}\n", "platinum: the merge at line 2 brings settings in from elsewhere", "pt-base", ""},
+		{"whole section aliasing another section", "base: &b {template: OLD-TOKEN}\nplatinum: *b\n", "platinum must be written as a literal mapping under the top-level platinum: key", "pt-base", ""},
+		{"root merge", "x-defaults: &d {platinum: {template: OLD-TOKEN}}\n<<: *d\n", "platinum must be written as a literal mapping under the top-level platinum: key", "pt-base", ""},
+		{"aliases inside the section", "platinum: {template: &t py313, region: *t}\n", "", "py313", "py313"},
+		{"merge inside the section", "platinum: {x-defaults: &d {template: py313}, <<: *d}\n", "", "py313", ""},
+		{"unknown key aliasing another section", "x-note: &n OLD-TOKEN\nplatinum: {template: py313, x-note: *n}\n", "", "py313", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, _ := readPlatinumTestConfig(t, tc.source)
+			cfg := baseConfig()
+			if err := applyFileConfig(&cfg, file); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr == "" {
+				if cfg.Platinum.InputError != nil {
+					t.Fatalf("rejected: %v", cfg.Platinum.InputError)
+				}
+			} else if cfg.Platinum.InputError == nil || !strings.Contains(cfg.Platinum.InputError.Error(), tc.wantErr) || ExitCodeForError(cfg.Platinum.InputError, 0) != 2 {
+				t.Fatalf("error=%v, want %q", cfg.Platinum.InputError, tc.wantErr)
+			}
+			if cfg.Platinum.Template != tc.template || cfg.Platinum.Region != tc.region || strings.Contains(cfg.Platinum.Template+cfg.Platinum.Region, "OLD-") {
+				t.Fatalf("applied template=%q region=%q, want %q %q", cfg.Platinum.Template, cfg.Platinum.Region, tc.template, tc.region)
+			}
+		})
 	}
 }

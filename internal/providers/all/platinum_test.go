@@ -2,10 +2,14 @@ package all
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -211,4 +215,100 @@ func TestPlatinumDiagnosticsNeverQuoteConfigValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
+	const brokerToken, adminToken = "Xk4Rq9Lw2Vz7Pt3B", "Hm6Ty1Nc8Js5Gd0F"
+	leak := func(text string) string {
+		for _, secret := range []string{brokerToken, adminToken} {
+			for i := 0; i+4 <= len(secret); i++ {
+				if strings.Contains(text, secret[i:i+4]) {
+					return secret[i : i+4]
+				}
+			}
+		}
+		return ""
+	}
+	var requests atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if found := leak(string(body)); found != "" {
+			t.Errorf("%s %s carried %q from a credential", r.Method, r.URL.Path, found)
+		}
+		http.Error(w, `{"error":"unexpected request","code":"unexpected"}`, http.StatusInternalServerError)
+	}))
+	defer api.Close()
+	setup := func(t *testing.T, platinum string) {
+		t.Helper()
+		testutil.IsolateUserDirs(t)
+		repo := t.TempDir()
+		if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+		t.Chdir(repo)
+		t.Setenv("CRABBOX_CONFIG", "")
+		t.Setenv("CRABBOX_PROVIDER", "")
+		t.Setenv("CRABBOX_PLATINUM_BASE_URL", api.URL)
+		t.Setenv("PLATINUM_API_KEY", "pt_test_dummy_key")
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "crabbox", "config.yaml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + brokerToken + ", adminToken: &adm " + adminToken + "}\nplatinum: " + platinum + "\n"
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, field := range []string{"template", "region", "workdir", "baseUrl"} {
+		for _, alias := range []string{"*tok", "*adm"} {
+			t.Run(field+"="+alias, func(t *testing.T) {
+				setup(t, "{"+field+": "+alias+"}")
+				for _, command := range []struct {
+					args     []string
+					platinum bool
+				}{
+					{[]string{"config", "show", "--provider", "local-container", "--json"}, false},
+					{[]string{"config", "show", "--provider", "local-container"}, false},
+					{[]string{"config", "show", "--provider", "platinum", "--json"}, true},
+					{[]string{"config", "show", "--provider", "platinum"}, true},
+					{[]string{"run", "--provider", "platinum", "--no-sync", "--", "true"}, true},
+				} {
+					before := requests.Load()
+					var out strings.Builder
+					err := (core.App{Stdout: &out, Stderr: &out}).Run(t.Context(), command.args)
+					text := out.String()
+					if err != nil {
+						text += "\n" + err.Error()
+					}
+					if found := leak(text); found != "" {
+						t.Fatalf("%v printed %q from a credential:\n%s", command.args, found, text)
+					}
+					if command.platinum != (err != nil) {
+						t.Fatalf("%v err=%v, want an error only for Platinum commands", command.args, err)
+					}
+					if err != nil && (!strings.Contains(err.Error(), "platinum."+field+" must be set in the platinum section") || core.ExitCodeForError(err, 0) != 2) {
+						t.Fatalf("%v err=%v, want the value-free Platinum diagnostic", command.args, err)
+					}
+					if requests.Load() != before {
+						t.Fatalf("%v reached the Platinum API", command.args)
+					}
+				}
+			})
+		}
+	}
+	t.Run("aliases inside the section", func(t *testing.T) {
+		setup(t, "{template: &t py313, region: *t}")
+		var out strings.Builder
+		if err := (core.App{Stdout: &out, Stderr: &out}).Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil {
+			t.Fatalf("internal aliases rejected: %v", err)
+		}
+		if !strings.Contains(out.String(), `"template":"py313"`) || !strings.Contains(out.String(), `"region":"py313"`) {
+			t.Fatalf("config show=%s", out.String())
+		}
+	})
 }
