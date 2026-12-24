@@ -1569,3 +1569,91 @@ func TestPrewarmProbeGetsRunValidationBeforeAllocation(t *testing.T) {
 		t.Fatalf("stop deleted %d sandboxes, want 1", deleted)
 	}
 }
+
+// TestUnremovableClaimFailsStopAndOneShotCleanup: when the claims directory is not writable, the sandbox is deleted
+// but its claim cannot be removed. Stop and a one-shot run's cleanup must then fail (never "released"), name the
+// claim file, and keep the claim; once the directory is writable, a retried stop removes it.
+func TestUnremovableClaimFailsStopAndOneShotCleanup(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	repo := tempGitRepo(t)
+	t.Chdir(repo)
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+	stateDir, err := core.CrabboxStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := filepath.Join(stateDir, "claims")
+	lock := func(locked bool) {
+		t.Helper()
+		mode := os.FileMode(0o700)
+		if locked {
+			mode = 0o500
+		}
+		if err := os.Chmod(claims, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.Chmod(claims, 0o700) })
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return app.Run(context.Background(), args)
+	}
+	present := func(leaseID string) bool {
+		t.Helper()
+		_, ok, err := core.ReadLeaseClaimWithPresence(leaseID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	deleted := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.deleted)
+	}
+
+	t.Run("stop", func(t *testing.T) {
+		if err := run("run", "--provider", "platinum", "--keep", "--slug", "ro-stop", "--no-sync", "--", "true"); err != nil {
+			t.Fatalf("run: %v\n%s", err, out.String())
+		}
+		leaseID := leasePrefix + "sbx_TEST" + strings.Repeat("0", 21) + "1"
+		lock(true)
+		err := run("stop", "--provider", "platinum", "--id", "ro-stop")
+		lock(false)
+		if err == nil || !strings.Contains(err.Error(), "its lease claim "+filepath.Join(claims, leaseID+".json")+" could not be removed") ||
+			strings.Contains(out.String(), "released") || deleted() != 1 || !present(leaseID) {
+			t.Fatalf("stop with an unwritable claims directory: err=%v deleted=%d claim kept=%t\n%s", err, deleted(), present(leaseID), out.String())
+		}
+		if err := run("stop", "--provider", "platinum", "--id", "ro-stop"); err != nil || !strings.Contains(out.String(), "released lease="+leaseID) || present(leaseID) {
+			t.Fatalf("retried stop: err=%v claim kept=%t\n%s", err, present(leaseID), out.String())
+		}
+	})
+
+	t.Run("one-shot run", func(t *testing.T) {
+		before := deleted()
+		fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+			if source == "exec 'true'" {
+				lock(true)
+			}
+			return fakeCommandResult{}
+		}
+		err := run("run", "--provider", "platinum", "--no-sync", "--", "true")
+		lock(false)
+		fake.onCommand = nil
+		leaseID := leasePrefix + "sbx_TEST" + strings.Repeat("0", 21) + "2"
+		if err == nil || !strings.Contains(err.Error(), "platinum cleanup failed") || !strings.Contains(err.Error(), "its lease claim "+filepath.Join(claims, leaseID+".json")+" could not be removed") ||
+			deleted() != before+1 || !present(leaseID) {
+			t.Fatalf("one-shot run with an unwritable claims directory at cleanup: err=%v deleted=%d claim kept=%t\n%s", err, deleted()-before, present(leaseID), out.String())
+		}
+		if err := run("stop", "--provider", "platinum", "--id", leaseID); err != nil || present(leaseID) {
+			t.Fatalf("stop after the failed cleanup: err=%v claim kept=%t\n%s", err, present(leaseID), out.String())
+		}
+	})
+}

@@ -250,6 +250,12 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    and file calls pass `resume=true`, so a sandbox that was stopped in the
    dashboard starts again for the next run.
 
+`stop` prints `released` only once both the sandbox and its local lease claim
+are gone. If the claim cannot be removed (for example, the claims directory is
+not writable), `stop`, and a one-shot `run`'s cleanup, fail and name the claim
+file, which keeps reserving the lease. Running the printed `stop` again, once
+the directory is writable, finishes the release.
+
 `stop` and `cleanup` treat a `sandbox_not_found` response as absence only when
 the current key belongs to the organization recorded in the claim; a key from
 another organization fails closed instead of forgetting the claim. A bare 404

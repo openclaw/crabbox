@@ -35,6 +35,7 @@ func listPlatinumLeaseClaims() ([]core.LeaseClaim, error) {
 func platinumCommand(verb, baseURL, target string) string {
 	endpoint, err := validatePlatinumBaseURL(baseURL)
 	if err != nil {
+		// Unreachable in practice (every caller holds a validated endpoint); the default constant always validates.
 		endpoint, _ = validatePlatinumBaseURL(defaultBaseURL)
 	}
 	return "crabbox " + verb + " --provider " + providerName + " --platinum-base-url " + core.ShellQuote(endpoint) + " --id " + core.ShellQuote(target)

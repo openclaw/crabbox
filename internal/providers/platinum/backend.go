@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -233,8 +234,11 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 			if err := api.DeleteSandbox(ctx, sandboxID); err != nil && !isPlatinumSandboxNotFound(err) {
 				return fmt.Errorf("platinum delete failed for %s: %w", sandboxID, err)
 			}
-			core.RemoveLeaseClaim(leaseID)
-			return nil
+			claim, present, err := core.ReadLeaseClaimWithPresence(leaseID)
+			if err == nil && present {
+				err = core.RemoveLeaseClaimIfUnchanged(leaseID, claim)
+			}
+			return platinumClaimRemovalError(api.BaseURL(), leaseID, sandboxID, err)
 		},
 	})
 }
@@ -340,7 +344,9 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 		if err := confirmSameOrganization(ctx, api, claim); err != nil {
 			return err
 		}
-		core.RemoveLeaseClaim(leaseID)
+		if err := platinumClaimRemovalError(api.BaseURL(), leaseID, sandboxID, core.RemoveLeaseClaimIfUnchanged(leaseID, claim)); err != nil {
+			return err
+		}
 		fmt.Fprintf(b.rt.Stderr, "released lease=%s sandbox=%s (already absent)\n", leaseID, sandboxID)
 		return nil
 	}
@@ -350,9 +356,28 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 	if err := api.DeleteSandbox(ctx, sandboxID); err != nil && !isPlatinumSandboxNotFound(err) {
 		return err
 	}
-	core.RemoveLeaseClaim(leaseID)
+	// "released" only once both the sandbox and its claim are gone.
+	if err := platinumClaimRemovalError(api.BaseURL(), leaseID, sandboxID, core.RemoveLeaseClaimIfUnchanged(leaseID, claim)); err != nil {
+		return err
+	}
 	fmt.Fprintf(b.rt.Stderr, "released lease=%s sandbox=%s\n", leaseID, sandboxID)
 	return nil
+}
+
+// platinumClaimRemovalError explains a lease claim that could not be removed after its sandbox was deleted (or was
+// already gone), for example because the claims directory is not writable: the claim still reserves the slug, so
+// the command fails, naming the claim file and the stop command to run again once the directory is writable.
+func platinumClaimRemovalError(baseURL, leaseID, sandboxID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	path := leaseID + ".json"
+	if dir, dirErr := core.CrabboxStateDir(); dirErr == nil {
+		path = filepath.Join(dir, "claims", leaseID+".json")
+	}
+	// An ExitError, so the CLI prints this whole diagnostic rather than only the inner claim error's message.
+	return core.Exit(core.ExitCodeForError(err, 1), "platinum sandbox %s is deleted, but its lease claim %s could not be removed and still reserves the lease (%v); fix the claims directory, then run `%s` again",
+		sandboxID, path, err, platinumStopCommand(baseURL, leaseID))
 }
 
 func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
