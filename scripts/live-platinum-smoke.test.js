@@ -71,12 +71,26 @@ case "$1" in
         printf 'unexpected create failure\\n' >&2
         exit 1
       fi
+      if [[ "\${FAKE_CRABBOX_FAIL_INITIAL_WORKLOAD:-0}" == "1" ]]; then
+        printf 'cat: proof.txt: Permission denied\\n' >&2
+        printf 'platinum run summary sync=12ms command=40ms total=1.2s exit=1\\n' >&2
+        exit 1
+      fi
       printf 'PLATINUM_SMOKE_STDOUT\\n'
       printf 'PLATINUM_SMOKE_STDERR\\n' >&2
       printf 'PLATINUM_SMOKE_V1_OK\\n'
       printf '{"provider":"platinum","leaseId":"pt_sbx_test"}\\n' >&2
     elif [[ "$*" == *"PLATINUM_SMOKE_V2_OK"* ]]; then
       test -f "${state}"
+      if [[ "\${FAKE_CRABBOX_FAIL_REUSE_WORKLOAD:-0}" == "1" ]]; then
+        printf 'cat: proof.txt: Permission denied\\n' >&2
+        printf 'platinum run summary sync=12ms command=40ms total=0.4s exit=1\\n' >&2
+        exit 1
+      fi
+      if [[ "\${FAKE_CRABBOX_FAIL_REUSE_TRANSPORT:-0}" == "1" ]]; then
+        printf 'platinum GET /v1/auth/me: dial tcp: connection refused\\n' >&2
+        exit 1
+      fi
       printf 'PLATINUM_SMOKE_V2_OK\\n'
       printf '{"provider":"platinum","leaseId":"pt_sbx_test"}\\n' >&2
     elif [[ "$*" == *"PLATINUM_SMOKE_EXIT_23"* ]]; then
@@ -614,6 +628,38 @@ test("keeps an explicit create rejection a pre-allocation blocker", () => {
 	assert.match(result.stdout, /classification=environment_blocked reason=initial_run_failed/);
 	assert.doesNotMatch(result.stderr, /cleanup=|recover:/);
 	assert.doesNotMatch(fs.existsSync(fake.curlCalls) ? fs.readFileSync(fake.curlCalls, "utf8") : "", /\/v1\/sandboxes\?/);
+});
+
+test("fails the smoke when the reused workload check fails", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_FAIL_REUSE_WORKLOAD: "1" });
+
+	assert.equal(result.status, 1, result.stdout + result.stderr);
+	assert.match(result.stdout, /classification=diagnostic_only reason=reuse_workload_failed/);
+	assert.doesNotMatch(result.stdout, /environment_blocked/);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	assert.doesNotMatch(result.stderr, /cleanup=failed/);
+});
+
+test("fails the smoke when the initial workload check fails", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_FAIL_INITIAL_WORKLOAD: "1" });
+
+	assert.equal(result.status, 1, result.stdout + result.stderr);
+	assert.match(result.stdout, /classification=diagnostic_only reason=initial_workload_failed/);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+});
+
+test("keeps a reuse failure before the workload an environment blocker and still tears down", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_FAIL_REUSE_TRANSPORT: "1" });
+
+	assert.equal(result.status, 0, result.stdout + result.stderr);
+	assert.match(result.stdout, /classification=environment_blocked reason=reuse_run_failed/);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
 
 test("strips every trailing slash from the resolved endpoint", () => {

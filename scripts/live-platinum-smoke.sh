@@ -90,6 +90,17 @@ print_debug_detail() {
   fi
 }
 
+# The CLI prints its run summary only after the command ran. A nonzero exit after that is a workload (or later)
+# failure, never an environment blocker, whatever phrases the command itself printed.
+workload_ran() {
+  grep -q '^platinum run summary ' <<<"$1"
+}
+
+fail_after_workload() {
+  print_debug_detail "$1"
+  classify_and_exit diagnostic_only "$2"
+}
+
 unexpected_failure() {
   classify_and_exit diagnostic_only "unexpected_failure_line_$1"
 }
@@ -399,6 +410,9 @@ fi
 record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
+  if workload_ran "$run_output"; then
+    fail_after_workload "$run_output" "initial_workload_failed"
+  fi
   # The CLI prints the provisioning line just before POST /v1/sandboxes. Without a sandbox id or an explicit 4xx answer
   # to that request, Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
   if [[ ${#sandbox_ids[@]} -eq 0 ]] && grep -q '^provisioning provider=platinum ' <<<"$run_output" &&
@@ -444,6 +458,9 @@ fi
 record_sandboxes "$reuse_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $reuse_status -ne 0 ]]; then
+  if workload_ran "$reuse_output"; then
+    fail_after_workload "$reuse_output" "reuse_workload_failed"
+  fi
   classify_failure "$reuse_output" "reuse_run_failed"
 fi
 if ! grep -q 'PLATINUM_SMOKE_V2_OK' <<<"$reuse_output" || ! grep -q '"provider":"platinum"' <<<"$reuse_output"; then

@@ -238,8 +238,11 @@ its arguments. Each completed stage prints `step=<name> status=pass`.
 
 The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. Authentication, DNS, TLS, and
-connectivity failures are also classified as environment blocked. Quota,
-capacity, admission, and rate-limit failures are classified separately. A
+connectivity failures before a command runs are also classified as environment
+blocked. Quota, capacity, admission, and rate-limit failures are classified
+separately. Once the CLI reports that a command ran (its run summary line), a
+nonzero exit is a failed workload check: the run is classified
+`diagnostic_only` and exits nonzero, whatever the command printed. A
 successful live proof prints `classification=live_platinum_smoke_passed`.
 
 If the create request was sent but the CLI never received a sandbox ID (for

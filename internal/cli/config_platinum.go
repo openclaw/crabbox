@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -40,49 +41,64 @@ func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 
 func (s platinumFileSection) MarshalYAML() (any, error) {
 	if s.decodeErr != nil && s.raw != nil {
-		budget := platinumRawNodeBudget
-		return selfContainedYAMLNode(s.raw, map[*yaml.Node]bool{}, &budget)
+		return selfContainedYAMLNode(s.raw), nil
 	}
 	return s.filePlatinumConfig, nil
 }
 
-const platinumRawNodeBudget = 10000
-
-// selfContainedYAMLNode deep-copies a subtree for writing on its own: an alias becomes a copy of its target (anchors
-// elsewhere in the file are not written with this section) and anchors are dropped. Recursive aliases and runaway
-// expansion are refused, so a rewrite never emits a section that cannot be read back.
-func selfContainedYAMLNode(node *yaml.Node, active map[*yaml.Node]bool, budget *int) (*yaml.Node, error) {
-	for node != nil && node.Kind == yaml.AliasNode {
-		if active[node] {
-			return nil, Exit(2, "platinum config section contains a recursive YAML alias; fix it before rewriting the config")
+// selfContainedYAMLNode copies a subtree so it can be written without the rest of its document. Each node is copied
+// once, in emission order; a node reached again (through an alias, a target shared with another alias, or a cycle)
+// is written as an alias to its first copy, which gets a fresh anchor. Targets outside the subtree are copied in
+// where they are first reached. The copy is linear in size, keeps the original sharing and cycles, puts every
+// anchor before its aliases, and cannot fail to serialize or to parse back.
+func selfContainedYAMLNode(root *yaml.Node) *yaml.Node {
+	visits := map[*yaml.Node]int{}
+	var count func(*yaml.Node)
+	count = func(node *yaml.Node) {
+		node = yamlAliasTarget(node)
+		if node == nil {
+			return
 		}
-		active[node] = true
-		defer delete(active, node)
+		if visits[node]++; visits[node] > 1 {
+			return
+		}
+		for _, child := range node.Content {
+			count(child)
+		}
+	}
+	count(root)
+	anchors := map[*yaml.Node]*yaml.Node{}
+	var emit func(*yaml.Node) *yaml.Node
+	emit = func(node *yaml.Node) *yaml.Node {
+		node = yamlAliasTarget(node)
+		if node == nil {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+		}
+		if copied, ok := anchors[node]; ok {
+			return &yaml.Node{Kind: yaml.AliasNode, Value: copied.Anchor, Alias: copied}
+		}
+		copied := *node
+		copied.Anchor, copied.Alias, copied.Content = "", nil, nil
+		if visits[node] > 1 {
+			copied.Anchor = "pt" + strconv.Itoa(len(anchors)+1)
+			anchors[node] = &copied
+		}
+		for _, child := range node.Content {
+			copied.Content = append(copied.Content, emit(child))
+		}
+		return &copied
+	}
+	return emit(root)
+}
+
+func yamlAliasTarget(node *yaml.Node) *yaml.Node {
+	for hops := 0; node != nil && node.Kind == yaml.AliasNode; hops++ {
+		if hops > 64 {
+			return nil
+		}
 		node = node.Alias
 	}
-	if node == nil {
-		return nil, Exit(2, "platinum config section references a missing YAML anchor; fix it before rewriting the config")
-	}
-	if active[node] {
-		return nil, Exit(2, "platinum config section contains a recursive YAML alias; fix it before rewriting the config")
-	}
-	if *budget--; *budget < 0 {
-		return nil, Exit(2, "platinum config section expands to more than %d YAML nodes; fix it before rewriting the config", platinumRawNodeBudget)
-	}
-	active[node] = true
-	defer delete(active, node)
-	copied := *node
-	copied.Anchor = ""
-	copied.Alias = nil
-	copied.Content = nil
-	for _, child := range node.Content {
-		next, err := selfContainedYAMLNode(child, active, budget)
-		if err != nil {
-			return nil, err
-		}
-		copied.Content = append(copied.Content, next)
-	}
-	return &copied, nil
+	return node
 }
 
 func platinumFileDecodeError(node *yaml.Node, err error) error {
