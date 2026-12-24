@@ -491,15 +491,6 @@ func (b *backend) createContainerWithFixedIntentLockState(ctx context.Context, c
 		return "", err
 	}
 
-	// `container run [<options>] <image> [<arguments>...]`. We detach (-d) and
-	// pass the same Crabbox bootstrap contract used by local-container via
-	// environment variables; command exec and file sync happen over standard
-	// Crabbox SSH afterwards. Apple's runtime assigns a routable IP, so no
-	// host port publishing is required.
-	// Force the bootstrap to run as root: it installs packages, creates the SSH
-	// user, writes /etc/sudoers.d, and starts sshd. An image with a non-root
-	// default USER would otherwise exit before sshd starts and leave `crabbox
-	// run` waiting on port 22 until timeout.
 	args := []string{
 		"run", "-d",
 		"--name", name,
@@ -1025,9 +1016,6 @@ func uniqueAppleContainerDNSServers(servers []string, limit int) []string {
 	return unique
 }
 
-// bootstrapScript provisions sshd, the Crabbox SSH user and work root inside a
-// Debian/Ubuntu-compatible image. It mirrors the local-container contract but
-// is intentionally provider-owned so Apple-specific assumptions stay isolated.
 const bootstrapScript = `
 set -eu
 export DEBIAN_FRONTEND=noninteractive
