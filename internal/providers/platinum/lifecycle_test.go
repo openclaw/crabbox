@@ -644,3 +644,52 @@ func TestCreationRefusesALifetimeCeilingBelowPlatinumsMinimum(t *testing.T) {
 		t.Errorf("the refusal reached the API: identities=%d", fake.identities)
 	}
 }
+
+func TestCreateWithAnUncertainOutcomeNamesTheSandbox(t *testing.T) {
+	for _, tc := range []struct {
+		outcome  string
+		original string
+		hint     bool
+	}{
+		{"lost", "platinum POST", true},
+		{"unavailable", "503 Service Unavailable: upstream timed out", true},
+		{"rejected", "403 Forbidden: api key lacks sandbox access", false},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			fake := newFakePlatinum(t)
+			fake.createOutcome = tc.outcome
+			b := newTestBackend(t, fake)
+			repo := core.Repo{Name: "my-app", Root: t.TempDir()}
+			warmupErr := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true})
+			_, runErr := b.Run(context.Background(), core.RunRequest{Repo: repo, NoSync: true, Command: []string{"true"}})
+			fake.mu.Lock()
+			created := append([]createSandboxRequest(nil), fake.created...)
+			fake.mu.Unlock()
+			for i, err := range []error{warmupErr, runErr} {
+				if err == nil || !strings.Contains(err.Error(), tc.original) {
+					t.Fatalf("attempt %d: err=%v, want the original %q", i, err, tc.original)
+				}
+				if !tc.hint {
+					if strings.Contains(err.Error(), "may have created") || len(created) != 0 {
+						t.Fatalf("explicit rejection got a recovery hint: err=%v created=%d", err, len(created))
+					}
+					continue
+				}
+				if len(created) != 2 || !strings.HasPrefix(created[i].Name, "crabbox-my-app-") {
+					t.Fatalf("create requests=%#v", created)
+				}
+				want := "Platinum may have created sandbox " + created[i].Name + " before the response was lost; check the Platinum dashboard or GET " + fake.server.URL + "/v1/sandboxes and delete it"
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("attempt %d: err=%v\nwant hint %q", i, err, want)
+				}
+			}
+			var apiErr *platinumAPIError
+			if tc.outcome != "lost" && (!errors.As(warmupErr, &apiErr) || core.ExitCodeForError(warmupErr, 0) != 5) {
+				t.Fatalf("original API error not preserved: %v (exit %d)", warmupErr, core.ExitCodeForError(warmupErr, 0))
+			}
+			if claims, _ := listPlatinumLeaseClaims(); len(claims) != 0 {
+				t.Fatalf("claims=%#v", claims)
+			}
+		})
+	}
+}

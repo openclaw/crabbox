@@ -32,7 +32,7 @@ func ApplyPlatinumProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 }
 
 func validatePlatinumConfig(cfg core.Config) error {
-	if err := cfg.Platinum.EnvironmentError; err != nil {
+	if err := cfg.Platinum.InputError; err != nil {
 		return err
 	}
 	if _, err := validatePlatinumBaseURL(cfg.Platinum.BaseURL); err != nil {

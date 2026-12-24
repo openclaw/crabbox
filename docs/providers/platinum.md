@@ -150,10 +150,17 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    ID (`pt_sbx_...`) and the local claim records the endpoint, organization, and
    ownership token.
 3. Crabbox prints the new sandbox ID, waits until the sandbox is `running`,
-   verifies the metadata against the claim, and allocates the slug. Any failure
-   before the claim is written deletes the new sandbox. An interrupt does not
-   abandon the create request: Crabbox waits for the sandbox ID, then deletes
-   the sandbox instead of leaving an unclaimed one behind.
+   verifies the metadata against the claim, and allocates the slug. Once
+   Crabbox has the sandbox ID, any failure before the claim is written deletes
+   the new sandbox; if that delete fails too, the error names the sandbox to
+   delete in the Platinum dashboard. An interrupt does not abandon the create
+   request: Crabbox waits for the sandbox ID, then deletes the sandbox instead
+   of leaving an unclaimed one behind. If the create response itself is lost
+   (a transport failure or timeout, a 5xx, or an unreadable body), Crabbox has
+   no ID to delete. The error keeps the original failure and adds that Platinum
+   may have created the sandbox, with its generated name
+   (`crabbox-<repository>-<suffix>`), to find in the Platinum dashboard or with
+   `GET /v1/sandboxes`. An explicit 4xx answer means nothing was created.
 4. Unless `--no-sync` is set, Crabbox builds a portable archive, uploads it with
    `PUT /v1/sandboxes/{id}/files`, and extracts it with a managed process. With
    `sync.delete: true`, Crabbox extracts into a staging directory and replaces

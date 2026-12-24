@@ -1,6 +1,10 @@
 package all
 
 import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -37,5 +41,56 @@ func TestPlatinumEnvironmentErrorsFailOnlyPlatinum(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
+	for _, location := range []string{"user", "repo"} {
+		for _, tc := range []struct{ name, section, want string }{
+			{"value", "{cpu: -1}", "platinum cpu must be non-negative"},
+			{"type", "{template: py313, cpu: abc}", "platinum.cpu: line 3: cannot unmarshal !!str `abc` into int"},
+			{"shape", "oops", "platinum: line 3: cannot unmarshal !!str `oops`"},
+		} {
+			t.Run(location+"/"+tc.name, func(t *testing.T) {
+				testutil.IsolateUserDirs(t)
+				repo := t.TempDir()
+				if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+					t.Fatalf("git init: %v %s", err, out)
+				}
+				t.Chdir(repo)
+				t.Setenv("CRABBOX_CONFIG", "")
+				t.Setenv("CRABBOX_PROVIDER", "")
+				path := filepath.Join(repo, ".crabbox.yaml")
+				if location == "user" {
+					dir, err := os.UserConfigDir()
+					if err != nil {
+						t.Fatal(err)
+					}
+					path = filepath.Join(dir, "crabbox", "config.yaml")
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("ttl: 45m\nidleTimeout: 12m\nplatinum: "+tc.section+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var out strings.Builder
+				app := core.App{Stdout: &out, Stderr: &out}
+				if err := app.Run(t.Context(), []string{"config", "show", "--provider", "local-container", "--json"}); err != nil {
+					t.Fatalf("config show --provider local-container with platinum: %s in %s config: %v\n%s", tc.section, location, err, out.String())
+				}
+				var shown struct {
+					TTL         string `json:"ttl"`
+					IdleTimeout string `json:"idleTimeout"`
+				}
+				if err := json.Unmarshal([]byte(out.String()), &shown); err != nil || shown.TTL != "45m0s" || shown.IdleTimeout != "12m0s" {
+					t.Fatalf("the rest of the %s config was not applied: %+v err=%v\n%s", location, shown, err, out.String())
+				}
+				err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"})
+				if err == nil || !strings.Contains(err.Error(), tc.want) || core.ExitCodeForError(err, 0) != 2 {
+					t.Fatalf("config show --provider platinum: err=%v, want exit 2 %q", err, tc.want)
+				}
+			})
+		}
 	}
 }

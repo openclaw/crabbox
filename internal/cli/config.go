@@ -1864,7 +1864,7 @@ type fileConfig struct {
 	VercelSandbox            *fileVercelSandboxConfig            `yaml:"vercelSandbox,omitempty"`
 	CloudflareSandbox        *fileCloudflareSandboxConfig        `yaml:"cloudflareSandbox,omitempty"`
 	Superserve               *fileSuperserveConfig               `yaml:"superserve,omitempty"`
-	Platinum                 *filePlatinumConfig                 `yaml:"platinum,omitempty"`
+	Platinum                 *platinumFileSection                `yaml:"platinum,omitempty"`
 	Crownest                 *fileCrownestConfig                 `yaml:"crownest,omitempty"`
 	DockerSandbox            *fileDockerSandboxConfig            `yaml:"dockerSandbox,omitempty"`
 	AnthropicSRT             *fileAnthropicSRTConfig             `yaml:"anthropicSandboxRuntime,omitempty"`

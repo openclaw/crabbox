@@ -395,7 +395,7 @@ func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo c
 		Metadata:   b.ownershipMetadata(api.BaseURL(), providerScope, name, repo),
 	})
 	if err != nil {
-		return "", "", "", nil, err
+		return "", "", "", nil, uncertainCreateError(err, name, api.BaseURL())
 	}
 	sandboxID := created.ID
 	leaseID := leasePrefix + sandboxID
@@ -433,6 +433,18 @@ func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo c
 	}
 	keepLock = true
 	return leaseID, sandboxID, slug, unlockOperation, nil
+}
+
+// Only an explicit 4xx answer proves Platinum refused the create. After a lost or unreadable response, a timeout or
+// a 5xx, the sandbox may exist without Crabbox knowing its id, so name it for the operator.
+func uncertainCreateError(err error, name, baseURL string) error {
+	var apiErr *platinumAPIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		return err
+	}
+	return shared.ExitErrorWithCause(core.ExitCodeForError(err, 1), fmt.Sprintf(
+		"%v; Platinum may have created sandbox %s before the response was lost; check the Platinum dashboard or GET %s/v1/sandboxes and delete it",
+		err, name, baseURL), err)
 }
 
 func (b *backend) waitRunning(ctx context.Context, api *platinumClient, sandboxID string) (platinumSandbox, error) {

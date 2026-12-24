@@ -76,6 +76,7 @@ type fakePlatinum struct {
 	streamStarted chan string
 	onCommand     func(source string, req processRequest) fakeCommandResult
 	onCreate      func()
+	createOutcome string
 	failGets      int
 }
 
@@ -150,6 +151,10 @@ func (f *fakePlatinum) create(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.createOutcome == "rejected" {
+		writeFakeError(w, http.StatusForbidden, "api key lacks sandbox access", "forbidden")
+		return
+	}
 	f.nextID++
 	id := fmt.Sprintf("sbx_TEST%022d", f.nextID)
 	metadata := map[string]any{"agent": map[string]any{"ready": true}}
@@ -158,6 +163,16 @@ func (f *fakePlatinum) create(w http.ResponseWriter, r *http.Request) {
 	}
 	f.sandboxes[id] = &fakeSandbox{ID: id, Name: req.Name, State: f.createState, Region: core.Blank(req.Region, "eu-west"), OrgID: f.orgID, Metadata: metadata}
 	f.created = append(f.created, req)
+	switch f.createOutcome {
+	case "lost":
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	case "unavailable":
+		writeFakeError(w, http.StatusServiceUnavailable, "upstream timed out", "unavailable")
+		return
+	}
 	writeFakeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "state": f.createState, "region": "eu-west"})
 }
 

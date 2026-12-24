@@ -1,6 +1,11 @@
 package cli
 
-import "strings"
+import (
+	"errors"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
 
 //go:generate go run ../../scripts/configgen -source config_platinum.go -output config_platinum_generated.go -type PlatinumConfig -provider platinum
 
@@ -12,27 +17,79 @@ type PlatinumConfig struct {
 	RAMMB    int    `config:"ramMb" env:"CRABBOX_PLATINUM_RAM_MB" flag:"platinum-ram-mb" sources:"user,repo,env,flag" help:"Platinum memory per sandbox in MB (0 = template default)" nonnegative:"true"`
 	DiskGB   int    `config:"diskGb" env:"CRABBOX_PLATINUM_DISK_GB" flag:"platinum-disk-gb" sources:"user,repo,env,flag" help:"Platinum disk per sandbox in GB (0 = template default)" nonnegative:"true"`
 	Workdir  string `config:"workdir" env:"CRABBOX_PLATINUM_WORKDIR" flag:"platinum-workdir" sources:"user,repo,env,flag" help:"Absolute working directory inside the sandbox" default:"/workspace/crabbox"`
-	// EnvironmentError keeps a CRABBOX_PLATINUM_* parse failure for the Platinum provider's validation, so it
-	// cannot fail commands for other providers.
-	EnvironmentError error `sources:"runtime"`
+	// InputError keeps the first invalid platinum: config value or CRABBOX_PLATINUM_* variable for the Platinum
+	// provider's validation, so it cannot fail commands for other providers.
+	InputError error `sources:"runtime"`
 }
 
-func applyPlatinumFileConfig(cfg *Config, file *filePlatinumConfig, trusted bool, source configInputSource) error {
+// platinumFileSection decodes the platinum: section on its own: a malformed value there must not stop the rest of
+// the file from loading. The raw section is kept so a rewritten user config preserves it unchanged.
+type platinumFileSection struct {
+	filePlatinumConfig
+	raw       *yaml.Node
+	decodeErr error
+}
+
+func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
+	s.raw = node
+	if err := node.Decode(&s.filePlatinumConfig); err != nil {
+		s.decodeErr = platinumFileDecodeError(node, err)
+	}
+	return nil
+}
+
+func (s platinumFileSection) MarshalYAML() (any, error) {
+	if s.decodeErr != nil && s.raw != nil {
+		return s.raw, nil
+	}
+	return s.filePlatinumConfig, nil
+}
+
+func platinumFileDecodeError(node *yaml.Node, err error) error {
+	detail := err.Error()
+	var typeErr *yaml.TypeError
+	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
+		detail = strings.Join(typeErr.Errors, "; ")
+	}
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			var probe filePlatinumConfig
+			pair := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: node.Content[i : i+2]}
+			if pair.Decode(&probe) != nil {
+				return Exit(2, "parse config: platinum.%s: %s", node.Content[i].Value, detail)
+			}
+		}
+	}
+	return Exit(2, "parse config: platinum: %s", detail)
+}
+
+func deferPlatinumInputError(cfg *Config, err error) {
+	if err != nil && cfg.Platinum.InputError == nil {
+		cfg.Platinum.InputError = err
+	}
+}
+
+func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted bool, source configInputSource) error {
 	if file == nil {
 		return nil
 	}
-	snapshot := *file
+	if file.decodeErr != nil {
+		deferPlatinumInputError(cfg, file.decodeErr)
+		return nil
+	}
+	snapshot := file.filePlatinumConfig
 	if strings.TrimSpace(snapshot.BaseURL) == "" {
 		snapshot.BaseURL = ""
 	}
 	applied, err := cfg.Platinum.applyFile(&snapshot, trusted)
 	recordConfigInput(cfg, "platinum", source, applied.InputAccepted)
-	return err
+	deferPlatinumInputError(cfg, err)
+	return nil
 }
 
 func applyPlatinumEnvironmentConfig(cfg *Config) error {
 	applied, err := cfg.Platinum.applyEnv()
 	recordConfigInput(cfg, "platinum", configInputEnvironment, applied.InputAccepted)
-	cfg.Platinum.EnvironmentError = err
+	deferPlatinumInputError(cfg, err)
 	return nil
 }
