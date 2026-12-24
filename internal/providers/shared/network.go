@@ -56,8 +56,6 @@ func NormalizeHTTPSBaseURL(raw string, errs EndpointURLErrors) (string, error) {
 	return parsed.String(), nil
 }
 
-// Callers own scheme admission and URL-component policy before canonicalizing
-// the lowercased scheme's address. Claim keys and live endpoints differ there.
 func canonicalEndpointAddress(parsed *url.URL) string {
 	parsed.Host = CanonicalHostPort(parsed)
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
