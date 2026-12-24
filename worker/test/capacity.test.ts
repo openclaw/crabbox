@@ -184,7 +184,7 @@ async function fixture(
     work: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "synthetic-worker"),
     schedule: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
     send: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "synthetic-job"),
-    deleteQueuedJobs: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+    getDb: vi.fn<() => { executeSql: () => Promise<void> }>(() => ({ executeSql: async () => {} })),
   };
   // Fail closed for provider/network work during startup as well as requests.
   const network = vi.fn<() => never>(() => {
