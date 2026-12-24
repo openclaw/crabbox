@@ -30,6 +30,9 @@ fi
 # so a sandbox whose create response was lost can still be found by name.
 sandbox_name_prefix="crabbox-$slug-"
 
+# The lifetime of the smoke's sandbox, whatever CRABBOX_TTL the caller has set.
+smoke_ttl=30m
+
 # Replaced by the endpoint the CLI itself resolves, before anything is created.
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
 api_base="${api_base%/}"
@@ -503,7 +506,9 @@ step_passed doctor
 
 cleanup_needed=1
 trap - ERR
-if run_output="$("$bin" run --provider platinum --keep --slug "$slug" --timing-json \
+# The smoke's own sandbox lifetime is pinned, so a caller's CRABBOX_TTL (up to 24h) cannot keep it alive for long if
+# teardown fails; a lower maxTTL still clamps it further.
+if run_output="$("$bin" run --provider platinum --keep --slug "$slug" --ttl "$smoke_ttl" --timing-json \
   --allow-env CRABBOX_PLATINUM_SMOKE_VALUE -- \
   /bin/sh -lc 'test "$(cat proof.txt)" = v1 && test -f stale.txt && test "$CRABBOX_PLATINUM_SMOKE_VALUE" = forwarded-ok && printf PLATINUM_SMOKE_STDOUT && printf PLATINUM_SMOKE_STDERR >&2 && printf PLATINUM_SMOKE_V1_OK' 2>&1)"; then
   run_status=0

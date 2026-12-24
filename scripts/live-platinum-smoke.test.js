@@ -45,10 +45,16 @@ case "$1" in
         exit 1
       fi
       requested_slug=""
+      # The lease lifetime the allocation would request: --ttl, else the caller's CRABBOX_TTL, else 30m.
+      requested_ttl="\${CRABBOX_TTL:-30m}"
       while [[ "$#" -gt 0 ]]; do
         case "$1" in
           --slug)
             requested_slug="\${2:-}"
+            shift 2
+            ;;
+          --ttl)
+            requested_ttl="\${2:-}"
             shift 2
             ;;
           *)
@@ -73,6 +79,17 @@ case "$1" in
         printf 'platinum cleanup failed for sandbox sbx_test; delete it in the Platinum dashboard or wait for its TTL: unavailable\\n' >&2
         exit 1
       fi
+      ttl_seconds=0
+      rest="$requested_ttl"
+      while [[ "$rest" =~ ^([0-9]+)([hms])(.*)$ ]]; do
+        case "\${BASH_REMATCH[2]}" in
+          h) ttl_seconds=$((ttl_seconds + BASH_REMATCH[1] * 3600)) ;;
+          m) ttl_seconds=$((ttl_seconds + BASH_REMATCH[1] * 60)) ;;
+          s) ttl_seconds=$((ttl_seconds + BASH_REMATCH[1])) ;;
+        esac
+        rest="\${BASH_REMATCH[3]}"
+      done
+      printf 'ttl_seconds=%s\\n' "$ttl_seconds" >>"${calls}.ttl"
       printf '%s\\n' "$requested_slug" >"${state}"
       printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
       if [[ -n "\${FAKE_CRABBOX_INITIAL_OUTPUT:-}" ]]; then
@@ -819,6 +836,19 @@ test("reports a workload that timed out after it started as a workload failure",
 
 	assert.equal(result.status, 1, result.stdout + result.stderr);
 	assert.match(result.stdout, /classification=diagnostic_only reason=reuse_workload_failed/);
+});
+
+test("pins a 30-minute sandbox lifetime against a caller's CRABBOX_TTL=24h", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", CRABBOX_TTL: "24h", CRABBOX_MAX_TTL: "24h" });
+
+	assert.equal(result.status, 0, result.stdout + result.stderr);
+	assert.match(result.stdout, /^classification=live_platinum_smoke_passed$/m);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^run --provider platinum --keep --slug pt-live-\S+ --ttl 30m /m);
+	const requested = fs.readFileSync(`${fake.calls}.ttl`, "utf8").trim().split("\n");
+	assert.equal(requested.length, 1);
+	const [, seconds] = requested[0].match(/^ttl_seconds=(\d+)$/);
+	assert.ok(Number(seconds) > 0 && Number(seconds) <= 1800, `allocation requested ttl_seconds=${seconds}`);
 });
 
 test("pins sync delete for its own runs against a caller's CRABBOX_SYNC_DELETE=false", () => {

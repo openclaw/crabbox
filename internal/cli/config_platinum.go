@@ -92,6 +92,9 @@ type platinumFileSection struct {
 	decodeErr error
 	// provisioningErr is the first invalid provisioning setting; it is left out and the other settings apply.
 	provisioningErr error
+	// accessErrs holds an invalid access setting (the endpoint) by field. It counts only for a source the setting's
+	// grant allows (the endpoint: trusted user config); from the repo config the setting is discarded anyway.
+	accessErrs map[string]error
 	// verified: decodePlatinumSection decoded the section from its sanitized copy and its origin checks passed.
 	verified bool
 }
@@ -105,7 +108,7 @@ func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 
 // IsZero makes yaml omitempty drop the section from a rewritten config unless it was decoded and is valid.
 func (s *platinumFileSection) IsZero() bool {
-	return s == nil || s.decodeErr != nil || s.provisioningErr != nil || !s.verified
+	return s == nil || s.decodeErr != nil || s.provisioningErr != nil || len(s.accessErrs) > 0 || !s.verified
 }
 
 func (s platinumFileSection) MarshalYAML() (any, error) {
@@ -194,8 +197,11 @@ func decodePlatinumSection(file *fileConfig, data []byte) {
 			continue
 		}
 		if platinumSettingScopes[name] != platinumProvisioning {
-			reject(err)
-			return
+			if section.accessErrs == nil {
+				section.accessErrs = map[string]error{}
+			}
+			section.accessErrs[name] = err
+			continue
 		}
 		if section.provisioningErr == nil {
 			section.provisioningErr = err
@@ -209,15 +215,16 @@ func decodePlatinumSection(file *fileConfig, data []byte) {
 // provisioning settings out of the access scope:
 //
 //   - Access settings (the endpoint) count only as direct, literal keys of the section. A merge (<<) that supplies
-//     one, at any depth, is an access error: the endpoint would be ambiguous.
-//   - A key written more than once directly in the section is removed: for a provisioning setting or an unknown key
-//     it is a provisioning error (repeatedErr or errs), for the endpoint an access error (sectionErr).
+//     one, at any depth, is that setting's error in errs: the endpoint would be ambiguous. applyPlatinumFileConfig
+//     counts it only for a source allowed to set the endpoint.
+//   - A key written more than once directly in the section is removed: for an unknown key it is repeatedErr (a
+//     provisioning error), for a setting it is that setting's error in errs.
 //   - Everything else a merge supplies is provisioning: when the merged content does not decode (a repeated key
 //     inside it, a value that is not a mapping), the merges are left out and that is a provisioning error.
 //   - Each provisioning setting is then decoded on its own (into a one-field struct, so YAML's merge and alias rules
 //     apply), and a failure is that setting's provisioning error.
 //
-// Only a section that is not a mapping, an endpoint that does not decode, or a merged endpoint returns sectionErr.
+// Only a section that is not a mapping returns sectionErr.
 func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs map[string]error, repeatedErr, sectionErr error) {
 	errs = map[string]error{}
 	if section.Kind != yaml.MappingNode {
@@ -254,8 +261,6 @@ func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs 
 			repeated = Exit(2, "parse config: platinum.%s is set more than once (line %d); keep one", name, lines[name][1])
 		}
 		switch {
-		case known && platinumSettingScopes[field] != platinumProvisioning:
-			return decoded, nil, nil, repeated
 		case known:
 			errs[field] = repeated
 		case repeatedErr == nil:
@@ -268,9 +273,9 @@ func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs 
 		return decoded, nil, nil, platinumFileDecodeError(directOnly)
 	}
 	for i := 0; i+1 < len(merges); i += 2 {
-		for key := range fieldByKey {
-			if field := fieldByKey[key]; platinumSettingScopes[field] != platinumProvisioning && yamlMergeSupplies(merges[i+1], key, map[*yaml.Node]bool{}) {
-				return decoded, nil, nil, Exit(2, "parse config: platinum.%s must be written directly in the platinum section, not supplied by the merge at line %d", key, merges[i].Line)
+		for key, field := range fieldByKey {
+			if platinumSettingScopes[field] != platinumProvisioning && errs[field] == nil && yamlMergeSupplies(merges[i+1], key, map[*yaml.Node]bool{}) {
+				errs[field] = Exit(2, "parse config: platinum.%s must be written directly in the platinum section, not supplied by the merge at line %d", key, merges[i].Line)
 			}
 		}
 	}
@@ -467,7 +472,11 @@ func warnUnwrittenPlatinumSection(w io.Writer, file fileConfig) {
 	if w == nil || file.Platinum == nil || !file.Platinum.IsZero() {
 		return
 	}
-	for _, err := range []error{file.Platinum.decodeErr, file.Platinum.provisioningErr} {
+	errs := []error{file.Platinum.decodeErr, file.Platinum.provisioningErr}
+	for _, field := range platinumConfigSettings() {
+		errs = append(errs, file.Platinum.accessErrs[field.Name])
+	}
+	for _, err := range errs {
 		if err != nil {
 			fmt.Fprintf(w, "warning: platinum: section was invalid (%v) and was not written; set it again\n", err)
 			return
@@ -595,6 +604,15 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 		deferPlatinumInputError(cfg, Exit(2, "parse config: platinum: the section's origin was not verified; write the settings in a literal top-level platinum: mapping"))
 		return nil
 	}
+	// An invalid access setting counts only when this source may set it (the source grant): the endpoint from the
+	// trusted user config fails every Platinum command, while the repo config's endpoint is discarded, literal or
+	// merged, valid or not, exactly as applyFile discards it.
+	for _, field := range platinumConfigSettings() {
+		if err := file.accessErrs[field.Name]; err != nil && platinumSettingGranted(field, trusted) {
+			deferPlatinumInputError(cfg, err)
+			return nil
+		}
+	}
 	// Settings apply one at a time, so a failure is recorded for its own scope and never blocks another setting.
 	snapshot := platinumFileSnapshot(file.filePlatinumConfig)
 	accepted := false
@@ -609,6 +627,12 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 	recordConfigInput(cfg, "platinum", source, accepted)
 	deferPlatinumProvisioningError(cfg, file.provisioningErr)
 	return nil
+}
+
+// platinumSettingGranted reports whether a config file may set the setting: every file for a "repo" grant, only a
+// trusted (user) file otherwise, as applyConfigFileOverlay decides.
+func platinumSettingGranted(field reflect.StructField, trusted bool) bool {
+	return trusted || strings.Contains(field.Tag.Get("sources"), "repo")
 }
 
 // applyPlatinumEnvironmentConfig applies each CRABBOX_PLATINUM_* setting on its own (the generated applyEnv stops

@@ -419,3 +419,40 @@ func TestMergedSettingsAreProvisioningExceptTheEndpoint(t *testing.T) {
 		})
 	}
 }
+
+// TestEndpointErrorsCountOnlyForSourcesThatMaySetIt: the endpoint's source grant is user, env and flag. From the
+// repo config it is discarded, literal or merged, valid or not, with no error; from the trusted user config an
+// invalid, repeated or merged endpoint is an access error.
+func TestEndpointErrorsCountOnlyForSourcesThatMaySetIt(t *testing.T) {
+	for _, tc := range []struct{ name, section, wantErr string }{
+		{"merge supplies the endpoint", "{<<: {baseUrl: https://other.example.test}, cpu: 2}", "platinum.baseUrl must be written directly in the platinum section"},
+		{"nested merge supplies the endpoint", "{<<: {<<: {baseUrl: https://other.example.test}}, cpu: 2}", "platinum.baseUrl must be written directly in the platinum section"},
+		{"repeated endpoint", "{baseUrl: https://a.example.test, baseUrl: https://b.example.test, cpu: 2}", "platinum.baseUrl is set more than once"},
+		{"endpoint of the wrong type", "{baseUrl: [https://a.example.test], cpu: 2}", "platinum.baseUrl: expected a string, found a sequence"},
+		{"literal endpoint", "{baseUrl: https://other.example.test, cpu: 2}", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, _ := readPlatinumTestConfig(t, "platinum: "+tc.section+"\n")
+			repo := baseConfig()
+			if err := applyFileConfigWithTrust(&repo, file, false); err != nil {
+				t.Fatal(err)
+			}
+			if repo.Platinum.InputError != nil || repo.Platinum.ProvisioningInputError != nil || repo.Platinum.BaseURL != PlatinumConfigDefaultBaseURL || repo.Platinum.CPU != 2 {
+				t.Fatalf("repo config: access error=%v provisioning error=%v baseUrl=%q cpu=%d, want the endpoint discarded silently and cpu applied", repo.Platinum.InputError, repo.Platinum.ProvisioningInputError, repo.Platinum.BaseURL, repo.Platinum.CPU)
+			}
+			user := baseConfig()
+			if err := applyFileConfigWithTrust(&user, file, true); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr == "" {
+				if user.Platinum.InputError != nil || user.Platinum.BaseURL != "https://other.example.test" {
+					t.Fatalf("user config: access error=%v baseUrl=%q", user.Platinum.InputError, user.Platinum.BaseURL)
+				}
+				return
+			}
+			if user.Platinum.InputError == nil || !strings.Contains(user.Platinum.InputError.Error(), tc.wantErr) {
+				t.Fatalf("user config: access error=%v, want %q", user.Platinum.InputError, tc.wantErr)
+			}
+		})
+	}
+}

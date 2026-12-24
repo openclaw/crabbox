@@ -1361,3 +1361,52 @@ func TestAMergedEndpointIsAnAccessError(t *testing.T) {
 		t.Fatalf("a merged endpoint reached the API %d times", requests)
 	}
 }
+
+// TestARepoConfigEndpointIsDiscarded: the repo config may not set the endpoint, so whatever endpoint it supplies,
+// literal or through a merge, valid or not, is discarded without an error, and the explicit trusted endpoint
+// reaches the retained sandbox. The same merge in the user config is TestAMergedEndpointIsAnAccessError.
+func TestARepoConfigEndpointIsDiscarded(t *testing.T) {
+	for _, tc := range []struct{ name, section string }{
+		{"merge", "{<<: {baseUrl: https://other.example.test}}"},
+		{"nested merge", "{<<: {<<: {baseUrl: https://other.example.test}}}"},
+		{"literal", "{baseUrl: https://other.example.test}"},
+		{"repeated", "{baseUrl: https://a.example.test, baseUrl: https://b.example.test}"},
+		{"wrong type", "{baseUrl: [https://other.example.test]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakePlatinum(t)
+			newTestBackend(t, fake)
+			repo := tempGitRepo(t)
+			t.Chdir(repo)
+			t.Setenv("CRABBOX_CONFIG", "")
+			t.Setenv("CRABBOX_PLATINUM_BASE_URL", "")
+			var out strings.Builder
+			app := core.App{Stdout: &out, Stderr: &out}
+			run := func(args ...string) error {
+				t.Helper()
+				out.Reset()
+				return app.Run(context.Background(), args)
+			}
+			if err := run("run", "--provider", "platinum", "--platinum-base-url", fake.server.URL, "--keep", "--slug", "repo-ep", "--no-sync", "--", "true"); err != nil {
+				t.Fatalf("creating the retained sandbox: %v\n%s", err, out.String())
+			}
+			if err := os.WriteFile(filepath.Join(repo, ".crabbox.yaml"), []byte("platinum: "+tc.section+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{
+				{"list", "--provider", "platinum", "--platinum-base-url", fake.server.URL},
+				{"stop", "--provider", "platinum", "--platinum-base-url", fake.server.URL, "--id", "repo-ep"},
+			} {
+				if err := run(args...); err != nil {
+					t.Fatalf("%v with a repo-config endpoint (%s): %v\n%s", args, tc.name, err, out.String())
+				}
+			}
+			fake.mu.Lock()
+			deleted := len(fake.deleted)
+			fake.mu.Unlock()
+			if deleted != 1 {
+				t.Fatalf("stop deleted %d sandboxes through the explicit endpoint, want 1", deleted)
+			}
+		})
+	}
+}

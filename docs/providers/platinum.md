@@ -167,8 +167,10 @@ settings. An invalid provisioning setting, from a flag, the environment
 Those commands therefore still reach a retained sandbox, for example one
 created while a flag overrode an invalid repo-config workdir.
 
-The endpoint counts only as a direct key of the `platinum:` section: a `<<:`
-merge that supplies `baseUrl`, at any depth, is an access error. Anything else
+The endpoint counts only as a direct key of the `platinum:` section: in the
+user config, a `<<:` merge that supplies `baseUrl`, at any depth, is an access
+error. The repo config may not set the endpoint at all, so any endpoint it
+supplies, literal or merged, valid or not, is discarded without an error. Anything else
 a merge supplies is a provisioning setting, so a repeated key or an invalid
 value inside merged content fails only `run` and `warmup`.
 
@@ -338,8 +340,10 @@ each sandbox it finds and how to delete it.
 
 If the smoke is interrupted, remove the sandbox with
 `crabbox stop --provider platinum --platinum-base-url <endpoint> --id <slug>`;
-a failed teardown prints that command. Every sandbox it creates also carries
-the 30-minute default TTL, after which Platinum deletes it.
+a failed teardown prints that command. The smoke creates its sandbox with an
+explicit `--ttl 30m`, whatever `CRABBOX_TTL` the caller has set (a lower
+`maxTTL` still clamps it), so Platinum deletes it within 30 minutes even if
+teardown fails.
 
 ## Limitations
 
