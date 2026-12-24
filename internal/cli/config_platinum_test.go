@@ -69,3 +69,41 @@ func TestPlatinumInputErrorKeepsTheFirstFailure(t *testing.T) {
 		t.Fatalf("a later valid or failing source replaced the first error: %v", cfg.Platinum.InputError)
 	}
 }
+
+func TestPlatinumRawSectionRewriteIsSelfContained(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, want string
+	}{
+		{"alias to an anchor outside the section", "ttl: &duration 45m\nplatinum: {cpu: *duration}\n", "platinum.cpu:"},
+		{"merge key from outside the section", "ttl: 45m\nbase: &base {cpu: abc}\nplatinum:\n  <<: *base\n  template: py313\n", "cannot unmarshal !!str `abc` into int"},
+		{"alias inside the section", "ttl: 45m\nplatinum: {template: &t py313, region: *t, cpu: abc}\n", "platinum.cpu:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var file fileConfig
+			if err := yaml.Unmarshal([]byte(tc.source), &file); err != nil || file.Platinum == nil || file.Platinum.decodeErr == nil {
+				t.Fatalf("decode: err=%v section=%#v", err, file.Platinum)
+			}
+			out, err := yaml.Marshal(file)
+			if err != nil {
+				t.Fatalf("rewrite: %v", err)
+			}
+			var again fileConfig
+			if err := yaml.Unmarshal(out, &again); err != nil {
+				t.Fatalf("rewritten config does not load: %v\n%s", err, out)
+			}
+			if again.TTL != "45m" || again.Platinum == nil || again.Platinum.decodeErr == nil || !strings.Contains(again.Platinum.decodeErr.Error(), tc.want) {
+				t.Fatalf("after rewrite ttl=%q section=%#v, want the deferred %q\n%s", again.TTL, again.Platinum, tc.want, out)
+			}
+			if strings.Contains(string(out), "*") || strings.Contains(string(out), "&") {
+				t.Fatalf("rewritten platinum section still uses anchors or aliases:\n%s", out)
+			}
+		})
+	}
+	var cyclic fileConfig
+	if err := yaml.Unmarshal([]byte("platinum: &p {cpu: abc, self: *p}\n"), &cyclic); err != nil || cyclic.Platinum == nil || cyclic.Platinum.decodeErr == nil {
+		t.Fatalf("decode cyclic section: err=%v", err)
+	}
+	if out, err := yaml.Marshal(cyclic); err == nil || !strings.Contains(err.Error(), "recursive YAML alias") {
+		t.Fatalf("a recursive alias was rewritten (err %v):\n%s", err, out)
+	}
+}

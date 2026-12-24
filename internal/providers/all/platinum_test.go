@@ -94,3 +94,51 @@ func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatinumConfigRewriteKeepsAnInvalidSectionReadable(t *testing.T) {
+	testutil.IsolateUserDirs(t)
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	t.Chdir(repo)
+	t.Setenv("CRABBOX_CONFIG", "")
+	t.Setenv("CRABBOX_PROVIDER", "")
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "crabbox", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ttl: &duration 45m\nplatinum: {cpu: *duration}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	showTTL := func(step string) {
+		t.Helper()
+		out.Reset()
+		if err := app.Run(t.Context(), []string{"config", "show", "--provider", "local-container", "--json"}); err != nil {
+			data, _ := os.ReadFile(path)
+			t.Fatalf("%s: config show --provider local-container: %v\nconfig:\n%s", step, err, data)
+		}
+		var shown struct {
+			TTL string `json:"ttl"`
+		}
+		if err := json.Unmarshal([]byte(out.String()), &shown); err != nil || shown.TTL != "45m0s" {
+			t.Fatalf("%s: ttl=%q err=%v\n%s", step, shown.TTL, err, out.String())
+		}
+	}
+	showTTL("first load")
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"config", "set-broker", "--url", "https://broker.example.test"}); err != nil {
+		t.Fatalf("config set-broker: %v\n%s", err, out.String())
+	}
+	showTTL("load after set-broker")
+	err = app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"})
+	if err == nil || !strings.Contains(err.Error(), "platinum.cpu:") || !strings.Contains(err.Error(), "cannot unmarshal !!str `45m` into int") || core.ExitCodeForError(err, 0) != 2 {
+		t.Fatalf("Platinum after the rewrite: err=%v, want the field-specific exit 2", err)
+	}
+}

@@ -40,9 +40,49 @@ func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 
 func (s platinumFileSection) MarshalYAML() (any, error) {
 	if s.decodeErr != nil && s.raw != nil {
-		return s.raw, nil
+		budget := platinumRawNodeBudget
+		return selfContainedYAMLNode(s.raw, map[*yaml.Node]bool{}, &budget)
 	}
 	return s.filePlatinumConfig, nil
+}
+
+const platinumRawNodeBudget = 10000
+
+// selfContainedYAMLNode deep-copies a subtree for writing on its own: an alias becomes a copy of its target (anchors
+// elsewhere in the file are not written with this section) and anchors are dropped. Recursive aliases and runaway
+// expansion are refused, so a rewrite never emits a section that cannot be read back.
+func selfContainedYAMLNode(node *yaml.Node, active map[*yaml.Node]bool, budget *int) (*yaml.Node, error) {
+	for node != nil && node.Kind == yaml.AliasNode {
+		if active[node] {
+			return nil, Exit(2, "platinum config section contains a recursive YAML alias; fix it before rewriting the config")
+		}
+		active[node] = true
+		defer delete(active, node)
+		node = node.Alias
+	}
+	if node == nil {
+		return nil, Exit(2, "platinum config section references a missing YAML anchor; fix it before rewriting the config")
+	}
+	if active[node] {
+		return nil, Exit(2, "platinum config section contains a recursive YAML alias; fix it before rewriting the config")
+	}
+	if *budget--; *budget < 0 {
+		return nil, Exit(2, "platinum config section expands to more than %d YAML nodes; fix it before rewriting the config", platinumRawNodeBudget)
+	}
+	active[node] = true
+	defer delete(active, node)
+	copied := *node
+	copied.Anchor = ""
+	copied.Alias = nil
+	copied.Content = nil
+	for _, child := range node.Content {
+		next, err := selfContainedYAMLNode(child, active, budget)
+		if err != nil {
+			return nil, err
+		}
+		copied.Content = append(copied.Content, next)
+	}
+	return &copied, nil
 }
 
 func platinumFileDecodeError(node *yaml.Node, err error) error {
