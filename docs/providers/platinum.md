@@ -76,8 +76,10 @@ crabbox cleanup --provider platinum --dry-run
 A lease claim is bound to the endpoint that created it. For a sandbox created
 on another endpoint, pass the same endpoint to `stop`, for example
 `crabbox stop --provider platinum --platinum-base-url https://platinum.example.test --id quiet-river`.
-Every stop command Crabbox prints (the lease output's `cleanupCommand`, the
-recovery in run errors and the live smoke's retry) always includes
+Every command Crabbox prints for a Platinum lease (the lease output's
+`cleanupCommand`, the recovery in run errors, the `rerun:` and `stop:` hints
+after a failed run kept by `--keep-on-failure`, and the live smoke's retry)
+always includes
 `--platinum-base-url` with the resolved endpoint, the default included, because
 the environment or the user config can select another endpoint when the command
 runs. It never includes a credential.

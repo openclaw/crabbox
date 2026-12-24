@@ -110,8 +110,16 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 	var api *platinumClient
 	var leaseID, sandboxID, slug string
 	handle := func(unlock func()) shared.DelegatedSandbox {
+		target := slug
+		if target == "" {
+			target = leaseID
+		}
 		return shared.DelegatedSandbox{
 			LeaseID: leaseID, Slug: slug, CleanupCommand: platinumStopCommand(b.cfg.Platinum.BaseURL, leaseID), Unlock: unlock,
+			KeepOnFailureHints: core.DelegatedRunHints{
+				Rerun: platinumRerunCommand(b.cfg.Platinum.BaseURL, target),
+				Stop:  platinumStopCommand(b.cfg.Platinum.BaseURL, target),
+			},
 		}
 	}
 	workdir, workdirErr := platinumWorkdir(b.cfg)

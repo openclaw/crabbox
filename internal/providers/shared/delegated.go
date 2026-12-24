@@ -20,8 +20,11 @@ type DelegatedSandbox struct {
 	LeaseID        string
 	Slug           string
 	CleanupCommand string
-	Unlock         func()
-	Recovery       *DelegatedSandboxRecovery
+	// KeepOnFailureHints, when set, replace the generic rerun and stop commands printed for a sandbox that
+	// --keep-on-failure kept after a failed run (for example, to name an endpoint-bound lease's endpoint).
+	KeepOnFailureHints core.DelegatedRunHints
+	Unlock             func()
+	Recovery           *DelegatedSandboxRecovery
 }
 
 // DelegatedSandboxRecovery reports an authorized durable claim left after the
@@ -219,7 +222,7 @@ func RunDelegatedSandbox(ctx context.Context, req core.RunRequest, lifecycle Del
 		if result.Session != nil && !acquireFailed {
 			shouldStop := acquired && !req.Keep
 			if retErr != nil && reuseAdmitted {
-				core.HandleDelegatedRunFailure(stderr, req, lifecycle.Provider, sandbox.LeaseID, sandbox.Slug, lifecycle.IdleTimeout, lifecycle.TTL, acquired, &shouldStop)
+				core.HandleDelegatedRunFailureWithHints(stderr, req, lifecycle.Provider, sandbox.LeaseID, sandbox.Slug, lifecycle.IdleTimeout, lifecycle.TTL, acquired, &shouldStop, sandbox.KeepOnFailureHints)
 			}
 			result.Session.Kept = true
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)

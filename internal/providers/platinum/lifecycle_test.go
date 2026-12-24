@@ -1410,3 +1410,91 @@ func TestARepoConfigEndpointIsDiscarded(t *testing.T) {
 		})
 	}
 }
+
+// TestKeepOnFailureHintsCarryAFlagOnlyEndpoint: with the endpoint given only by --platinum-base-url, a failed run
+// kept by --keep-on-failure prints rerun and stop commands from the adapter's formatter. The printed rerun and stop,
+// run verbatim, reach the sandbox. Every crabbox command that any command prints for the retained lease (run,
+// warmup, status, list, doctor, inspect, ssh, cleanup) must name the endpoint.
+func TestKeepOnFailureHintsCarryAFlagOnlyEndpoint(t *testing.T) {
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", "")
+	t.Setenv("PLATINUM_BASE_URL", "")
+	t.Chdir(tempGitRepo(t))
+	endpoint := fake.server.URL
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.Contains(source, "exit 23") {
+			return fakeCommandResult{exitCode: 23}
+		}
+		return fakeCommandResult{}
+	}
+	var out, all strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		err := app.Run(context.Background(), args)
+		all.WriteString(out.String())
+		if err != nil {
+			all.WriteString(err.Error() + "\n")
+		}
+		return err
+	}
+	err := run("run", "--provider", "platinum", "--platinum-base-url", endpoint, "--keep-on-failure", "--slug", "kof", "--no-sync", "--", "sh", "-c", "exit 23")
+	if core.ExitCodeForError(err, 0) != 23 {
+		t.Fatalf("run: err=%v, want exit 23\n%s", err, out.String())
+	}
+	hints := map[string]string{}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if name, command, ok := strings.Cut(line, ": "); ok && (name == "rerun" || name == "stop") {
+			hints[name] = command
+		}
+	}
+	want := map[string]string{
+		"rerun": "crabbox run --provider platinum --platinum-base-url '" + endpoint + "' --id 'kof' -- <command>",
+		"stop":  "crabbox stop --provider platinum --platinum-base-url '" + endpoint + "' --id 'kof'",
+	}
+	for name := range want {
+		if hints[name] != want[name] {
+			t.Fatalf("keep-on-failure %s hint=%q, want %q\n%s", name, hints[name], want[name], out.String())
+		}
+	}
+	words := func(command string) []string {
+		var words []string
+		for _, word := range regexp.MustCompile(`'[^']*'|\S+`).FindAllString(command, -1) {
+			words = append(words, strings.Trim(word, "'"))
+		}
+		return words[1:]
+	}
+	if err := run(words(strings.Replace(hints["rerun"], "<command>", "true", 1))...); err != nil {
+		t.Fatalf("printed rerun: %v\n%s", err, out.String())
+	}
+	for _, args := range [][]string{
+		{"warmup", "--provider", "platinum", "--platinum-base-url", endpoint, "--keep", "--slug", "kof-warm"},
+		{"status", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "kof"},
+		{"list", "--provider", "platinum", "--platinum-base-url", endpoint},
+		{"doctor", "--provider", "platinum", "--platinum-base-url", endpoint},
+		{"inspect", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "kof"},
+		{"ssh", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "kof"},
+		{"cleanup", "--provider", "platinum", "--platinum-base-url", endpoint, "--dry-run"},
+		{"stop", "--provider", "platinum", "--platinum-base-url", endpoint, "--id", "kof-warm"},
+	} {
+		_ = run(args...)
+	}
+	printed := regexp.MustCompile(`crabbox [a-z-]+ --provider platinum[^\n`+"`"+`]*`).FindAllString(all.String(), -1)
+	t.Logf("commands printed for the lease: %q", printed)
+	for _, command := range printed {
+		if !strings.Contains(command, "--platinum-base-url '"+endpoint+"'") {
+			t.Fatalf("printed a command without the endpoint: %q\n--- all output:\n%s", command, all.String())
+		}
+	}
+	if err := run(words(hints["stop"])...); err != nil {
+		t.Fatalf("printed stop %q: %v\n%s", hints["stop"], err, out.String())
+	}
+	fake.mu.Lock()
+	deleted := len(fake.deleted)
+	fake.mu.Unlock()
+	if deleted != 2 {
+		t.Fatalf("deleted %d sandboxes, want the warmed one and the kept one", deleted)
+	}
+}

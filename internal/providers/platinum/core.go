@@ -26,17 +26,28 @@ func listPlatinumLeaseClaims() ([]core.LeaseClaim, error) {
 	return core.ListLeaseClaimsWithPrefix(leasePrefix)
 }
 
-// platinumStopCommand is the one formatter for every crabbox command the adapter prints: the lease output's
-// cleanupCommand and the recovery in run errors. target is a lease id or slug. A lease claim is bound to its
-// endpoint, and the environment or the user config can select another one when the command runs, so the command
-// always names the resolved endpoint with --platinum-base-url, the default included. It never carries a credential:
-// the API key is read from the environment, and a valid endpoint has no userinfo, query or fragment.
-func platinumStopCommand(baseURL, target string) string {
+// platinumCommand is the one formatter for every crabbox command the adapter prints for a lease: the lease output's
+// cleanupCommand, the recovery in run errors, and the keep-on-failure rerun and stop hints. target is a lease id or
+// slug. A lease claim is bound to its endpoint, and the environment or the user config can select another one when
+// the command runs, so the command always names the resolved endpoint with --platinum-base-url, the default
+// included. It never carries a credential: the API key is read from the environment, and a valid endpoint has no
+// userinfo, query or fragment.
+func platinumCommand(verb, baseURL, target string) string {
 	endpoint, err := validatePlatinumBaseURL(baseURL)
 	if err != nil {
 		endpoint, _ = validatePlatinumBaseURL(defaultBaseURL)
 	}
-	return "crabbox stop --provider " + providerName + " --platinum-base-url " + core.ShellQuote(endpoint) + " --id " + core.ShellQuote(target)
+	return "crabbox " + verb + " --provider " + providerName + " --platinum-base-url " + core.ShellQuote(endpoint) + " --id " + core.ShellQuote(target)
+}
+
+// platinumStopCommand stops the lease's sandbox.
+func platinumStopCommand(baseURL, target string) string {
+	return platinumCommand("stop", baseURL, target)
+}
+
+// platinumRerunCommand reruns a command in the lease's sandbox.
+func platinumRerunCommand(baseURL, target string) string {
+	return platinumCommand("run", baseURL, target) + " -- <command>"
 }
 
 func sandboxIDForLease(leaseID string) string {
