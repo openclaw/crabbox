@@ -1,9 +1,9 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -38,8 +38,8 @@ type platinumFileSection struct {
 
 func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 	s.line, s.column = node.Line, node.Column
-	if err := node.Decode(&s.filePlatinumConfig); err != nil {
-		s.decodeErr = platinumFileDecodeError(node, err)
+	if node.Decode(&s.filePlatinumConfig) != nil {
+		s.decodeErr = platinumFileDecodeError(node)
 		return nil
 	}
 	var check PlatinumConfig
@@ -120,22 +120,96 @@ func platinumFileSnapshot(file filePlatinumConfig) filePlatinumConfig {
 	return file
 }
 
-func platinumFileDecodeError(node *yaml.Node, err error) error {
-	detail := err.Error()
-	var typeErr *yaml.TypeError
-	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
-		detail = strings.Join(typeErr.Errors, "; ")
+// platinumFileDecodeError describes an undecodable platinum: section from the YAML structure alone: the setting
+// name (only a known one), the expected type, the kind of node found and its line. It never includes a scalar or
+// the decoder's message, which quote the offending value; that value can alias a credential elsewhere in the file.
+func platinumFileDecodeError(node *yaml.Node) error {
+	if target := yamlNodeTarget(node); target == nil || target.Kind != yaml.MappingNode {
+		return Exit(2, "parse config: platinum: expected a mapping of Platinum settings, found %s (line %d); write it as a mapping, for example platinum: {template: pt-base}", yamlKindDescription(node), node.Line)
 	}
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			var probe filePlatinumConfig
-			pair := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: node.Content[i : i+2]}
-			if pair.Decode(&probe) != nil {
-				return Exit(2, "parse config: platinum.%s: %s", node.Content[i].Value, detail)
+	fields := platinumFieldTypes()
+	content := yamlNodeTarget(node).Content
+	for i := 0; i+1 < len(content); i += 2 {
+		key, value := content[i], content[i+1]
+		var probe filePlatinumConfig
+		pair := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{key, value}}
+		if pair.Decode(&probe) == nil {
+			continue
+		}
+		if name := yamlNodeTarget(key); name != nil && name.Kind == yaml.ScalarNode {
+			if expected, ok := fields[name.Value]; ok {
+				return Exit(2, "parse config: platinum.%s: expected %s, found %s (line %d); set platinum.%s to %s", name.Value, expected, yamlKindDescription(value), value.Line, name.Value, expected)
+			}
+			if name.ShortTag() == "!!merge" {
+				return Exit(2, "parse config: platinum: the merge at line %d does not resolve to Platinum settings; write the settings in the section instead", key.Line)
 			}
 		}
+		return Exit(2, "parse config: platinum: the key at line %d is not a Platinum setting; remove it", key.Line)
 	}
-	return Exit(2, "parse config: platinum: %s", detail)
+	return Exit(2, "parse config: platinum: the section at line %d cannot be read (for example, a repeated key); rewrite it", node.Line)
+}
+
+// platinumFieldTypes maps each platinum: setting name to the type it accepts, from PlatinumConfig's tags.
+func platinumFieldTypes() map[string]string {
+	fields := map[string]string{}
+	typ := reflect.TypeFor[PlatinumConfig]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		name := field.Tag.Get("config")
+		if name == "" {
+			continue
+		}
+		switch {
+		case field.Type.Kind() == reflect.Int && field.Tag.Get("nonnegative") == "true":
+			fields[name] = "a non-negative integer"
+		case field.Type.Kind() == reflect.Int:
+			fields[name] = "an integer"
+		default:
+			fields[name] = "a string"
+		}
+	}
+	return fields
+}
+
+func yamlNodeTarget(node *yaml.Node) *yaml.Node {
+	for hops := 0; node != nil && node.Kind == yaml.AliasNode; hops++ {
+		if hops > 64 {
+			return nil
+		}
+		node = node.Alias
+	}
+	return node
+}
+
+// yamlKindDescription names a node's kind and resolved type, never its value.
+func yamlKindDescription(node *yaml.Node) string {
+	target := yamlNodeTarget(node)
+	if target == nil {
+		return "an unresolvable alias"
+	}
+	switch target.Kind {
+	case yaml.MappingNode:
+		return "a mapping"
+	case yaml.SequenceNode:
+		return "a sequence"
+	case yaml.ScalarNode:
+		switch target.ShortTag() {
+		case "!!str":
+			return "a string"
+		case "!!int":
+			return "an integer"
+		case "!!float":
+			return "a number"
+		case "!!bool":
+			return "a boolean"
+		case "!!null":
+			return "null"
+		case "!!timestamp":
+			return "a timestamp"
+		}
+		return "a scalar"
+	}
+	return "a YAML node"
 }
 
 func deferPlatinumInputError(cfg *Config, err error) {

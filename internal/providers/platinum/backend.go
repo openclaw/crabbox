@@ -485,12 +485,18 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 	handle, err := api.StartProcess(startCtx, sandboxID, req)
 	cancelStart()
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return processExit{}, ctxErr
-		}
 		var apiErr *platinumAPIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
+		refused := errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500
+		ctxErr := ctx.Err()
+		switch {
+		case refused && ctxErr != nil:
+			return processExit{}, ctxErr
+		case refused:
 			return processExit{}, err
+		case ctxErr != nil:
+			// The run was cancelled, and the start request then ended without a handle: report the cancellation
+			// (errors.Is still matches it) together with the unknown start, so the operator learns how to stop it.
+			return processExit{}, processStartUnknownError{cause: ctxErr, detail: err.Error()}
 		}
 		return processExit{}, processStartUnknownError{cause: err}
 	}
@@ -514,9 +520,17 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 
 // processStartUnknownError marks a process start that ended without a handle and without an explicit 4xx answer
 // (a timeout, a transport failure, a 5xx or an unreadable body): Platinum may have started the process anyway.
-type processStartUnknownError struct{ cause error }
+type processStartUnknownError struct {
+	cause  error
+	detail string
+}
 
-func (e processStartUnknownError) Error() string { return e.cause.Error() }
+func (e processStartUnknownError) Error() string {
+	if e.detail != "" {
+		return e.cause.Error() + " (the process-start request then failed: " + e.detail + ")"
+	}
+	return e.cause.Error()
+}
 
 func (e processStartUnknownError) Unwrap() error { return e.cause }
 

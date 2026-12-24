@@ -48,8 +48,8 @@ func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 	for _, location := range []string{"user", "repo"} {
 		for _, tc := range []struct{ name, section, want string }{
 			{"value", "{cpu: -1}", "platinum cpu must be non-negative"},
-			{"type", "{template: py313, cpu: abc}", "platinum.cpu: line 3: cannot unmarshal !!str `abc` into int"},
-			{"shape", "oops", "platinum: line 3: cannot unmarshal !!str `oops`"},
+			{"type", "{template: py313, cpu: abc}", "platinum.cpu: expected a non-negative integer, found a string (line 3)"},
+			{"shape", "oops", "platinum: expected a mapping of Platinum settings, found a string (line 3)"},
 		} {
 			t.Run(location+"/"+tc.name, func(t *testing.T) {
 				testutil.IsolateUserDirs(t)
@@ -145,5 +145,70 @@ func TestPlatinumConfigRewriteDropsAnInvalidSectionWithAWarning(t *testing.T) {
 	showTTL("load after set-broker")
 	if err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil {
 		t.Fatalf("Platinum after the invalid section was dropped: %v", err)
+	}
+}
+
+func TestPlatinumDiagnosticsNeverQuoteConfigValues(t *testing.T) {
+	const secret = "Zq7xV9lM2kP4wD8r"
+	leaks := func(text string) string {
+		for i := 0; i+4 <= len(secret); i++ {
+			if strings.Contains(text, secret[i:i+4]) {
+				return secret[i : i+4]
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct{ name, platinum string }{
+		{"field aliasing a token", "{cpu: *tok}"},
+		{"sequence holding a token", "{template: [*tok]}"},
+		{"whole section aliasing a token", "*tok"},
+		{"merge of a token", "{<<: *tok}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.IsolateUserDirs(t)
+			repo := t.TempDir()
+			if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v %s", err, out)
+			}
+			t.Chdir(repo)
+			t.Setenv("CRABBOX_CONFIG", "")
+			t.Setenv("CRABBOX_PROVIDER", "")
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "crabbox", "config.yaml")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			source := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + secret + "}\nplatinum: " + tc.platinum + "\n"
+			for _, command := range []struct {
+				args  []string
+				stdin string
+			}{
+				{[]string{"config", "show", "--provider", "platinum", "--json"}, ""},
+				{[]string{"run", "--provider", "platinum", "--no-sync", "--", "true"}, ""},
+				{[]string{"config", "set-broker", "--url", "https://broker.example.test"}, ""},
+				{[]string{"login", "--url", "http://127.0.0.1:9", "--token-stdin"}, "new-broker-token"},
+				{[]string{"logout"}, ""},
+			} {
+				if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var out strings.Builder
+				app := core.App{Stdin: strings.NewReader(command.stdin), Stdout: &out, Stderr: &out}
+				err := app.Run(t.Context(), command.args)
+				text := out.String()
+				if err != nil {
+					text += "\n" + err.Error()
+				}
+				if leaked := leaks(text); leaked != "" {
+					t.Fatalf("%v printed %q from a config value:\n%s", command.args, leaked, text)
+				}
+				if !strings.Contains(text, "platinum") {
+					t.Fatalf("%v gave no Platinum diagnostic or warning:\n%s", command.args, text)
+				}
+			}
+		})
 	}
 }

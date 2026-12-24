@@ -783,6 +783,18 @@ for (const [name, answer, classification, status] of [
 	["a 503 with code capacity", "503 Service Unavailable: no capacity for this template [capacity]", "quota_blocked", 0],
 	["a 402 usage limit", "402 Payment Required: usage limit exceeded [usage_limit_exceeded]", "quota_blocked", 0],
 	["a 500", "500 Internal Server Error: guest agent restarted [internal]", "diagnostic_only", 1],
+	[
+		"a 503 capacity followed by the unknown-start recovery",
+		"503 Service Unavailable: no capacity for this template [capacity]; the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle, so Crabbox cannot stop it and it may still be running. Before retrying, delete the sandbox with `crabbox stop --provider platinum pt-live-x`, or list its processes with GET https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes and stop the running one with DELETE https://api.platinum.dev/v1/sandboxes/sbx_01AB429CD/processes/<handle>",
+		"quota_blocked",
+		0,
+	],
+	[
+		"a 500 followed by the unknown-start recovery",
+		"500 Internal Server Error: guest agent restarted [internal]; the start outcome is unknown: Platinum may have started the command in lease pt_sbx_01AB429CD (slug pt-live-x, sandbox sbx_01AB429CD) without returning its handle",
+		"diagnostic_only",
+		1,
+	],
 ]) {
 	test(`classifies ${name} on the process start by its status and code`, () => {
 		const fake = setupFakeCrabbox();

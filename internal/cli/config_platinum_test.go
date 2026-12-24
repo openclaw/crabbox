@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,8 @@ func TestPlatinumFileSectionDefersErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, section, want string
 	}{
-		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: line 2: cannot unmarshal !!str `abc` into int"},
-		{"shape", "oops", "parse config: platinum: line 2: cannot unmarshal !!str `oops`"},
+		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: expected a non-negative integer, found a string (line 2); set platinum.cpu to a non-negative integer"},
+		{"shape", "oops", "parse config: platinum: expected a mapping of Platinum settings, found a string (line 2)"},
 		{"value", "{template: py313, cpu: -1}", "platinum cpu must be non-negative"},
 		{"valid", "{template: py313, cpu: 2}", ""},
 	} {
@@ -142,5 +143,43 @@ func TestPlatinumRewriteNeverCopiesOutsideData(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlatinumRewriteWarningNeverQuotesConfigValues(t *testing.T) {
+	const secret = "Zq7xV9lM2kP4wD8r"
+	source := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + secret + "}\nplatinum: {cpu: *tok}\n"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("CRABBOX_CONFIG", path)
+	for name, write := range map[string]func(io.Writer) error{
+		// azure login writes the loaded config with writeUserFileConfig after its az and Entra checks.
+		"azure login writer": func(w io.Writer) error {
+			file, err := readFileConfig(path)
+			if err != nil {
+				return err
+			}
+			_, err = writeUserFileConfig(file, w)
+			return err
+		},
+		"broker login writer": func(w io.Writer) error {
+			_, _, err := writeBrokerLogin("https://broker.example.test", "new-broker-token", "aws", BrokerModeManaged, w)
+			return err
+		},
+	} {
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var warning strings.Builder
+		if err := write(&warning); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(warning.String(), "platinum.cpu: expected a non-negative integer, found a string") {
+			t.Fatalf("%s: warning %q", name, warning.String())
+		}
+		for i := 0; i+4 <= len(secret); i++ {
+			if strings.Contains(warning.String(), secret[i:i+4]) {
+				t.Fatalf("%s quoted %q from a config value: %q", name, secret[i:i+4], warning.String())
+			}
+		}
 	}
 }

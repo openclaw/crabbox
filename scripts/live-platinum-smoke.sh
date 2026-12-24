@@ -59,7 +59,7 @@ classify_and_exit() {
 }
 
 # A Platinum API answer reaches the CLI output as "platinum <METHOD> <path> failed: <status> <text>: <message>
-# [<code>]". Classify it by that status and code only, never by text elsewhere on the line: a path or message can
+# [<code>]", possibly followed by "; <guidance>". Classify it by that status and code only, never by text elsewhere on the line: a path or message can
 # contain unrelated numbers and words (a sandbox id with 429 in it). 429 (rate limits, in-flight caps), 402 (usage
 # limits) and 503 with code capacity are quota; 401 and 403 are authentication; any other answer is a diagnostic
 # failure. Only output with no API answer (configuration, DNS, TLS, connection errors) is matched by phrase, with
@@ -75,7 +75,8 @@ classify_failure() {
   answer="$(grep -oE 'platinum [A-Z]+ /[^ ]* failed: [0-9]{3} .*' <<<"$output" | tail -n 1 || true)"
   if [[ -n "$answer" ]]; then
     status="$(sed -E 's#^platinum [A-Z]+ /[^ ]* failed: ([0-9]{3}) .*#\1#' <<<"$answer")"
-    code="$(grep -oE '\[[a-z0-9_]+\]$' <<<"$answer" | tr -d '[]' || true)"
+    # The code closes the provider's message; text the CLI appends (such as start-recovery guidance) follows a ";".
+    code="$(grep -oE '\[[a-z0-9_]+\](;|$)' <<<"$answer" | head -n 1 | grep -oE '[a-z0-9_]+' || true)"
     case "$status:$code" in
       429:* | 402:* | 503:capacity) classify_and_exit quota_blocked "$reason" ;;
       401:* | 403:*) classify_and_exit environment_blocked "$reason" ;;

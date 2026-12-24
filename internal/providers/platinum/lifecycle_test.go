@@ -785,3 +785,32 @@ func TestRetainedRunWithALostProcessHandleExplainsRecovery(t *testing.T) {
 		t.Fatalf("an explicit 4xx means nothing started, so no recovery hint: %v", err)
 	}
 }
+
+func TestCancelledRetainedRunWithALostHandleKeepsCancellationAndRecovery(t *testing.T) {
+	fake := newFakePlatinum(t)
+	b := newTestBackend(t, fake)
+	repo := core.Repo{Name: "app", Root: t.TempDir()}
+	if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+		t.Fatal(err)
+	}
+	b.cleanupTimeoutOverride = 100 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if source == "exec 'sleep' '30'" {
+			// Ctrl-C while Platinum admits the process, and its answer then misses the bounded start deadline.
+			cancel()
+			time.Sleep(400 * time.Millisecond)
+		}
+		return fakeCommandResult{}
+	}
+	result, err := b.Run(ctx, core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "30"}})
+	if !errors.Is(err, context.Canceled) || result.ErrorKind != core.RunErrorCanceled {
+		t.Fatalf("err=%v kind=%s, want the cancellation", err, result.ErrorKind)
+	}
+	for _, want := range []string{"the start outcome is unknown", "`crabbox stop --provider platinum kept-crab`", "/processes/<handle>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("cancelled retained run lost the recovery %q: %v", want, err)
+		}
+	}
+}
