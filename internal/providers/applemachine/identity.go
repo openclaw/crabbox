@@ -18,7 +18,6 @@ import (
 
 const machineOwnershipFile = ".crabbox-owner"
 
-// Query the daemon: the calling process's CONTAINER_APP_ROOT can point elsewhere.
 func (b *backend) storageRoot(ctx context.Context) (string, error) {
 	result, err := b.control(ctx, []string{"system", "status", "--format", "json"})
 	if err != nil {
@@ -34,7 +33,6 @@ func (b *backend) storageRoot(ctx context.Context) (string, error) {
 	if err := json.Unmarshal([]byte(result.Stdout), &health); err != nil {
 		return "", fmt.Errorf("decode Apple container daemon status: %w", err)
 	}
-	// Apple Container 1.0 emits appRoot at the top level; newer versions use paths.
 	appRoot := health.AppRoot
 	if health.Paths != nil {
 		appRoot = health.Paths.AppRoot
