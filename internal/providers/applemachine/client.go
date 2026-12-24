@@ -105,7 +105,6 @@ func (b *backend) removeMachine(ctx context.Context, name string) error {
 	return nil
 }
 
-// Control responses are private, bounded, and never accepted after a partial failure.
 func (b *backend) control(ctx context.Context, args []string) (core.LocalCommandResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
