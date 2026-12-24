@@ -76,7 +76,11 @@ provider_answer() {
   fi
 }
 
-# Every failure is classified by its phase first and by the provider trailer second:
+# The smoke is the guarded-live tier of the provider lifecycle contract (#948): opt-in evidence that a real sandbox
+# is acquired, used and released with zero residue. A blocked classification (exit 0) is allowed only when that
+# evidence never started, that is before the workload handle is reported; afterwards the smoke ran a workload and
+# did not get its result, so every failure is a diagnostic failure with a nonzero exit, and teardown is still
+# checked. Every failure is classified by its phase first and by the provider trailer second:
 #
 #   phase       when                                               provider trailer          no provider trailer
 #   preflight   nothing allocated yet: endpoint, doctor, and an    429, 402, 503 capacity:   phrase table below (the
@@ -85,12 +89,8 @@ provider_answer() {
 #                                                                  any other: diagnostic_only
 #   allocation  an initial run from "provisioning", or a reuse     same as preflight         diagnostic_only
 #               run, until the workload handle is reported
-#   workload    a run after "platinum workload started handle="    same as preflight         diagnostic_only
-#               (a workload exit, or a timeout, is <step>_workload_failed, diagnostic_only, before the trailer)
+#   workload    a run after "platinum workload started handle="    diagnostic_only           diagnostic_only
 #   teardown    stop, inventory and absence checks                 diagnostic_only           diagnostic_only
-#
-# Once anything may be allocated, output without an API answer (connection refused, EOF, TLS, a lost handle) is a
-# diagnostic failure with a nonzero exit: only an explicit provider answer can mark a later failure as blocked.
 classify_phase_failure() {
   local phase="$1"
   local output="$2"
@@ -103,6 +103,9 @@ classify_phase_failure() {
     read -r status code <<<"$(provider_answer "$output")" || true
   fi
   printf 'failure_phase=%s provider_answer=%s\n' "$phase" "${status:+$status:$code}"
+  if [[ "$phase" == workload || "$phase" == teardown ]]; then
+    classify_and_exit diagnostic_only "$reason"
+  fi
   if [[ -n "$status" ]]; then
     case "$status:$code" in
       429:* | 402:* | 503:capacity) classify_and_exit quota_blocked "$reason" ;;
@@ -342,16 +345,12 @@ lease_claim_state() {
 }
 
 # The one formatter for every crabbox command the smoke prints, with the same rule as the adapter's
-# platinumStopCommand: a lease claim is bound to its endpoint, so the command names the resolved endpoint with
-# --platinum-base-url whenever it is not the default. It never carries a credential (the CLI reads the key from the
-# environment, and the resolved endpoint has no userinfo or query).
+# platinumStopCommand: a lease claim is bound to its endpoint, and the caller's environment can select another one,
+# so the command always names the resolved endpoint with --platinum-base-url, the default included. It never
+# carries a credential (the CLI reads the key from the environment, and the resolved endpoint has no userinfo or
+# query).
 stop_command() {
-  local command
-  command="$(printf '%q stop --provider platinum' "$bin")"
-  if [[ "$api_base" != "https://api.platinum.dev" ]]; then
-    command+="$(printf ' --platinum-base-url %q' "$api_base")"
-  fi
-  printf '%s --id %q' "$command" "$1"
+  printf '%q stop --provider platinum --platinum-base-url %q --id %q' "$bin" "$api_base" "$1"
 }
 
 # Without a claim, crabbox stop cannot resolve the slug: name each sandbox Platinum reported, never the key.

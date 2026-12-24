@@ -205,54 +205,81 @@ func decodePlatinumSection(file *fileConfig, data []byte) {
 	section.verified = section.decodeErr == nil
 }
 
-// decodePlatinumFields decodes each setting of a sanitized section on its own (into a one-field struct, so YAML's
-// own merge and alias rules apply), and returns the decoded settings and a value-free diagnostic for each setting
-// that did not decode. A key written more than once is removed first: for a provisioning setting or an unknown key
-// it is reported as repeatedErr (the key carries no access setting), for the endpoint as sectionErr. A section that
-// does not decode even without settings (not a mapping, or a merge that does not resolve to a mapping) returns
-// sectionErr.
+// decodePlatinumFields decodes the settings of a sanitized section, keeping every problem that concerns only
+// provisioning settings out of the access scope:
+//
+//   - Access settings (the endpoint) count only as direct, literal keys of the section. A merge (<<) that supplies
+//     one, at any depth, is an access error: the endpoint would be ambiguous.
+//   - A key written more than once directly in the section is removed: for a provisioning setting or an unknown key
+//     it is a provisioning error (repeatedErr or errs), for the endpoint an access error (sectionErr).
+//   - Everything else a merge supplies is provisioning: when the merged content does not decode (a repeated key
+//     inside it, a value that is not a mapping), the merges are left out and that is a provisioning error.
+//   - Each provisioning setting is then decoded on its own (into a one-field struct, so YAML's merge and alias rules
+//     apply), and a failure is that setting's provisioning error.
+//
+// Only a section that is not a mapping, an endpoint that does not decode, or a merged endpoint returns sectionErr.
 func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs map[string]error, repeatedErr, sectionErr error) {
 	errs = map[string]error{}
+	if section.Kind != yaml.MappingNode {
+		return decoded, nil, nil, platinumFileDecodeError(section)
+	}
 	fieldByKey := map[string]string{}
 	typ := reflect.TypeFor[filePlatinumConfig]()
 	for i := range typ.NumField() {
 		key, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ",")
 		fieldByKey[key] = typ.Field(i).Name
 	}
-	if section.Kind == yaml.MappingNode {
-		lines := map[string][]int{}
-		for i := 0; i+1 < len(section.Content); i += 2 {
-			var key string
-			if !yamlIsMergeKey(section.Content[i]) && section.Content[i].Decode(&key) == nil {
-				lines[key] = append(lines[key], section.Content[i].Line)
-			}
+	lines := map[string][]int{}
+	for i := 0; i+1 < len(section.Content); i += 2 {
+		var key string
+		if !yamlIsMergeKey(section.Content[i]) && section.Content[i].Decode(&key) == nil {
+			lines[key] = append(lines[key], section.Content[i].Line)
 		}
-		var kept []*yaml.Node
-		for i := 0; i+1 < len(section.Content); i += 2 {
-			var key string
-			if yamlIsMergeKey(section.Content[i]) || section.Content[i].Decode(&key) != nil || len(lines[key]) < 2 {
-				kept = append(kept, section.Content[i], section.Content[i+1])
-				continue
-			}
-			field, known := fieldByKey[key]
-			repeated := Exit(2, "parse config: platinum: the key at line %d is repeated (also line %d); keep one", lines[key][1], lines[key][0])
-			if known {
-				repeated = Exit(2, "parse config: platinum.%s is set more than once (line %d); keep one", key, lines[key][1])
-			}
-			switch {
-			case known && platinumSettingScopes[field] != platinumProvisioning:
-				return decoded, nil, nil, repeated
-			case known:
-				errs[field] = repeated
-			case repeatedErr == nil:
-				repeatedErr = repeated
-			}
-		}
-		section = &yaml.Node{Kind: yaml.MappingNode, Tag: section.Tag, Line: section.Line, Column: section.Column, Content: kept}
 	}
+	var direct, merges []*yaml.Node
+	for i := 0; i+1 < len(section.Content); i += 2 {
+		key, value := section.Content[i], section.Content[i+1]
+		var name string
+		switch {
+		case yamlIsMergeKey(key):
+			merges = append(merges, key, value)
+			continue
+		case key.Decode(&name) != nil || len(lines[name]) < 2:
+			direct = append(direct, key, value)
+			continue
+		}
+		field, known := fieldByKey[name]
+		repeated := Exit(2, "parse config: platinum: the key at line %d is repeated (also line %d); keep one", lines[name][1], lines[name][0])
+		if known {
+			repeated = Exit(2, "parse config: platinum.%s is set more than once (line %d); keep one", name, lines[name][1])
+		}
+		switch {
+		case known && platinumSettingScopes[field] != platinumProvisioning:
+			return decoded, nil, nil, repeated
+		case known:
+			errs[field] = repeated
+		case repeatedErr == nil:
+			repeatedErr = repeated
+		}
+	}
+	directOnly := &yaml.Node{Kind: yaml.MappingNode, Tag: section.Tag, Line: section.Line, Column: section.Column, Content: direct}
 	var empty struct{}
-	if section.Decode(&empty) != nil {
-		return decoded, nil, nil, platinumFileDecodeError(section)
+	if directOnly.Decode(&empty) != nil {
+		return decoded, nil, nil, platinumFileDecodeError(directOnly)
+	}
+	for i := 0; i+1 < len(merges); i += 2 {
+		for key := range fieldByKey {
+			if field := fieldByKey[key]; platinumSettingScopes[field] != platinumProvisioning && yamlMergeSupplies(merges[i+1], key, map[*yaml.Node]bool{}) {
+				return decoded, nil, nil, Exit(2, "parse config: platinum.%s must be written directly in the platinum section, not supplied by the merge at line %d", key, merges[i].Line)
+			}
+		}
+	}
+	source := &yaml.Node{Kind: yaml.MappingNode, Tag: section.Tag, Line: section.Line, Column: section.Column, Content: append(append([]*yaml.Node{}, direct...), merges...)}
+	if len(merges) > 0 && source.Decode(&empty) != nil {
+		if repeatedErr == nil {
+			repeatedErr = Exit(2, "parse config: platinum: the merge at line %d cannot be read (for example, a repeated key or a value that is not a mapping); write the settings in the section", merges[0].Line)
+		}
+		source = directOnly
 	}
 	out := reflect.ValueOf(&decoded).Elem()
 	for i := range out.NumField() {
@@ -260,15 +287,51 @@ func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs 
 		if errs[field.Name] != nil {
 			continue
 		}
+		from := source
+		if platinumSettingScopes[field.Name] != platinumProvisioning {
+			from = directOnly
+		}
 		one := reflect.New(reflect.StructOf([]reflect.StructField{{Name: field.Name, Type: field.Type, Tag: field.Tag}}))
-		if section.Decode(one.Interface()) != nil {
+		if from.Decode(one.Interface()) != nil {
 			name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
-			errs[field.Name] = platinumFieldDecodeError(section, name)
+			errs[field.Name] = platinumFieldDecodeError(from, name)
 			continue
 		}
 		out.Field(i).Set(one.Elem().Field(0))
 	}
 	return decoded, errs, repeatedErr, nil
+}
+
+// yamlMergeSupplies reports whether a merge value (a mapping, an alias to one, or a sequence of those) supplies key,
+// directly or through a nested merge.
+func yamlMergeSupplies(value *yaml.Node, key string, seen map[*yaml.Node]bool) bool {
+	value = yamlNodeTarget(value)
+	if value == nil || seen[value] {
+		return false
+	}
+	seen[value] = true
+	switch value.Kind {
+	case yaml.SequenceNode:
+		for _, item := range value.Content {
+			if yamlMergeSupplies(item, key, seen) {
+				return true
+			}
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			if yamlIsMergeKey(value.Content[i]) {
+				if yamlMergeSupplies(value.Content[i+1], key, seen) {
+					return true
+				}
+				continue
+			}
+			var name string
+			if value.Content[i].Decode(&name) == nil && name == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // platinumFieldDecodeError describes a setting that did not decode, from the YAML structure alone (never a value).

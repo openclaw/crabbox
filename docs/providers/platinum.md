@@ -76,9 +76,11 @@ crabbox cleanup --provider platinum --dry-run
 A lease claim is bound to the endpoint that created it. For a sandbox created
 on another endpoint, pass the same endpoint to `stop`, for example
 `crabbox stop --provider platinum --platinum-base-url https://platinum.example.test --id quiet-river`.
-Every stop command Crabbox prints (the lease output's `cleanupCommand` and the
-recovery in run errors) already includes `--platinum-base-url` when the endpoint
-is not the default, and never includes a credential.
+Every stop command Crabbox prints (the lease output's `cleanupCommand`, the
+recovery in run errors and the live smoke's retry) always includes
+`--platinum-base-url` with the resolved endpoint, the default included, because
+the environment or the user config can select another endpoint when the command
+runs. It never includes a credential.
 
 `warmup` keeps the sandbox until an explicit `stop` or the end of its lifetime.
 A `run` without `--id` creates a sandbox and deletes it after the command unless
@@ -165,6 +167,11 @@ settings. An invalid provisioning setting, from a flag, the environment
 Those commands therefore still reach a retained sandbox, for example one
 created while a flag overrode an invalid repo-config workdir.
 
+The endpoint counts only as a direct key of the `platinum:` section: a `<<:`
+merge that supplies `baseUrl`, at any depth, is an access error. Anything else
+a merge supplies is a provisioning setting, so a repeated key or an invalid
+value inside merged content fails only `run` and `warmup`.
+
 `--class` and `--type` are rejected; size a sandbox with `--platinum-cpu`,
 `--platinum-ram-mb`, and `--platinum-disk-gb`, or pick a template with
 `--platinum-template`. Platinum enforces its own per-sandbox and per-tier
@@ -218,8 +225,8 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    and to the processes that prepare and extract the synced workspace. A one-shot sandbox is deleted as usual. For a
    retained sandbox, the error says the start outcome is unknown, names the
    lease, slug and sandbox, and gives the recovery: the printed
-   `crabbox stop --provider platinum --id <slug>` (with `--platinum-base-url`
-   for a non-default endpoint), or list the sandbox's processes with
+   `crabbox stop --provider platinum --platinum-base-url <endpoint> --id <slug>`,
+   or list the sandbox's processes with
    `GET /v1/sandboxes/<id>/processes` and stop the running one with
    `DELETE /v1/sandboxes/<id>/processes/<handle>`. Stopping can also fail:
    when Platinum refuses the stop request (for example with a 503) or does not
@@ -306,12 +313,17 @@ classified by its phase first and by that trailer second, and the smoke prints
 | --- | --- | --- | --- | --- | --- |
 | preflight | nothing allocated: `doctor`, or an initial run that ends before `provisioning` | `quota_blocked` | `environment_blocked` | `diagnostic_only` | by phrase: authentication, DNS, TLS and connectivity are `environment_blocked` |
 | allocation | an initial run from `provisioning`, or a reuse run, before the workload handle | `quota_blocked` | `environment_blocked` | `diagnostic_only` | `diagnostic_only` |
-| workload | after `platinum workload started handle=...` | `quota_blocked` | `environment_blocked` | `diagnostic_only` | `diagnostic_only` |
+| workload | after `platinum workload started handle=...` | `diagnostic_only` | `diagnostic_only` | `diagnostic_only` | `diagnostic_only` |
 | teardown | stop, inventory and absence checks | `diagnostic_only` | `diagnostic_only` | `diagnostic_only` | `diagnostic_only` |
 
-`diagnostic_only` always exits nonzero. Phrases are read only in preflight, so
-once anything may be allocated, a failure without an API answer (connection
-refused, EOF, TLS) fails the smoke. A workload that ran and failed (`errorKind`
+`diagnostic_only` always exits nonzero. The smoke is the guarded-live tier of
+the provider lifecycle contract: opt-in evidence that a real sandbox is
+acquired, used and released with zero residue, next to the credential-free
+hermetic tests. A blocked classification is therefore allowed only before the
+workload handle is reported, when no evidence has started. After it, every
+failure, a 429 or a 403 included, fails the smoke, and teardown is still
+checked. Phrases are read only in preflight, so once anything may be allocated,
+a failure without an API answer (connection refused, EOF, TLS) fails the smoke. A workload that ran and failed (`errorKind`
 `command-exit`, or `timeout` after the handle was reported) is
 `<step>_workload_failed`, `diagnostic_only`, whatever the command printed. The smoke sets `CRABBOX_SYNC_DELETE=true` for its own
 runs, because its reuse check needs the second sync to remove a stale file. A
@@ -325,8 +337,8 @@ named after the slug) and reports teardown as failed or unconfirmed, naming
 each sandbox it finds and how to delete it.
 
 If the smoke is interrupted, remove the sandbox with
-`crabbox stop --provider platinum --id <slug>` (add `--platinum-base-url` for a
-non-default endpoint); a failed teardown prints that command. Every sandbox it creates also carries
+`crabbox stop --provider platinum --platinum-base-url <endpoint> --id <slug>`;
+a failed teardown prints that command. Every sandbox it creates also carries
 the 30-minute default TTL, after which Platinum deletes it.
 
 ## Limitations

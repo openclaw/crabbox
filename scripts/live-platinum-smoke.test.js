@@ -610,7 +610,7 @@ test("fails after three targeted cleanup attempts", () => {
 		.split("\n")
 		.filter((line) => line.startsWith("stop --provider platinum pt-live-"));
 	assert.equal(stopCalls.length, 3);
-	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd (\S+) && XDG_STATE_HOME=(\S+) \S+ stop --provider platinum --id pt-live-\S+\)$/m);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: \(cd (\S+) && XDG_STATE_HOME=(\S+) \S+ stop --provider platinum --platinum-base-url https:\/\/api\.platinum\.dev --id pt-live-\S+\)$/m);
 	assert.ok(recover, result.stderr);
 	assert.ok(fs.existsSync(recover[2]), "the smoke repository was deleted");
 	assert.equal(recover[3], path.join(recover[1], "state"));
@@ -618,7 +618,7 @@ test("fails after three targeted cleanup attempts", () => {
 	fs.rmSync(recover[1], { recursive: true, force: true });
 });
 
-test("names a non-default endpoint, and never the key, in the printed stop command", () => {
+test("names the endpoint, and never the key, in the printed stop command", () => {
 	const fake = setupFakeCrabbox();
 	const secret = "pt_live_secret_value";
 	const result = runSmoke(fake, {
@@ -667,7 +667,7 @@ test("offers both recoveries when the lease claims cannot be read", () => {
 	});
 
 	assert.equal(result.status, 1);
-	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum --id pt-live-\S+\)$/m);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum --platinum-base-url https:\/\/api\.platinum\.dev --id pt-live-\S+\)$/m);
 	assert.ok(recover, result.stderr);
 	assert.match(
 		result.stderr,
@@ -884,8 +884,10 @@ test("classifies a reuse failure before the workload without an API answer as di
 	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
 
-// The phase table: every phase times every kind of failure. Phrases are read only in preflight; once anything may be
-// allocated, a failure without a provider answer is diagnostic_only with a nonzero exit.
+// The phase table: every phase times every kind of failure. Blocked classifications exist only before the workload
+// handle is reported (#948's guarded-live tier must otherwise prove acquire, use, release and zero residue): after
+// it, every failure, a 429 or 403 included, is diagnostic_only with a nonzero exit, and teardown is still checked.
+// Phrases are read only in preflight.
 {
 	const failed = (detail) => `platinum run failed: ${detail}`;
 	const stream = "platinum GET /v1/sandboxes/sbx_test/processes/p_test/stream failed: ";
@@ -902,7 +904,8 @@ test("classifies a reuse failure before the workload without an API answer as di
 	const expected = {
 		preflight: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["environment_blocked", 0], eof: ["diagnostic_only", 1], tls: ["environment_blocked", 0], unknown: ["diagnostic_only", 1] },
 		allocation: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
-		workload: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
+		// After the handle, nothing is blocked: the workload ran and its result was lost, whatever the answer.
+		workload: { quota: ["diagnostic_only", 1], auth: ["diagnostic_only", 1], provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
 	};
 	const summary = (step) => [
 		"platinum run summary sync=12ms command=2.1s total=2.5s exit=1",

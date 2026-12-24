@@ -3,10 +3,13 @@ package platinum
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1129,17 +1132,92 @@ func TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint(t *testing.T) {
 	}
 }
 
-func TestStopCommandNamesOnlyANonDefaultEndpoint(t *testing.T) {
+func TestStopCommandAlwaysNamesTheResolvedEndpoint(t *testing.T) {
 	for _, tc := range []struct{ baseURL, want string }{
-		{"", "crabbox stop --provider platinum --id 'quiet-river'"},
-		{defaultBaseURL, "crabbox stop --provider platinum --id 'quiet-river'"},
-		{defaultBaseURL + "/", "crabbox stop --provider platinum --id 'quiet-river'"},
+		{"", "crabbox stop --provider platinum --platinum-base-url 'https://api.platinum.dev' --id 'quiet-river'"},
+		{defaultBaseURL, "crabbox stop --provider platinum --platinum-base-url 'https://api.platinum.dev' --id 'quiet-river'"},
+		{defaultBaseURL + "/", "crabbox stop --provider platinum --platinum-base-url 'https://api.platinum.dev' --id 'quiet-river'"},
 		{"https://platinum.example.test/", "crabbox stop --provider platinum --platinum-base-url 'https://platinum.example.test' --id 'quiet-river'"},
 		{"http://127.0.0.1:8080", "crabbox stop --provider platinum --platinum-base-url 'http://127.0.0.1:8080' --id 'quiet-river'"},
 	} {
 		if got := platinumStopCommand(tc.baseURL, "quiet-river"); got != tc.want {
 			t.Errorf("platinumStopCommand(%q)=%q, want %q", tc.baseURL, got, tc.want)
 		}
+	}
+}
+
+// TestPrintedStopCommandPinsTheDefaultEndpointAgainstTheEnvironment: CRABBOX_PLATINUM_BASE_URL names another
+// endpoint while the run selects the default one with the flag. The printed commands must still name the default
+// endpoint, and the lease output's command, run verbatim with that environment still set, stops the sandbox. The
+// default host is routed to a TLS fake API for this test; every other host is refused.
+func TestPrintedStopCommandPinsTheDefaultEndpointAgainstTheEnvironment(t *testing.T) {
+	previousDelay := platinumStreamRetryDelay
+	platinumStreamRetryDelay = 0
+	defer func() { platinumStreamRetryDelay = previousDelay }()
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	api := httptest.NewTLSServer(http.HandlerFunc(fake.serve))
+	defer api.Close()
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test-only TLS fake for the default host
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != "api.platinum.dev:443" {
+				return nil, fmt.Errorf("test transport refuses %s", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, api.Listener.Addr().String())
+		},
+	}
+	defer func() { http.DefaultTransport = previousTransport }()
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", "https://platinum.example.test")
+	t.Chdir(tempGitRepo(t))
+	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+		if strings.Contains(source, "START_LOST") {
+			return fakeCommandResult{startStatus: http.StatusServiceUnavailable}
+		}
+		return fakeCommandResult{}
+	}
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return app.Run(context.Background(), args)
+	}
+	leaseFile := filepath.Join(t.TempDir(), "lease.json")
+	if err := run("run", "--provider", "platinum", "--platinum-base-url", defaultBaseURL, "--keep", "--slug", "pinned", "--no-sync", "--lease-output", leaseFile, "--", "true"); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	data, err := os.ReadFile(leaseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lease struct {
+		LeaseID        string `json:"leaseId"`
+		CleanupCommand string `json:"cleanupCommand"`
+	}
+	if err := json.Unmarshal(data, &lease); err != nil {
+		t.Fatalf("lease output %s: %v", data, err)
+	}
+	if want := "crabbox stop --provider platinum --platinum-base-url 'https://api.platinum.dev' --id '" + lease.LeaseID + "'"; lease.CleanupCommand != want {
+		t.Fatalf("cleanupCommand=%q, want %q", lease.CleanupCommand, want)
+	}
+	err = run("run", "--provider", "platinum", "--platinum-base-url", defaultBaseURL, "--id", "pinned", "--no-sync", "--", "echo", "START_LOST")
+	if want := "`crabbox stop --provider platinum --platinum-base-url 'https://api.platinum.dev' --id 'pinned'`"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("unknown-start recovery: %v\nwant %s", err, want)
+	}
+	var words []string
+	for _, word := range regexp.MustCompile(`'[^']*'|\S+`).FindAllString(lease.CleanupCommand, -1) {
+		words = append(words, strings.Trim(word, "'"))
+	}
+	if err := run(words[1:]...); err != nil {
+		t.Fatalf("printed command %q with CRABBOX_PLATINUM_BASE_URL set elsewhere: %v\n%s", lease.CleanupCommand, err, out.String())
+	}
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	fake.mu.Unlock()
+	if len(deleted) != 1 || leasePrefix+deleted[0] != lease.LeaseID {
+		t.Fatalf("the printed command did not delete the sandbox: deleted=%v lease=%s", deleted, lease.LeaseID)
 	}
 }
 
@@ -1160,6 +1238,11 @@ func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
 		{"ttl", "CRABBOX_TTL", "30s", "ttl: 30s", "lifetime"},
 		{"repeated cpu", "", "", "platinum: {cpu: 2, cpu: 4}", "cpu"},
 		{"repeated unknown key", "", "", "platinum: {x-note: a, x-note: b}", "repeated"},
+		{"repeated cpu in a merge", "", "", "platinum: {<<: {cpu: 2, cpu: 4}}", "merge"},
+		{"repeated cpu in a nested merge", "", "", "platinum: {<<: {<<: {cpu: 2, cpu: 4}}}", "merge"},
+		{"bad cpu in a merge", "", "", "platinum: {<<: {cpu: oops}}", "cpu"},
+		{"bad template in a merge sequence", "", "", "platinum: {<<: [{diskGb: 1}, {template: [a]}]}", "template"},
+		{"merge that is not a mapping", "", "", "platinum: {<<: 5}", "merge"},
 	}
 	for _, s := range settings {
 		for _, source := range []string{"env", "user", "repo"} {
@@ -1235,5 +1318,46 @@ func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAMergedEndpointIsAnAccessError: the endpoint counts only as a direct key of the platinum section, so a merge
+// that supplies it fails every Platinum command, access commands included, before any API request.
+func TestAMergedEndpointIsAnAccessError(t *testing.T) {
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	repo := tempGitRepo(t)
+	t.Chdir(repo)
+	t.Setenv("CRABBOX_CONFIG", "")
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userConfig := filepath.Join(dir, "crabbox", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(userConfig), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(userConfig) })
+	if err := os.WriteFile(userConfig, []byte("platinum: {<<: {baseUrl: "+fake.server.URL+"}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	for _, args := range [][]string{
+		{"list", "--provider", "platinum"},
+		{"stop", "--provider", "platinum", "--id", "any"},
+		{"run", "--provider", "platinum", "--no-sync", "--", "true"},
+	} {
+		out.Reset()
+		err := app.Run(context.Background(), args)
+		if err == nil || core.ExitCodeForError(err, 0) != 2 || !strings.Contains(err.Error(), "platinum.baseUrl must be written directly in the platinum section") {
+			t.Fatalf("%v with a merged endpoint: err=%v, want the access diagnostic", args, err)
+		}
+	}
+	fake.mu.Lock()
+	requests := len(fake.created) + len(fake.deleted)
+	fake.mu.Unlock()
+	if requests != 0 {
+		t.Fatalf("a merged endpoint reached the API %d times", requests)
 	}
 }

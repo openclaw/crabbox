@@ -380,3 +380,42 @@ func TestInvalidProvisioningSettingsNeverBlockAccessSettings(t *testing.T) {
 		}
 	})
 }
+
+// TestMergedSettingsAreProvisioningExceptTheEndpoint: the endpoint counts only as a direct key of the section, so a
+// merge that supplies it is an access error; anything else a merge supplies, including a repeated key or a bad value
+// inside merged content, at any depth, is a provisioning error, and the direct endpoint still applies.
+func TestMergedSettingsAreProvisioningExceptTheEndpoint(t *testing.T) {
+	const endpoint = "baseUrl: https://platinum.example.test"
+	for _, tc := range []struct {
+		name, section, wantErr string
+		access                 bool
+	}{
+		{"repeated key in a merge", "{" + endpoint + ", <<: {cpu: 2, cpu: 4}}", "the merge at line 1 cannot be read", false},
+		{"repeated key in a nested merge", "{" + endpoint + ", <<: {<<: {cpu: 2, cpu: 4}}}", "the merge at line 1 cannot be read", false},
+		{"repeated key in an aliased inside merge", "{x-in: &s {cpu: 2, cpu: 4}, " + endpoint + ", <<: *s}", "the merge at line 1 cannot be read", false},
+		{"bad type in a merge", "{" + endpoint + ", <<: {cpu: oops}}", "platinum.cpu: a merge in the section (line 1) sets it to something other than a non-negative integer", false},
+		{"bad type in a merge sequence", "{" + endpoint + ", <<: [{diskGb: 1}, {cpu: [x]}]}", "platinum.cpu: a merge in the section", false},
+		{"merge value that is not a mapping", "{" + endpoint + ", <<: 5}", "the merge at line 1 cannot be read", false},
+		{"merge supplies the endpoint", "{<<: {baseUrl: https://other.example.test}}", "platinum.baseUrl must be written directly in the platinum section, not supplied by the merge at line 1", true},
+		{"nested merge supplies the endpoint", "{template: py313, <<: {<<: {baseUrl: https://other.example.test}}}", "platinum.baseUrl must be written directly in the platinum section", true},
+		{"merge repeats a direct endpoint", "{" + endpoint + ", <<: {baseUrl: https://other.example.test}}", "platinum.baseUrl must be written directly in the platinum section", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, _ := readPlatinumTestConfig(t, "platinum: "+tc.section+"\n")
+			cfg := baseConfig()
+			if err := applyFileConfig(&cfg, file); err != nil {
+				t.Fatal(err)
+			}
+			got, other := cfg.Platinum.ProvisioningInputError, cfg.Platinum.InputError
+			if tc.access {
+				got, other = other, got
+			}
+			if got == nil || other != nil || !strings.Contains(got.Error(), tc.wantErr) || ExitCodeForError(got, 0) != 2 {
+				t.Fatalf("error=%v (other scope %v), want %q", got, other, tc.wantErr)
+			}
+			if !tc.access && cfg.Platinum.BaseURL != "https://platinum.example.test" {
+				t.Fatalf("a provisioning problem kept the direct endpoint from applying: baseUrl=%q", cfg.Platinum.BaseURL)
+			}
+		})
+	}
+}
