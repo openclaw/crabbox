@@ -62,21 +62,26 @@ func TestRunFailureDiagnostic(t *testing.T) {
 
 func TestCommandDiagnosticCaptureBounded(t *testing.T) {
 	b := testBackend(&recordingRunner{})
-	// Exercise the production command runner: its capture limit cancels on
-	// overflow, whereas diagnostic truncation must let the child finish.
 	b.rt.Exec = core.RuntimeForProviderOperation(io.Discard).Exec
 	b.cfg.AppleContainer.CLIPath = "/bin/sh"
 	var stdout, stderr bytes.Buffer
 	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
-	result, err := b.command(context.Background(), []string{"-c", "head -c 4194304 /dev/zero; head -c 4194304 /dev/zero >&2; exit 23"}, "")
+	const command = `
+printf 'out:'
+head -c 4194300 /dev/zero
+printf 'err:' >&2
+head -c 4194300 /dev/zero >&2
+exit 23`
+	result, err := b.command(context.Background(), []string{"-c", command}, "")
 	if !core.IsPlainLocalCommandExit(result, err) || result.ExitCode != 23 {
 		t.Fatalf("command was interrupted: code=%d err=%v", result.ExitCode, err)
 	}
 	if stdout.Len() != 4<<20 || stderr.Len() != 4<<20 {
 		t.Fatalf("stream lengths=%d/%d", stdout.Len(), stderr.Len())
 	}
-	if len(result.Stdout) > 17<<10 || len(result.Stderr) > 17<<10 {
-		t.Fatalf("unbounded native diagnostic capture: %d/%d", len(result.Stdout), len(result.Stderr))
+	const diagnosticBytes = 16 << 10
+	if result.Stdout != string(stdout.Bytes()[:diagnosticBytes]) || result.Stderr != string(stderr.Bytes()[:diagnosticBytes]) {
+		t.Fatalf("diagnostics differ from the first %d bytes of their streams: stdout %d, stderr %d", diagnosticBytes, len(result.Stdout), len(result.Stderr))
 	}
 }
 
