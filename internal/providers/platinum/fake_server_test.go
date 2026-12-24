@@ -78,7 +78,10 @@ type fakePlatinum struct {
 	onCommand     func(source string, req processRequest) fakeCommandResult
 	onCreate      func()
 	createOutcome string
-	failGets      int
+	// killStatus, when set, answers every process DELETE with this status (and killCode) instead of stopping it.
+	killStatus int
+	killCode   string
+	failGets   int
 }
 
 func newFakePlatinum(t *testing.T) *fakePlatinum {
@@ -127,6 +130,11 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 		f.stream(w, r, parts[4])
 	case len(parts) == 5 && parts[3] == "processes" && r.Method == http.MethodDelete:
 		f.mu.Lock()
+		if status, code := f.killStatus, f.killCode; status != 0 {
+			f.mu.Unlock()
+			writeFakeError(w, status, "process stop refused", code)
+			return
+		}
 		if proc := f.processes[parts[4]]; proc != nil {
 			proc.killed = true
 		}

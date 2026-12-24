@@ -140,7 +140,7 @@ func TestPlatinumConfigRewriteDropsAnInvalidSectionWithAWarning(t *testing.T) {
 	if err := app.Run(t.Context(), []string{"config", "set-broker", "--url", "https://broker.example.test"}); err != nil {
 		t.Fatalf("config set-broker: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "warning: platinum: section was invalid (parse config: platinum.cpu:") || !strings.Contains(out.String(), "was not written; set it again") {
+	if !strings.Contains(out.String(), "warning: platinum: section was invalid (parse config: platinum.cpu must be set in the platinum section") || !strings.Contains(out.String(), "was not written; set it again") {
 		t.Fatalf("config set-broker dropped the invalid section without the warning:\n%s", out.String())
 	}
 	if data, _ := os.ReadFile(path); strings.Contains(string(data), "platinum") {
@@ -239,7 +239,7 @@ func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
 		http.Error(w, `{"error":"unexpected request","code":"unexpected"}`, http.StatusInternalServerError)
 	}))
 	defer api.Close()
-	setup := func(t *testing.T, platinum string) {
+	setup := func(t *testing.T, tail string) {
 		t.Helper()
 		testutil.IsolateUserDirs(t)
 		repo := t.TempDir()
@@ -259,7 +259,8 @@ func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		source := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + brokerToken + ", adminToken: &adm " + adminToken + "}\nplatinum: " + platinum + "\n"
+		source := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + brokerToken + ", adminToken: &adm " + adminToken + "}\n" +
+			"x-src: &src {template: *tok, region: *adm}\nx-key: &key workdir\n" + tail + "\n"
 		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -267,7 +268,7 @@ func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
 	for _, field := range []string{"template", "region", "workdir", "baseUrl"} {
 		for _, alias := range []string{"*tok", "*adm"} {
 			t.Run(field+"="+alias, func(t *testing.T) {
-				setup(t, "{"+field+": "+alias+"}")
+				setup(t, "platinum: {"+field+": "+alias+"}")
 				for _, command := range []struct {
 					args     []string
 					platinum bool
@@ -301,8 +302,58 @@ func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
 			})
 		}
 	}
+	// Every key spelling and indirection: the sanitized copy never carries a credential, whichever field the
+	// decoder would have matched, so each shape fails only Platinum, value-free, and reaches no API.
+	for name, tail := range map[string]string{
+		"binary-tagged key":             "platinum: {!!binary dGVtcGxhdGU=: *tok}",
+		"str-tagged key":                "platinum: {!!str region: *adm}",
+		"quoted key with an escape":     `platinum: {"base\x55rl": *tok}`,
+		"single-quoted key":             "platinum: {'workdir': *adm}",
+		"key aliased from outside":      "platinum: {*key : *tok}",
+		"key aliased from inside":       "platinum: {x-name: &k template, *k : *adm}",
+		"merge":                         "platinum: {<<: *src}",
+		"tagged merge":                  "platinum: {!!merge <<: *src}",
+		"merge sequence":                "platinum: {x-in: &in {cpu: 2}, <<: [*in, *src]}",
+		"inline merge holding an alias": "platinum: {<<: {region: *tok}}",
+		"nested sequences":              "platinum: {template: [[*adm]]}",
+		"aliased whole section":         "platinum: *src",
+		"tagged root key over an alias": "!!str platinum: *src",
+		"binary-tagged root key":        "!!binary cGxhdGludW0=: {template: *tok}",
+		"root merge":                    "x-root: &r {platinum: {template: *tok}}\n<<: *r",
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup(t, tail)
+			for _, command := range []struct {
+				args     []string
+				platinum bool
+			}{
+				{[]string{"config", "show", "--provider", "local-container", "--json"}, false},
+				{[]string{"config", "show", "--provider", "local-container"}, false},
+				{[]string{"config", "show", "--provider", "platinum", "--json"}, true},
+				{[]string{"config", "show", "--provider", "platinum"}, true},
+				{[]string{"run", "--provider", "platinum", "--no-sync", "--", "true"}, true},
+			} {
+				before := requests.Load()
+				var out strings.Builder
+				err := (core.App{Stdout: &out, Stderr: &out}).Run(t.Context(), command.args)
+				text := out.String()
+				if err != nil {
+					text += "\n" + err.Error()
+				}
+				if found := leak(text); found != "" {
+					t.Fatalf("%v printed %q from a credential:\n%s", command.args, found, text)
+				}
+				if command.platinum != (err != nil) || err != nil && (!strings.Contains(err.Error(), "parse config: platinum") || core.ExitCodeForError(err, 0) != 2) {
+					t.Fatalf("%v err=%v, want a value-free Platinum diagnostic only for Platinum commands", command.args, err)
+				}
+				if requests.Load() != before {
+					t.Fatalf("%v reached the Platinum API", command.args)
+				}
+			}
+		})
+	}
 	t.Run("aliases inside the section", func(t *testing.T) {
-		setup(t, "{template: &t py313, region: *t}")
+		setup(t, "platinum: {template: &t py313, region: *t}")
 		var out strings.Builder
 		if err := (core.App{Stdout: &out, Stderr: &out}).Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil {
 			t.Fatalf("internal aliases rejected: %v", err)

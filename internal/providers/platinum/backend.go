@@ -115,17 +115,26 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 		}
 	}
 	workdir, workdirErr := platinumWorkdir(b.cfg)
-	// A process start that ended without a handle may still have started the process. When the sandbox outlives
-	// the run, say so and how to stop it, for workspace commands and the workload alike; %w keeps the original
-	// failure classification.
-	recoverUnknownStart := func(err error) error {
-		var unknown processStartUnknownError
-		if !errors.As(err, &unknown) || (req.ID == "" && !req.Keep && !req.KeepOnFailure) {
+	// A process start that ended without a handle, or a stop Platinum did not confirm, can leave a process running.
+	// When the sandbox outlives the run, say so and how to stop it, for workspace commands and the workload alike;
+	// %w keeps the original failure classification.
+	recoverStrandedProcess := func(err error) error {
+		if req.ID == "" && !req.Keep && !req.KeepOnFailure {
 			return err
 		}
-		return fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the process in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
-			"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
-			err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
+		var unknown processStartUnknownError
+		if errors.As(err, &unknown) {
+			return fmt.Errorf("%w; the start outcome is unknown: Platinum may have started the process in lease %s (slug %s, sandbox %s) without returning its handle, so Crabbox cannot stop it and it may still be running. "+
+				"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or list its processes with GET %s/v1/sandboxes/%s/processes and stop the running one with DELETE %s/v1/sandboxes/%s/processes/<handle>",
+				err, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, api.BaseURL(), sandboxID)
+		}
+		var stopFailed processStopFailedError
+		if errors.As(err, &stopFailed) {
+			return fmt.Errorf("%w; process %s may still be running in lease %s (slug %s, sandbox %s), because Platinum did not confirm stopping it. "+
+				"Before retrying, delete the sandbox with `crabbox stop --provider platinum %s`, or retry stopping the process with DELETE %s/v1/sandboxes/%s/processes/%s",
+				err, stopFailed.handle, leaseID, slug, sandboxID, slug, api.BaseURL(), sandboxID, stopFailed.handle)
+		}
+		return err
 	}
 	return shared.RunDelegatedSandbox(ctx, req, shared.DelegatedSandboxLifecycle{
 		Provider: providerName, Runtime: b.rt, Workdir: workdir,
@@ -144,7 +153,9 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 			api, err = b.client()
 			return err
 		},
-		Workspace: func() shared.SandboxWorkspace { return b.workspace(api, sandboxID, req, workdir, recoverUnknownStart) },
+		Workspace: func() shared.SandboxWorkspace {
+			return b.workspace(api, sandboxID, req, workdir, recoverStrandedProcess)
+		},
 		Acquire: func(ctx context.Context) (shared.DelegatedSandbox, error) {
 			var unlock func()
 			var err error
@@ -203,7 +214,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 					}, stdout, stderr, func(handle string) {
 						fmt.Fprintf(b.rt.Stderr, "platinum workload started handle=%s\n", handle)
 					})
-					return exit.ExitCode, recoverUnknownStart(err)
+					return exit.ExitCode, recoverStrandedProcess(err)
 				},
 			}, nil
 		},
@@ -510,13 +521,11 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 		admitted(handle)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		b.stopProcess(ctx, api, sandboxID, handle)
-		return processExit{}, ctxErr
+		return processExit{}, b.stopAfter(ctx, api, sandboxID, handle, ctxErr)
 	}
 	exit, err := api.StreamProcess(ctx, sandboxID, handle, stdout, stderr, b.rt.Stderr)
 	if err != nil {
-		b.stopProcess(ctx, api, sandboxID, handle)
-		return processExit{}, err
+		return processExit{}, b.stopAfter(ctx, api, sandboxID, handle, err)
 	}
 	if exit.TimedOut {
 		return exit, fmt.Errorf("platinum process %s timed out: %w", handle, context.DeadlineExceeded)
@@ -541,13 +550,41 @@ func (e processStartUnknownError) Error() string {
 func (e processStartUnknownError) Unwrap() error { return e.cause }
 
 // stopProcess kills a started process with a fresh bounded context, so it runs even after the run was cancelled.
-func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxID, handle string) {
+// A process Platinum no longer knows has already stopped.
+func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxID, handle string) error {
 	killCtx, cancel := b.cleanupContext(ctx)
 	defer cancel()
-	if killErr := api.KillProcess(killCtx, sandboxID, handle); killErr != nil {
-		fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: %v\n", handle, sandboxID, killErr)
+	killErr := api.KillProcess(killCtx, sandboxID, handle)
+	var apiErr *platinumAPIError
+	if killErr == nil || errors.As(killErr, &apiErr) && apiErr.Code == platinumProcessMissing {
+		return nil
 	}
+	fmt.Fprintf(b.rt.Stderr, "warning: platinum could not stop process %s in sandbox %s: %v\n", handle, sandboxID, killErr)
+	return killErr
 }
+
+// stopAfter stops a process Crabbox no longer waits for and returns cause; when Platinum does not confirm the stop,
+// the error also says the process may still be running (errors.Is still matches cause).
+func (b *backend) stopAfter(ctx context.Context, api *platinumClient, sandboxID, handle string, cause error) error {
+	if stopErr := b.stopProcess(ctx, api, sandboxID, handle); stopErr != nil {
+		return processStopFailedError{cause: cause, handle: handle, detail: stopErr.Error()}
+	}
+	return cause
+}
+
+// processStopFailedError marks a started process that Crabbox stopped waiting for (the run was cancelled or its
+// output stream failed) without Platinum confirming that the process stopped, so it may still be running.
+type processStopFailedError struct {
+	cause  error
+	handle string
+	detail string
+}
+
+func (e processStopFailedError) Error() string {
+	return e.cause.Error() + " (stopping process " + e.handle + " failed: " + e.detail + ")"
+}
+
+func (e processStopFailedError) Unwrap() error { return e.cause }
 
 func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID, command string) error {
 	stdout, stderr := tailbuffer.NewLimited(platinumCaptureBytes), tailbuffer.NewLimited(platinumCaptureBytes)
@@ -561,7 +598,7 @@ func (b *backend) execShell(ctx context.Context, api *platinumClient, sandboxID,
 	return nil
 }
 
-func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunRequest, workdir string, recoverUnknownStart func(error) error) core.ArchiveWorkspace {
+func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunRequest, workdir string, recoverStrandedProcess func(error) error) core.ArchiveWorkspace {
 	workspace := core.NewArchiveWorkspace(b.cfg, b.rt, req, providerName, workdir)
 	workspace.RemoteArchiveDir = "/tmp"
 	workspace.RemoteArchivePrefix = "crabbox-sync-"
@@ -570,7 +607,7 @@ func (b *backend) workspace(api *platinumClient, sandboxID string, req core.RunR
 		return api.UploadFile(ctx, sandboxID, remoteArchive, body)
 	}
 	workspace.Exec = func(ctx context.Context, command string) error {
-		return recoverUnknownStart(b.execShell(ctx, api, sandboxID, command))
+		return recoverStrandedProcess(b.execShell(ctx, api, sandboxID, command))
 	}
 	return workspace
 }

@@ -97,11 +97,16 @@ not trusted.
 
 Write the settings in a literal top-level `platinum:` mapping. YAML anchors and
 aliases between nodes inside the section work. A section that comes from
-elsewhere (a root `<<:` merge, an aliased key, or `platinum: *other`), or a
-setting or merge that references a node outside the section, is rejected with a
-diagnostic that never shows the referenced value, and none of its values are
-used. This keeps values such as a broker token out of Platinum settings, their
-display and the Platinum API. An invalid section fails only Platinum commands;
+elsewhere (a root `<<:` merge, an aliased `platinum` key, or
+`platinum: *other`) is rejected. Otherwise Crabbox decodes only a copy of the
+section in which every alias to a node outside it (in any key or value, in a
+sequence, or in a `<<:` merge) is replaced with a placeholder that no setting
+accepts. A key's spelling therefore makes no difference: tagged (`!!str`,
+`!!binary`), quoted, escaped or aliased keys cannot bring in an outside value.
+Any such reference rejects the section with a diagnostic that gives its line and
+never shows the referenced value, and none of the section's values are used.
+This keeps values such as a broker token out of Platinum settings, their display
+and the Platinum API. An invalid section fails only Platinum commands;
 other providers keep working, and `config show` reports it as `inputError`
 without the value. A command that rewrites the user config, such as
 `config set-broker`, does not write an invalid or referenced section back, and
@@ -194,6 +199,12 @@ limits and reports them as `spec_over_tier_cap` or `spec_below_minimum`
    lease, slug and sandbox, and gives the recovery: `crabbox stop --provider
    platinum <slug>`, or list the sandbox's processes with
    `GET /v1/sandboxes/<id>/processes` and stop the running one with
+   `DELETE /v1/sandboxes/<id>/processes/<handle>`. Stopping can also fail:
+   when Platinum refuses the stop request (for example with a 503) or does not
+   answer it, the process may still be running. A one-shot sandbox is deleted
+   as usual. For a retained sandbox, the error names the process, lease, slug
+   and sandbox, says the process may still be running, and gives the recovery:
+   `crabbox stop --provider platinum <slug>`, or retry
    `DELETE /v1/sandboxes/<id>/processes/<handle>`.
 6. One-shot sandboxes are deleted after `run` unless `--keep` is set. Retained
    sandboxes can be reused with `--id` and later removed with `stop`. Process

@@ -2440,7 +2440,7 @@ func readFileConfig(path string) (fileConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, Exit(2, "parse config %s: %v", path, err)
 	}
-	notePlatinumSectionOrigin(&cfg, data)
+	decodePlatinumSection(&cfg, data)
 	return cfg, nil
 }
 

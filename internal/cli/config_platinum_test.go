@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func TestPlatinumRewriteWritesOnlyALiteralValidSection(t *testing.T) {
 		{"whole section is an alias", "ttl: 45m\nbase: &b {template: py313}\nplatinum: *b\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
 		{"root merge supplies platinum", "ttl: 45m\ndefaults: &d {platinum: {template: py313}}\n<<: *d\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
 		{"aliased key names platinum", "ttl: 45m\nx-name: &k platinum\n*k : {template: py313}\n", "section was invalid (parse config: platinum must be written as a literal mapping under the top-level platinum: key", ""},
-		{"unknown key aliasing another section", "ttl: &t 45m\nplatinum: {template: py313, x-note: *t}\n", "section has a key that references a node outside the section", ""},
+		{"unknown key aliasing another section", "ttl: &t 45m\nplatinum: {template: py313, x-note: *t}\n", "section was invalid (parse config: platinum: the value at line 2 references a node outside the platinum section", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file, path := readPlatinumTestConfig(t, tc.source)
@@ -174,7 +175,7 @@ func TestPlatinumRewriteWarningNeverQuotesConfigValues(t *testing.T) {
 		if err := write(&warning); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if !strings.Contains(warning.String(), "platinum.cpu: expected a non-negative integer, found a string") {
+		if !strings.Contains(warning.String(), "platinum.cpu must be set in the platinum section, not referenced from elsewhere in the config (line 3)") {
 			t.Fatalf("%s: warning %q", name, warning.String())
 		}
 		for i := 0; i+4 <= len(secret); i++ {
@@ -190,13 +191,13 @@ func TestPlatinumSettingsMustBeWrittenInTheSection(t *testing.T) {
 		name, source, wantErr, template, region string
 	}{
 		{"value aliasing another section", "broker: {url: https://broker.example.test, token: &tok OLD-TOKEN}\nplatinum: {template: *tok}\n", "platinum.template must be set in the platinum section, not referenced from elsewhere in the config (line 2)", "pt-base", ""},
-		{"key aliasing another section", "x-name: &k template\nplatinum: {*k : py313}\n", "platinum.template must be set in the platinum section", "pt-base", ""},
+		{"key aliasing another section", "x-name: &k template\nplatinum: {*k : py313}\n", "platinum: the key at line 2 references a node outside the platinum section", "pt-base", ""},
 		{"merge from another section", "base: &b {template: OLD-TOKEN}\nplatinum: {<<: *b}\n", "platinum: the merge at line 2 brings settings in from elsewhere", "pt-base", ""},
 		{"whole section aliasing another section", "base: &b {template: OLD-TOKEN}\nplatinum: *b\n", "platinum must be written as a literal mapping under the top-level platinum: key", "pt-base", ""},
 		{"root merge", "x-defaults: &d {platinum: {template: OLD-TOKEN}}\n<<: *d\n", "platinum must be written as a literal mapping under the top-level platinum: key", "pt-base", ""},
 		{"aliases inside the section", "platinum: {template: &t py313, region: *t}\n", "", "py313", "py313"},
 		{"merge inside the section", "platinum: {x-defaults: &d {template: py313}, <<: *d}\n", "", "py313", ""},
-		{"unknown key aliasing another section", "x-note: &n OLD-TOKEN\nplatinum: {template: py313, x-note: *n}\n", "", "py313", ""},
+		{"unknown key aliasing another section", "x-note: &n OLD-TOKEN\nplatinum: {template: py313, x-note: *n}\n", "platinum: the value at line 2 references a node outside the platinum section", "pt-base", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file, _ := readPlatinumTestConfig(t, tc.source)
@@ -213,6 +214,68 @@ func TestPlatinumSettingsMustBeWrittenInTheSection(t *testing.T) {
 			}
 			if cfg.Platinum.Template != tc.template || cfg.Platinum.Region != tc.region || strings.Contains(cfg.Platinum.Template+cfg.Platinum.Region, "OLD-") {
 				t.Fatalf("applied template=%q region=%q, want %q %q", cfg.Platinum.Template, cfg.Platinum.Region, tc.template, tc.region)
+			}
+		})
+	}
+}
+
+// TestPlatinumSectionDecodesOnlyASanitizedCopy spells keys every way YAML allows (tags including !!binary, quotes,
+// escapes, aliases) and brings outside values in through merges, nested sequences and whole-section aliases. The
+// section is decoded only from a copy whose outside references were replaced, so no spelling applies an outside
+// value: each case fails Platinum with a value-free diagnostic, and nothing of the credential is applied or written.
+func TestPlatinumSectionDecodesOnlyASanitizedCopy(t *testing.T) {
+	const token = "Zq7xV9lM2kP4wD8r"
+	head := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + token + "}\nx-src: &src {template: *tok}\nx-key: &key template\n"
+	for _, tc := range []struct{ name, tail, wantErr string }{
+		{"binary-tagged key", "platinum: {!!binary dGVtcGxhdGU=: *tok}", "platinum.template must be set in the platinum section, not referenced from elsewhere in the config (line 5)"},
+		{"str-tagged key", "platinum: {!!str region: *tok}", "platinum.region must be set in the platinum section"},
+		{"double-quoted key with an escape", `platinum: {"work\x64ir": *tok}`, "platinum.workdir must be set in the platinum section"},
+		{"single-quoted key", "platinum: {'baseUrl': *tok}", "platinum.baseUrl must be set in the platinum section"},
+		{"block key with a tag", "platinum:\n  ? !!binary cmVnaW9u\n  : *tok", "platinum.region must be set in the platinum section"},
+		{"key aliased from outside", "platinum: {*key : *tok}", "platinum: the key at line 5 references a node outside the platinum section"},
+		{"key aliased from inside", "platinum: {x-name: &k template, *k : *tok}", "platinum.template must be set in the platinum section"},
+		{"merge", "platinum: {<<: *src}", "platinum: the merge at line 5 brings settings in from elsewhere"},
+		{"tagged merge", "platinum: {!!merge <<: *src}", "platinum: the merge at line 5 brings settings in from elsewhere"},
+		{"merge sequence with an outside source", "platinum: {x-in: &in {cpu: 2}, <<: [*in, *src]}", "platinum: the merge at line 5 brings settings in from elsewhere"},
+		{"inline merge holding an alias", "platinum: {<<: {template: *tok}}", "platinum.template must be set in the platinum section"},
+		{"nested sequences", "platinum: {template: [[*tok]]}", "platinum: the value at line 5 references a node outside the platinum section"},
+		{"unknown key", "platinum: {template: py313, x-note: [*tok]}", "platinum: the value at line 5 references a node outside the platinum section"},
+		{"aliased whole section", "platinum: *src", "platinum must be written as a literal mapping under the top-level platinum: key"},
+		{"tagged root key over an alias", "!!str platinum: *src", "platinum must be written as a literal mapping under the top-level platinum: key"},
+		{"binary-tagged root key", "!!binary cGxhdGludW0=: {template: *tok}", "platinum.template must be set in the platinum section"},
+		{"root merge", "x-root: &r {platinum: {template: *tok}}\n<<: *r", "platinum must be written as a literal mapping under the top-level platinum: key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, _ := readPlatinumTestConfig(t, head+tc.tail+"\n")
+			if file.Platinum == nil {
+				t.Fatal("the platinum section was not decoded")
+			}
+			cfg := baseConfig()
+			if err := applyFileConfig(&cfg, file); err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.Platinum.InputError
+			if got == nil || !strings.Contains(got.Error(), tc.wantErr) || ExitCodeForError(got, 0) != 2 {
+				t.Fatalf("error=%v, want %q", got, tc.wantErr)
+			}
+			rewritten, err := yaml.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			section, err := yaml.Marshal(file.Platinum.filePlatinumConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied := fmt.Sprintf("%s|%s|%s|%s", cfg.Platinum.Template, cfg.Platinum.Region, cfg.Platinum.Workdir, cfg.Platinum.BaseURL)
+			for i := 0; i+4 <= len(token); i++ {
+				for where, text := range map[string]string{"diagnostic": got.Error(), "applied settings": applied, "decoded section": string(section)} {
+					if strings.Contains(text, token[i:i+4]) {
+						t.Fatalf("%s carried %q from the credential: %s", where, token[i:i+4], text)
+					}
+				}
+			}
+			if cfg.Platinum.Template != PlatinumConfigDefaultTemplate || cfg.Platinum.Region != "" || strings.Contains(string(rewritten), "platinum") {
+				t.Fatalf("applied template=%q region=%q, rewrite:\n%s", cfg.Platinum.Template, cfg.Platinum.Region, rewritten)
 			}
 		})
 	}

@@ -850,3 +850,66 @@ func TestRetainedSyncWithALostExtractionHandleExplainsRecovery(t *testing.T) {
 		t.Fatalf("a one-shot sandbox is deleted, so it needs no recovery hint: %v", err)
 	}
 }
+
+func TestCancelledRetainedRunWhoseStopFailsExplainsRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		status         int
+		code           string
+		stillRunning   bool
+		warningPrinted bool
+	}{
+		{"stop refused with 503", http.StatusServiceUnavailable, "unavailable", true, true},
+		{"process already gone", http.StatusNotFound, platinumProcessMissing, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakePlatinum(t)
+			b := newTestBackend(t, fake)
+			var stderr strings.Builder
+			b.rt.Stderr = &stderr
+			repo := core.Repo{Name: "app", Root: t.TempDir()}
+			if err := b.Warmup(context.Background(), core.WarmupRequest{Repo: repo, Keep: true, RequestedSlug: "kept-crab"}); err != nil {
+				t.Fatal(err)
+			}
+			sandboxID := "sbx_TEST" + strings.Repeat("0", 21) + "1"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fake.mu.Lock()
+			fake.killStatus, fake.killCode = tc.status, tc.code
+			fake.mu.Unlock()
+			fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
+				if source == "exec 'sleep' '600'" {
+					fake.mu.Lock()
+					fake.hangStreams = true
+					fake.streamStarted = make(chan string, 1)
+					started := fake.streamStarted
+					fake.mu.Unlock()
+					go func() {
+						<-started
+						cancel()
+					}()
+				}
+				return fakeCommandResult{}
+			}
+			result, err := b.Run(ctx, core.RunRequest{Repo: repo, ID: "kept-crab", NoSync: true, Command: []string{"sleep", "600"}})
+			if !errors.Is(err, context.Canceled) || result.ErrorKind != core.RunErrorCanceled || result.Session == nil || !result.Session.Kept {
+				t.Fatalf("err=%v kind=%s session=%#v, want the cancellation on a kept session", err, result.ErrorKind, result.Session)
+			}
+			fake.mu.Lock()
+			handle := fmt.Sprintf("p_%016d", len(fake.processes))
+			fake.mu.Unlock()
+			recovery := []string{
+				"process " + handle + " may still be running in lease " + leasePrefix + sandboxID, "Platinum did not confirm stopping it",
+				"`crabbox stop --provider platinum kept-crab`", "DELETE " + fake.server.URL + "/v1/sandboxes/" + sandboxID + "/processes/" + handle,
+			}
+			for _, want := range recovery {
+				if strings.Contains(err.Error(), want) != tc.stillRunning {
+					t.Fatalf("cancelled run: %v\nrecovery text %q present=%t, want %t", err, want, !tc.stillRunning, tc.stillRunning)
+				}
+			}
+			if strings.Contains(stderr.String(), "could not stop process "+handle) != tc.warningPrinted {
+				t.Fatalf("stderr=%q, want the stop warning only when the stop failed", stderr.String())
+			}
+		})
+	}
+}
