@@ -11,6 +11,7 @@ smoke_repo=""
 slug="pt-live-$(date -u +%Y%m%d)-$(printf '%06x%06x' "$$" "$RANDOM")"
 cleanup_needed=0
 create_outcome_unknown=0
+nothing_allocated=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
 # The CLI's key: the first of CRABBOX_PLATINUM_API_KEY and PLATINUM_API_KEY that is not blank, trimmed (as
 # platinumAPIKey does). Resolved once so the lifecycle and the teardown checks use the same credential; it is only
@@ -37,6 +38,10 @@ smoke_ttl=30m
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
 api_base="${api_base%/}"
 sandbox_ids=()
+lease_id=""
+run_stdout=""
+run_stderr=""
+run_output=""
 
 step_passed() {
   printf 'step=%s status=pass\n' "$1"
@@ -199,6 +204,35 @@ unexpected_failure() {
   classify_and_exit diagnostic_only "unexpected_failure_line_$1"
 }
 
+# Runs the CLI with stdout and stderr captured to separate files, never merged, so a proof marker counts only on the
+# stream the workload wrote it to. Sets run_stdout and run_stderr, and run_output (both streams) for the failure
+# classifier, which reads only the CLI's own messages and its timing record.
+run_captured() {
+  local name="$1"
+  local status=0
+  shift
+  "$bin" "$@" >"$smoke_root/$name.stdout" 2>"$smoke_root/$name.stderr" || status=$?
+  run_stdout="$(cat "$smoke_root/$name.stdout")"
+  run_stderr="$(cat "$smoke_root/$name.stderr")"
+  run_output="$run_stderr"$'\n'"$run_stdout"
+  return "$status"
+}
+
+# Proof markers are printed by the workload as whole lines built from two words (printf "%s_%s\n" PLATINUM_SMOKE X),
+# so the command text, which a CLI may echo, never contains one; a marker counts only as a whole line.
+stream_has() {
+  grep -qx -- "$2" <<<"$1"
+}
+
+stream_lacks() {
+  ! grep -q -- "$2" <<<"$1"
+}
+
+# The run's --timing-json record, from stderr only.
+timing_record() {
+  grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true
+}
+
 need_tool() {
   if ! command -v "$1" >/dev/null 2>&1; then
     classify_and_exit environment_blocked "missing_required_tool_$1"
@@ -291,6 +325,28 @@ record_named_sandboxes() {
 provider_confirms_absence() {
   local id
   local attempt
+  local named_state
+  # With no sandbox id from the CLI, absence is never assumed. It is known only when nothing was allocated (the run
+  # ended before its create request, or Platinum refused the create with a 4xx); a lost create is reported by cleanup
+  # as unconfirmed; otherwise the inventory is searched by this run's name, and an unreadable inventory fails.
+  if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
+    if [[ $nothing_allocated -eq 1 || $create_outcome_unknown -eq 1 ]]; then
+      return 0
+    fi
+    if record_named_sandboxes; then
+      named_state=0
+    else
+      named_state=$?
+    fi
+    if [[ $named_state -eq 2 ]]; then
+      printf 'provider_check name=%s* result=unknown\n' "$sandbox_name_prefix" >&2
+      return 1
+    fi
+    if [[ $named_state -eq 1 ]]; then
+      printf 'provider_check name=%s* result=absent\n' "$sandbox_name_prefix"
+      return 0
+    fi
+  fi
   for id in "${sandbox_ids[@]+"${sandbox_ids[@]}"}"; do
     for attempt in $(seq 1 15); do
       if provider_sandbox_absent "$id"; then
@@ -508,9 +564,9 @@ cleanup_needed=1
 trap - ERR
 # The smoke's own sandbox lifetime is pinned, so a caller's CRABBOX_TTL (up to 24h) cannot keep it alive for long if
 # teardown fails; a lower maxTTL still clamps it further.
-if run_output="$("$bin" run --provider platinum --keep --slug "$slug" --ttl "$smoke_ttl" --timing-json \
+if run_captured initial run --provider platinum --keep --slug "$slug" --ttl "$smoke_ttl" --timing-json \
   --allow-env CRABBOX_PLATINUM_SMOKE_VALUE -- \
-  /bin/sh -lc 'test "$(cat proof.txt)" = v1 && test -f stale.txt && test "$CRABBOX_PLATINUM_SMOKE_VALUE" = forwarded-ok && printf PLATINUM_SMOKE_STDOUT && printf PLATINUM_SMOKE_STDERR >&2 && printf PLATINUM_SMOKE_V1_OK' 2>&1)"; then
+  /bin/sh -lc 'test "$(cat proof.txt)" = v1 && test -f stale.txt && test "$CRABBOX_PLATINUM_SMOKE_VALUE" = forwarded-ok && printf "%s_%s\n" PLATINUM_SMOKE STDOUT && printf "%s_%s\n" PLATINUM_SMOKE STDERR >&2 && printf "%s_%s\n" PLATINUM_SMOKE V1_OK'; then
   run_status=0
 else
   run_status=$?
@@ -518,28 +574,40 @@ fi
 record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
-  # The CLI prints the provisioning line just before POST /v1/sandboxes. Without a sandbox id or an explicit 4xx answer
-  # to that request, Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
-  if [[ ${#sandbox_ids[@]} -eq 0 ]] && grep -q '^provisioning provider=platinum ' <<<"$run_output" &&
-    ! grep -E "platinum POST /v1/sandboxes(\?[^ ]*)? failed: " <<<"$run_output" | grep -oE "$provider_trailer_re" | tail -n 1 | grep -q 'status=4'; then
-    create_outcome_unknown=1
-    print_debug_detail "$run_output"
-    classify_and_exit diagnostic_only "create_outcome_unknown"
+  # The CLI prints the provisioning line just before POST /v1/sandboxes. A run that failed without a sandbox id
+  # allocated nothing only if it ended before that line or Platinum refused the create with a 4xx; otherwise
+  # Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
+  if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
+    if ! grep -q '^provisioning provider=platinum ' <<<"$run_output" ||
+      grep -E "platinum POST /v1/sandboxes(\?[^ ]*)? failed: " <<<"$run_output" | grep -oE "$provider_trailer_re" | tail -n 1 | grep -q 'status=4'; then
+      nothing_allocated=1
+    else
+      create_outcome_unknown=1
+      print_debug_detail "$run_output"
+      classify_and_exit diagnostic_only "create_outcome_unknown"
+    fi
   fi
   classify_run_failure "$run_output" "initial"
 fi
-if ! grep -q 'PLATINUM_SMOKE_V1_OK' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDOUT' <<<"$run_output" || ! grep -q 'PLATINUM_SMOKE_STDERR' <<<"$run_output"; then
+# Each marker on its own stream only: the stdout marker and V1_OK on stdout, the stderr marker on stderr.
+if ! stream_has "$run_stdout" PLATINUM_SMOKE_STDOUT || ! stream_has "$run_stdout" PLATINUM_SMOKE_V1_OK ||
+  ! stream_has "$run_stderr" PLATINUM_SMOKE_STDERR || ! stream_lacks "$run_stdout" PLATINUM_SMOKE_STDERR ||
+  ! stream_lacks "$run_stderr" PLATINUM_SMOKE_STDOUT || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_V1_OK; then
   classify_and_exit diagnostic_only "initial_run_proof_incomplete"
 fi
-if ! grep -q '"provider":"platinum"' <<<"$run_output"; then
+# The CLI's own record of this run: it synced, the command exited 0, and it names the lease.
+initial_timing="$(timing_record "$run_stderr")"
+if ! jq -e 'type == "object" and .exitCode == 0 and .runStatus == "succeeded" and .syncSkipped == false and (.leaseId | type == "string" and length > 0)' <<<"$initial_timing" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "initial_timing_provider_missing"
 fi
+lease_id="$(jq -r '.leaseId' <<<"$initial_timing")"
 if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
   classify_and_exit diagnostic_only "sandbox_identity_missing"
 fi
 step_passed create_sync_run
 
-"$bin" status --provider platinum --id "$slug" --wait --json >/dev/null
+"$bin" status --provider platinum --id "$slug" --wait --json |
+  jq -e --arg slug "$slug" '.slug == $slug and .state == "running" and .ready == true' >/dev/null
 step_passed status_wait
 "$bin" list --provider platinum --json |
   jq -e --arg slug "$slug" 'any(.[]; ((.slug // .Slug // .labels.slug // .Labels.slug // "") == $slug))' >/dev/null
@@ -554,31 +622,37 @@ git rm -q stale.txt
 git commit -qm "test: update Platinum smoke fixture"
 
 trap - ERR
-if reuse_output="$("$bin" run --provider platinum --id "$slug" --timing-json -- \
-  /bin/sh -lc 'test "$(cat proof.txt)" = v2 && test -f second.txt && test ! -e stale.txt && printf PLATINUM_SMOKE_V2_OK' 2>&1)"; then
+if run_captured reuse run --provider platinum --id "$slug" --timing-json -- \
+  /bin/sh -lc 'test "$(cat proof.txt)" = v2 && test -f second.txt && test ! -e stale.txt && printf "%s_%s\n" PLATINUM_SMOKE V2_OK'; then
   reuse_status=0
 else
   reuse_status=$?
 fi
-record_sandboxes "$reuse_output"
+record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $reuse_status -ne 0 ]]; then
-  classify_run_failure "$reuse_output" "reuse"
+  classify_run_failure "$run_output" "reuse"
 fi
-if ! grep -q 'PLATINUM_SMOKE_V2_OK' <<<"$reuse_output" || ! grep -q '"provider":"platinum"' <<<"$reuse_output"; then
+# A real reuse: the same lease, a second sync that ran (not skipped), the command exited 0, and the new tree (v2,
+# second.txt, no stale.txt) was what the workload saw.
+if ! stream_has "$run_stdout" PLATINUM_SMOKE_V2_OK || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_V2_OK ||
+  ! jq -e --arg lease "$lease_id" 'type == "object" and .leaseId == $lease and .exitCode == 0 and .runStatus == "succeeded" and .syncSkipped == false' <<<"$(timing_record "$run_stderr")" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "reuse_run_proof_incomplete"
 fi
 step_passed reuse_sync_run
 
 trap - ERR
-if exit_output="$("$bin" run --provider platinum --id "$slug" --no-sync -- \
-  /bin/sh -lc 'printf PLATINUM_SMOKE_EXIT_23; exit 23' 2>&1)"; then
+if run_captured exit run --provider platinum --id "$slug" --no-sync --timing-json -- \
+  /bin/sh -lc 'printf "%s_%s\n" PLATINUM_SMOKE EXIT_23; exit 23'; then
   exit_status=0
 else
   exit_status=$?
 fi
 trap 'unexpected_failure "$LINENO"' ERR
-if [[ $exit_status -ne 23 ]] || ! grep -q 'PLATINUM_SMOKE_EXIT_23' <<<"$exit_output"; then
+# Exit 23 counts only as the workload's own exit: the marker on stdout, and the CLI's record of a command exit 23
+# in the same lease, so no other failure that happens to exit 23 passes.
+if [[ $exit_status -ne 23 ]] || ! stream_has "$run_stdout" PLATINUM_SMOKE_EXIT_23 || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_EXIT_23 ||
+  ! jq -e --arg lease "$lease_id" 'type == "object" and .leaseId == $lease and .exitCode == 23 and .errorKind == "command-exit"' <<<"$(timing_record "$run_stderr")" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "exit_propagation_failed"
 fi
 step_passed exit_propagation

@@ -295,15 +295,29 @@ Set `CRABBOX_PLATINUM_BASE_URL` to target another Platinum API, and
 `CRABBOX_PLATINUM_SMOKE_TEMPLATE` to use a template other than `pt-base`.
 
 The smoke builds `bin/crabbox` unless `CRABBOX_BIN` points at an existing
-binary, creates one uniquely named Crabbox-owned sandbox, verifies initial
-archive sync, environment forwarding, and separate stdout and stderr, checks
-`doctor`, `status --wait`, `list`, and `cleanup --dry-run`, reuses the same
-sandbox for a second sync that adds, updates, and deletes files, proves nonzero
-exit-code propagation, then stops the sandbox. It confirms that no matching
-Crabbox-owned inventory remains and asks the Platinum API directly for every
-sandbox the run created, passing only when each one answers
-`404 sandbox_not_found`. The key reaches `curl` through standard input, never
-its arguments. Each completed stage prints `step=<name> status=pass`.
+binary and creates one uniquely named Crabbox-owned sandbox. It then proves:
+
+- initial archive sync and environment forwarding;
+- separate stdout and stderr. The CLI's two streams are captured separately,
+  never merged, and each marker must appear on its own stream and be absent from
+  the other. Markers are printed as whole lines built from two words, so command
+  text the CLI might echo can never satisfy them;
+- the CLI's own `--timing-json` record: the sync ran and the command exited 0;
+- `doctor`; `status --wait` reporting the sandbox `running` and ready; `list`;
+  and `cleanup --dry-run`;
+- a real reuse: the same lease and a second sync that ran, adding, updating and
+  deleting files;
+- exit-code propagation: exit 23 counts only with the workload's stdout marker
+  and the CLI's record of a command exit 23 in the same lease.
+
+It then stops the sandbox. It confirms that no matching Crabbox-owned inventory
+remains, and asks the Platinum API directly for every sandbox the run created.
+It passes only when each one answers `404 sandbox_not_found` as JSON; a 401,
+403, bare 404 or 5xx is not absence. Without a sandbox id, it searches the
+inventory by the run's sandbox name instead of assuming absence, unless the
+create was never sent or Platinum refused it. The key reaches `curl` through
+standard input, never its arguments. Each completed stage prints
+`step=<name> status=pass`.
 
 The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. The CLI ends every Platinum API

@@ -35,7 +35,7 @@ case "$1" in
     printf '{"ok":true,"provider":"platinum"}\\n'
     ;;
   run)
-    if [[ "$*" == *"PLATINUM_SMOKE_V1_OK"* ]]; then
+    if [[ "$*" == *"V1_OK"* ]]; then
       if [[ -n "\${FAKE_CRABBOX_INITIAL_PREFLIGHT_OUTPUT:-}" ]]; then
         printf '%s\\n' "\${FAKE_CRABBOX_INITIAL_PREFLIGHT_OUTPUT}" >&2
         exit 1
@@ -44,6 +44,7 @@ case "$1" in
         printf 'unauthorized api key\\n' >&2
         exit 1
       fi
+      invocation="$*"
       requested_slug=""
       # The lease lifetime the allocation would request: --ttl, else the caller's CRABBOX_TTL, else 30m.
       requested_ttl="\${CRABBOX_TTL:-30m}"
@@ -91,7 +92,9 @@ case "$1" in
       done
       printf 'ttl_seconds=%s\\n' "$ttl_seconds" >>"${calls}.ttl"
       printf '%s\\n' "$requested_slug" >"${state}"
-      printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
+      if [[ "\${FAKE_CRABBOX_NO_SANDBOX_ID:-0}" != "1" ]]; then
+        printf 'created provider=platinum sandbox=sbx_test lease=pt_sbx_test\\n' >&2
+      fi
       if [[ -n "\${FAKE_CRABBOX_INITIAL_OUTPUT:-}" ]]; then
         printf '%s\\n' "\${FAKE_CRABBOX_INITIAL_OUTPUT}" >&2
         exit 1
@@ -125,11 +128,22 @@ case "$1" in
         printf 'platinum run failed: platinum POST /v1/sandboxes/sbx_test/processes?resume=true failed: 429 Too Many Requests: process limit reached (platinum status=429 code=rate_limited)\\n' >&2
         exit 1
       fi
-      printf 'PLATINUM_SMOKE_STDOUT\\n'
-      printf 'PLATINUM_SMOKE_STDERR\\n' >&2
-      printf 'PLATINUM_SMOKE_V1_OK\\n'
-      printf '{"provider":"platinum","leaseId":"pt_sbx_test"}\\n' >&2
-    elif [[ "$*" == *"PLATINUM_SMOKE_V2_OK"* ]]; then
+      if [[ "\${FAKE_CRABBOX_ECHO_COMMAND:-0}" == "1" ]]; then
+        # A CLI that echoes the command text on both streams but never runs the workload.
+        printf '%s\\n' "$invocation"
+        printf '%s\\n' "$invocation" >&2
+      elif [[ "\${FAKE_CRABBOX_STDERR_TO_STDOUT:-0}" == "1" ]]; then
+        printf 'PLATINUM_SMOKE_STDOUT\\nPLATINUM_SMOKE_STDERR\\nPLATINUM_SMOKE_V1_OK\\n'
+      elif [[ "\${FAKE_CRABBOX_SWAP_STREAMS:-0}" == "1" ]]; then
+        printf 'PLATINUM_SMOKE_STDOUT\\nPLATINUM_SMOKE_V1_OK\\n' >&2
+        printf 'PLATINUM_SMOKE_STDERR\\n'
+      else
+        printf 'PLATINUM_SMOKE_STDOUT\\n'
+        printf 'PLATINUM_SMOKE_STDERR\\n' >&2
+        printf 'PLATINUM_SMOKE_V1_OK\\n'
+      fi
+      printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncSkipped":%s,"exitCode":0,"runStatus":"succeeded"}\\n' "\${FAKE_CRABBOX_INITIAL_SYNC_SKIPPED:-false}" >&2
+    elif [[ "$*" == *"V2_OK"* ]]; then
       test -f "${state}"
       if [[ "\${FAKE_CRABBOX_FAIL_REUSE_WORKLOAD:-0}" == "1" ]]; then
         printf 'platinum workload started handle=p_test\\n' >&2
@@ -193,10 +207,11 @@ case "$1" in
         exit 1
       fi
       printf 'PLATINUM_SMOKE_V2_OK\\n'
-      printf '{"provider":"platinum","leaseId":"pt_sbx_test"}\\n' >&2
-    elif [[ "$*" == *"PLATINUM_SMOKE_EXIT_23"* ]]; then
+      printf '{"provider":"platinum","leaseId":"%s","syncSkipped":%s,"exitCode":0,"runStatus":"succeeded"}\\n' "\${FAKE_CRABBOX_REUSE_LEASE:-pt_sbx_test}" "\${FAKE_CRABBOX_REUSE_SYNC_SKIPPED:-false}" >&2
+    elif [[ "$*" == *"EXIT_23"* ]]; then
       test -f "${state}"
       printf 'PLATINUM_SMOKE_EXIT_23\\n'
+      printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncSkipped":true,"exitCode":23,"runStatus":"failed","errorKind":"%s"}\\n' "\${FAKE_CRABBOX_EXIT_KIND:-command-exit}" >&2
       exit 23
     else
       printf 'unexpected run command\\n' >&2
@@ -209,7 +224,7 @@ case "$1" in
     ;;
   status)
     test -f "${state}"
-    printf '{"id":"pt_sbx_test","slug":"%s","provider":"platinum","state":"running"}\\n' "$(cat "${state}")"
+    printf '{"id":"pt_sbx_test","slug":"%s","provider":"platinum","state":"running","ready":%s}\\n' "$(cat "${state}")" "\${FAKE_CRABBOX_STATUS_READY:-true}"
     ;;
   list)
     if [[ -f "${state}" ]]; then
@@ -284,7 +299,9 @@ case "$*" in
     exit 0
     ;;
 esac
-if [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
+if [[ -n "\${FAKE_CURL_SANDBOX_ANSWER:-}" ]]; then
+  printf '%s' "\${FAKE_CURL_SANDBOX_ANSWER}"
+elif [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
   printf '{"id":"sbx_test","state":"running"}\\n200'
 elif [[ "\${FAKE_CURL_SPACED_JSON:-0}" == "1" ]]; then
   printf '{\\n  "error": "sandbox not found",\\n  "code": "sandbox_not_found"\\n}\\n404'
@@ -407,7 +424,7 @@ test("runs retained reuse lifecycle and verifies cleanup", () => {
 	assert.match(calls, /^doctor --provider platinum --json$/m);
 	assert.match(calls, /^run --provider platinum --keep --slug pt-live-/m);
 	assert.match(calls, /^status --provider platinum --id pt-live-.* --wait --json$/m);
-	assert.match(calls, /^run --provider platinum --id pt-live-.* --no-sync -- /m);
+	assert.match(calls, /^run --provider platinum --id pt-live-.* --no-sync --timing-json -- /m);
 	assert.match(calls, /^stop --provider platinum pt-live-/m);
 	assert.match(calls, /^cleanup --provider platinum --dry-run$/m);
 	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
@@ -849,6 +866,61 @@ test("pins a 30-minute sandbox lifetime against a caller's CRABBOX_TTL=24h", () 
 	assert.equal(requested.length, 1);
 	const [, seconds] = requested[0].match(/^ttl_seconds=(\d+)$/);
 	assert.ok(Number(seconds) > 0 && Number(seconds) <= 1800, `allocation requested ttl_seconds=${seconds}`);
+});
+
+// The smoke's proof assertions, audited end to end: each must fail when the evidence it claims is missing, even if
+// the run itself exits 0. Teardown is still checked in every case.
+for (const [name, env, reason] of [
+	["stderr marker routed to stdout", { FAKE_CRABBOX_STDERR_TO_STDOUT: "1" }, "initial_run_proof_incomplete"],
+	["stdout and stderr swapped", { FAKE_CRABBOX_SWAP_STREAMS: "1" }, "initial_run_proof_incomplete"],
+	["the CLI echoes the command text but never runs it", { FAKE_CRABBOX_ECHO_COMMAND: "1" }, "initial_run_proof_incomplete"],
+	["the initial run skipped its sync", { FAKE_CRABBOX_INITIAL_SYNC_SKIPPED: "true" }, "initial_timing_provider_missing"],
+	["the reuse ran in another lease", { FAKE_CRABBOX_REUSE_LEASE: "pt_sbx_other" }, "reuse_run_proof_incomplete"],
+	["the reuse skipped its second sync", { FAKE_CRABBOX_REUSE_SYNC_SKIPPED: "true" }, "reuse_run_proof_incomplete"],
+	["exit 23 came from a provider error, not the workload", { FAKE_CRABBOX_EXIT_KIND: "provider-error" }, "exit_propagation_failed"],
+	["status never reports the sandbox ready", { FAKE_CRABBOX_STATUS_READY: "false" }, null],
+]) {
+	test(`audit: fails when ${name}`, () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", ...env });
+
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.doesNotMatch(result.stdout, /live_platinum_smoke_passed/);
+		assert.match(result.stdout, reason ? new RegExp(`^classification=diagnostic_only reason=${reason}$`, "m") : /^classification=diagnostic_only reason=unexpected_failure_line_\d+$/m);
+		assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+		assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
+	});
+}
+
+for (const [name, answer] of [
+	["401", '{"error":"unauthorized","code":"unauthorized"}\n401'],
+	["403", '{"error":"forbidden","code":"forbidden"}\n403'],
+	["a bare 404", "not found\n404"],
+	["a 5xx", '{"error":"unavailable","code":"unavailable"}\n503'],
+]) {
+	test(`audit: teardown is not confirmed when the absence check gets ${name}`, () => {
+		const fake = setupFakeCrabbox();
+		const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CURL_SANDBOX_ANSWER: answer });
+
+		assert.equal(result.status, 1, result.stdout + result.stderr);
+		assert.match(result.stdout, /^classification=diagnostic_only reason=lease_cleanup_unconfirmed$/m);
+		assert.match(result.stderr, /^provider_check sandbox=sbx_test result=present_or_unknown$/m);
+	});
+}
+
+test("audit: without a sandbox id, teardown searches by name instead of assuming absence", () => {
+	const listed = setupFakeCrabbox();
+	const ok = runSmoke(listed, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_NO_SANDBOX_ID: "1" });
+	assert.equal(ok.status, 1, ok.stdout + ok.stderr);
+	assert.match(ok.stdout, /^classification=diagnostic_only reason=sandbox_identity_missing$/m);
+	assert.match(ok.stdout, /^provider_check name=crabbox-pt-live-\S+-\* result=absent$/m);
+	assert.match(fs.readFileSync(listed.curlCalls, "utf8"), /\/v1\/sandboxes\?/);
+
+	const unreadable = setupFakeCrabbox();
+	const failed = runSmoke(unreadable, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_NO_SANDBOX_ID: "1", FAKE_CURL_LIST_FAIL: "1" });
+	assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+	assert.match(failed.stderr, /^provider_check name=crabbox-pt-live-\S+-\* result=unknown$/m);
+	assert.match(failed.stderr, /^cleanup=failed provider=platinum slug=pt-live-\S+ attempts=3$/m);
 });
 
 test("pins sync delete for its own runs against a caller's CRABBOX_SYNC_DELETE=false", () => {
