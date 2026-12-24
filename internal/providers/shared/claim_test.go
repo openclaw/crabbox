@@ -641,6 +641,7 @@ func TestRefreshRetainedLeaseActivityPreservesOwnershipAndIdlePolicy(t *testing.
 		want       int
 	}{
 		{"recorded wins", 180, 9 * time.Minute, 180},
+		{"recorded seconds are preserved", 271, 9 * time.Minute, 271},
 		{"zero falls back", 180, 0, 180},
 		{"negative falls back", 180, -time.Minute, 180},
 		{"initialize missing", 0, 9 * time.Minute, 540},
@@ -689,12 +690,12 @@ func TestRefreshRetainedLeaseActivityPreservesOwnershipAndIdlePolicy(t *testing.
 			if after.Revision == before.Revision {
 				t.Fatal("refresh did not publish a new revision")
 			}
-			// Core normalizes idle labels when a positive recorded policy exists.
 			before.LastUsedAt, before.Revision, before.IdleTimeoutSeconds = after.LastUsedAt, after.Revision, tc.want
 			if tc.recorded > 0 {
 				before.Labels = CloneLabels(before.Labels)
-				before.Labels["idle_timeout"] = "180"
-				before.Labels["idle_timeout_secs"] = "180"
+				wantLabel := fmt.Sprint(tc.recorded)
+				before.Labels["idle_timeout"] = wantLabel
+				before.Labels["idle_timeout_secs"] = wantLabel
 			}
 			if !reflect.DeepEqual(after, before) {
 				t.Fatalf("refresh changed ownership or endpoint metadata: before=%#v after=%#v", before, after)
