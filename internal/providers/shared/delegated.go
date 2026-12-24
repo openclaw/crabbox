@@ -17,11 +17,9 @@ import (
 // still called, but no session or permission to delete is inferred from an ID.
 // Recovery explicitly reports a durable recovery claim after failed acquisition.
 type DelegatedSandbox struct {
-	LeaseID        string
-	Slug           string
-	CleanupCommand string
-	// KeepOnFailureHints, when set, replace the generic rerun and stop commands printed for a sandbox that
-	// --keep-on-failure kept after a failed run (for example, to name an endpoint-bound lease's endpoint).
+	LeaseID            string
+	Slug               string
+	CleanupCommand     string
 	KeepOnFailureHints core.DelegatedRunHints
 	Unlock             func()
 	Recovery           *DelegatedSandboxRecovery

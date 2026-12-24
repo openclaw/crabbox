@@ -105,7 +105,7 @@ func TestValidatePlatinumConfig(t *testing.T) {
 		name   string
 		mutate func(*core.Config)
 		want   string
-		// sandboxOnly: only run and warmup check it; stop, cleanup, list and status (validatePlatinumAccess) do not.
+
 		sandboxOnly bool
 	}{
 		{"defaults", func(*core.Config) {}, "", false},
@@ -195,8 +195,7 @@ func TestConfigureRejectsInvalidConfigBeforeClient(t *testing.T) {
 	if _, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}); err == nil {
 		t.Fatal("Configure accepted a plain-HTTP endpoint")
 	}
-	// A sandbox-only setting does not stop Configure, so stop and cleanup still work; run and warmup refuse it
-	// before any API request.
+
 	cfg = testConfig()
 	cfg.Platinum.Workdir = "/"
 	configured, err := (Provider{}).Configure(cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard})
@@ -254,7 +253,6 @@ func TestConfigShowReportsTheNormalizedEndpoint(t *testing.T) {
 	}
 }
 
-// legacyPlatinumWorkdir is the adapter's own validator before it moved to shared.CleanPOSIXWorkspacePath.
 func legacyPlatinumWorkdir(cfg core.Config) (string, error) {
 	workdir := strings.TrimSpace(cfg.Platinum.Workdir)
 	if workdir == "" {

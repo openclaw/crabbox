@@ -52,14 +52,10 @@ func (Provider) CreationOnlyFlagNames() []string {
 	return []string{"platinum-template", "platinum-region", "platinum-cpu", "platinum-ram-mb", "platinum-disk-gb"}
 }
 
-// ValidateConfig checks only the access settings, which every Platinum command needs, so stop, cleanup, list, status
-// and doctor tolerate an invalid provisioning setting.
 func (Provider) ValidateConfig(cfg core.Config) error {
 	return validatePlatinumAccess(cfg)
 }
 
-// ValidateRunConfig checks every setting a run uses (the backend's run and warmup preflight), for a configuration
-// that core validates before it runs anything, such as a prewarm probe's projected configuration.
 func (Provider) ValidateRunConfig(cfg core.Config) error {
 	return validatePlatinumSandboxConfig(cfg)
 }
@@ -73,8 +69,7 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 
 func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSection {
 	c := cfg.Platinum
-	// Show the endpoint the client will actually call (validated and normalized, e.g. without trailing slashes), so
-	// tools that read config show reach the same URLs; an invalid value keeps the redacted display form.
+
 	baseURL := core.ConfigShowURL(c.BaseURL)
 	if normalized, err := validatePlatinumBaseURL(c.BaseURL); err == nil {
 		baseURL = normalized
@@ -91,8 +86,7 @@ func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSectio
 			{JSONName: "workdir", JSONValue: c.Workdir, TextName: "workdir", TextValue: c.Workdir},
 		},
 	}
-	// A rejected setting is never applied, so the fields above never show its value; the error says what failed,
-	// and every source of it is value-free.
+
 	if c.InputError != nil {
 		section.Fields = append(section.Fields, core.ProviderConfigShowField{
 			JSONName: "inputError", JSONValue: c.InputError.Error(), TextName: "input_error", TextValue: c.InputError.Error(),

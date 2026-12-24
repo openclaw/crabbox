@@ -35,7 +35,7 @@ func TestPlatinumEnvironmentErrorsFailOnlyPlatinum(t *testing.T) {
 					t.Errorf("config show --provider %s with CRABBOX_PLATINUM_CPU=%s: %v\n%s", provider, tc.value, err, out.String())
 				}
 			}
-			// cpu is a provisioning setting: config show reports it, and only run and warmup fail on it.
+
 			out.Reset()
 			if err := app.Run(t.Context(), []string{"config", "show", "--provider", "platinum", "--json"}); err != nil || !strings.Contains(out.String(), `"provisioningInputError":"`+tc.want) {
 				t.Errorf("config show --provider platinum with CRABBOX_PLATINUM_CPU=%s: err=%v, want provisioningInputError %q\n%s", tc.value, err, tc.want, out.String())
@@ -57,7 +57,7 @@ func TestPlatinumConfigFileErrorsFailOnlyPlatinum(t *testing.T) {
 	for _, location := range []string{"user", "repo"} {
 		for _, tc := range []struct {
 			name, section, want string
-			// provisioning: config show reports the error and only run fails; otherwise every Platinum command fails.
+
 			provisioning bool
 		}{
 			{"value", "{cpu: -1}", "platinum cpu must be non-negative", true},
@@ -318,8 +318,7 @@ func TestPlatinumCredentialReferencesNeverReachDisplayOrAPI(t *testing.T) {
 			})
 		}
 	}
-	// Every key spelling and indirection: the sanitized copy never carries a credential, whichever field the
-	// decoder would have matched, so each shape fails only Platinum, value-free, and reaches no API.
+
 	for name, tail := range map[string]string{
 		"binary-tagged key":             "platinum: {!!binary dGVtcGxhdGU=: *tok}",
 		"str-tagged key":                "platinum: {!!str region: *adm}",

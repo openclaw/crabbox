@@ -13,9 +13,6 @@ cleanup_needed=0
 create_outcome_unknown=0
 nothing_allocated=0
 cleanup_retry_delay="${CRABBOX_PLATINUM_CLEANUP_RETRY_DELAY_SECONDS:-2}"
-# The CLI's key: the first of CRABBOX_PLATINUM_API_KEY and PLATINUM_API_KEY that is not blank, trimmed (as
-# platinumAPIKey does). Resolved once so the lifecycle and the teardown checks use the same credential; it is only
-# ever written to curl's stdin, never to argv.
 trim_value() {
   local v="$1"
   v="${v#"${v%%[![:space:]]*}"}"
@@ -27,14 +24,10 @@ if [[ -z "$platinum_api_key" ]]; then
   platinum_api_key="$(trim_value "${PLATINUM_API_KEY:-}")"
 fi
 
-# The adapter names a sandbox crabbox-<repository directory>-<suffix>, and the smoke repository directory is the slug,
-# so a sandbox whose create response was lost can still be found by name.
 sandbox_name_prefix="crabbox-$slug-"
 
-# The lifetime of the smoke's sandbox, whatever CRABBOX_TTL the caller has set.
 smoke_ttl=30m
 
-# Replaced by the endpoint the CLI itself resolves, before anything is created.
 api_base="${CRABBOX_PLATINUM_BASE_URL:-${PLATINUM_BASE_URL:-https://api.platinum.dev}}"
 api_base="${api_base%/}"
 sandbox_ids=()
@@ -66,9 +59,6 @@ classify_and_exit() {
   esac
 }
 
-# The CLI closes every Platinum API error with a fixed trailer, "(platinum status=<NNN> code=<code>)". Status and
-# code are read only from the last trailer on the provider-error line, never from the message before it or the
-# guidance after it.
 provider_trailer_re='\(platinum status=[0-9]{3} code=[a-z0-9_]*\)'
 
 provider_answer() {
@@ -84,21 +74,6 @@ provider_answer() {
   fi
 }
 
-# The smoke is the guarded-live tier of the provider lifecycle contract (#948): opt-in evidence that a real sandbox
-# is acquired, used and released with zero residue. A blocked classification (exit 0) is allowed only when that
-# evidence never started, that is before the workload handle is reported; afterwards the smoke ran a workload and
-# did not get its result, so every failure is a diagnostic failure with a nonzero exit, and teardown is still
-# checked. Every failure is classified by its phase first and by the provider trailer second:
-#
-#   phase       when                                               provider trailer          no provider trailer
-#   preflight   nothing allocated yet: endpoint, doctor, and an    429, 402, 503 capacity:   phrase table below (the
-#               initial run that ends before "provisioning"        quota_blocked; 401, 403:  only phase that reads
-#                                                                  environment_blocked;      phrases)
-#                                                                  any other: diagnostic_only
-#   allocation  an initial run from "provisioning", or a reuse     same as preflight         diagnostic_only
-#               run, until the workload handle is reported
-#   workload    a run after "platinum workload started handle="    diagnostic_only           diagnostic_only
-#   teardown    stop, inventory and absence checks                 diagnostic_only           diagnostic_only
 classify_phase_failure() {
   local phase="$1"
   local output="$2"
@@ -124,7 +99,6 @@ classify_phase_failure() {
   if [[ "$phase" != preflight ]]; then
     classify_and_exit diagnostic_only "$reason"
   fi
-  # Preflight only: no API answer, so match the output by phrase, with sandbox, lease and process ids removed.
   text="$(sed -E 's/(pt_)?(sbx|p)_[A-Za-z0-9]+//g; s/(lease|slug|sandbox|handle)=[^ ]*//g' <<<"$output")"
   if grep -Eiq 'quota|capacity|admission|rate limit|too many requests|insufficient|limit exceeded' <<<"$text"; then
     classify_and_exit quota_blocked "$reason"
@@ -154,10 +128,6 @@ print_debug_detail() {
   fi
 }
 
-# The run's last --timing-json record says how it ended. errorKind command-exit means the workload ran and failed.
-# timeout means that only when the CLI also printed "platinum workload started handle=...", which the adapter writes
-# once Platinum returns the process handle: commandMs alone is not proof, because the runner times the bounded
-# process-start request together with the command, so a start deadline without a handle also has commandMs > 0.
 run_error_kind() {
   local record
   record="$(grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true)"
@@ -166,7 +136,6 @@ run_error_kind() {
   fi
 }
 
-# The phase a failed run reached (see classify_phase_failure).
 run_phase() {
   local output="$1"
   local step="$2"
@@ -179,9 +148,6 @@ run_phase() {
   fi
 }
 
-# A workload that ran and failed is diagnostic, whatever phrases it printed. Otherwise the run's phase decides. After
-# the run summary line, only the CLI's own "run failed" line is classified, never the workload's output; before it,
-# no workload output exists.
 classify_run_failure() {
   local output="$1"
   local step="$2"
@@ -204,9 +170,6 @@ unexpected_failure() {
   classify_and_exit diagnostic_only "unexpected_failure_line_$1"
 }
 
-# Runs the CLI with stdout and stderr captured to separate files, never merged, so a proof marker counts only on the
-# stream the workload wrote it to. Sets run_stdout and run_stderr, and run_output (both streams) for the failure
-# classifier, which reads only the CLI's own messages and its timing record.
 run_captured() {
   local name="$1"
   local status=0
@@ -218,8 +181,6 @@ run_captured() {
   return "$status"
 }
 
-# Proof markers are printed by the workload as whole lines built from two words (printf "%s_%s\n" PLATINUM_SMOKE X),
-# so the command text, which a CLI may echo, never contains one; a marker counts only as a whole line.
 stream_has() {
   grep -qx -- "$2" <<<"$1"
 }
@@ -228,7 +189,6 @@ stream_lacks() {
   ! grep -q -- "$2" <<<"$1"
 }
 
-# The run's --timing-json record, from stderr only.
 timing_record() {
   grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true
 }
@@ -275,7 +235,6 @@ provider_sandbox_absent() {
   fi
   http_status="${response##*$'\n'}"
   body="${response%$'\n'*}"
-  # Decode the JSON instead of matching bytes, so any valid encoding of the same fields is accepted.
   if [[ "$http_status" == "404" ]] && jq -e 'type == "object" and .code == "sandbox_not_found"' <<<"$body" >/dev/null 2>&1; then
     return 0
   fi
@@ -285,7 +244,6 @@ provider_sandbox_absent() {
   return 1
 }
 
-# 0: a live sandbox named for this run is listed (recorded); 1: none is; 2: the inventory could not be read.
 record_named_sandboxes() {
   local offset=0
   local page
@@ -326,9 +284,6 @@ provider_confirms_absence() {
   local id
   local attempt
   local named_state
-  # With no sandbox id from the CLI, absence is never assumed. It is known only when nothing was allocated (the run
-  # ended before its create request, or Platinum refused the create with a 4xx); a lost create is reported by cleanup
-  # as unconfirmed; otherwise the inventory is searched by this run's name, and an unreadable inventory fails.
   if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
     if [[ $nothing_allocated -eq 1 || $create_outcome_unknown -eq 1 ]]; then
       return 0
@@ -362,16 +317,26 @@ provider_confirms_absence() {
   done
 }
 
+teardown_settled() {
+  local claim_state
+  local inventory_state
+  if lease_claim_state; then
+    claim_state=0
+  else
+    claim_state=$?
+  fi
+  if inventory_has_slug; then
+    inventory_state=0
+  else
+    inventory_state=$?
+  fi
+  [[ $claim_state -eq 1 && $inventory_state -eq 1 ]]
+}
+
 stop_and_confirm() {
   local attempt
-  local inventory_status
   for attempt in 1 2 3; do
-    if inventory_has_slug; then
-      inventory_status=0
-    else
-      inventory_status=$?
-    fi
-    if [[ $inventory_status -eq 1 ]]; then
+    if teardown_settled; then
       provider_confirms_absence
       return
     fi
@@ -380,15 +345,9 @@ stop_and_confirm() {
       sleep "$cleanup_retry_delay"
     fi
   done
-  if inventory_has_slug; then
-    inventory_status=0
-  else
-    inventory_status=$?
-  fi
-  [[ $inventory_status -eq 1 ]] && provider_confirms_absence
+  teardown_settled && provider_confirms_absence
 }
 
-# 0: a local lease claim names the slug; 1: none does; 2: the claims could not be read.
 lease_claim_state() {
   local claims
   if ! claims="$("$bin" claims list --json 2>/dev/null)"; then
@@ -403,16 +362,10 @@ lease_claim_state() {
   return 2
 }
 
-# The one formatter for every crabbox command the smoke prints, with the same rule as the adapter's
-# platinumStopCommand: a lease claim is bound to its endpoint, and the caller's environment can select another one,
-# so the command always names the resolved endpoint with --platinum-base-url, the default included. It never
-# carries a credential (the CLI reads the key from the environment, and the resolved endpoint has no userinfo or
-# query).
 stop_command() {
   printf '%q stop --provider platinum --platinum-base-url %q --id %q' "$bin" "$api_base" "$1"
 }
 
-# Without a claim, crabbox stop cannot resolve the slug: name each sandbox Platinum reported, never the key.
 print_sandbox_recovery() {
   local lead="$1"
   local id
@@ -450,7 +403,6 @@ cleanup() {
       fi
       if [[ $claim_state -ne 1 ]]; then
         keep_state=1
-        # Keep the isolated lease claim, or crabbox stop could no longer resolve the slug.
         printf 'recover: lease state kept in %s; retry with: (cd %q && XDG_STATE_HOME=%q %s)\n' \
           "$smoke_root" "$smoke_repo" "$smoke_root/state" "$(stop_command "$slug")" >&2
       fi
@@ -461,7 +413,6 @@ cleanup() {
       fi
       status=1
     elif [[ $create_outcome_unknown -eq 1 && $named_state -ne 0 ]]; then
-      # Nothing found by name is not proof of absence: the create may still land, or the inventory was unreadable.
       printf 'cleanup=unconfirmed provider=platinum slug=%s reason=create_outcome_unknown\n' "$slug" >&2
       if [[ $named_state -eq 1 ]]; then
         lead="the create response was lost and no sandbox named $sandbox_name_prefix* is listed yet"
@@ -514,8 +465,6 @@ smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/crabbox-platinum-smoke.XXXXXX")"
 smoke_repo="$smoke_root/$slug"
 export XDG_STATE_HOME="$smoke_root/state"
 export CRABBOX_PLATINUM_SMOKE_VALUE="forwarded-ok"
-# The reuse check requires the second sync to remove stale.txt; a caller's CRABBOX_SYNC_DELETE must not override the
-# fixture's sync.delete: true.
 export CRABBOX_SYNC_DELETE=true
 
 mkdir -p "$smoke_repo"
@@ -536,8 +485,6 @@ printf 'remove-me\n' >stale.txt
 git add .crabbox.yaml proof.txt stale.txt
 git commit -qm "test: seed Platinum smoke fixture"
 
-# Bind the provider-side checks to the endpoint the CLI resolved (flag, environment or trusted user config), then
-# pin the CLI to that same endpoint, so the lifecycle and the teardown verification can never reach different APIs.
 if ! resolved_base="$("$bin" config show --provider platinum --json 2>/dev/null | jq -er '.platinum.baseUrl | select(type == "string" and length > 0)')"; then
   classify_and_exit diagnostic_only "endpoint_unresolved"
 fi
@@ -562,8 +509,6 @@ step_passed doctor
 
 cleanup_needed=1
 trap - ERR
-# The smoke's own sandbox lifetime is pinned, so a caller's CRABBOX_TTL (up to 24h) cannot keep it alive for long if
-# teardown fails; a lower maxTTL still clamps it further.
 if run_captured initial run --provider platinum --keep --slug "$slug" --ttl "$smoke_ttl" --timing-json \
   --allow-env CRABBOX_PLATINUM_SMOKE_VALUE -- \
   /bin/sh -lc 'test "$(cat proof.txt)" = v1 && test -f stale.txt && test "$CRABBOX_PLATINUM_SMOKE_VALUE" = forwarded-ok && printf "%s_%s\n" PLATINUM_SMOKE STDOUT && printf "%s_%s\n" PLATINUM_SMOKE STDERR >&2 && printf "%s_%s\n" PLATINUM_SMOKE V1_OK'; then
@@ -574,9 +519,6 @@ fi
 record_sandboxes "$run_output"
 trap 'unexpected_failure "$LINENO"' ERR
 if [[ $run_status -ne 0 ]]; then
-  # The CLI prints the provisioning line just before POST /v1/sandboxes. A run that failed without a sandbox id
-  # allocated nothing only if it ended before that line or Platinum refused the create with a 4xx; otherwise
-  # Platinum may have allocated a sandbox the CLI never saw, so this is not a pre-allocation blocker.
   if [[ ${#sandbox_ids[@]} -eq 0 ]]; then
     if ! grep -q '^provisioning provider=platinum ' <<<"$run_output" ||
       grep -E "platinum POST /v1/sandboxes(\?[^ ]*)? failed: " <<<"$run_output" | grep -oE "$provider_trailer_re" | tail -n 1 | grep -q 'status=4'; then
@@ -589,13 +531,11 @@ if [[ $run_status -ne 0 ]]; then
   fi
   classify_run_failure "$run_output" "initial"
 fi
-# Each marker on its own stream only: the stdout marker and V1_OK on stdout, the stderr marker on stderr.
 if ! stream_has "$run_stdout" PLATINUM_SMOKE_STDOUT || ! stream_has "$run_stdout" PLATINUM_SMOKE_V1_OK ||
   ! stream_has "$run_stderr" PLATINUM_SMOKE_STDERR || ! stream_lacks "$run_stdout" PLATINUM_SMOKE_STDERR ||
   ! stream_lacks "$run_stderr" PLATINUM_SMOKE_STDOUT || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_V1_OK; then
   classify_and_exit diagnostic_only "initial_run_proof_incomplete"
 fi
-# The CLI's own record of this run: it synced, the command exited 0, and it names the lease.
 initial_timing="$(timing_record "$run_stderr")"
 if ! jq -e 'type == "object" and .exitCode == 0 and .runStatus == "succeeded" and .syncSkipped == false and (.leaseId | type == "string" and length > 0)' <<<"$initial_timing" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "initial_timing_provider_missing"
@@ -633,8 +573,6 @@ trap 'unexpected_failure "$LINENO"' ERR
 if [[ $reuse_status -ne 0 ]]; then
   classify_run_failure "$run_output" "reuse"
 fi
-# A real reuse: the same lease, a second sync that ran (not skipped), the command exited 0, and the new tree (v2,
-# second.txt, no stale.txt) was what the workload saw.
 if ! stream_has "$run_stdout" PLATINUM_SMOKE_V2_OK || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_V2_OK ||
   ! jq -e --arg lease "$lease_id" 'type == "object" and .leaseId == $lease and .exitCode == 0 and .runStatus == "succeeded" and .syncSkipped == false' <<<"$(timing_record "$run_stderr")" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "reuse_run_proof_incomplete"
@@ -649,8 +587,6 @@ else
   exit_status=$?
 fi
 trap 'unexpected_failure "$LINENO"' ERR
-# Exit 23 counts only as the workload's own exit: the marker on stdout, and the CLI's record of a command exit 23
-# in the same lease, so no other failure that happens to exit 23 passes.
 if [[ $exit_status -ne 23 ]] || ! stream_has "$run_stdout" PLATINUM_SMOKE_EXIT_23 || ! stream_lacks "$run_stderr" PLATINUM_SMOKE_EXIT_23 ||
   ! jq -e --arg lease "$lease_id" 'type == "object" and .leaseId == $lease and .exitCode == 23 and .errorKind == "command-exit"' <<<"$(timing_record "$run_stderr")" >/dev/null 2>&1; then
   classify_and_exit diagnostic_only "exit_propagation_failed"

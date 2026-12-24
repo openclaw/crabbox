@@ -37,9 +37,6 @@ type ProviderConfigValidator interface {
 	ValidateConfig(cfg Config) error
 }
 
-// ProviderRunConfigValidator checks the settings a run uses beyond ValidateConfig, for a provider whose ValidateConfig
-// covers only what every command needs (so that stop and cleanup tolerate settings only a run uses). Prewarm
-// admission calls it on a projected probe's configuration, so an invalid run setting fails before any allocation.
 type ProviderRunConfigValidator interface {
 	ValidateRunConfig(cfg Config) error
 }

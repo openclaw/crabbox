@@ -78,11 +78,10 @@ type fakePlatinum struct {
 	onCommand     func(source string, req processRequest) fakeCommandResult
 	onCreate      func()
 	createOutcome string
-	// killStatus, when set, answers every process DELETE with this status (and killCode) instead of stopping it.
+
 	killStatus int
 	killCode   string
-	// streamStatus, when set, answers the output stream of every process whose command contains streamMatch with
-	// this status and streamCode.
+
 	streamStatus int
 	streamCode   string
 	streamMatch  string

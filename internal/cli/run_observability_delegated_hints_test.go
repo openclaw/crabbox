@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// TestDelegatedRunFailureHintsUseProviderCommands: a delegated provider may supply its own rerun and stop commands
-// for a sandbox kept by --keep-on-failure (Platinum names its endpoint); without them the generic commands print.
 func TestDelegatedRunFailureHintsUseProviderCommands(t *testing.T) {
 	req := RunRequest{KeepOnFailure: true}
 	var generic, custom strings.Builder

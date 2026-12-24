@@ -110,14 +110,9 @@ func printKeepOnFailureSSHHint(w io.Writer, cfg Config, leaseID string, server S
 	fmt.Fprintf(w, "stop: crabbox stop --provider %s %s\n", displayShellArg(cfg.Provider), displayShellArg(id))
 }
 
-// DelegatedRunHints are provider-formatted commands printed for a sandbox kept after a failed delegated run, for a
-// provider whose commands need more than the provider and id (an endpoint-bound lease, for example). An empty field
-// prints the generic command.
 type DelegatedRunHints struct {
-	// Rerun is the full rerun command, ending with "-- <command>".
 	Rerun string
-	// Stop is the full stop command.
-	Stop string
+	Stop  string
 }
 
 func printKeepOnFailureDelegatedHint(w io.Writer, provider, leaseID, slug string, idleTimeout, ttl time.Duration, hints DelegatedRunHints) {
@@ -142,7 +137,6 @@ func HandleDelegatedRunFailure(w io.Writer, req RunRequest, provider, leaseID, s
 	HandleDelegatedRunFailureWithHints(w, req, provider, leaseID, slug, idleTimeout, ttl, acquired, shouldStop, DelegatedRunHints{})
 }
 
-// HandleDelegatedRunFailureWithHints is HandleDelegatedRunFailure with the provider's own rerun and stop commands.
 func HandleDelegatedRunFailureWithHints(w io.Writer, req RunRequest, provider, leaseID, slug string, idleTimeout, ttl time.Duration, acquired bool, shouldStop *bool, hints DelegatedRunHints) {
 	if !req.KeepOnFailure {
 		return

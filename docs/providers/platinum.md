@@ -319,8 +319,14 @@ binary and creates one uniquely named Crabbox-owned sandbox. It then proves:
 - exit-code propagation: exit 23 counts only with the workload's stdout marker
   and the CLI's record of a command exit 23 in the same lease.
 
-It then stops the sandbox. It confirms that no matching Crabbox-owned inventory
-remains, and asks the Platinum API directly for every sandbox the run created.
+It then stops the sandbox. Teardown counts as confirmed only when the local
+lease claim for the slug is gone, no matching Crabbox-owned inventory remains,
+and the Platinum API reports every sandbox the run created as absent. While the
+claim remains, for example after the sandbox expired or after the remote delete
+succeeded but the claim could not be removed, the smoke retries the targeted
+`stop`. If the claim is still there after three attempts, teardown is
+unconfirmed and the smoke keeps its state for the printed retry. To check
+absence, the smoke asks the Platinum API directly for each sandbox.
 It passes only when each one answers `404 sandbox_not_found` as JSON; a 401,
 403, bare 404 or 5xx is not absence. Without a sandbox id, it searches the
 inventory by the run's sandbox name instead of assuming absence, unless the

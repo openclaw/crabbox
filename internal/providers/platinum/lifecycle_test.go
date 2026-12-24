@@ -521,7 +521,7 @@ func TestCancellationDuringProcessStartStopsAdmittedProcess(t *testing.T) {
 	defer cancel()
 	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
 		if strings.HasPrefix(source, "exec ") {
-			// Platinum admits the process, but the caller is cancelled before the start response arrives.
+
 			cancel()
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -802,7 +802,7 @@ func TestCancelledRetainedRunWithALostHandleKeepsCancellationAndRecovery(t *test
 	defer cancel()
 	fake.onCommand = func(source string, _ processRequest) fakeCommandResult {
 		if source == "exec 'sleep' '30'" {
-			// Ctrl-C while Platinum admits the process, and its answer then misses the bounded start deadline.
+
 			cancel()
 			time.Sleep(400 * time.Millisecond)
 		}
@@ -918,12 +918,6 @@ func TestCancelledRetainedRunWhoseStopFailsExplainsRecovery(t *testing.T) {
 	}
 }
 
-// TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails: the workload's output stream fails with 503 unavailable and
-// the process stop then gets 429 rate_limited. The run error must carry only the stream's provider trailer (the live
-// smoke reads the last one on the line and must classify a 503 stream failure as diagnostic_only, not a 429 quota
-// block), keep the lease recovery, and leave the stop's answer to the warning line, without a trailer. The
-// transcript is checked against testdata/stream-503-stop-429.stderr, which scripts/live-platinum-smoke.test.js
-// replays through the smoke.
 func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
 	previous := platinumStreamRetryDelay
 	platinumStreamRetryDelay = 0
@@ -944,12 +938,12 @@ func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("the run succeeded although its output stream failed")
 	}
-	// The CLI prints this error as the run's last stderr line, which the smoke reads first.
+
 	line := err.Error()
 	if !strings.HasPrefix(line, "platinum run failed: ") {
 		t.Fatalf("run error=%q, want the platinum run failed line", line)
 	}
-	// The live smoke's provider_trailer_re.
+
 	trailer := regexp.MustCompile(`\(platinum status=[0-9]{3} code=[a-z0-9_]*\)`)
 	if got := trailer.FindAllString(line, -1); len(got) != 1 || got[0] != "(platinum status=503 code=unavailable)" {
 		t.Fatalf("run error trailers=%q, want only the stream's 503 unavailable:\n%s", got, line)
@@ -988,10 +982,6 @@ func TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails(t *testing.T) {
 	}
 }
 
-// TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings: a kept sandbox created while flags overrode an
-// invalid repo-config workdir and region can still be listed, inspected, stopped and cleaned up with the repo config
-// unchanged. Those commands need only the endpoint, the API key and the claim; run still refuses the invalid
-// workdir when no flag overrides it.
 func TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings(t *testing.T) {
 	fake := newFakePlatinum(t)
 	newTestBackend(t, fake)
@@ -1046,9 +1036,6 @@ func TestRetainedSandboxStaysReachableWithInvalidRepoSandboxSettings(t *testing.
 	}
 }
 
-// TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint: with the endpoint given only by --platinum-base-url, every
-// command the adapter prints (the lease output's cleanupCommand, the unknown-start recovery and the failed-stop
-// recovery) names that endpoint and no credential, and the printed recovery, run verbatim, deletes the sandbox.
 func TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint(t *testing.T) {
 	previous := platinumStreamRetryDelay
 	platinumStreamRetryDelay = 0
@@ -1116,7 +1103,7 @@ func TestEveryPrintedStopCommandCarriesAFlagOnlyEndpoint(t *testing.T) {
 			t.Fatalf("%s=%q, want %q", name, command, want[name])
 		}
 	}
-	// Run the printed recovery verbatim (shell words: plain or single-quoted).
+
 	var words []string
 	for _, word := range regexp.MustCompile(`'[^']*'|\S+`).FindAllString(commands["failed-stop recovery"], -1) {
 		words = append(words, strings.Trim(word, "'"))
@@ -1146,10 +1133,6 @@ func TestStopCommandAlwaysNamesTheResolvedEndpoint(t *testing.T) {
 	}
 }
 
-// TestPrintedStopCommandPinsTheDefaultEndpointAgainstTheEnvironment: CRABBOX_PLATINUM_BASE_URL names another
-// endpoint while the run selects the default one with the flag. The printed commands must still name the default
-// endpoint, and the lease output's command, run verbatim with that environment still set, stops the sandbox. The
-// default host is routed to a TLS fake API for this test; every other host is refused.
 func TestPrintedStopCommandPinsTheDefaultEndpointAgainstTheEnvironment(t *testing.T) {
 	previousDelay := platinumStreamRetryDelay
 	platinumStreamRetryDelay = 0
@@ -1221,12 +1204,8 @@ func TestPrintedStopCommandPinsTheDefaultEndpointAgainstTheEnvironment(t *testin
 	}
 }
 
-// TestAccessCommandsIgnoreEveryInvalidProvisioningSetting sets each provisioning setting (core.PlatinumConfig's
-// platinumSettingScopes, plus the core lifetime) to an invalid value in the environment, the user config and the
-// repo config, after a retained sandbox was created. Run still refuses each one; list, status, doctor, cleanup and
-// stop, which need only the endpoint, the API key and the claim, all succeed against the fake API.
 func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
-	// mentions: a lowercase word that run's refusal must contain, so it refuses for this setting.
+
 	type setting struct{ name, env, envValue, file, mentions string }
 	settings := []setting{
 		{"template", "", "", "platinum: {template: [a]}", "template"},
@@ -1247,7 +1226,7 @@ func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
 	for _, s := range settings {
 		for _, source := range []string{"env", "user", "repo"} {
 			if source == "env" && s.env == "" {
-				continue // no environment value makes this setting invalid (any string is a template; YAML-only shapes)
+				continue
 			}
 			t.Run(s.name+"/"+source, func(t *testing.T) {
 				fake := newFakePlatinum(t)
@@ -1321,8 +1300,6 @@ func TestAccessCommandsIgnoreEveryInvalidProvisioningSetting(t *testing.T) {
 	}
 }
 
-// TestAMergedEndpointIsAnAccessError: the endpoint counts only as a direct key of the platinum section, so a merge
-// that supplies it fails every Platinum command, access commands included, before any API request.
 func TestAMergedEndpointIsAnAccessError(t *testing.T) {
 	fake := newFakePlatinum(t)
 	newTestBackend(t, fake)
@@ -1362,9 +1339,6 @@ func TestAMergedEndpointIsAnAccessError(t *testing.T) {
 	}
 }
 
-// TestARepoConfigEndpointIsDiscarded: the repo config may not set the endpoint, so whatever endpoint it supplies,
-// literal or through a merge, valid or not, is discarded without an error, and the explicit trusted endpoint
-// reaches the retained sandbox. The same merge in the user config is TestAMergedEndpointIsAnAccessError.
 func TestARepoConfigEndpointIsDiscarded(t *testing.T) {
 	for _, tc := range []struct{ name, section string }{
 		{"merge", "{<<: {baseUrl: https://other.example.test}}"},
@@ -1411,10 +1385,6 @@ func TestARepoConfigEndpointIsDiscarded(t *testing.T) {
 	}
 }
 
-// TestKeepOnFailureHintsCarryAFlagOnlyEndpoint: with the endpoint given only by --platinum-base-url, a failed run
-// kept by --keep-on-failure prints rerun and stop commands from the adapter's formatter. The printed rerun and stop,
-// run verbatim, reach the sandbox. Every crabbox command that any command prints for the retained lease (run,
-// warmup, status, list, doctor, inspect, ssh, cleanup) must name the endpoint.
 func TestKeepOnFailureHintsCarryAFlagOnlyEndpoint(t *testing.T) {
 	fake := newFakePlatinum(t)
 	newTestBackend(t, fake)
@@ -1499,10 +1469,6 @@ func TestKeepOnFailureHintsCarryAFlagOnlyEndpoint(t *testing.T) {
 	}
 }
 
-// TestPrewarmProbeGetsRunValidationBeforeAllocation keeps #1553's prewarm contract for Platinum: the probe is a run,
-// so its projected configuration (which drops creation-only flags such as --platinum-region) gets the run's
-// validation before warmup allocates, in a dry run too. A creation flag that hides an invalid repo region fails with
-// no create request; a valid region in both places warms and probes; stop still ignores the invalid region.
 func TestPrewarmProbeGetsRunValidationBeforeAllocation(t *testing.T) {
 	fake := newFakePlatinum(t)
 	newTestBackend(t, fake)
@@ -1570,9 +1536,6 @@ func TestPrewarmProbeGetsRunValidationBeforeAllocation(t *testing.T) {
 	}
 }
 
-// TestUnremovableClaimFailsStopAndOneShotCleanup: when the claims directory is not writable, the sandbox is deleted
-// but its claim cannot be removed. Stop and a one-shot run's cleanup must then fail (never "released"), name the
-// claim file, and keep the claim; once the directory is writable, a retried stop removes it.
 func TestUnremovableClaimFailsStopAndOneShotCleanup(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")

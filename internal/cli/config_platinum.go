@@ -20,29 +20,20 @@ type PlatinumConfig struct {
 	RAMMB    int    `config:"ramMb" env:"CRABBOX_PLATINUM_RAM_MB" flag:"platinum-ram-mb" sources:"user,repo,env,flag" help:"Platinum memory per sandbox in MB (0 = template default)" nonnegative:"true"`
 	DiskGB   int    `config:"diskGb" env:"CRABBOX_PLATINUM_DISK_GB" flag:"platinum-disk-gb" sources:"user,repo,env,flag" help:"Platinum disk per sandbox in GB (0 = template default)" nonnegative:"true"`
 	Workdir  string `config:"workdir" env:"CRABBOX_PLATINUM_WORKDIR" flag:"platinum-workdir" sources:"user,repo,env,flag" help:"Absolute working directory inside the sandbox" default:"/workspace/crabbox"`
-	// InputError keeps the first invalid access input (see platinumSettingScopes): a platinum: section whose origin
-	// or structure cannot be trusted, or an invalid endpoint. It fails every Platinum command and no other provider's.
+
 	InputError error `sources:"runtime"`
-	// ProvisioningInputError keeps the first invalid provisioning setting from the config files or the environment.
-	// Only run and warmup fail on it; stop, cleanup, list, status and doctor do not use those settings.
+
 	ProvisioningInputError error `sources:"runtime"`
 }
 
-// platinumScope says which Platinum commands use a setting.
 type platinumScope int
 
 const (
-	// platinumAccess: every Platinum command, including those that reach an existing sandbox (stop, cleanup, list,
-	// status, doctor). Besides these settings they need only the API key and the lease claim.
 	platinumAccess platinumScope = iota
-	// platinumProvisioning: only run and warmup, which create a sandbox or run commands in it.
+
 	platinumProvisioning
 )
 
-// platinumSettingScopes classifies every Platinum setting (each PlatinumConfig field read from files, the environment
-// or flags). Outside PlatinumConfig, the API key, the lease claim and the platinum: section's origin check are access
-// inputs, and the core lifetime settings (ttl, maxTTL) and environment forwarding are provisioning inputs that only
-// run and warmup check. TestEveryPlatinumSettingHasAScope keeps this table complete.
 var platinumSettingScopes = map[string]platinumScope{
 	"BaseURL":  platinumAccess,
 	"Template": platinumProvisioning,
@@ -53,7 +44,6 @@ var platinumSettingScopes = map[string]platinumScope{
 	"Workdir":  platinumProvisioning,
 }
 
-// platinumConfigSettings lists PlatinumConfig's setting fields in declaration order (the generated code's positions).
 func platinumConfigSettings() []reflect.StructField {
 	var settings []reflect.StructField
 	typ := reflect.TypeFor[PlatinumConfig]()
@@ -65,7 +55,6 @@ func platinumConfigSettings() []reflect.StructField {
 	return settings
 }
 
-// deferPlatinumSettingError records err for the setting's scope; an unclassified setting counts as access.
 func deferPlatinumSettingError(cfg *Config, field string, err error) {
 	if scope, ok := platinumSettingScopes[field]; ok && scope == platinumProvisioning {
 		deferPlatinumProvisioningError(cfg, err)
@@ -80,33 +69,24 @@ func deferPlatinumProvisioningError(cfg *Config, err error) {
 	}
 }
 
-// platinumFileSection holds the platinum: section. Decoding the file only records where the section starts;
-// decodePlatinumSection then decodes a sanitized copy of it (see there), so an invalid value or a reference to
-// another node cannot stop the rest of the file from loading or bring outside data into Platinum settings. A
-// rewritten user config keeps the section only when it was decoded and passed the value checks; it is then written
-// from the decoded settings, never from the file's nodes.
 type platinumFileSection struct {
 	filePlatinumConfig
 	line, column int
-	// decodeErr is an access failure: none of the section's values are used.
+
 	decodeErr error
-	// provisioningErr is the first invalid provisioning setting; it is left out and the other settings apply.
+
 	provisioningErr error
-	// accessErrs holds an invalid access setting (the endpoint) by field. It counts only for a source the setting's
-	// grant allows (the endpoint: trusted user config); from the repo config the setting is discarded anyway.
+
 	accessErrs map[string]error
-	// verified: decodePlatinumSection decoded the section from its sanitized copy and its origin checks passed.
+
 	verified bool
 }
 
-// UnmarshalYAML records the node's position and decodes nothing: the decoder has already resolved aliases and
-// merges here, so only the whole document (decodePlatinumSection) can tell which values came from the section.
 func (s *platinumFileSection) UnmarshalYAML(node *yaml.Node) error {
 	s.line, s.column = node.Line, node.Column
 	return nil
 }
 
-// IsZero makes yaml omitempty drop the section from a rewritten config unless it was decoded and is valid.
 func (s *platinumFileSection) IsZero() bool {
 	return s == nil || s.decodeErr != nil || s.provisioningErr != nil || len(s.accessErrs) > 0 || !s.verified
 }
@@ -115,24 +95,8 @@ func (s platinumFileSection) MarshalYAML() (any, error) {
 	return s.filePlatinumConfig, nil
 }
 
-// platinumOutsideMarker starts the value that replaces a reference to a node outside the platinum: section. It holds
-// no config data, fails to decode as an integer or a merge, and is rejected after decoding in a string setting.
 const platinumOutsideMarker = "\x00crabbox:outside-reference:"
 
-// decodePlatinumSection decodes the platinum: section once the file has loaded, without trusting key names:
-//
-//  1. The section must be the literal mapping under the top-level key that YAML decodes as platinum (keys are
-//     decoded exactly as the decoder does, so tags and quoting cannot hide it). A key or a platinum: value that is
-//     itself an alias, or a section that only a root merge provides, is rejected.
-//  2. The section's node tree is deep-copied. Every alias in the copy (in any key or value, in sequences, and in
-//     merges) whose target lies outside the original section is replaced with a value-free marker scalar, and its
-//     line is recorded. Aliases between nodes inside the section stay aliases within the copy.
-//  3. Only that copy is decoded. Any replaced reference fails the section with a diagnostic naming its line; a
-//     marker that would have decoded into a string setting is also caught after decoding.
-//
-// No decode path can therefore apply a value from outside the section, whatever key spelling selects the field:
-// such a value can be another section's credential, which must never reach Platinum settings, their display, or
-// the Platinum API. Diagnostics name the setting, the expected type, the node kind and the line, never a value.
 func decodePlatinumSection(file *fileConfig, data []byte) {
 	section := file.Platinum
 	if section == nil {
@@ -178,8 +142,7 @@ func decodePlatinumSection(file *fileConfig, data []byte) {
 		return
 	}
 	section.provisioningErr = repeatedErr
-	// Each setting is decoded and value-checked on its own, so an invalid provisioning setting is left out and
-	// reported for run and warmup without keeping the access settings from applying.
+
 	var valid filePlatinumConfig
 	in, out := reflect.ValueOf(&decoded).Elem(), reflect.ValueOf(&valid).Elem()
 	for i := range in.NumField() {
@@ -211,20 +174,6 @@ func decodePlatinumSection(file *fileConfig, data []byte) {
 	section.verified = section.decodeErr == nil
 }
 
-// decodePlatinumFields decodes the settings of a sanitized section, keeping every problem that concerns only
-// provisioning settings out of the access scope:
-//
-//   - Access settings (the endpoint) count only as direct, literal keys of the section. A merge (<<) that supplies
-//     one, at any depth, is that setting's error in errs: the endpoint would be ambiguous. applyPlatinumFileConfig
-//     counts it only for a source allowed to set the endpoint.
-//   - A key written more than once directly in the section is removed: for an unknown key it is repeatedErr (a
-//     provisioning error), for a setting it is that setting's error in errs.
-//   - Everything else a merge supplies is provisioning: when the merged content does not decode (a repeated key
-//     inside it, a value that is not a mapping), the merges are left out and that is a provisioning error.
-//   - Each provisioning setting is then decoded on its own (into a one-field struct, so YAML's merge and alias rules
-//     apply), and a failure is that setting's provisioning error.
-//
-// Only a section that is not a mapping returns sectionErr.
 func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs map[string]error, repeatedErr, sectionErr error) {
 	errs = map[string]error{}
 	if section.Kind != yaml.MappingNode {
@@ -307,8 +256,6 @@ func decodePlatinumFields(section *yaml.Node) (decoded filePlatinumConfig, errs 
 	return decoded, errs, repeatedErr, nil
 }
 
-// yamlMergeSupplies reports whether a merge value (a mapping, an alias to one, or a sequence of those) supplies key,
-// directly or through a nested merge.
 func yamlMergeSupplies(value *yaml.Node, key string, seen map[*yaml.Node]bool) bool {
 	value = yamlNodeTarget(value)
 	if value == nil || seen[value] {
@@ -339,7 +286,6 @@ func yamlMergeSupplies(value *yaml.Node, key string, seen map[*yaml.Node]bool) b
 	return false
 }
 
-// platinumFieldDecodeError describes a setting that did not decode, from the YAML structure alone (never a value).
 func platinumFieldDecodeError(section *yaml.Node, name string) error {
 	expected := platinumFieldTypes()[name]
 	var found []*yaml.Node
@@ -358,21 +304,16 @@ func platinumFieldDecodeError(section *yaml.Node, name string) error {
 	return Exit(2, "parse config: platinum.%s: a merge in the section (line %d) sets it to something other than %s; set platinum.%s to %s", name, section.Line, expected, name, expected)
 }
 
-// yamlIsMergeKey matches the keys the YAML decoder treats as merges.
 func yamlIsMergeKey(key *yaml.Node) bool {
 	return key.Kind == yaml.ScalarNode && key.Value == "<<" && (key.Tag == "" || key.Tag == "!" || key.ShortTag() == "!!merge")
 }
 
-// platinumOutsideRef is a replaced reference: its line, its role in the section (a key, a value, or a merge), and
-// for a value, the known setting its sanitized key names (for the diagnostic only).
 type platinumOutsideRef struct {
 	line  int
 	role  string
 	field string
 }
 
-// sanitizePlatinumSection deep-copies a section's node tree, replacing every alias whose target is outside the
-// section with a marker scalar. It returns the copy and the replaced references, in document order.
 func sanitizePlatinumSection(section *yaml.Node) (*yaml.Node, []platinumOutsideRef) {
 	copies := map[*yaml.Node]*yaml.Node{}
 	var order []*yaml.Node
@@ -403,7 +344,7 @@ func sanitizePlatinumSection(section *yaml.Node) (*yaml.Node, []platinumOutsideR
 	sanitized := clone(section, "value")
 	fields := platinumFieldTypes()
 	var outside []platinumOutsideRef
-	// Document order: a key is sanitized before its value, and an alias's target before the alias.
+
 	for _, original := range order {
 		if original.Kind != yaml.AliasNode {
 			continue
@@ -426,8 +367,6 @@ func sanitizePlatinumSection(section *yaml.Node) (*yaml.Node, []platinumOutsideR
 	return sanitized, outside
 }
 
-// platinumOutsideReferenceError reports a replaced outside reference: a marker that decoded into a string setting
-// (named by the setting and the reference's line), or else the first replaced reference, by its role and line.
 func platinumOutsideReferenceError(decoded filePlatinumConfig, outside []platinumOutsideRef) error {
 	value := reflect.ValueOf(decoded)
 	for i := range value.NumField() {
@@ -467,7 +406,6 @@ func platinumOutsideReferenceError(decoded filePlatinumConfig, outside []platinu
 	}
 }
 
-// warnUnwrittenPlatinumSection tells the operator that a rewrite dropped the platinum: section.
 func warnUnwrittenPlatinumSection(w io.Writer, file fileConfig) {
 	if w == nil || file.Platinum == nil || !file.Platinum.IsZero() {
 		return
@@ -492,9 +430,6 @@ func platinumFileSnapshot(file filePlatinumConfig) filePlatinumConfig {
 	return file
 }
 
-// platinumFileDecodeError describes an undecodable (sanitized) platinum: section from the YAML structure alone: the setting
-// name (only a known one), the expected type, the kind of node found and its line. It never includes a scalar or
-// the decoder's message, which quote the offending value; that value can alias a credential elsewhere in the file.
 func platinumFileDecodeError(node *yaml.Node) error {
 	if target := yamlNodeTarget(node); target == nil || target.Kind != yaml.MappingNode {
 		return Exit(2, "parse config: platinum: expected a mapping of Platinum settings, found %s (line %d); write it as a mapping, for example platinum: {template: pt-base}", yamlKindDescription(node), node.Line)
@@ -511,7 +446,7 @@ func platinumFileDecodeError(node *yaml.Node) error {
 		if yamlIsMergeKey(key) {
 			return Exit(2, "parse config: platinum: the merge at line %d does not resolve to Platinum settings; write the settings in the section instead", key.Line)
 		}
-		// The key is decoded as the decoder does; only a known setting name is ever printed.
+
 		var name string
 		if key.Decode(&name) == nil {
 			if expected, ok := fields[name]; ok {
@@ -523,7 +458,6 @@ func platinumFileDecodeError(node *yaml.Node) error {
 	return Exit(2, "parse config: platinum: the section at line %d cannot be read (for example, a repeated key); rewrite it", node.Line)
 }
 
-// platinumFieldTypes maps each platinum: setting name to the type it accepts, from PlatinumConfig's tags.
 func platinumFieldTypes() map[string]string {
 	fields := map[string]string{}
 	typ := reflect.TypeFor[PlatinumConfig]()
@@ -555,7 +489,6 @@ func yamlNodeTarget(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-// yamlKindDescription names a node's kind and resolved type, never its value.
 func yamlKindDescription(node *yaml.Node) string {
 	target := yamlNodeTarget(node)
 	if target == nil {
@@ -604,16 +537,14 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 		deferPlatinumInputError(cfg, Exit(2, "parse config: platinum: the section's origin was not verified; write the settings in a literal top-level platinum: mapping"))
 		return nil
 	}
-	// An invalid access setting counts only when this source may set it (the source grant): the endpoint from the
-	// trusted user config fails every Platinum command, while the repo config's endpoint is discarded, literal or
-	// merged, valid or not, exactly as applyFile discards it.
+
 	for _, field := range platinumConfigSettings() {
 		if err := file.accessErrs[field.Name]; err != nil && platinumSettingGranted(field, trusted) {
 			deferPlatinumInputError(cfg, err)
 			return nil
 		}
 	}
-	// Settings apply one at a time, so a failure is recorded for its own scope and never blocks another setting.
+
 	snapshot := platinumFileSnapshot(file.filePlatinumConfig)
 	accepted := false
 	in := reflect.ValueOf(&snapshot).Elem()
@@ -629,14 +560,10 @@ func applyPlatinumFileConfig(cfg *Config, file *platinumFileSection, trusted boo
 	return nil
 }
 
-// platinumSettingGranted reports whether a config file may set the setting: every file for a "repo" grant, only a
-// trusted (user) file otherwise, as applyConfigFileOverlay decides.
 func platinumSettingGranted(field reflect.StructField, trusted bool) bool {
 	return trusted || strings.Contains(field.Tag.Get("sources"), "repo")
 }
 
-// applyPlatinumEnvironmentConfig applies each CRABBOX_PLATINUM_* setting on its own (the generated applyEnv stops
-// at the first invalid one), recording a failure for its setting's scope.
 func applyPlatinumEnvironmentConfig(cfg *Config) error {
 	accepted := false
 	for i, field := range platinumConfigSettings() {

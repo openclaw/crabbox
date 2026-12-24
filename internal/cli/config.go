@@ -2444,7 +2444,6 @@ func readFileConfig(path string) (fileConfig, error) {
 	return cfg, nil
 }
 
-// writeUserFileConfig writes the user config; warnings, when given, receive notes about sections it did not write.
 func writeUserFileConfig(cfg fileConfig, warnings ...io.Writer) (string, error) {
 	path := writableConfigPath()
 	if path == "" {

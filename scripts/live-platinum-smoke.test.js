@@ -210,6 +210,9 @@ case "$1" in
       printf '{"provider":"platinum","leaseId":"%s","syncSkipped":%s,"exitCode":0,"runStatus":"succeeded"}\\n' "\${FAKE_CRABBOX_REUSE_LEASE:-pt_sbx_test}" "\${FAKE_CRABBOX_REUSE_SYNC_SKIPPED:-false}" >&2
     elif [[ "$*" == *"EXIT_23"* ]]; then
       test -f "${state}"
+      if [[ "\${FAKE_CRABBOX_EXPIRE_BEFORE_TEARDOWN:-0}" == "1" ]]; then
+        : >"${state}.expired"
+      fi
       printf 'PLATINUM_SMOKE_EXIT_23\\n'
       printf '{"provider":"platinum","leaseId":"pt_sbx_test","syncSkipped":true,"exitCode":23,"runStatus":"failed","errorKind":"%s"}\\n' "\${FAKE_CRABBOX_EXIT_KIND:-command-exit}" >&2
       exit 23
@@ -227,7 +230,7 @@ case "$1" in
     printf '{"id":"pt_sbx_test","slug":"%s","provider":"platinum","state":"running","ready":%s}\\n' "$(cat "${state}")" "\${FAKE_CRABBOX_STATUS_READY:-true}"
     ;;
   list)
-    if [[ -f "${state}" ]]; then
+    if [[ -f "${state}" && ! -f "${state}.expired" ]]; then
       printf '[{"provider":"platinum","slug":"%s","state":"running"}]\\n' "$(cat "${state}")"
     elif [[ "\${FAKE_CRABBOX_FAIL_EMPTY_LIST:-0}" == "1" ]]; then
       printf 'inventory unavailable\\n' >&2
@@ -299,7 +302,9 @@ case "$*" in
     exit 0
     ;;
 esac
-if [[ -n "\${FAKE_CURL_SANDBOX_ANSWER:-}" ]]; then
+if [[ -f "${state}.expired" ]]; then
+  printf '{"error":"sandbox not found","code":"sandbox_not_found"}\\n404'
+elif [[ -n "\${FAKE_CURL_SANDBOX_ANSWER:-}" ]]; then
   printf '%s' "\${FAKE_CURL_SANDBOX_ANSWER}"
 elif [[ -f "${state}" || "\${FAKE_CURL_SANDBOX_PRESENT:-0}" == "1" ]]; then
   printf '{"id":"sbx_test","state":"running"}\\n200'
@@ -834,7 +839,6 @@ for (const step of ["initial", "reuse"]) {
 }
 
 test("keeps a 503 stream failure diagnostic when the process stop then gets a 429", () => {
-	// The CLI's own stderr for this case, from TestStreamFailureKeepsItsTrailerWhenTheStopAlsoFails.
 	const transcript = path.join(repoRoot, "internal/providers/platinum/testdata/stream-503-stop-429.stderr");
 	assert.match(fs.readFileSync(transcript, "utf8"), /stop failed: HTTP 429, code rate_limited/);
 	const fake = setupFakeCrabbox();
@@ -868,8 +872,6 @@ test("pins a 30-minute sandbox lifetime against a caller's CRABBOX_TTL=24h", () 
 	assert.ok(Number(seconds) > 0 && Number(seconds) <= 1800, `allocation requested ttl_seconds=${seconds}`);
 });
 
-// The smoke's proof assertions, audited end to end: each must fail when the evidence it claims is missing, even if
-// the run itself exits 0. Teardown is still checked in every case.
 for (const [name, env, reason] of [
 	["stderr marker routed to stdout", { FAKE_CRABBOX_STDERR_TO_STDOUT: "1" }, "initial_run_proof_incomplete"],
 	["stdout and stderr swapped", { FAKE_CRABBOX_SWAP_STREAMS: "1" }, "initial_run_proof_incomplete"],
@@ -921,6 +923,35 @@ test("audit: without a sandbox id, teardown searches by name instead of assuming
 	assert.equal(failed.status, 1, failed.stdout + failed.stderr);
 	assert.match(failed.stderr, /^provider_check name=crabbox-pt-live-\S+-\* result=unknown$/m);
 	assert.match(failed.stderr, /^cleanup=failed provider=platinum slug=pt-live-\S+ attempts=3$/m);
+});
+
+test("teardown stops a sandbox that expired before teardown while its local claim remains", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, { PLATINUM_API_KEY: "pt_live_secret_value", FAKE_CRABBOX_EXPIRE_BEFORE_TEARDOWN: "1" });
+
+	assert.equal(result.status, 0, result.stdout + result.stderr);
+	assert.match(result.stdout, /^classification=live_platinum_smoke_passed$/m);
+	assert.match(fs.readFileSync(fake.calls, "utf8"), /^stop --provider platinum pt-live-/m);
+	assert.equal(fs.existsSync(fake.state), false, "the local claim was left behind");
+});
+
+test("teardown is unconfirmed while the local claim remains after the remote delete", () => {
+	const fake = setupFakeCrabbox();
+	const result = runSmoke(fake, {
+		PLATINUM_API_KEY: "pt_live_secret_value",
+		FAKE_CRABBOX_EXPIRE_BEFORE_TEARDOWN: "1",
+		FAKE_CRABBOX_FAIL_STOP: "1",
+	});
+
+	assert.equal(result.status, 1, result.stdout + result.stderr);
+	assert.doesNotMatch(result.stdout, /step=stop_confirmed|live_platinum_smoke_passed/);
+	assert.match(result.stdout, /^classification=diagnostic_only reason=lease_cleanup_unconfirmed$/m);
+	const stops = fs.readFileSync(fake.calls, "utf8").split("\n").filter((line) => line.startsWith("stop --provider platinum pt-live-"));
+	assert.ok(stops.length >= 3, `only ${stops.length} stop attempts`);
+	const recover = result.stderr.match(/^recover: lease state kept in (\S+); retry with: .* stop --provider platinum --platinum-base-url https:\/\/api\.platinum\.dev --id pt-live-\S+\)$/m);
+	assert.ok(recover, result.stderr);
+	assert.ok(fs.existsSync(recover[1]), "the smoke erased the state that still holds the claim");
+	fs.rmSync(recover[1], { recursive: true, force: true });
 });
 
 test("pins sync delete for its own runs against a caller's CRABBOX_SYNC_DELETE=false", () => {
@@ -986,10 +1017,6 @@ test("classifies a reuse failure before the workload without an API answer as di
 	assert.match(result.stdout, /^provider_check sandbox=sbx_test result=absent$/m);
 });
 
-// The phase table: every phase times every kind of failure. Blocked classifications exist only before the workload
-// handle is reported (#948's guarded-live tier must otherwise prove acquire, use, release and zero residue): after
-// it, every failure, a 429 or 403 included, is diagnostic_only with a nonzero exit, and teardown is still checked.
-// Phrases are read only in preflight.
 {
 	const failed = (detail) => `platinum run failed: ${detail}`;
 	const stream = "platinum GET /v1/sandboxes/sbx_test/processes/p_test/stream failed: ";
@@ -1006,7 +1033,6 @@ test("classifies a reuse failure before the workload without an API answer as di
 	const expected = {
 		preflight: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["environment_blocked", 0], eof: ["diagnostic_only", 1], tls: ["environment_blocked", 0], unknown: ["diagnostic_only", 1] },
 		allocation: { ...blocked, provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
-		// After the handle, nothing is blocked: the workload ran and its result was lost, whatever the answer.
 		workload: { quota: ["diagnostic_only", 1], auth: ["diagnostic_only", 1], provider_other: ["diagnostic_only", 1], connection_refused: ["diagnostic_only", 1], eof: ["diagnostic_only", 1], tls: ["diagnostic_only", 1], unknown: ["diagnostic_only", 1] },
 	};
 	const summary = (step) => [

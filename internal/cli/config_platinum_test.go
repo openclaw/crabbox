@@ -27,8 +27,7 @@ func readPlatinumTestConfig(t *testing.T, source string) (fileConfig, string) {
 func TestPlatinumFileSectionDefersErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, section, want string
-		// provisioning: the error fails only run and warmup (ProvisioningInputError), and the section's other
-		// settings still apply; otherwise it fails every Platinum command (InputError).
+
 		provisioning bool
 	}{
 		{"type", "{template: py313, cpu: abc}", "parse config: platinum.cpu: expected a non-negative integer, found a string (line 2); set platinum.cpu to a non-negative integer", true},
@@ -166,7 +165,7 @@ func TestPlatinumRewriteWarningNeverQuotesConfigValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("CRABBOX_CONFIG", path)
 	for name, write := range map[string]func(io.Writer) error{
-		// azure login writes the loaded config with writeUserFileConfig after its az and Entra checks.
+
 		"azure login writer": func(w io.Writer) error {
 			file, err := readFileConfig(path)
 			if err != nil {
@@ -231,10 +230,6 @@ func TestPlatinumSettingsMustBeWrittenInTheSection(t *testing.T) {
 	}
 }
 
-// TestPlatinumSectionDecodesOnlyASanitizedCopy spells keys every way YAML allows (tags including !!binary, quotes,
-// escapes, aliases) and brings outside values in through merges, nested sequences and whole-section aliases. The
-// section is decoded only from a copy whose outside references were replaced, so no spelling applies an outside
-// value: each case fails Platinum with a value-free diagnostic, and nothing of the credential is applied or written.
 func TestPlatinumSectionDecodesOnlyASanitizedCopy(t *testing.T) {
 	const token = "Zq7xV9lM2kP4wD8r"
 	head := "ttl: 45m\nbroker: {url: https://broker.example.test, token: &tok " + token + "}\nx-src: &src {template: *tok}\nx-key: &key template\n"
@@ -293,8 +288,6 @@ func TestPlatinumSectionDecodesOnlyASanitizedCopy(t *testing.T) {
 	}
 }
 
-// TestEveryPlatinumSettingHasAScope keeps platinumSettingScopes complete: a new setting must be classified as access
-// (checked by every Platinum command) or provisioning (checked only by run and warmup).
 func TestEveryPlatinumSettingHasAScope(t *testing.T) {
 	settings := platinumConfigSettings()
 	if len(settings) != len(platinumSettingScopes) {
@@ -310,9 +303,6 @@ func TestEveryPlatinumSettingHasAScope(t *testing.T) {
 	}
 }
 
-// TestInvalidProvisioningSettingsNeverBlockAccessSettings: each setting applies on its own, so an invalid
-// provisioning value in the environment or a config section is recorded as a provisioning error while the access
-// settings (and the other valid settings) still apply.
 func TestInvalidProvisioningSettingsNeverBlockAccessSettings(t *testing.T) {
 	t.Run("environment", func(t *testing.T) {
 		t.Setenv("CRABBOX_PLATINUM_BASE_URL", "https://platinum.example.test")
@@ -381,9 +371,6 @@ func TestInvalidProvisioningSettingsNeverBlockAccessSettings(t *testing.T) {
 	})
 }
 
-// TestMergedSettingsAreProvisioningExceptTheEndpoint: the endpoint counts only as a direct key of the section, so a
-// merge that supplies it is an access error; anything else a merge supplies, including a repeated key or a bad value
-// inside merged content, at any depth, is a provisioning error, and the direct endpoint still applies.
 func TestMergedSettingsAreProvisioningExceptTheEndpoint(t *testing.T) {
 	const endpoint = "baseUrl: https://platinum.example.test"
 	for _, tc := range []struct {
@@ -420,9 +407,6 @@ func TestMergedSettingsAreProvisioningExceptTheEndpoint(t *testing.T) {
 	}
 }
 
-// TestEndpointErrorsCountOnlyForSourcesThatMaySetIt: the endpoint's source grant is user, env and flag. From the
-// repo config it is discarded, literal or merged, valid or not, with no error; from the trusted user config an
-// invalid, repeated or merged endpoint is an access error.
 func TestEndpointErrorsCountOnlyForSourcesThatMaySetIt(t *testing.T) {
 	for _, tc := range []struct{ name, section, wantErr string }{
 		{"merge supplies the endpoint", "{<<: {baseUrl: https://other.example.test}, cpu: 2}", "platinum.baseUrl must be written directly in the platinum section"},

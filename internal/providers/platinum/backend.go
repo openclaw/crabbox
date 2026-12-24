@@ -124,9 +124,7 @@ func (b *backend) Run(ctx context.Context, req core.RunRequest) (core.RunResult,
 		}
 	}
 	workdir, workdirErr := platinumWorkdir(b.cfg)
-	// A process start that ended without a handle, or a stop Platinum did not confirm, can leave a process running.
-	// When the sandbox outlives the run, say so and how to stop it, for workspace commands and the workload alike;
-	// %w keeps the original failure classification.
+
 	recoverStrandedProcess := func(err error) error {
 		if req.ID == "" && !req.Keep && !req.KeepOnFailure {
 			return err
@@ -356,7 +354,7 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 	if err := api.DeleteSandbox(ctx, sandboxID); err != nil && !isPlatinumSandboxNotFound(err) {
 		return err
 	}
-	// "released" only once both the sandbox and its claim are gone.
+
 	if err := platinumClaimRemovalError(api.BaseURL(), leaseID, sandboxID, core.RemoveLeaseClaimIfUnchanged(leaseID, claim)); err != nil {
 		return err
 	}
@@ -364,9 +362,6 @@ func (b *backend) Stop(ctx context.Context, req core.StopRequest) error {
 	return nil
 }
 
-// platinumClaimRemovalError explains a lease claim that could not be removed after its sandbox was deleted (or was
-// already gone), for example because the claims directory is not writable: the claim still reserves the slug, so
-// the command fails, naming the claim file and the stop command to run again once the directory is writable.
 func platinumClaimRemovalError(baseURL, leaseID, sandboxID string, err error) error {
 	if err == nil {
 		return nil
@@ -375,7 +370,7 @@ func platinumClaimRemovalError(baseURL, leaseID, sandboxID string, err error) er
 	if dir, dirErr := core.CrabboxStateDir(); dirErr == nil {
 		path = filepath.Join(dir, "claims", leaseID+".json")
 	}
-	// An ExitError, so the CLI prints this whole diagnostic rather than only the inner claim error's message.
+
 	return core.Exit(core.ExitCodeForError(err, 1), "platinum sandbox %s is deleted, but its lease claim %s could not be removed and still reserves the lease (%v); fix the claims directory, then run `%s` again",
 		sandboxID, path, err, platinumStopCommand(baseURL, leaseID))
 }
@@ -493,8 +488,6 @@ func (b *backend) createSandbox(ctx context.Context, api *platinumClient, repo c
 	return leaseID, sandboxID, slug, unlockOperation, nil
 }
 
-// Only an explicit 4xx answer proves Platinum refused the create. After a lost or unreadable response, a timeout or
-// a 5xx, the sandbox may exist without Crabbox knowing its id, so name it for the operator.
 func uncertainCreateError(err error, name, baseURL string) error {
 	var apiErr *platinumAPIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 {
@@ -526,11 +519,8 @@ func (b *backend) waitRunning(ctx context.Context, api *platinumClient, sandboxI
 	return sb, nil
 }
 
-// runProcess calls admitted, when set, once Platinum has returned the process handle: the only proof the process
-// was admitted, since the start request is timed together with the command.
 func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID string, req processRequest, stdout, stderr io.Writer, admitted func(handle string)) (processExit, error) {
-	// The start request is bounded but not cancelled with the run: Platinum may admit the process before its
-	// response arrives, so a cancel mid-request must still receive the handle and stop that process.
+
 	startCtx, cancelStart := b.cleanupContext(ctx)
 	handle, err := api.StartProcess(startCtx, sandboxID, req)
 	cancelStart()
@@ -544,8 +534,7 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 		case refused:
 			return processExit{}, err
 		case ctxErr != nil:
-			// The run was cancelled, and the start request then ended without a handle: report the cancellation
-			// (errors.Is still matches it) together with the unknown start, so the operator learns how to stop it.
+
 			return processExit{}, processStartUnknownError{cause: ctxErr, detail: err.Error()}
 		}
 		return processExit{}, processStartUnknownError{cause: err}
@@ -566,8 +555,6 @@ func (b *backend) runProcess(ctx context.Context, api *platinumClient, sandboxID
 	return exit, nil
 }
 
-// processStartUnknownError marks a process start that ended without a handle and without an explicit 4xx answer
-// (a timeout, a transport failure, a 5xx or an unreadable body): Platinum may have started the process anyway.
 type processStartUnknownError struct {
 	cause  error
 	detail string
@@ -582,8 +569,6 @@ func (e processStartUnknownError) Error() string {
 
 func (e processStartUnknownError) Unwrap() error { return e.cause }
 
-// stopProcess kills a started process with a fresh bounded context, so it runs even after the run was cancelled.
-// A process Platinum no longer knows has already stopped.
 func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxID, handle string) error {
 	killCtx, cancel := b.cleanupContext(ctx)
 	defer cancel()
@@ -596,8 +581,6 @@ func (b *backend) stopProcess(ctx context.Context, api *platinumClient, sandboxI
 	return killErr
 }
 
-// platinumStopFailure describes a failed process stop for its warning line, without the "(platinum status=…
-// code=…)" trailer: that trailer belongs only to the run's primary failure, which tools read from the run error.
 func platinumStopFailure(err error) string {
 	var apiErr *platinumAPIError
 	if errors.As(err, &apiErr) {
@@ -606,9 +589,6 @@ func platinumStopFailure(err error) string {
 	return err.Error()
 }
 
-// stopAfter stops a process Crabbox no longer waits for and returns cause; when Platinum does not confirm the stop,
-// the error also says the process may still be running (errors.Is still matches cause). The stop's own response is
-// only in stopProcess's warning line, so the error keeps cause's status and code as its only provider trailer.
 func (b *backend) stopAfter(ctx context.Context, api *platinumClient, sandboxID, handle string, cause error) error {
 	if b.stopProcess(ctx, api, sandboxID, handle) != nil {
 		return processStopFailedError{cause: cause, handle: handle}
@@ -616,8 +596,6 @@ func (b *backend) stopAfter(ctx context.Context, api *platinumClient, sandboxID,
 	return cause
 }
 
-// processStopFailedError marks a started process that Crabbox stopped waiting for (the run was cancelled or its
-// output stream failed) without Platinum confirming that the process stopped, so it may still be running.
 type processStopFailedError struct {
 	cause  error
 	handle string

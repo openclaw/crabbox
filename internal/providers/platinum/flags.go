@@ -30,10 +30,6 @@ func ApplyPlatinumProviderFlags(cfg *core.Config, fs *flag.FlagSet, values any) 
 	return validatePlatinumAccess(*cfg)
 }
 
-// validatePlatinumAccess checks only the access inputs (core.PlatinumConfig's platinumSettingScopes): a deferred
-// access error (an untrusted platinum: section or an invalid endpoint; no flag can override it) and the endpoint.
-// Stop, cleanup, list, status and doctor need only these, the API key and the lease claim, so no provisioning
-// setting, wherever it is set and however invalid, can keep them from reaching a retained sandbox.
 func validatePlatinumAccess(cfg core.Config) error {
 	if err := cfg.Platinum.InputError; err != nil {
 		return err
@@ -42,9 +38,6 @@ func validatePlatinumAccess(cfg core.Config) error {
 	return err
 }
 
-// validatePlatinumSandboxConfig checks every setting: the access inputs, then the provisioning settings (a deferred
-// provisioning error, workdir, region and sizing; the lifetime is checked when the sandbox is created). Only run
-// and warmup use them.
 func validatePlatinumSandboxConfig(cfg core.Config) error {
 	if err := validatePlatinumAccess(cfg); err != nil {
 		return err
@@ -69,7 +62,7 @@ func validatePlatinumBaseURL(raw string) (string, error) {
 	if raw == "" {
 		raw = defaultBaseURL
 	}
-	// url.Parse drops an empty query ("https://host/?") or fragment ("https://host/#"), so check the markers.
+
 	if strings.ContainsAny(raw, "?#") {
 		return "", core.Exit(2, "provider=platinum base URL must not contain userinfo, query parameters, or a fragment")
 	}
@@ -80,8 +73,6 @@ func validatePlatinumBaseURL(raw string) (string, error) {
 	})
 }
 
-// Roots Platinum refuses as workdirs in addition to the shared broad system roots; /workspace is the parent of the
-// default workdir.
 var platinumReservedWorkdirRoots = []string{"/boot", "/run", "/srv", "/workspace"}
 
 func platinumWorkdir(cfg core.Config) (string, error) {
@@ -92,7 +83,6 @@ func platinumWorkdir(cfg core.Config) (string, error) {
 	return shared.CleanPOSIXWorkspacePath("platinum workdir", workdir, platinumReservedWorkdirRoots...)
 }
 
-// Rounded down and never raised to Platinum's minimum, so ttl_seconds stays within the clamped lease lifetime.
 func platinumSandboxTTLSeconds(cfg core.Config) (int, error) {
 	ttl := cfg.TTL
 	if ttl <= 0 {

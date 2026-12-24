@@ -22,7 +22,6 @@ import (
 	"github.com/openclaw/crabbox/internal/testutil"
 )
 
-// platinumShapeMode says where the decoded platinum: value comes from and whether a rewrite may keep it.
 type platinumShapeMode int
 
 const (
@@ -44,16 +43,12 @@ func (m platinumShapeMode) String() string {
 		"spelled-field-key", "aliased-field-key", "outside-merge", "nested-sequence"}[m]
 }
 
-// platinumConfigShape builds a user config as a YAML node graph: anchors on random nodes (set before their
-// children, so descendants may alias an ancestor), aliases to any anchor already started, nested sections outside
-// platinum: whose scalars are unique zq-elsewhere-N values, and a broker with credentials a rewrite rotates.
 type platinumConfigShape struct {
 	rng     *rand.Rand
 	anchors []*yaml.Node
 	outside bool
 	scalars int
-	// token and admin are the broker credentials: uppercase consonants, so no 4-character window of them occurs in
-	// Crabbox output by chance.
+
 	token, admin string
 }
 
@@ -66,7 +61,6 @@ func (g *platinumConfigShape) credential() string {
 	return string(b)
 }
 
-// spelledKey writes a setting name the way YAML may spell it: tagged (including !!binary), quoted, or plain.
 func (g *platinumConfigShape) spelledKey(name string) *yaml.Node {
 	switch g.rng.IntN(5) {
 	case 0:
@@ -81,7 +75,6 @@ func (g *platinumConfigShape) spelledKey(name string) *yaml.Node {
 	return scalarNode(name)
 }
 
-// credentialRef aliases a broker credential, sometimes wrapped in nested sequences.
 func (g *platinumConfigShape) credentialRef(token, admin *yaml.Node) *yaml.Node {
 	target := []*yaml.Node{token, admin}[g.rng.IntN(2)]
 	if target.Anchor == "" {
@@ -111,7 +104,6 @@ func (g *platinumConfigShape) aliasTo(target *yaml.Node) *yaml.Node {
 	return &yaml.Node{Kind: yaml.AliasNode, Value: target.Anchor, Alias: target}
 }
 
-// alias picks an anchor started at index from or later that passes filter.
 func (g *platinumConfigShape) alias(from int, filter func(*yaml.Node) bool) *yaml.Node {
 	var targets []*yaml.Node
 	for _, node := range g.anchors[from:] {
@@ -139,7 +131,6 @@ func mappingNode(pairs ...*yaml.Node) *yaml.Node {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: pairs}
 }
 
-// value builds a random subtree; aliases may target any anchor started at index from or later.
 func (g *platinumConfigShape) value(depth, from int) *yaml.Node {
 	if g.rng.IntN(4) == 0 {
 		if alias := g.alias(from, nil); alias != nil {
@@ -171,7 +162,6 @@ func (g *platinumConfigShape) nested(depth int) *yaml.Node {
 	return g.maybeAnchor(mappingNode(scalarNode("down"), g.nested(depth-1)), 3)
 }
 
-// validSection is a literal platinum: mapping with valid fields; aliases in it target only its own anchors.
 func (g *platinumConfigShape) validSection() *yaml.Node {
 	from := len(g.anchors)
 	section := g.maybeAnchor(mappingNode(), 3)
@@ -205,7 +195,6 @@ func sameKind(a, b string) bool {
 	return (errA == nil) == (errB == nil)
 }
 
-// invalidSection is a platinum: mapping whose cpu never decodes as a non-negative int.
 func (g *platinumConfigShape) invalidSection() *yaml.Node {
 	section := mappingNode()
 	if g.rng.IntN(2) == 0 {
@@ -390,7 +379,6 @@ func TestPlatinumConfigRewriteSurvivesAnyAliasShape(t *testing.T) {
 	}
 }
 
-// platinumLeak returns a 4-character window of a credential, or an outside zq-elsewhere-N scalar, found in text.
 func platinumLeak(text string, secrets ...string) string {
 	for _, secret := range secrets {
 		for i := 0; i+4 <= len(secret); i++ {
@@ -459,8 +447,7 @@ func checkPlatinumConfigRewrite(t *testing.T, source []byte, id int, kept bool, 
 		return string(shown.Platinum), err
 	}
 	otherProvider("first load", "https://broker-old.example.test")
-	// No credential, nor any other outside scalar, reaches config show (any provider, JSON or text), the command
-	// output, or a request body sent to the (fake) Platinum API.
+
 	for _, args := range [][]string{
 		{"config", "show", "--provider", "local-container", "--json"},
 		{"config", "show", "--provider", "local-container"},
@@ -482,8 +469,7 @@ func checkPlatinumConfigRewrite(t *testing.T, source []byte, id int, kept bool, 
 	if kept && beforeErr != nil {
 		fail("valid literal section", beforeErr)
 	}
-	// A rejected section fails every Platinum command, or (an invalid provisioning setting) is reported by config
-	// show and fails only run and warmup.
+
 	if !kept && beforeErr == nil && !strings.Contains(before, `"provisioningInputError":`) {
 		fail("rejected section", fmt.Errorf("config show --provider platinum succeeded without an error: %s", before))
 	}

@@ -114,7 +114,7 @@ type processExit struct {
 type platinumAPIError struct {
 	StatusCode int
 	Code       string
-	// Message is the provider's message, whitespace-collapsed and with the API key redacted.
+
 	Message string
 	err     error
 }
@@ -184,14 +184,13 @@ func (c *platinumClient) doJSON(ctx context.Context, method, apiPath string, bod
 	if err != nil {
 		return core.HTTPRequestError("platinum", err)
 	}
-	// Closing a response body only releases the connection; its error carries nothing about the request's outcome.
+
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return c.apiError(method, apiPath, resp)
 	}
 	if out == nil {
-		// The 2xx status is the answer; draining the unused body only lets the connection be reused, so a read error
-		// there changes nothing.
+
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
@@ -292,12 +291,12 @@ func (c *platinumClient) UploadFile(ctx context.Context, sandboxID, remotePath s
 	if err != nil {
 		return core.HTTPRequestError("platinum file upload", err)
 	}
-	// Closing a response body only releases the connection; its error carries nothing about the upload's outcome.
+
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return c.apiError(http.MethodPut, "/v1/sandboxes/"+sandboxID+"/files", resp)
 	}
-	// The 2xx status confirms the upload; draining the body only lets the connection be reused.
+
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
 }
@@ -399,7 +398,7 @@ func (c *platinumClient) streamOnce(ctx context.Context, sandboxID, handle strin
 		}
 		return streamOutcome{}, retryableStreamError{core.HTTPRequestError("platinum process stream", err)}
 	}
-	// Closing the stream body only releases the connection; the stream's outcome comes from its frames and read errors.
+
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := c.apiError(http.MethodGet, "/v1/sandboxes/"+sandboxID+"/processes/"+handle+"/stream", resp)
@@ -498,7 +497,7 @@ func (s *processStream) dispatch(event, payload string, outcome *streamOutcome) 
 		}
 	case "exit":
 		s.absorbOffsets(frame)
-		// Only an explicit integer is a command result: a missing or null exit_code must never read as success.
+
 		if frame.ExitCode == nil {
 			return true, core.Exit(5, "platinum process exit event carried no exit code")
 		}
@@ -524,8 +523,7 @@ func (s *processStream) absorbOffsets(frame streamFrame) {
 }
 
 func (c *platinumClient) apiError(method, apiPath string, resp *http.Response) error {
-	// The status code already makes this an error; a failed read of the body only leaves its message shorter, and the
-	// status and code trailer below are kept either way.
+
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	msg := strings.TrimSpace(string(body))
 	var wrapped struct {
@@ -539,8 +537,7 @@ func (c *platinumClient) apiError(method, apiPath string, resp *http.Response) e
 		code = strings.TrimSpace(wrapped.Code)
 	}
 	msg = strings.Join(strings.Fields(shared.RedactErrorSecrets(msg, c.apiKey)), " ")
-	// The fixed trailer closes every provider error, so tools can read the status and code without parsing the
-	// message; the code is limited to [a-z0-9_] so a message can never forge a later trailer.
+
 	return &platinumAPIError{
 		StatusCode: resp.StatusCode,
 		Code:       code,
