@@ -240,9 +240,13 @@ The script exits with `classification=environment_blocked` when live mode,
 provider selection, or an API key is missing. Authentication, DNS, TLS, and
 connectivity failures before a command runs are also classified as environment
 blocked. Quota, capacity, admission, and rate-limit failures are classified
-separately. Once the CLI reports that a command ran (its run summary line), a
-nonzero exit is a failed workload check: the run is classified
-`diagnostic_only` and exits nonzero, whatever the command printed. A
+separately. A failed run is judged by its `--timing-json` record: when the
+workload ran and failed (`errorKind` `command-exit`, or `timeout` with a
+nonzero `commandMs`), the run is classified `diagnostic_only` and exits nonzero,
+whatever the command printed. A failure without a workload exit, such as a 429
+on the process start or a timeout during archive sync, keeps the classification
+of the provider error. The smoke sets `CRABBOX_SYNC_DELETE=true` for its own
+runs, because its reuse check needs the second sync to remove a stale file. A
 successful live proof prints `classification=live_platinum_smoke_passed`.
 
 If the create request was sent but the CLI never received a sandbox ID (for

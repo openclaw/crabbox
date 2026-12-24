@@ -90,28 +90,30 @@ print_debug_detail() {
   fi
 }
 
-# The run's last --timing-json record says how it ended. errorKind command-exit or timeout means the workload ran
-# and failed: a diagnostic failure, whatever phrases the workload printed. provider-error or canceled means there is
-# no workload exit (for example, Platinum refused to start the process with a 429), so the provider error is
-# classified as usual. After the run summary line, only the CLI's own "run failed" line is classified, never the
-# workload's output; before it, no workload output exists.
-run_error_kind() {
+# The run's last --timing-json record says how it ended. errorKind command-exit means the workload ran and failed;
+# timeout means that only when commandMs > 0, which the runner records once the command phase started (a timeout
+# during archive sync or setup has commandMs 0). Either is a diagnostic failure, whatever phrases the workload printed.
+# Any other errorKind (provider-error, canceled) has no workload exit, for example a 429 on the process start, so the
+# provider error is classified as usual. After the run summary line, only the CLI's own "run failed" line is
+# classified, never the workload's output; before it, no workload output exists.
+run_outcome() {
   local record
   record="$(grep -E '^\{.*"provider":"platinum"' <<<"$1" | tail -n 1 || true)"
   if [[ -n "$record" ]]; then
-    jq -r 'if type == "object" then (.errorKind // "") else "" end' <<<"$record" 2>/dev/null || true
+    jq -r 'if type == "object" then "\(.errorKind // "-") \(((.commandMs // 0) | numbers) > 0)" else "" end' <<<"$record" 2>/dev/null || true
   fi
 }
 
 classify_run_failure() {
   local output="$1"
   local step="$2"
-  case "$(run_error_kind "$output")" in
-    command-exit | timeout)
-      print_debug_detail "$output"
-      classify_and_exit diagnostic_only "${step}_workload_failed"
-      ;;
-  esac
+  local kind=""
+  local command_started=""
+  read -r kind command_started <<<"$(run_outcome "$output")" || true
+  if [[ "$kind" == "command-exit" || ("$kind" == "timeout" && "$command_started" == "true") ]]; then
+    print_debug_detail "$output"
+    classify_and_exit diagnostic_only "${step}_workload_failed"
+  fi
   if grep -q '^platinum run summary ' <<<"$output"; then
     classify_failure "$(grep -E 'platinum run failed: ' <<<"$output" || true)" "${step}_run_failed"
   fi
@@ -372,6 +374,9 @@ smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/crabbox-platinum-smoke.XXXXXX")"
 smoke_repo="$smoke_root/$slug"
 export XDG_STATE_HOME="$smoke_root/state"
 export CRABBOX_PLATINUM_SMOKE_VALUE="forwarded-ok"
+# The reuse check requires the second sync to remove stale.txt; a caller's CRABBOX_SYNC_DELETE must not override the
+# fixture's sync.delete: true.
+export CRABBOX_SYNC_DELETE=true
 
 mkdir -p "$smoke_repo"
 cd "$smoke_repo"
