@@ -1498,3 +1498,74 @@ func TestKeepOnFailureHintsCarryAFlagOnlyEndpoint(t *testing.T) {
 		t.Fatalf("deleted %d sandboxes, want the warmed one and the kept one", deleted)
 	}
 }
+
+// TestPrewarmProbeGetsRunValidationBeforeAllocation keeps #1553's prewarm contract for Platinum: the probe is a run,
+// so its projected configuration (which drops creation-only flags such as --platinum-region) gets the run's
+// validation before warmup allocates, in a dry run too. A creation flag that hides an invalid repo region fails with
+// no create request; a valid region in both places warms and probes; stop still ignores the invalid region.
+func TestPrewarmProbeGetsRunValidationBeforeAllocation(t *testing.T) {
+	fake := newFakePlatinum(t)
+	newTestBackend(t, fake)
+	repo := tempGitRepo(t)
+	t.Chdir(repo)
+	t.Setenv("CRABBOX_PLATINUM_BASE_URL", fake.server.URL)
+	var out strings.Builder
+	app := core.App{Stdout: &out, Stderr: &out}
+	run := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return app.Run(context.Background(), args)
+	}
+	writeRepo := func(region string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, ".crabbox.yaml"), []byte("platinum: {region: \""+region+"\"}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.created)
+	}
+	writeRepo("EU West")
+	const want = "prewarm probe configuration is invalid: platinum region must be lowercase letters, digits, and dashes"
+	var diagnostics []string
+	for _, dryRun := range []bool{true, false} {
+		args := []string{"prewarm", "--provider", "platinum", "--platinum-region", "eu-west", "--probe-command", "true"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		err := run(args...)
+		if err == nil || core.ExitCodeForError(err, 0) != 2 || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "EU West") {
+			t.Fatalf("prewarm (dry run %t) with a creation flag over an invalid repo region: err=%v, want exit 2 %q without the value\n%s", dryRun, err, want, out.String())
+		}
+		diagnostics = append(diagnostics, err.Error())
+	}
+	if diagnostics[0] != diagnostics[1] {
+		t.Fatalf("dry run and real prewarm differ:\n%s\n%s", diagnostics[0], diagnostics[1])
+	}
+	if n := created(); n != 0 {
+		t.Fatalf("prewarm reached the create API %d times before refusing", n)
+	}
+	writeRepo("eu-west")
+	if err := run("prewarm", "--provider", "platinum", "--platinum-region", "eu-west", "--probe-command", "true"); err != nil {
+		t.Fatalf("prewarm with a valid region in both places: %v\n%s", err, out.String())
+	}
+	if n := created(); n != 1 {
+		t.Fatalf("valid prewarm created %d sandboxes, want 1", n)
+	}
+	lease := regexp.MustCompile(`prewarm complete id=(\S+)`).FindStringSubmatch(out.String())
+	if lease == nil {
+		t.Fatalf("no prewarm completion line:\n%s", out.String())
+	}
+	writeRepo("EU West")
+	if err := run("stop", "--provider", "platinum", "--id", lease[1]); err != nil {
+		t.Fatalf("stop with an invalid repo region: %v\n%s", err, out.String())
+	}
+	fake.mu.Lock()
+	deleted := len(fake.deleted)
+	fake.mu.Unlock()
+	if deleted != 1 {
+		t.Fatalf("stop deleted %d sandboxes, want 1", deleted)
+	}
+}

@@ -163,7 +163,10 @@ Every Platinum setting is either an access setting or a provisioning setting:
 | Provisioning | `template`, `region`, `cpu`, `ramMb`, `diskGb`, `workdir`, lifetime (`ttl`, `maxTTL`), environment forwarding | `run` and `warmup` only |
 
 `stop`, `cleanup`, `list`, `status` and `doctor` check only the access
-settings. An invalid provisioning setting, from a flag, the environment
+settings. A `prewarm --probe-command` probe is a run, so its projected
+configuration gets the run's validation before warmup allocates, including
+with `--dry-run`. A creation flag such as `--platinum-region` therefore cannot
+hide an invalid saved region that the probe would reload. An invalid provisioning setting, from a flag, the environment
 (`CRABBOX_PLATINUM_CPU=oops`), the user config or the repo config, fails only
 `run` and `warmup`, and `config show` reports it as `provisioningInputError`.
 Those commands therefore still reach a retained sandbox, for example one

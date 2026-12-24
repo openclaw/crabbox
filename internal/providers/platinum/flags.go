@@ -56,7 +56,7 @@ func validatePlatinumSandboxConfig(cfg core.Config) error {
 		return err
 	}
 	if region := strings.TrimSpace(cfg.Platinum.Region); region != "" && !platinumRegionPattern.MatchString(region) {
-		return core.Exit(2, "platinum region %q must be lowercase letters, digits, and dashes", region)
+		return core.Exit(2, "platinum region must be lowercase letters, digits, and dashes; fix platinum.region, CRABBOX_PLATINUM_REGION or --platinum-region")
 	}
 	if cfg.Platinum.CPU < 0 || cfg.Platinum.RAMMB < 0 || cfg.Platinum.DiskGB < 0 {
 		return core.Exit(2, "platinum cpu, ramMb, and diskGb must be non-negative")
