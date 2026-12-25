@@ -14,3 +14,11 @@ updates:
           - github.com/aws/aws-sdk-go-v2
           - "github.com/aws/aws-sdk-go-v2/*"
           - github.com/aws/smithy-go
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
