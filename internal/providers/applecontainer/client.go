@@ -8,14 +8,6 @@ import (
 	shared "github.com/openclaw/crabbox/internal/providers/shared"
 )
 
-// inspectContainer mirrors the JSON returned by `container inspect <id>` and
-// `container ls --format json`. Apple's runtime documents the network shape
-// (a `networks` array carrying an IPv4 address in CIDR form) and a
-// `configuration` object that holds the container id/image. The label location
-// is not fully
-// documented; we look for labels in the most CLI-consistent places
-// (`configuration.labels` and a top-level `labels`) and tolerate either.
-//
 // Reference: https://github.com/apple/container/blob/main/docs/how-to.md
 type inspectContainer struct {
 	Status        inspectStatus        `json:"status"`
@@ -24,8 +16,6 @@ type inspectContainer struct {
 	Labels        map[string]string    `json:"labels,omitempty"`
 }
 
-// inspectStatus tolerates both the older string status form ("running") and
-// Apple's container 1.0 object status form ({"state":"running", ...}).
 type inspectStatus struct {
 	State    string           `json:"state,omitempty"`
 	Networks []inspectNetwork `json:"networks,omitempty"`
@@ -61,8 +51,6 @@ type inspectConfiguration struct {
 	DNS      inspectDNS        `json:"dns,omitempty"`
 }
 
-// inspectImage tolerates both an object ({"reference":"..."}) and a bare
-// string image form, since the documented surface does not pin this down.
 type inspectImage struct {
 	Reference  string `json:"reference,omitempty"`
 	Descriptor struct {
@@ -114,8 +102,6 @@ func decodeInspect(data []byte) ([]inspectContainer, error) {
 	}
 	var containers []inspectContainer
 	if err := json.Unmarshal([]byte(trimmed), &containers); err != nil {
-		// `container inspect <id>` may return a single object in some
-		// versions; fall back to a single-element decode.
 		var single inspectContainer
 		if singleErr := json.Unmarshal([]byte(trimmed), &single); singleErr != nil {
 			return nil, fmt.Errorf("decode container inspect: %w", err)
@@ -150,7 +136,6 @@ func (c inspectContainer) status() string {
 	return strings.ToLower(strings.TrimSpace(c.Status.State))
 }
 
-// ip returns the container's first network address without its CIDR suffix.
 func (c inspectContainer) ip() string {
 	for _, networks := range [][]inspectNetwork{c.Networks, c.Status.Networks} {
 		if addr := firstNetworkAddress(networks); addr != "" {
