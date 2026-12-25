@@ -228,17 +228,10 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 	if err := requireMacOS(); err != nil {
 		return core.DoctorResult{}, err
 	}
-	// `container system status` reports whether the background API service is
-	// running. We use it as the readiness probe before listing.
 	statusResult, statusErr := b.container(ctx, []string{"system", "status"}, nil)
 	if statusErr != nil {
 		return core.DoctorResult{}, core.Exit(2, "%s system status failed (is the container CLI installed and started with `container system start`?): %s", providerName, commandDetail(statusResult, statusErr))
 	}
-	// The lease path shells out to `container run` with detached mode, `--user`,
-	// `--label`, and `--dns`. Probe that surface here so doctor fails fast on a
-	// CLI whose service/list API exists but whose `run` subcommand is absent or
-	// incompatible, instead of reporting ready and then failing on every
-	// warmup/run.
 	if err := b.checkRunSurface(ctx); err != nil {
 		return core.DoctorResult{}, err
 	}
@@ -878,11 +871,6 @@ func (b *backend) serverFromContainer(c inspectContainer, cfg core.Config) core.
 	return server
 }
 
-// checkRunSurface verifies the `container run` subcommand exists and advertises
-// the options the lease path depends on (`--user`, `--label`, `--dns`, and
-// `--arch` when architecture was explicit). It uses
-// `run --help`, which has no side effects, so doctor can detect an incompatible
-// CLI before any lease is attempted.
 func (b *backend) checkRunSurface(ctx context.Context) error {
 	result, err := b.container(ctx, []string{"run", "--help"}, nil)
 	if err != nil {

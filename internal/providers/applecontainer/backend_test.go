@@ -1074,8 +1074,11 @@ func TestDoctorReportsMissingCLI(t *testing.T) {
 		},
 	}
 	b := testBackend(runner)
-	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err == nil {
-		t.Fatal("doctor passed despite failing system status")
+	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err == nil || !strings.Contains(err.Error(), "system status failed") {
+		t.Fatalf("doctor error = %v, want system status failed", err)
+	}
+	if got := len(runner.calls); got != 1 {
+		t.Fatalf("doctor made %d CLI calls, want only the failing status probe", got)
 	}
 }
 
@@ -1104,7 +1107,6 @@ func TestDoctorRejectsIncompatibleRunCLI(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("doctor run-surface probe only exercised on macOS/Apple silicon")
 	}
-	// `system status` succeeds but the `run` subcommand is missing/incompatible.
 	t.Run("run subcommand missing", func(t *testing.T) {
 		runner := &recordingRunner{
 			responses: map[string]core.LocalCommandResult{
@@ -1118,7 +1120,6 @@ func TestDoctorRejectsIncompatibleRunCLI(t *testing.T) {
 			t.Fatal("doctor passed despite missing run subcommand")
 		}
 	})
-	// `run --help` works but does not advertise the options the lease path needs.
 	t.Run("run missing required options", func(t *testing.T) {
 		runner := &recordingRunner{
 			responses: map[string]core.LocalCommandResult{
