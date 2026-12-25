@@ -397,7 +397,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 		return empty, core.Exit(5, "BoxCraft lease %s is not running (state=%s); stop it and acquire a new one", r.LeaseID, status)
 	}
 	if req.NoLocalStateMutations {
-		if err := core.ObserveLeaseSSHTrust(&lease.SSH, r.LeaseID); errors.Is(err, os.ErrNotExist) {
+		if err := core.ObserveLeaseSSHTrust(&lease.SSH, r.LeaseID); errors.Is(err, core.ErrLeaseSSHKeyNotPinned) {
 			withholdAddress(&lease)
 		} else if err != nil {
 			return empty, err

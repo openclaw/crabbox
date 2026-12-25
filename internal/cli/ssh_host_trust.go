@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,17 +25,43 @@ func PrepareLeaseSSHTrust(target *SSHTarget, leaseID string) error {
 	return prepareLeaseSSHTrust(target, leaseID)
 }
 
+// ErrLeaseSSHKeyNotPinned reports that a lease's isolated known_hosts file does
+// not hold the target's host key, so a strict connection would fail.
+var ErrLeaseSSHKeyNotPinned = errors.New("lease SSH host key is not pinned")
+
 // ObserveLeaseSSHTrust points target at the known_hosts file that
 // PrepareLeaseSSHTrust already wrote for the lease, without changing local
-// state. The error wraps os.ErrNotExist when the lease has no such directory.
+// state. It returns ErrLeaseSSHKeyNotPinned, and leaves target unchanged, unless
+// that file is a regular file that pins target.SSHHostKey.
 func ObserveLeaseSSHTrust(target *SSHTarget, leaseID string) error {
 	knownHosts, err := ExistingLeaseKnownHostsPath(leaseID)
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrLeaseSSHKeyNotPinned
+	}
 	if err != nil {
 		return err
 	}
 	alias, err := leaseHostKeyAlias(leaseID)
 	if err != nil {
 		return err
+	}
+	key, err := parseAuthoritativeSSHHostKey(target.SSHHostKey)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(knownHosts)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return ErrLeaseSSHKeyNotPinned
+	}
+	if err != nil {
+		return err
+	}
+	content, err := os.ReadFile(knownHosts)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Split(string(content), "\n"), knownhosts.Line([]string{knownhosts.Normalize(alias)}, key)) {
+		return ErrLeaseSSHKeyNotPinned
 	}
 	target.KnownHostsFile = knownHosts
 	target.HostKeyAlias = alias

@@ -84,11 +84,30 @@ func TestReadOnlyResolveReportsLiveStateWithPinnedTrust(t *testing.T) {
 	if lease.SSH.KnownHostsFile != acquired.SSH.KnownHostsFile || lease.SSH.HostKeyAlias != acquired.SSH.HostKeyAlias || lease.SSH.HostKeyAlias == "" {
 		t.Fatalf("read-only target %+v does not use the lease's trust %+v", lease.SSH, acquired.SSH)
 	}
-	if err := os.RemoveAll(filepath.Dir(acquired.SSH.KnownHostsFile)); err != nil {
+	pins := acquired.SSH.KnownHostsFile
+	for _, broken := range []struct {
+		name  string
+		apply func() error
+	}{
+		{"another key", func() error {
+			return os.WriteFile(pins, []byte(acquired.SSH.HostKeyAlias+" "+hostKey(t)+"\n"), 0o600)
+		}},
+		{"no file", func() error { return os.Remove(pins) }},
+		{"a directory", func() error { return os.Mkdir(pins, 0o700) }},
+		{"no lease directory", func() error { return os.RemoveAll(filepath.Dir(pins)) }},
+	} {
+		if err := broken.apply(); err != nil {
+			t.Fatal(err)
+		}
+		if lease := observe(); lease.Server.Status != stateReady || lease.SSH.Host != "" || lease.Server.PublicNet.IPv4.IP != "" {
+			t.Fatalf("%s in place of the pin: read-only target %+v has an address", broken.name, lease.SSH)
+		}
+	}
+	if _, err := f.Resolve(t.Context(), core.ResolveRequest{ID: acquired.LeaseID, Repo: f.repo}); err != nil {
 		t.Fatal(err)
 	}
-	if lease := observe(); lease.SSH.Host != "" || lease.Server.PublicNet.IPv4.IP != "" {
-		t.Fatalf("read-only target %+v has an address without pinned trust", lease.SSH)
+	if lease := observe(); lease.SSH.KnownHostsFile != pins {
+		t.Fatalf("reuse did not restore the pin: %+v", lease.SSH)
 	}
 }
 
