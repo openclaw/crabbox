@@ -168,7 +168,7 @@ machine's definition. `stop` and `cleanup` delete it only if the name BoxCraft
 saved with it matches too, or if Crabbox had already begun removing that machine.
 
 Unless the machine is running under its recorded UUID and name, `status` reports
-the state it found, such as `conflict`, `off` or `missing`, with no SSH address and
+the state it found, such as `conflict`, `off` or `missing`, with no address and
 `ready=false`. Nothing renews the lease in that state: `heartbeat` fails, and
 `status --wait` warns and leaves the claim unchanged.
 
@@ -212,8 +212,11 @@ cleanly, so `stop` and `cleanup` first start it without a network and power it o
 cleanup inside the guest with a warning and still deletes the machine.
 
 Leases expire only when something runs `crabbox cleanup --provider boxcraft`;
-BoxCraft enforces no deadline of its own. `cleanup --dry-run` changes nothing and
-fails for a lease that `cleanup` would refuse to remove.
+BoxCraft enforces no deadline of its own. `cleanup --dry-run` changes nothing. It
+checks only whether each lease is due for removal and whether Crabbox can prove it
+owns the machine or kept disk, and fails where that proof is missing. The removal
+itself can still fail, for example because BoxCraft refuses to delete a folder that
+holds a file it did not put there.
 
 ## Troubleshooting
 

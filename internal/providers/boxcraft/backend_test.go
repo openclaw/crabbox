@@ -78,13 +78,16 @@ func TestReadOnlyResolveReportsLiveStateWithPinnedTrust(t *testing.T) {
 		return lease
 	}
 	lease := observe()
+	if lease.Server.PublicNet.IPv4.IP != "127.0.0.1" {
+		t.Fatalf("ready lease shows address %q", lease.Server.PublicNet.IPv4.IP)
+	}
 	if lease.SSH.KnownHostsFile != acquired.SSH.KnownHostsFile || lease.SSH.HostKeyAlias != acquired.SSH.HostKeyAlias || lease.SSH.HostKeyAlias == "" {
 		t.Fatalf("read-only target %+v does not use the lease's trust %+v", lease.SSH, acquired.SSH)
 	}
 	if err := os.RemoveAll(filepath.Dir(acquired.SSH.KnownHostsFile)); err != nil {
 		t.Fatal(err)
 	}
-	if lease := observe(); lease.SSH.Host != "" {
+	if lease := observe(); lease.SSH.Host != "" || lease.Server.PublicNet.IPv4.IP != "" {
 		t.Fatalf("read-only target %+v has an address without pinned trust", lease.SSH)
 	}
 }
@@ -110,7 +113,7 @@ func TestLeaseWithoutItsRunningMachineIsNeitherReachableNorRenewed(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if seen.Server.Status != want || seen.Server.Labels["state"] != want || seen.SSH.Host != "" || seen.SSH.Port != "" {
+				if seen.Server.Status != want || seen.Server.Labels["state"] != want || seen.SSH.Host != "" || seen.SSH.Port != "" || seen.Server.PublicNet.IPv4.IP != "" {
 					t.Fatalf("status readOnly=%t server=%+v ssh=%+v, want state %s and no address", readOnly, seen.Server, seen.SSH, want)
 				}
 				if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: seen, State: "running"}); err == nil {
@@ -270,7 +273,7 @@ func TestStopRefusesUncertainOwnership(t *testing.T) {
 			f := newFixture(t)
 			lease := f.acquire(t, "", true)
 			change(&f, f.fake.find(lease.Server.CloudID))
-			if views, err := f.List(t.Context(), core.ListRequest{}); err != nil || views[0].Status != "conflict" {
+			if views, err := f.List(t.Context(), core.ListRequest{}); err != nil || views[0].Status != "conflict" || views[0].PublicNet.IPv4.IP != "" {
 				t.Fatalf("views=%+v err=%v", views, err)
 			}
 			if err := f.stop(t, lease.LeaseID); err == nil {
@@ -854,6 +857,32 @@ func TestStopFinishesRemovalThatLostTheSavedName(t *testing.T) {
 	}
 	delete(f.fake.before, "kept-disks")
 	f.fake.kept[0].Name = nil
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 || len(f.fake.kept) != 0 {
+		t.Fatalf("records=%v kept=%v", records, f.fake.kept)
+	}
+}
+
+func TestStopResumesInterruptedDeletionOfKeptFolder(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	name := f.fake.find(lease.Server.CloudID).Config.Name
+	f.fake.machines = f.fake.machines[:2]
+	f.fake.kept = []keptFolder{{ID: lease.Server.CloudID, Name: &name}}
+	f.fake.before["kept-disks"] = func() error {
+		if !strings.Contains(f.fake.calls[len(f.fake.calls)-1], "--delete") {
+			return nil
+		}
+		f.fake.kept[0].Name = nil
+		return errors.New("Deleting stopped")
+	}
+	if err := f.stop(t, lease.LeaseID); err == nil {
+		t.Fatal("stop reported success with part of the folder left")
+	}
+	f.onlyRecord(t)
+	delete(f.fake.before, "kept-disks")
 	if err := f.stop(t, lease.LeaseID); err != nil {
 		t.Fatal(err)
 	}

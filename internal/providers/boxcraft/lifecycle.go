@@ -48,8 +48,8 @@ func (b *backend) ReleaseLease(ctx context.Context, req core.ReleaseLeaseRequest
 	return b.releaseLocked(ctx, &r, releaseRequest{claim: claim, claimExists: exists, checkpointID: req.CheckpointID, teardown: req.GuardedRemoteCleanup})
 }
 
-// verifyRelease changes nothing, so cleanup --dry-run reports the same refusals
-// as a removal.
+// verifyRelease changes nothing, so cleanup --dry-run reports the same ownership
+// refusals as a removal.
 func (b *backend) verifyRelease(ctx context.Context, r record, req releaseRequest) error {
 	if r.MachineID == "" {
 		if b.cloneMayRun(r) {
@@ -164,9 +164,7 @@ func (b *backend) destroy(ctx context.Context, r *record, teardown func(context.
 				teardown(ctx, lease)
 			}
 		}
-		r.State = stateDeleting
-		r.Labels["state"] = stateDeleting
-		if err := saveRecord(*r); err != nil {
+		if err := recordDeletion(r); err != nil {
 			return err
 		}
 		if err := b.powerOff(ctx, r.MachineID); err != nil {
@@ -176,7 +174,7 @@ func (b *backend) destroy(ctx context.Context, r *record, teardown func(context.
 			return err
 		}
 	}
-	if err := b.deleteKeptFolder(ctx, *r); err != nil {
+	if err := b.deleteKeptFolder(ctx, r); err != nil {
 		return err
 	}
 	machines, err = b.machines(ctx)
@@ -189,9 +187,15 @@ func (b *backend) destroy(ctx context.Context, r *record, teardown func(context.
 	return nil
 }
 
+func recordDeletion(r *record) error {
+	r.State = stateDeleting
+	r.Labels["state"] = stateDeleting
+	return saveRecord(*r)
+}
+
 // boxcraft-cli remove saves the machine's name in a folder it keeps, but only on a
-// best-effort basis, so a nameless folder counts as owned only once Crabbox itself
-// began the removal:
+// best-effort basis, and an interrupted deletion can lose it. A nameless folder
+// therefore counts as owned only once Crabbox itself began the removal:
 // https://github.com/storytold/boxcraft/blob/a296a6abb796e333ca1233fda41bb17fed84f96b/crates/engine/src/storage.rs
 func (b *backend) ownsKeptFolder(ctx context.Context, r record) (bool, error) {
 	folder, found, err := b.keptFolder(ctx, r.MachineID)
@@ -210,9 +214,12 @@ func (b *backend) ownsKeptFolder(ctx context.Context, r record) (bool, error) {
 
 // boxcraft-cli remove exits 0 when it dropped the definition but could not
 // delete the machine's files.
-func (b *backend) deleteKeptFolder(ctx context.Context, r record) error {
-	owned, err := b.ownsKeptFolder(ctx, r)
+func (b *backend) deleteKeptFolder(ctx context.Context, r *record) error {
+	owned, err := b.ownsKeptFolder(ctx, *r)
 	if err != nil || !owned {
+		return err
+	}
+	if err := recordDeletion(r); err != nil {
 		return err
 	}
 	return b.box(ctx, nil, boxCommand{args: []string{"kept-disks", "--delete", r.MachineID, "--confirm"}, ownGroup: true})
@@ -267,7 +274,7 @@ func (b *backend) cleanupLease(ctx context.Context, r record, dryRun bool) error
 		if err := b.verifyRelease(ctx, current, release); err != nil {
 			return err
 		}
-		fmt.Fprintf(b.rt.Stderr, "would remove BoxCraft lease=%s machine=%s reason=%s\n", current.LeaseID, core.Blank(current.MachineID, "unresolved"), reason)
+		fmt.Fprintf(b.rt.Stderr, "would remove BoxCraft lease=%s machine=%s reason=%s checked=ownership,eligibility\n", current.LeaseID, core.Blank(current.MachineID, "unresolved"), reason)
 		return nil
 	}
 	unlockLibrary, err := lockLibrary(ctx)

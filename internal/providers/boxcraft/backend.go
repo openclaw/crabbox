@@ -273,8 +273,15 @@ func (b *backend) server(r record, status string) core.Server {
 	if status != stateReady {
 		server.Labels["state"] = status
 	}
-	server.PublicNet.IPv4.IP = "127.0.0.1"
+	if status == stateReady {
+		server.PublicNet.IPv4.IP = "127.0.0.1"
+	}
 	return server
+}
+
+func withholdAddress(lease *core.LeaseTarget) {
+	lease.Server.PublicNet.IPv4.IP = ""
+	lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
 }
 
 func (b *backend) claimMatches(claim core.LeaseClaim, r record) bool {
@@ -381,7 +388,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 	}
 	core.SetServerLeaseClaimSnapshot(&lease.Server, claim, exists)
 	if req.ReleaseOnly || status != stateReady {
-		lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
+		withholdAddress(&lease)
 	}
 	if req.ReleaseOnly || req.StatusOnly && status != stateReady {
 		return lease, nil
@@ -391,7 +398,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 	}
 	if req.NoLocalStateMutations {
 		if err := core.ObserveLeaseSSHTrust(&lease.SSH, r.LeaseID); errors.Is(err, os.ErrNotExist) {
-			lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
+			withholdAddress(&lease)
 		} else if err != nil {
 			return empty, err
 		}
