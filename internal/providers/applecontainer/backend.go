@@ -410,8 +410,6 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 			continue
 		}
 		if fixedAppleContainerLeaseKind.IsFixedClaim(claim) && claim.FixedCreateIntent.State != "acquired" {
-			// A native create can finish after the inventory snapshot without
-			// updating its pending claim when startup fails. Keep its recovery path.
 			fmt.Fprintf(b.rt.Stderr, "skip claim lease=%s reason=pending-fixed-acquisition\n", claim.LeaseID)
 			continue
 		}
