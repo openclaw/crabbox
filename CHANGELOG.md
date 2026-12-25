@@ -90,6 +90,10 @@
 - AWS image qualification: verify the seeded promotion on the exact refresh source lease while preserving the existing AWS authority limits. [PR 3398](https://github.com/openclaw/crabbox/pull/3398).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
+### Changed
+
+- Dependencies: schedule weekly root Go module updates after a seven-day cooldown. Dependabot security updates continue through their existing route.
+
 ## 0.85.1 - 2026-12-08
 
 ### Fixed
