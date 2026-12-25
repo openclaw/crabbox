@@ -133,6 +133,7 @@ SSH-lease providers:
 - Canonical Multipass local Ubuntu VM: `internal/providers/multipass`
 - Cirrus Labs tart local macOS VM: `internal/providers/tart`
 - Lume local macOS VM cloned from a stopped golden image: `internal/providers/lume`
+- Experimental BoxCraft Linux template clones on a Linux KVM host: `internal/providers/boxcraft`
 - Experimental UTM Linux template clones and existing pinned-key macOS leases with native snapshots: `internal/providers/utm`
 - Microsoft Hyper-V local Windows VM: `internal/providers/hyperv`
 - Daytona, Morph, exe.dev, KubeVirt, Sealos DevBox, External, Tenki, Namespace devbox, RunPod, Semaphore, Sprites, Lambda, Vast:

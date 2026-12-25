@@ -1,0 +1,522 @@
+package boxcraft
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	core "github.com/openclaw/crabbox/internal/cli"
+)
+
+func TestLeaseLifecycle(t *testing.T) {
+	f := newFixture(t)
+	first, second := f.acquire(t, "first", true), f.acquire(t, "second", true)
+	if first.Server.CloudID == second.Server.CloudID || first.SSH.Port == second.SSH.Port || first.SSH.SSHHostKey == second.SSH.SSHHostKey {
+		t.Fatalf("concurrent leases share an identity: %+v %+v", first, second)
+	}
+	views, err := f.List(t.Context(), core.ListRequest{})
+	if err != nil || len(views) != 2 || views[0].Status != "ready" || views[1].Status != "ready" {
+		t.Fatalf("views=%+v err=%v", views, err)
+	}
+	for _, id := range []string{first.LeaseID, "first", first.Server.CloudID} {
+		lease, err := f.Resolve(t.Context(), core.ResolveRequest{ID: id, Repo: f.repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.LeaseID != first.LeaseID || lease.SSH.Port != first.SSH.Port || lease.SSH.SSHHostKey != first.SSH.SSHHostKey {
+			t.Fatalf("resolve %q = %+v, want %+v", id, lease, first)
+		}
+		if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: lease, State: "ready"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.stop(t, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.find(first.Server.CloudID) != nil || f.fake.find(second.Server.CloudID) == nil {
+		t.Fatal("stop did not remove exactly its own machine")
+	}
+	if _, exists, err := core.ReadLeaseClaimWithPresence(first.LeaseID); err != nil || exists {
+		t.Fatalf("claim survived release: exists=%t err=%v", exists, err)
+	}
+	if r := f.onlyRecord(t); r.LeaseID != second.LeaseID {
+		t.Fatalf("remaining record = %+v", r)
+	}
+	f.requireUntouched(t)
+}
+
+func TestAcquirePinsHostKeyInKnownHosts(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", false)
+	known, err := os.ReadFile(lease.SSH.KnownHostsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key := strings.Fields(lease.SSH.SSHHostKey)[1]; !strings.Contains(string(known), key) {
+		t.Fatalf("known_hosts %q lacks the key read through the guest agent", known)
+	}
+}
+
+func TestReadOnlyResolveReportsLiveStateWithPinnedTrust(t *testing.T) {
+	f := newFixture(t)
+	acquired := f.acquire(t, "", true)
+	observe := func() core.LeaseTarget {
+		t.Helper()
+		lease, err := f.Resolve(t.Context(), core.ResolveRequest{ID: acquired.LeaseID, StatusOnly: true, NoLocalStateMutations: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lease
+	}
+	lease := observe()
+	if lease.SSH.KnownHostsFile != acquired.SSH.KnownHostsFile || lease.SSH.HostKeyAlias != acquired.SSH.HostKeyAlias || lease.SSH.HostKeyAlias == "" {
+		t.Fatalf("read-only target %+v does not use the lease's trust %+v", lease.SSH, acquired.SSH)
+	}
+	f.fake.find(acquired.Server.CloudID).state = "off"
+	if lease := observe(); lease.Server.Status != "off" || lease.Server.Labels["state"] != "off" {
+		t.Fatalf("powered-off machine reported as %+v", lease.Server)
+	}
+	f.fake.machines = f.fake.machines[:2]
+	if lease := observe(); lease.Server.Labels["state"] != "missing" {
+		t.Fatalf("missing machine reported as %+v", lease.Server)
+	}
+	if err := os.RemoveAll(filepath.Dir(acquired.SSH.KnownHostsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if lease := observe(); lease.SSH.Host != "" {
+		t.Fatalf("read-only target %+v has an address without pinned trust", lease.SSH)
+	}
+}
+
+func TestAcquireWaitsForBootBeforeChangingIdentity(t *testing.T) {
+	f := newFixture(t)
+	f.fake.booting = 2
+	f.acquire(t, "", false)
+	if calls := f.fake.called("guest-exec"); calls != 4 {
+		t.Fatalf("guest-exec calls=%d, want three boot polls and one identity change", calls)
+	}
+}
+
+func TestAcquireRefusesBeforeCloning(t *testing.T) {
+	for name, change := range map[string]func(*fixture){
+		"no KVM":           func(f *fixture) { f.fake.kvm = "unavailable" },
+		"QEMU without VNC": func(f *fixture) { f.fake.qemuErr = "-vnc: invalid option" },
+		"running template": func(f *fixture) { f.fake.find(templateID).state = "running" },
+		"absent template":  func(f *fixture) { f.cfg.BoxCraft.Template = "33333333-3333-4333-8333-333333333333" },
+		"diskless template": func(f *fixture) {
+			f.fake.find(templateID).Disk = nil
+		},
+		"missing CLI":   func(f *fixture) { f.cfg.BoxCraft.CLIPath = "missing-cli" },
+		"missing key":   func(f *fixture) { f.cfg.BoxCraft.SSHKey = "/nonexistent" },
+		"macOS host":    func(f *fixture) { f.hostOS = "darwin" },
+		"arm64 host":    func(f *fixture) { f.hostArch = "arm64" },
+		"template name": func(f *fixture) { f.cfg.BoxCraft.Template = "template" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			change(&f)
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			if records, err := f.records(); err != nil || len(records) != 0 || f.fake.called("clone") != 0 {
+				t.Fatalf("records=%v err=%v clones=%d", records, err, f.fake.called("clone"))
+			}
+		})
+	}
+}
+
+func TestFailedAcquisitionStaysListedAndStoppable(t *testing.T) {
+	boom := errors.New("injected failure")
+	for name, inject := range map[string]func(*fixture){
+		"clone reports failure after registering": func(f *fixture) { f.fake.after["clone"] = func() error { return boom } },
+		"edit":    func(f *fixture) { f.fake.before["edit"] = func() error { return boom } },
+		"forward": func(f *fixture) { f.fake.before["forward"] = func() error { return boom } },
+		"start":   func(f *fixture) { f.fake.before["start"] = func() error { return boom } },
+		"guest never answers": func(f *fixture) {
+			f.cfg.BoxCraft.StartupTimeout = 50 * time.Millisecond
+			f.fake.before["guest-exec"] = func() error { return boom }
+		},
+		"guest powers off while booting": func(f *fixture) {
+			f.fake.after["start"] = func() error {
+				delete(f.fake.after, "start")
+				f.fake.machines[2].state = stateInterrupted
+				return nil
+			}
+			f.fake.before["guest-exec"] = func() error { return boom }
+		},
+		"ssh readiness": func(*fixture) {
+			waitForSSHReady = func(context.Context, *core.SSHTarget, io.Writer, string, time.Duration) error { return boom }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			inject(&f)
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			r := f.onlyRecord(t)
+			views, err := f.List(t.Context(), core.ListRequest{})
+			if err != nil || len(views) != 1 || views[0].Status != stateRecovery || views[0].CloudID != r.MachineID || r.MachineID == "" {
+				t.Fatalf("views=%+v err=%v record=%+v", views, err, r)
+			}
+			if _, err := f.Resolve(t.Context(), core.ResolveRequest{ID: r.LeaseID, Repo: f.repo}); err == nil {
+				t.Fatal("an incomplete lease was offered for reuse")
+			}
+			if err := f.stop(t, r.LeaseID); err != nil {
+				t.Fatal(err)
+			}
+			if records, _ := f.records(); len(records) != 0 || len(f.fake.machines) != 2 {
+				t.Fatalf("stop left records=%v machines=%d", records, len(f.fake.machines))
+			}
+			f.requireUntouched(t)
+		})
+	}
+}
+
+func TestCloneThatRegistersNothingLeavesNoRecord(t *testing.T) {
+	f := newFixture(t)
+	f.fake.before["clone"] = func() error { return errors.New("disk full") }
+	_, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo})
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err=%v", err)
+	}
+	if records, err := f.records(); err != nil || len(records) != 0 {
+		t.Fatalf("records=%v err=%v", records, err)
+	}
+}
+
+func TestCancellationDuringCloneKeepsOwnership(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	f.fake.after["clone"] = func() error { cancel(); return nil }
+	if _, err := f.Acquire(ctx, core.AcquireRequest{Repo: f.repo}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+	if r := f.onlyRecord(t); f.fake.find(r.MachineID) == nil || f.fake.called("start") != 0 {
+		t.Fatalf("cancelled clone is not tracked: %+v", r)
+	}
+}
+
+func TestOnAcquiredFailureRollsBack(t *testing.T) {
+	f := newFixture(t)
+	boom := errors.New("observer failed")
+	_, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo, OnAcquired: func(lease core.LeaseTarget) error {
+		if lease.Server.CloudID == "" || lease.SSH.Host != "" {
+			t.Errorf("early lease = %+v, want a machine without an SSH address", lease)
+		}
+		return boom
+	}})
+	if !errors.Is(err, boom) {
+		t.Fatalf("err=%v", err)
+	}
+	if records, _ := f.records(); len(records) != 0 || len(f.fake.machines) != 2 {
+		t.Fatalf("rollback left records=%v machines=%d", records, len(f.fake.machines))
+	}
+}
+
+func TestStopRefusesUncertainOwnership(t *testing.T) {
+	for name, change := range map[string]func(*fixture, *fakeMachine){
+		"renamed machine": func(_ *fixture, m *fakeMachine) { m.Config.Name = "renamed" },
+		"same name, different UUID": func(_ *fixture, m *fakeMachine) {
+			m.ID = "bbbbbbbb-bbbb-4bbb-8bbb-000000000001"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			lease := f.acquire(t, "", true)
+			change(&f, f.fake.find(lease.Server.CloudID))
+			if views, err := f.List(t.Context(), core.ListRequest{}); err != nil || views[0].Status != "conflict" {
+				t.Fatalf("views=%+v err=%v", views, err)
+			}
+			if err := f.stop(t, lease.LeaseID); err == nil {
+				t.Fatal("stop deleted a machine it could not identify")
+			}
+			if f.fake.called("power") != 0 || f.fake.called("remove") != 0 || len(f.fake.machines) != 3 {
+				t.Fatalf("refused stop still changed the library: %q", f.fake.calls)
+			}
+			f.onlyRecord(t)
+		})
+	}
+}
+
+func TestStopRequiresCurrentClaim(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.clock.now = f.clock.now.Add(time.Minute)
+	stale, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, ReleaseOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: lease, State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: stale}); err == nil || f.fake.called("remove") != 0 {
+		t.Fatalf("release with a superseded claim: err=%v calls=%q", err, f.fake.calls)
+	}
+	unresolved := core.LeaseTarget{LeaseID: lease.LeaseID, Server: core.Server{Provider: providerName, CloudID: lease.Server.CloudID}}
+	if err := f.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: unresolved}); err == nil || f.fake.called("remove") != 0 {
+		t.Fatalf("release without a claim snapshot: err=%v", err)
+	}
+}
+
+func TestStopFinishesPartialRemoval(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.keepDisk = true
+	f.fake.before["kept-disks"] = func() error { return errors.New("library busy") }
+	if err := f.stop(t, lease.LeaseID); err == nil {
+		t.Fatal("stop reported success with the disk still present")
+	}
+	if r := f.onlyRecord(t); r.State != stateDeleting {
+		t.Fatalf("record=%+v", r)
+	}
+	delete(f.fake.before, "kept-disks")
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 || len(f.fake.kept) != 0 {
+		t.Fatalf("records=%v kept=%v", records, f.fake.kept)
+	}
+}
+
+func TestStopSettlesMachineRemovedElsewhere(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.machines = f.fake.machines[:2]
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 || f.fake.called("remove") != 0 {
+		t.Fatalf("records=%v calls=%q", records, f.fake.calls)
+	}
+}
+
+func TestStopRemovesMachineWhoseQEMUWasKilled(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.find(lease.Server.CloudID).state = stateInterrupted
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.machines) != 2 || f.fake.called("edit "+lease.Server.CloudID+" --network disconnected") != 1 {
+		t.Fatalf("machines=%d calls=%q", len(f.fake.machines), f.fake.calls)
+	}
+}
+
+func TestStopDiscardsSuspendedMachine(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.find(lease.Server.CloudID).state = stateSuspended
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.called("suspend") != 1 || f.fake.called("power") != 0 {
+		t.Fatalf("calls=%q", f.fake.calls)
+	}
+}
+
+func interruptedClone(t *testing.T, f fixture) record {
+	t.Helper()
+	r, err := f.newRecord(t.Context(), core.NewLeaseID(), core.AcquireRequest{Repo: f.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRecord(r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestInterruptedCloneIsAdoptedByName(t *testing.T) {
+	f := newFixture(t)
+	r := interruptedClone(t, f)
+	if _, err := f.fake.dispatch([]string{"clone", templateID, r.OwnedName}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.stop(t, r.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.machines) != 2 {
+		t.Fatal("the interrupted clone survived")
+	}
+	f.requireUntouched(t)
+}
+
+func TestInterruptedCloneWithoutMachineWaitsForCloneDeadline(t *testing.T) {
+	f := newFixture(t)
+	r := interruptedClone(t, f)
+	if err := f.stop(t, r.LeaseID); err == nil {
+		t.Fatal("record retired while the clone could still be running")
+	}
+	if err := f.Cleanup(t.Context(), core.CleanupRequest{}); err != nil {
+		t.Fatalf("cleanup must skip a clone that could still be running: %v", err)
+	}
+	f.onlyRecord(t)
+	f.clock.now = f.clock.now.Add(cloneTimeout)
+	if err := f.stop(t, r.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 {
+		t.Fatalf("records=%v", records)
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	f := newFixture(t)
+	var log bytes.Buffer
+	f.rt.Stderr = &log
+	expired := f.acquire(t, "expired", true)
+	f.clock.now = f.clock.now.Add(365 * 24 * time.Hour)
+	current := f.acquire(t, "current", false)
+	f.fake.before["start"] = func() error { return errors.New("injected failure") }
+	if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo, RequestedSlug: "failed"}); err == nil {
+		t.Fatal("acquisition succeeded")
+	}
+	if err := f.Cleanup(t.Context(), core.CleanupRequest{DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.fake.machines) != 5 || strings.Count(log.String(), "would remove") != 2 {
+		t.Fatalf("dry run changed the library or missed a lease: %s", log.String())
+	}
+	if err := f.Cleanup(t.Context(), core.CleanupRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.fake.find(expired.Server.CloudID) != nil || f.fake.find(current.Server.CloudID) == nil || len(f.fake.machines) != 3 {
+		t.Fatalf("cleanup removed the wrong machines: %s", log.String())
+	}
+	f.requireUntouched(t)
+}
+
+func TestStopSkipsRemoteTeardownWhenPoweredOff(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.find(lease.Server.CloudID).state = "off"
+	resolved, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, ReleaseOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: resolved, GuardedRemoteCleanup: func(context.Context, core.LeaseTarget) {
+		t.Error("teardown attempted on a powered-off machine")
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReleaseRunsRemoteTeardownOnlyAfterOwnershipCheck(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	resolved, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, ReleaseOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	req := core.ReleaseLeaseRequest{Lease: resolved, GuardedRemoteCleanup: func(_ context.Context, target core.LeaseTarget) {
+		calls++
+		if target.SSH.SSHHostKey == "" || f.fake.called("power") != 0 {
+			t.Errorf("teardown ran unpinned or after power off: %+v", target.SSH)
+		}
+	}}
+	m := f.fake.find(lease.Server.CloudID)
+	name := m.Config.Name
+	m.Config.Name = "renamed"
+	if err := f.ReleaseLease(t.Context(), req); err == nil || calls != 0 {
+		t.Fatalf("err=%v teardown calls=%d", err, calls)
+	}
+	m.Config.Name = name
+	if err := f.ReleaseLease(t.Context(), req); err != nil || calls != 1 {
+		t.Fatalf("err=%v teardown calls=%d", err, calls)
+	}
+}
+
+func TestLeasesOfAnotherLibraryAreInvisible(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.cfg.BoxCraft.Library = filepath.Join(t.TempDir(), "other.json")
+	f.fake.library = f.cfg.BoxCraft.Library
+	if _, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, ReleaseOnly: true}); err == nil {
+		t.Fatal("resolved a lease of another library")
+	}
+}
+
+func TestDoctor(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*fixture)
+		failed string
+	}{
+		"healthy":          {change: func(*fixture) {}},
+		"other host":       {change: func(f *fixture) { f.hostOS = "darwin" }, failed: "host"},
+		"missing CLI":      {change: func(f *fixture) { f.cfg.BoxCraft.CLIPath = "missing-cli" }, failed: "cli"},
+		"no KVM":           {change: func(f *fixture) { f.fake.kvm = "unavailable" }, failed: "kvm"},
+		"QEMU without VNC": {change: func(f *fixture) { f.fake.qemuErr = "-vnc: invalid option" }, failed: "qemu"},
+		"running template": {change: func(f *fixture) { f.fake.find(templateID).state = "running" }, failed: "template"},
+		"missing template": {change: func(f *fixture) { f.fake.machines = f.fake.machines[1:] }, failed: "template"},
+		"missing library":  {change: func(f *fixture) { f.cfg.BoxCraft.Library += "x"; f.fake.library += "x" }, failed: "template"},
+		"missing key":      {change: func(f *fixture) { f.cfg.BoxCraft.SSHKey = "" }, failed: "ssh-key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			test.change(&f)
+			result, err := f.Doctor(t.Context(), core.DoctorRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failed []string
+			for _, check := range result.Checks {
+				if check.Status == "failed" {
+					failed = append(failed, check.Check)
+				}
+			}
+			if strings.Join(failed, ",") != test.failed || (result.Status == "ok") != (test.failed == "") {
+				t.Fatalf("result=%+v, want failed check %q", result, test.failed)
+			}
+			for _, call := range f.fake.calls {
+				if verb := strings.Fields(call)[0]; verb != "host" && verb != "list" && verb != "status" {
+					t.Fatalf("doctor ran %q", call)
+				}
+			}
+		})
+	}
+}
+
+func TestParseGuestIdentityRejectsUnexpectedOutput(t *testing.T) {
+	key, id := hostKey(t), strings.Repeat("a", 32)
+	if parsed, machineID, err := parseGuestIdentity(key + " root@template\n" + id + "\n"); err != nil || parsed != key || machineID != id {
+		t.Fatalf("parsed=%q id=%q err=%v", parsed, machineID, err)
+	}
+	for _, output := range []string{"", key, key + "\n" + id + "\nextra", "command=\"x\" " + key + "\n" + id, "ssh-ed25519 AAAA\n" + id, key + "\nshort"} {
+		if _, _, err := parseGuestIdentity(output); err == nil {
+			t.Errorf("accepted %q", output)
+		}
+	}
+}
+
+func TestConfigureRejectsUnsupportedInputs(t *testing.T) {
+	for name, change := range map[string]func(*core.Config){
+		"relative library": func(c *core.Config) { c.BoxCraft.Library = "library.json" },
+		"no library":       func(c *core.Config) { c.BoxCraft.Library = "" },
+		"windows":          func(c *core.Config) { c.TargetOS = core.TargetWindows },
+		"desktop":          func(c *core.Config) { c.Desktop = true },
+		"user":             func(c *core.Config) { c.BoxCraft.User = "-oProxyCommand=x" },
+		"root work root":   func(c *core.Config) { c.BoxCraft.WorkRoot = "/tmp/.." },
+		"tailscale":        func(c *core.Config) { c.Tailscale.Enabled = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := core.BaseConfig()
+			cfg.TargetOS = core.TargetLinux
+			cfg.BoxCraft.Library = "/srv/boxcraft/library.json"
+			if _, err := (Provider{}).Configure(cfg, core.Runtime{}); err != nil {
+				t.Fatalf("valid config refused: %v", err)
+			}
+			change(&cfg)
+			if _, err := (Provider{}).Configure(cfg, core.Runtime{}); err == nil {
+				t.Fatal("unsupported config accepted")
+			}
+		})
+	}
+}

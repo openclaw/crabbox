@@ -17,6 +17,30 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+// PrepareLeaseSSHTrust pins target.SSHHostKey in the lease's isolated
+// known_hosts file, so every connection verifies that key strictly. It leaves a
+// target without a host key unchanged.
+func PrepareLeaseSSHTrust(target *SSHTarget, leaseID string) error {
+	return prepareLeaseSSHTrust(target, leaseID)
+}
+
+// ObserveLeaseSSHTrust points target at the known_hosts file that
+// PrepareLeaseSSHTrust already wrote for the lease, without changing local
+// state. The error wraps os.ErrNotExist when the lease has no such directory.
+func ObserveLeaseSSHTrust(target *SSHTarget, leaseID string) error {
+	knownHosts, err := ExistingLeaseKnownHostsPath(leaseID)
+	if err != nil {
+		return err
+	}
+	alias, err := leaseHostKeyAlias(leaseID)
+	if err != nil {
+		return err
+	}
+	target.KnownHostsFile = knownHosts
+	target.HostKeyAlias = alias
+	return nil
+}
+
 func prepareLeaseSSHTrust(target *SSHTarget, leaseID string) error {
 	if target == nil || strings.TrimSpace(target.SSHHostKey) == "" {
 		return nil

@@ -239,7 +239,7 @@ access; discover them with `crabbox providers --feature url-bridge`.
 
 ## Providers
 
-**86 built-in providers plus the `external` plugin contract: 87 catalog entries.**
+**87 built-in providers plus the `external` plugin contract: 88 catalog entries.**
 The groups below follow the compiled catalog and link to each provider's setup
 and limitations. Some adapters delegate execution; service-control adapters do
 not run arbitrary commands. SSH, desktops, snapshots, and cleanup are not uniform.
@@ -329,6 +329,7 @@ Catalog category: `local-vm`.
 | --- | --- |
 | [apple-machine](docs/providers/apple-machine.md) | Local delegated Linux machine execution. |
 | [apple-vm](docs/providers/apple-vm.md) | Headless Linux ARM64 VM on Apple silicon. |
+| [boxcraft](docs/providers/boxcraft.md) | Experimental Linux x86-64 clones of a prepared BoxCraft VM on a Linux KVM host. |
 | [hyperv](docs/providers/hyperv.md) | Native Windows VMs on a Windows host with Hyper-V. |
 | [lume](docs/providers/lume.md) | Layered macOS development VMs from a prepared Apple silicon base. |
 | [multipass](docs/providers/multipass.md) | Portable local Ubuntu VM. |

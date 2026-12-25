@@ -63,7 +63,7 @@ func applyDirectLeaseFileConfig(cfg *Config, file fileConfig, trusted bool) erro
 // of selecting a remote host (for example parallels/incus) are not exempt.
 func directLeaseExempt(provider string) bool {
 	switch provider {
-	case "ssh", "local-container", "docker-sandbox", "multipass", "firecracker", "lume", "tart", "hyperv", "windows-sandbox", "apple-container", "apple-machine", "apple-vm", "anthropic-sandbox-runtime", "mxc":
+	case "ssh", "local-container", "docker-sandbox", "boxcraft", "multipass", "firecracker", "lume", "tart", "hyperv", "windows-sandbox", "apple-container", "apple-machine", "apple-vm", "anthropic-sandbox-runtime", "mxc":
 		return true
 	}
 	return false
