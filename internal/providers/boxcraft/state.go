@@ -35,6 +35,7 @@ type record struct {
 	Template       string            `json:"template"`
 	OwnedName      string            `json:"ownedName"`
 	MachineID      string            `json:"machineId,omitempty"`
+	KeptFolders    []string          `json:"keptFolders,omitempty"`
 	Port           int               `json:"port"`
 	User           string            `json:"user"`
 	SSHKey         string            `json:"sshKey"`
@@ -50,7 +51,7 @@ type record struct {
 func (r record) validate() error {
 	token, named := strings.CutPrefix(r.OwnedName, namePrefix)
 	valid := r.Version == recordVersion && core.IsCanonicalLeaseID(r.LeaseID) && named && len(token) == 32 &&
-		filepath.IsAbs(r.Library) && uuidPattern.MatchString(r.Template) && r.Port >= 1024 && r.Port <= 65535
+		filepath.IsAbs(r.Library) && filepath.IsAbs(r.SSHKey) && uuidPattern.MatchString(r.Template) && r.Port >= 1024 && r.Port <= 65535
 	if !valid {
 		return core.Exit(5, "invalid BoxCraft ownership record for lease %q", r.LeaseID)
 	}

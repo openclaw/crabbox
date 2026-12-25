@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,11 +113,15 @@ func TestAcquireRefusesBeforeCloning(t *testing.T) {
 		"diskless template": func(f *fixture) {
 			f.fake.find(templateID).Disk = nil
 		},
-		"missing CLI":   func(f *fixture) { f.cfg.BoxCraft.CLIPath = "missing-cli" },
-		"missing key":   func(f *fixture) { f.cfg.BoxCraft.SSHKey = "/nonexistent" },
-		"macOS host":    func(f *fixture) { f.hostOS = "darwin" },
-		"arm64 host":    func(f *fixture) { f.hostArch = "arm64" },
-		"template name": func(f *fixture) { f.cfg.BoxCraft.Template = "template" },
+		"template with a data disk": func(f *fixture) {
+			f.fake.find(templateID).DataDisks = []machineDataDisk{{ID: otherID}}
+		},
+		"encrypted template": func(f *fixture) { f.fake.find(templateID).encrypted = true },
+		"missing CLI":        func(f *fixture) { f.cfg.BoxCraft.CLIPath = "missing-cli" },
+		"missing key":        func(f *fixture) { f.cfg.BoxCraft.SSHKey = "/nonexistent" },
+		"macOS host":         func(f *fixture) { f.hostOS = "darwin" },
+		"arm64 host":         func(f *fixture) { f.hostArch = "arm64" },
+		"template name":      func(f *fixture) { f.cfg.BoxCraft.Template = "template" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -134,7 +139,6 @@ func TestAcquireRefusesBeforeCloning(t *testing.T) {
 func TestFailedAcquisitionStaysListedAndStoppable(t *testing.T) {
 	boom := errors.New("injected failure")
 	for name, inject := range map[string]func(*fixture){
-		"clone reports failure after registering": func(f *fixture) { f.fake.after["clone"] = func() error { return boom } },
 		"edit":    func(f *fixture) { f.fake.before["edit"] = func() error { return boom } },
 		"forward": func(f *fixture) { f.fake.before["forward"] = func() error { return boom } },
 		"start":   func(f *fixture) { f.fake.before["start"] = func() error { return boom } },
@@ -333,19 +337,136 @@ func interruptedClone(t *testing.T, f fixture) record {
 	return r
 }
 
-func TestInterruptedCloneIsAdoptedByName(t *testing.T) {
-	f := newFixture(t)
-	r := interruptedClone(t, f)
-	if _, err := f.fake.dispatch([]string{"clone", templateID, r.OwnedName}); err != nil {
-		t.Fatal(err)
+func (f fixture) requireUnresolved(t *testing.T, r record, mention string) {
+	t.Helper()
+	machines, kept := len(f.fake.machines), len(f.fake.kept)
+	if err := f.stop(t, r.LeaseID); err == nil || !strings.Contains(err.Error(), mention) {
+		t.Fatalf("stop err=%v, want a refusal naming %s", err, mention)
 	}
+	if err := f.Cleanup(t.Context(), core.CleanupRequest{}); err == nil || !strings.Contains(err.Error(), mention) {
+		t.Fatalf("cleanup err=%v, want a refusal naming %s", err, mention)
+	}
+	for _, verb := range []string{"edit", "suspend", "power", "remove", "kept-disks --delete"} {
+		if f.fake.called(verb) != 0 {
+			t.Fatalf("unproven clone was changed by %s: %q", verb, f.fake.calls)
+		}
+	}
+	if len(f.fake.machines) != machines || len(f.fake.kept) != kept {
+		t.Fatalf("machines=%d kept=%d, want %d and %d", len(f.fake.machines), len(f.fake.kept), machines, kept)
+	}
+	if left := f.onlyRecord(t); left.LeaseID != r.LeaseID || left.MachineID != "" {
+		t.Fatalf("record=%+v, want an unresolved record of %s", left, r.LeaseID)
+	}
+}
+
+func (f fixture) requireRetired(t *testing.T, r record) {
+	t.Helper()
 	if err := f.stop(t, r.LeaseID); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.fake.machines) != 2 {
-		t.Fatal("the interrupted clone survived")
+	if records, err := f.records(); err != nil || len(records) != 0 {
+		t.Fatalf("records=%v err=%v", records, err)
 	}
 	f.requireUntouched(t)
+}
+
+func TestUnconfirmedCloneIsNeverDeletedByName(t *testing.T) {
+	for name, leave := range map[string]func(*testing.T, *fixture) record{
+		"Crabbox killed while cloning": func(t *testing.T, f *fixture) record {
+			r := interruptedClone(t, *f)
+			if _, err := f.fake.dispatch([]string{"clone", templateID, r.OwnedName}); err != nil {
+				t.Fatal(err)
+			}
+			f.clock.now = f.clock.now.Add(cloneTimeout)
+			return r
+		},
+		"clone fails after registering": func(t *testing.T, f *fixture) record {
+			f.fake.after["clone"] = func() error { return errors.New("injected failure") }
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			return f.onlyRecord(t)
+		},
+		"another machine takes the name": func(t *testing.T, f *fixture) record {
+			r := interruptedClone(t, *f)
+			f.fake.find(otherID).Config.Name = r.OwnedName
+			f.clock.now = f.clock.now.Add(cloneTimeout)
+			return r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			r := leave(t, &f)
+			named, found := machineNamed(f.libraryMachines(t), r.OwnedName)
+			if !found {
+				t.Fatal("scenario left no machine with the reserved name")
+			}
+			f.requireUnresolved(t, r, named.ID)
+			if named.ID == otherID {
+				f.fake.find(otherID).Config.Name = "someone else's machine"
+			} else {
+				f.fake.machines = f.fake.machines[:2]
+			}
+			f.requireRetired(t, r)
+		})
+	}
+}
+
+func TestUnregisteredCloneDiskKeepsRecord(t *testing.T) {
+	const cloneID, removedID, oldID = "cccccccc-cccc-4ccc-8ccc-000000000001", "cccccccc-cccc-4ccc-8ccc-000000000002", "cccccccc-cccc-4ccc-8ccc-000000000003"
+	elsewhere := "removed by its owner"
+	for name, leave := range map[string]func(*testing.T, *fixture) record{
+		"inventory commit fails": func(t *testing.T, f *fixture) record {
+			f.fake.before["clone"] = func() error {
+				f.fake.kept = append(f.fake.kept, keptFolder{ID: cloneID})
+				return errors.New("Disk files kept for " + cloneID)
+			}
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			return f.onlyRecord(t)
+		},
+		"host stops before the inventory commit": func(t *testing.T, f *fixture) record {
+			r := interruptedClone(t, *f)
+			f.fake.kept = append(f.fake.kept, keptFolder{ID: cloneID})
+			f.clock.now = f.clock.now.Add(cloneTimeout)
+			return r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.fake.kept = []keptFolder{{ID: oldID}}
+			r := leave(t, &f)
+			f.fake.kept = append(f.fake.kept, keptFolder{ID: removedID, Name: &elsewhere})
+			f.requireUnresolved(t, r, cloneID)
+			f.fake.kept = slices.DeleteFunc(f.fake.kept, func(folder keptFolder) bool { return folder.ID == cloneID })
+			f.requireRetired(t, r)
+			if len(f.fake.kept) != 2 {
+				t.Fatalf("kept=%v, want both unrelated folders", f.fake.kept)
+			}
+		})
+	}
+}
+
+func TestUnresolvedCloneSurvivesFailedInspection(t *testing.T) {
+	for _, verb := range []string{"list", "kept-disks"} {
+		t.Run(verb, func(t *testing.T) {
+			f := newFixture(t)
+			f.fake.before["clone"] = func() error {
+				f.fake.before[verb] = func() error { return errors.New("library busy") }
+				return errors.New("injected failure")
+			}
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			r := f.onlyRecord(t)
+			if err := f.stop(t, r.LeaseID); err == nil {
+				t.Fatal("stop retired a record it could not check")
+			}
+			delete(f.fake.before, verb)
+			f.requireRetired(t, r)
+		})
+	}
 }
 
 func TestInterruptedCloneWithoutMachineWaitsForCloneDeadline(t *testing.T) {
@@ -455,6 +576,8 @@ func TestDoctor(t *testing.T) {
 		"no KVM":           {change: func(f *fixture) { f.fake.kvm = "unavailable" }, failed: "kvm"},
 		"QEMU without VNC": {change: func(f *fixture) { f.fake.qemuErr = "-vnc: invalid option" }, failed: "qemu"},
 		"running template": {change: func(f *fixture) { f.fake.find(templateID).state = "running" }, failed: "template"},
+		"data disk":        {change: func(f *fixture) { f.fake.find(templateID).DataDisks = []machineDataDisk{{ID: otherID}} }, failed: "template"},
+		"encrypted disk":   {change: func(f *fixture) { f.fake.find(templateID).encrypted = true }, failed: "template"},
 		"missing template": {change: func(f *fixture) { f.fake.machines = f.fake.machines[1:] }, failed: "template"},
 		"missing library":  {change: func(f *fixture) { f.cfg.BoxCraft.Library += "x"; f.fake.library += "x" }, failed: "template"},
 		"missing key":      {change: func(f *fixture) { f.cfg.BoxCraft.SSHKey = "" }, failed: "ssh-key"},
@@ -476,7 +599,7 @@ func TestDoctor(t *testing.T) {
 				t.Fatalf("result=%+v, want failed check %q", result, test.failed)
 			}
 			for _, call := range f.fake.calls {
-				if verb := strings.Fields(call)[0]; verb != "host" && verb != "list" && verb != "status" {
+				if verb := strings.Fields(call)[0]; !slices.Contains([]string{"host", "list", "status", "disk-encryption"}, verb) {
 					t.Fatalf("doctor ran %q", call)
 				}
 			}
@@ -516,6 +639,44 @@ func TestConfigureRejectsUnsupportedInputs(t *testing.T) {
 			change(&cfg)
 			if _, err := (Provider{}).Configure(cfg, core.Runtime{}); err == nil {
 				t.Fatal("unsupported config accepted")
+			}
+		})
+	}
+}
+
+func TestRecordedKeyPathDoesNotDependOnWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "key"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, set := range map[string]func(*core.Config){
+		"dedicated": func(c *core.Config) { c.BoxCraft.SSHKey = "key" },
+		"shared":    func(c *core.Config) { c.SSHKey = "./key" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			t.Chdir(root)
+			cfg := f.cfg
+			cfg.BoxCraft.SSHKey = ""
+			set(&cfg)
+			configured, err := (Provider{}).Configure(cfg, f.rt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := configured.(*backend)
+			b.hostOS, b.hostArch = f.hostOS, f.hostArch
+			f.backend = b
+			lease := f.acquire(t, "", true)
+			t.Chdir(filepath.Join(root, "sub"))
+			reused, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, Repo: f.repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(reused.SSH.Key); err != nil || !filepath.IsAbs(reused.SSH.Key) {
+				t.Fatalf("reused key %q: %v", reused.SSH.Key, err)
 			}
 		})
 	}

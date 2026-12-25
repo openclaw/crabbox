@@ -24,8 +24,15 @@ desktop, browser, code, checkpoints and Tailscale are unsupported.
 
 - Read and write access to `/dev/kvm`.
 - `boxcraft-cli`. BoxCraft's nightly archive contains only the desktop
-  application, so build the CLI from a source checkout:
-  `cargo build --release -p boxcraft-cli`.
+  application, so build the CLI from source. This provider is tested with
+  revision `a296a6abb796e333ca1233fda41bb17fed84f96b`; BoxCraft promises no
+  stable CLI, so check a later revision with `crabbox doctor` and a test run:
+
+  ```sh
+  git clone https://github.com/storytold/boxcraft && cd boxcraft
+  git checkout a296a6abb796e333ca1233fda41bb17fed84f96b
+  cargo build --release -p boxcraft-cli
+  ```
 - `qemu-system-x86_64` and `qemu-img`. QEMU must be built with user networking
   (libslirp), VNC, and a crypto library that provides DES for VNC password
   authentication (nettle, libgcrypt or GnuTLS). BoxCraft's own `host` command
@@ -43,7 +50,8 @@ tool that writes the same file.
 ## Prepare the template
 
 The template is an ordinary BoxCraft machine that you install once, power off and
-leave alone. Crabbox clones it and never edits, starts or deletes it.
+leave alone. Crabbox clones it and never edits, starts or deletes it. It must
+have exactly one disk, without encryption, because BoxCraft clones nothing else.
 
 The guest needs:
 
@@ -61,7 +69,8 @@ The guest needs:
   PCnet). Debian's `genericcloud` image ships a cloud kernel without it: install
   `linux-image-amd64` and remove the cloud kernel.
 
-Power the machine off before use. A running or suspended template is refused.
+Power the machine off before use. `crabbox doctor` and every acquisition refuse a
+template that is running, suspended or encrypted, or that has a data disk.
 List UUIDs with:
 
 ```sh
@@ -95,7 +104,12 @@ boxcraft:
 `library` must be an absolute path. `template` is a UUID, not a display name.
 Put `cliPath`, `library`, `template`, `user` and `sshKey` in your user
 configuration, the environment or flags. Repository configuration may set only
-`workRoot` and `startupTimeout`.
+`workRoot` and `startupTimeout`. If a repository sets the shared `ssh.key`,
+Crabbox refuses to acquire a lease until you set `boxcraft.sshKey` yourself, so a
+repository cannot choose which of your keys the guest is offered.
+
+A relative key path is resolved against the directory you acquire the lease from,
+and the lease then keeps the absolute path.
 
 A clone inherits the template's CPU count, memory and disk size. Change them on
 the template with `boxcraft-cli edit`.
@@ -112,15 +126,16 @@ crabbox ssh --provider boxcraft --id vm-smoke
 crabbox stop --provider boxcraft vm-smoke
 ```
 
-`doctor` changes nothing. It checks the host platform, the CLI, KVM, QEMU, the private key file and that the template exists and is powered off. It
-reports the guest as `unchecked`, because only a booted clone can prove the guest
+`doctor` changes nothing. It checks the host platform, the CLI, KVM, QEMU, the private key file and
+that the template exists, is powered off and can be cloned. It reports the guest as `unchecked`, because only a booted clone can prove the guest
 agent, SSH user and tools.
 
 ## Acquisition and SSH trust
 
 Under a host-wide library lock, Crabbox:
 
-1. records the lease, a random machine name and a loopback port;
+1. records the lease, a random machine name, a loopback port and the UUIDs of the
+   machine folders that `boxcraft-cli kept-disks` already lists;
 2. clones the template under that name and records the clone's UUID;
 3. switches the clone to NAT, adds one `127.0.0.1:PORT -> guest:22` forward and
    starts it.
@@ -139,7 +154,8 @@ copy ends, so the new machine is always recorded.
 ## Ownership, stop and cleanup
 
 `stop` and `cleanup` delete a machine only when its UUID and its random name both
-match the lease's record, and the local claim is unchanged. If either differs,
+match the lease's record, and the local claim is unchanged. The UUID comes only
+from the reply to Crabbox's own clone command. If either differs,
 `list` shows `conflict` and deletion is refused. Renaming a leased machine in
 BoxCraft has this effect; rename it back and retry.
 
@@ -148,11 +164,27 @@ with the state `recovery` so you can inspect the machine. Remove it with
 `crabbox stop --provider boxcraft LEASE_ID`. `crabbox cleanup` also removes it
 unless you passed `--keep`, in which case it waits for the lease to expire.
 
-If Crabbox itself is killed while cloning, the record has no UUID. `stop` adopts
-the machine that has the recorded random name. If there is none, `stop` refuses
-for ten minutes after acquisition began, because the copy may still be running,
-and then retires the record. `cleanup` skips the lease for the same ten minutes.
-`boxcraft-cli kept-disks` lists files that such a copy left behind.
+If Crabbox is killed while cloning, or BoxCraft reports an error after copying the
+disk, the record has no UUID. Crabbox then deletes nothing, because a matching
+name does not prove that a machine belongs to the lease. For ten minutes after an
+interrupted acquisition began, `stop` refuses and `cleanup` skips the lease, as the
+copy may still be running. After that both check the library:
+
+- If a machine has the recorded name, or `kept-disks` lists a folder that was not
+  there before the clone and is not saved under another name, they fail, name it
+  and keep the record.
+- Otherwise they retire the record.
+
+To settle such a lease, inspect what the error names, remove it with BoxCraft, and
+run `stop` again:
+
+```sh
+boxcraft-cli --library LIBRARY remove UUID --delete-files --confirm
+boxcraft-cli --library LIBRARY kept-disks --delete UUID --confirm
+```
+
+Use the first command for a machine and the second for a folder. `disk UUID
+--recover` turns a complete folder back into a machine so you can look inside it.
 
 If QEMU was killed or the host lost power, `list` shows `interrupted` and the lease
 cannot be reused. BoxCraft will not delete such a machine until QEMU has exited
@@ -170,3 +202,6 @@ BoxCraft enforces no deadline of its own.
 | `guest SSH readiness failed` | The user, key, DHCP configuration, network driver or a required tool is wrong in the template. |
 | `stopped while booting` | Run `boxcraft-cli --library LIBRARY log UUID`. |
 | `must be powered off` | Shut the template down in BoxCraft. |
+| `has a data disk` or `has an encrypted disk` | Prepare a template with one unencrypted disk. |
+| `cannot choose the BoxCraft SSH key` | The repository sets `ssh.key`. Set `boxcraft.sshKey` in your user configuration. |
+| `never confirmed the clone` or `may hold its disk` | See [Ownership, stop and cleanup](#ownership-stop-and-cleanup). |

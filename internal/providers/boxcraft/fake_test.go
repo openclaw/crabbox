@@ -30,7 +30,8 @@ const (
 
 type fakeMachine struct {
 	machine
-	state string
+	state     string
+	encrypted bool
 }
 
 type fakeBoxCraft struct {
@@ -107,7 +108,7 @@ func (f *fakeBoxCraft) dispatch(args []string) (any, error) {
 		return machines, nil
 	case "kept-disks":
 		if len(args) == 1 {
-			return map[string]any{"kept_disks": f.kept}, nil
+			return map[string]any{"kept_disks": append([]keptFolder{}, f.kept...)}, nil
 		}
 		if len(args) != 4 || args[1] != "--delete" || args[3] != "--confirm" {
 			return nil, fmt.Errorf("bad kept-disks command %q", args)
@@ -121,8 +122,8 @@ func (f *fakeBoxCraft) dispatch(args []string) (any, error) {
 	}
 	switch args[0] {
 	case "clone":
-		if m.state != "off" {
-			return nil, errors.New("Power off the source")
+		if m.state != "off" || m.encrypted || len(m.DataDisks) != 0 {
+			return nil, errors.New("this source cannot be cloned")
 		}
 		f.next++
 		clone := &fakeMachine{state: "off", machine: machine{
@@ -145,6 +146,8 @@ func (f *fakeBoxCraft) dispatch(args []string) (any, error) {
 		return map[string]any{"id": m.ID, "forwards": m.Forwards}, nil
 	case "start":
 		m.state = "running"
+	case "disk-encryption":
+		return map[string]any{"id": m.ID, "encrypted": m.encrypted}, nil
 	case "status":
 		return map[string]any{"id": m.ID, "state": m.state}, nil
 	case "guest-exec":
@@ -293,6 +296,15 @@ func (f fixture) stop(t *testing.T, id string) error {
 		return err
 	}
 	return f.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: lease})
+}
+
+func (f fixture) libraryMachines(t *testing.T) []machine {
+	t.Helper()
+	machines, err := f.machines(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return machines
 }
 
 func (f fixture) onlyRecord(t *testing.T) record {

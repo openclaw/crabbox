@@ -95,7 +95,11 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	if !path.IsAbs(settings.WorkRoot) || settings.WorkRoot == "/" {
 		return nil, core.Exit(2, "boxcraft.workRoot must be an absolute guest directory below /")
 	}
-	settings.SSHKey = core.ExpandUserPath(core.Blank(settings.SSHKey, cfg.SSHKey))
+	key, err := templateKey(cfg)
+	if err != nil {
+		return nil, err
+	}
+	settings.SSHKey = key
 	cfg.Provider = providerName
 	cfg.TargetOS = core.TargetLinux
 	cfg.BoxCraft = settings
@@ -104,6 +108,17 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	cfg.WorkRoot = settings.WorkRoot
 	cfg.SSHFallbackPorts = []string{}
 	return &backend{cfg: cfg, rt: rt, hostOS: runtime.GOOS, hostArch: runtime.GOARCH}, nil
+}
+
+func templateKey(cfg core.Config) (string, error) {
+	key := cfg.BoxCraft.SSHKey
+	if key == "" && !core.IsSSHKeyFromRepository(&cfg) {
+		key = cfg.SSHKey
+	}
+	if key == "" {
+		return "", nil
+	}
+	return filepath.Abs(core.ExpandUserPath(key))
 }
 
 func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSection {

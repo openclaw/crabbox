@@ -27,7 +27,7 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 		return result, nil
 	}
 	if report("kvm", host.requireKVM(), "KVM is available") {
-		report("qemu", b.requireQEMU(ctx, host), "QEMU starts with VNC password authentication and user networking")
+		report("qemu", b.requireQEMU(ctx, host), "QEMU starts with VNC DES authentication and user networking")
 	}
 	report("template", b.doctorTemplate(ctx), "powered-off template is present")
 	result.Checks = append(result.Checks, core.DoctorCheck{Check: "guest", Status: "unchecked", Message: "guest agent, SSH user and tools are verified when a lease is acquired"})

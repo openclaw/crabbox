@@ -33,10 +33,11 @@ var qemuProbeArgs = []string{
 }
 
 type machine struct {
-	ID       string        `json:"id"`
-	Config   machineConfig `json:"config"`
-	Disk     *machineDisk  `json:"disk"`
-	Forwards []forward     `json:"forwards"`
+	ID        string            `json:"id"`
+	Config    machineConfig     `json:"config"`
+	Disk      *machineDisk      `json:"disk"`
+	DataDisks []machineDataDisk `json:"data_disks"`
+	Forwards  []forward         `json:"forwards"`
 }
 
 type machineConfig struct {
@@ -46,6 +47,10 @@ type machineConfig struct {
 
 type machineDisk struct {
 	Architecture string `json:"architecture"`
+}
+
+type machineDataDisk struct {
+	ID string `json:"id"`
 }
 
 type forward struct {
@@ -253,14 +258,38 @@ func (b *backend) restartInterrupted(ctx context.Context, id string) error {
 	return b.box(ctx, nil, boxCommand{args: []string{"start", id}})
 }
 
-func (b *backend) keptFolder(ctx context.Context, id string) (keptFolder, bool, error) {
+func (b *backend) diskEncrypted(ctx context.Context, id string) (bool, error) {
+	var report struct {
+		Encrypted *bool `json:"encrypted"`
+	}
+	if err := b.box(ctx, &report, boxCommand{args: []string{"disk-encryption", id}}); err != nil {
+		return false, err
+	}
+	if report.Encrypted == nil {
+		return false, core.Exit(5, "boxcraft-cli disk-encryption returned no answer for %s", id)
+	}
+	return *report.Encrypted, nil
+}
+
+func (b *backend) keptFolders(ctx context.Context) ([]keptFolder, error) {
 	var report struct {
 		KeptDisks []keptFolder `json:"kept_disks"`
 	}
 	if err := b.box(ctx, &report, boxCommand{args: []string{"kept-disks"}}); err != nil {
+		return nil, err
+	}
+	if report.KeptDisks == nil {
+		return nil, core.Exit(5, "boxcraft-cli kept-disks returned no list")
+	}
+	return report.KeptDisks, nil
+}
+
+func (b *backend) keptFolder(ctx context.Context, id string) (keptFolder, bool, error) {
+	folders, err := b.keptFolders(ctx)
+	if err != nil {
 		return keptFolder{}, false, err
 	}
-	for _, folder := range report.KeptDisks {
+	for _, folder := range folders {
 		if folder.ID == id {
 			return folder, true, nil
 		}
@@ -291,7 +320,7 @@ func (b *backend) requireQEMU(ctx context.Context, host hostReport) error {
 		Name: host.QEMU.Path, Args: qemuProbeArgs, Stdin: strings.NewReader("quit\n"),
 	}, qemuProbeTimeout)
 	if err != nil {
-		return fmt.Errorf("%s cannot start BoxCraft machines; it needs KVM, VNC with password authentication and user networking: %w", host.QEMU.Path, err)
+		return fmt.Errorf("%s cannot start BoxCraft machines; it needs KVM, VNC with DES authentication and user networking: %w", host.QEMU.Path, err)
 	}
 	return nil
 }

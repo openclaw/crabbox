@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -49,7 +50,10 @@ func (b *backend) ReleaseLease(ctx context.Context, req core.ReleaseLeaseRequest
 
 func (b *backend) releaseLocked(ctx context.Context, r *record, req releaseRequest) error {
 	if r.MachineID == "" {
-		if err := b.resolvePendingClone(ctx, r); err != nil {
+		if b.cloneMayRun(*r) {
+			return core.Exit(5, "BoxCraft clone for lease %s may still be running; retry after %s", r.LeaseID, cloneDeadline(*r).Format(time.RFC3339))
+		}
+		if err := b.requireNoCloneRemains(ctx, *r); err != nil {
 			return err
 		}
 	}
@@ -76,22 +80,32 @@ func (b *backend) releaseLocked(ctx context.Context, r *record, req releaseReque
 // machine is conclusive only after the longest time a clone may take.
 func cloneDeadline(r record) time.Time { return r.Created.Add(cloneTimeout) }
 
-func (b *backend) resolvePendingClone(ctx context.Context, r *record) error {
+func (b *backend) cloneMayRun(r record) bool {
+	return r.State == stateCloning && core.ClockNow(b.rt.Clock).Before(cloneDeadline(r))
+}
+
+// requireNoCloneRemains fails while the library holds anything an unconfirmed
+// clone could have left. boxcraft-cli clone publishes the disk folder before it
+// registers the machine, and neither one proves that this lease created it.
+func (b *backend) requireNoCloneRemains(ctx context.Context, r record) error {
 	machines, err := b.machines(ctx)
 	if err != nil {
 		return err
 	}
-	if clone, found := machineNamed(machines, r.OwnedName); found {
-		if clone.ID == r.Template {
-			return core.Exit(5, "BoxCraft template %s has the name reserved for lease %s", r.Template, r.LeaseID)
+	library := core.ShellQuote(b.cfg.BoxCraft.Library)
+	if m, found := machineNamed(machines, r.OwnedName); found {
+		return core.Exit(5, "BoxCraft never confirmed the clone for lease %s, so Crabbox will not delete machine %s by its name %s; inspect it, remove it with boxcraft-cli --library %s remove %s --delete-files --confirm if it is the leftover clone, then stop the lease again", r.LeaseID, m.ID, r.OwnedName, library, m.ID)
+	}
+	folders, err := b.keptFolders(ctx)
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		if slices.Contains(r.KeptFolders, folder.ID) || folder.Name != nil && *folder.Name != r.OwnedName {
+			continue
 		}
-		r.MachineID = clone.ID
-		return saveRecord(*r)
+		return core.Exit(5, "BoxCraft folder %s appeared after lease %s began cloning and may hold its disk; inspect it with boxcraft-cli --library %s kept-disks, delete it with kept-disks --delete %s --confirm if it is the leftover clone, then stop the lease again", folder.ID, r.LeaseID, library, folder.ID)
 	}
-	if deadline := cloneDeadline(*r); core.ClockNow(b.rt.Clock).Before(deadline) {
-		return core.Exit(5, "BoxCraft clone for lease %s may still be running; retry after %s", r.LeaseID, deadline.Format(time.RFC3339))
-	}
-	fmt.Fprintf(b.rt.Stderr, "warning: BoxCraft lease=%s was interrupted while cloning and registered no machine; check boxcraft-cli kept-disks for leftover files\n", r.LeaseID)
 	return nil
 }
 
@@ -231,7 +245,7 @@ func recordFor(records []record, leaseID string) (record, bool) {
 }
 
 func (b *backend) cleanupEligible(r record) (bool, string) {
-	if r.MachineID == "" && core.ClockNow(b.rt.Clock).Before(cloneDeadline(r)) {
+	if b.cloneMayRun(r) {
 		return false, "clone may still be running"
 	}
 	if r.State != stateReady && !r.Keep {

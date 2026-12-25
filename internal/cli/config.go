@@ -1437,6 +1437,12 @@ func IsSSHKeyExplicit(cfg *Config) bool {
 	return cfg != nil && cfg.SSHKey != "" && (cfg.explicitSSHKey != "" || cfg.SSHKey != baseConfig().SSHKey)
 }
 
+// IsSSHKeyFromRepository reports whether repository configuration selected the
+// shared SSH private key.
+func IsSSHKeyFromRepository(cfg *Config) bool {
+	return cfg != nil && cfg.credentialProvenance.sshKey == credentialSourceRepository
+}
+
 func MarkSSHKeyExplicit(cfg *Config) {
 	cfg.explicitSSHKey = cfg.SSHKey
 }

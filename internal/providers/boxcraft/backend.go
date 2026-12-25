@@ -25,6 +25,9 @@ var waitForSSHReady = core.WaitForSSHReady
 func (b *backend) Spec() core.ProviderSpec { return (Provider{}).Spec() }
 
 func (b *backend) checkSSHKey() error {
+	if b.cfg.BoxCraft.SSHKey == "" && core.IsSSHKeyFromRepository(&b.cfg) {
+		return core.Exit(2, "repository configuration cannot choose the BoxCraft SSH key; set boxcraft.sshKey in your user configuration, CRABBOX_BOXCRAFT_SSH_KEY or --boxcraft-ssh-key")
+	}
 	if b.cfg.BoxCraft.SSHKey == "" {
 		return core.Exit(2, "boxcraft.sshKey (or ssh key) must name the private key already authorized in the template")
 	}
@@ -45,6 +48,16 @@ func (b *backend) checkTemplate(ctx context.Context, machines []machine) error {
 	}
 	if template.Disk == nil {
 		return core.Exit(2, "BoxCraft template %s has no disk", id)
+	}
+	if len(template.DataDisks) != 0 {
+		return core.Exit(2, "BoxCraft template %s has a data disk; BoxCraft clones only machines with a single system disk", id)
+	}
+	encrypted, err := b.diskEncrypted(ctx, id)
+	if err != nil {
+		return err
+	}
+	if encrypted {
+		return core.Exit(2, "BoxCraft template %s has an encrypted disk, which BoxCraft cannot clone", id)
 	}
 	state, err := b.machineState(ctx, id)
 	if err != nil {
@@ -156,6 +169,14 @@ func (b *backend) newRecord(ctx context.Context, leaseID string, req core.Acquir
 	if err := b.checkTemplate(ctx, machines); err != nil {
 		return record{}, err
 	}
+	kept, err := b.keptFolders(ctx)
+	if err != nil {
+		return record{}, err
+	}
+	keptIDs := make([]string, 0, len(kept))
+	for _, folder := range kept {
+		keptIDs = append(keptIDs, folder.ID)
+	}
 	records, err := b.records()
 	if err != nil {
 		return record{}, err
@@ -186,7 +207,7 @@ func (b *backend) newRecord(ctx context.Context, leaseID string, req core.Acquir
 	return record{
 		Version: recordVersion, LeaseID: leaseID, Slug: slug, Library: settings.Library, Template: settings.Template,
 		OwnedName: name, Port: port, User: settings.User, SSHKey: settings.SSHKey, WorkRoot: settings.WorkRoot,
-		State: stateCloning, Keep: req.Keep, Created: now, Labels: labels,
+		KeptFolders: keptIDs, State: stateCloning, Keep: req.Keep, Created: now, Labels: labels,
 	}, nil
 }
 
@@ -194,16 +215,10 @@ func (b *backend) clone(ctx context.Context, r *record) error {
 	ctx = context.WithoutCancel(ctx)
 	id, cloneErr := b.cloneTemplate(ctx, r.Template, r.OwnedName)
 	if cloneErr != nil {
-		machines, err := b.machines(ctx)
-		if err != nil {
+		if err := b.requireNoCloneRemains(ctx, *r); err != nil {
 			return b.retainFailed(r, errors.Join(cloneErr, err))
 		}
-		registered, found := machineNamed(machines, r.OwnedName)
-		if !found {
-			return errors.Join(cloneErr, removeRecord(r.LeaseID))
-		}
-		r.MachineID = registered.ID
-		return b.retainFailed(r, cloneErr)
+		return errors.Join(cloneErr, removeRecord(r.LeaseID))
 	}
 	r.MachineID = id
 	r.State = stateCreated
