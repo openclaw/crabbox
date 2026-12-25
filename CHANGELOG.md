@@ -94,6 +94,8 @@
 
 ### Changed
 
+- Give routine GitHub Actions updates a seven-day cooldown and route them through maintainer review.
+
 - AWS: refresh the SDK modules used for credentials, EC2, and service quotas.
 
 - Dependencies: schedule weekly root Go module updates after a seven-day cooldown. Dependabot security updates continue through their existing route.
