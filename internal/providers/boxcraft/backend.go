@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ func (b *backend) checkSSHKey() error {
 	if b.cfg.BoxCraft.SSHKey == "" {
 		return core.Exit(2, "boxcraft.sshKey (or ssh key) must name the private key already authorized in the template")
 	}
+	if !filepath.IsAbs(b.cfg.BoxCraft.SSHKey) {
+		return core.Exit(2, "BoxCraft template SSH private key must be an absolute path, not %q", b.cfg.BoxCraft.SSHKey)
+	}
 	if info, err := os.Stat(b.cfg.BoxCraft.SSHKey); err != nil || !info.Mode().IsRegular() {
 		return core.Exit(2, "BoxCraft template SSH private key is not a readable file: %s", b.cfg.BoxCraft.SSHKey)
 	}
@@ -48,6 +52,9 @@ func (b *backend) checkTemplate(ctx context.Context, machines []machine) error {
 	}
 	if template.Disk == nil {
 		return core.Exit(2, "BoxCraft template %s has no disk", id)
+	}
+	if template.Disk.Architecture != templateArchitecture {
+		return core.Exit(2, "BoxCraft template %s must be an x86-64 machine (architecture=%s)", id, core.Blank(template.Disk.Architecture, "unknown"))
 	}
 	if len(template.DataDisks) != 0 {
 		return core.Exit(2, "BoxCraft template %s has a data disk; BoxCraft clones only machines with a single system disk", id)

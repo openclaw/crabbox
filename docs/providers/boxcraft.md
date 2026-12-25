@@ -51,7 +51,9 @@ tool that writes the same file.
 
 The template is an ordinary BoxCraft machine that you install once, power off and
 leave alone. Crabbox clones it and never edits, starts or deletes it. It must
-have exactly one disk, without encryption, because BoxCraft clones nothing else.
+be an x86-64 machine with exactly one disk, without encryption. BoxCraft also runs
+32-bit x86 machines, but Crabbox leases promise x86-64, and BoxCraft does not clone
+encrypted or data disks.
 
 The guest needs:
 
@@ -70,7 +72,8 @@ The guest needs:
   `linux-image-amd64` and remove the cloud kernel.
 
 Power the machine off before use. `crabbox doctor` and every acquisition refuse a
-template that is running, suspended or encrypted, or that has a data disk.
+template that is running, suspended, encrypted or not x86-64, or that has a data
+disk.
 List UUIDs with:
 
 ```sh
@@ -101,15 +104,16 @@ boxcraft:
 | `workRoot` | `--boxcraft-work-root` | `CRABBOX_BOXCRAFT_WORK_ROOT` | `/tmp/crabbox` |
 | `startupTimeout` | `--boxcraft-startup-timeout` | `CRABBOX_BOXCRAFT_STARTUP_TIMEOUT` | `5m` |
 
-`library` must be an absolute path. `template` is a UUID, not a display name.
+`template` is a UUID, not a display name.
 Put `cliPath`, `library`, `template`, `user` and `sshKey` in your user
 configuration, the environment or flags. Repository configuration may set only
 `workRoot` and `startupTimeout`. If a repository sets the shared `ssh.key`,
 Crabbox refuses to acquire a lease until you set `boxcraft.sshKey` yourself, so a
 repository cannot choose which of your keys the guest is offered.
 
-A relative key path is resolved against the directory you acquire the lease from,
-and the lease then keeps the absolute path.
+`cliPath` must be an absolute path or a command name on `PATH`. `library` and the
+SSH key must be absolute paths. All three may start with `~/`. Crabbox refuses
+other relative paths, because the current checkout could supply such a file.
 
 A clone inherits the template's CPU count, memory and disk size. Change them on
 the template with `boxcraft-cli edit`.
@@ -199,7 +203,8 @@ cleanly, so `stop` and `cleanup` first start it without a network and power it o
 cleanup inside the guest with a warning and still deletes the machine.
 
 Leases expire only when something runs `crabbox cleanup --provider boxcraft`;
-BoxCraft enforces no deadline of its own.
+BoxCraft enforces no deadline of its own. `cleanup --dry-run` changes nothing and
+fails for a lease that `cleanup` would refuse to remove.
 
 ## Troubleshooting
 

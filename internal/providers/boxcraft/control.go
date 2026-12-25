@@ -16,15 +16,16 @@ import (
 )
 
 const (
-	commandTimeout   = 2 * time.Minute
-	cloneTimeout     = 10 * time.Minute
-	powerOffTimeout  = 30 * time.Second
-	qemuProbeTimeout = 15 * time.Second
-	maxOutputBytes   = 4 << 20
-	networkNAT       = "nat"
-	stateOff         = "off"
-	stateInterrupted = "interrupted"
-	stateSuspended   = "suspended"
+	commandTimeout       = 2 * time.Minute
+	cloneTimeout         = 10 * time.Minute
+	powerOffTimeout      = 30 * time.Second
+	qemuProbeTimeout     = 15 * time.Second
+	maxOutputBytes       = 4 << 20
+	networkNAT           = "nat"
+	templateArchitecture = "x86_64"
+	stateOff             = "off"
+	stateInterrupted     = "interrupted"
+	stateSuspended       = "suspended"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

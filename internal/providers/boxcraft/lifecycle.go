@@ -48,22 +48,37 @@ func (b *backend) ReleaseLease(ctx context.Context, req core.ReleaseLeaseRequest
 	return b.releaseLocked(ctx, &r, releaseRequest{claim: claim, claimExists: exists, checkpointID: req.CheckpointID, teardown: req.GuardedRemoteCleanup})
 }
 
-func (b *backend) releaseLocked(ctx context.Context, r *record, req releaseRequest) error {
+// verifyRelease changes nothing, so cleanup --dry-run reports the same refusals
+// as a removal.
+func (b *backend) verifyRelease(ctx context.Context, r record, req releaseRequest) error {
 	if r.MachineID == "" {
-		if b.cloneMayRun(*r) {
-			return core.Exit(5, "BoxCraft clone for lease %s may still be running; retry after %s", r.LeaseID, cloneDeadline(*r).Format(time.RFC3339))
+		if b.cloneMayRun(r) {
+			return core.Exit(5, "BoxCraft clone for lease %s may still be running; retry after %s", r.LeaseID, cloneDeadline(r).Format(time.RFC3339))
 		}
-		if err := b.requireNoCloneRemains(ctx, *r); err != nil {
+		if err := b.requireNoCloneRemains(ctx, r); err != nil {
+			return err
+		}
+	} else {
+		machines, err := b.machines(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := ownedMachine(r, machines); err != nil {
 			return err
 		}
 	}
-	if req.claimExists {
-		if !b.claimMatches(req.claim, *r) {
-			return core.Exit(4, "BoxCraft lease %s does not match its claim; refusing release", r.LeaseID)
-		}
-		if err := core.AuthorizeCheckpointRelease(req.claim, req.checkpointID); err != nil {
-			return err
-		}
+	if !req.claimExists {
+		return nil
+	}
+	if !b.claimMatches(req.claim, r) {
+		return core.Exit(4, "BoxCraft lease %s does not match its claim; refusing release", r.LeaseID)
+	}
+	return core.AuthorizeCheckpointRelease(req.claim, req.checkpointID)
+}
+
+func (b *backend) releaseLocked(ctx context.Context, r *record, req releaseRequest) error {
+	if err := b.verifyRelease(ctx, *r, req); err != nil {
+		return err
 	}
 	if err := core.CleanupLeaseClaimIfUnchangedAfterContext(ctx, r.LeaseID, req.claim, req.claimExists, func() error {
 		return b.destroy(ctx, r, req.teardown)
@@ -225,7 +240,11 @@ func (b *backend) cleanupLease(ctx context.Context, r record, dryRun bool) error
 		b.skipCleanup(current, reason)
 		return nil
 	}
+	release := releaseRequest{claim: claim, claimExists: exists}
 	if dryRun {
+		if err := b.verifyRelease(ctx, current, release); err != nil {
+			return err
+		}
 		fmt.Fprintf(b.rt.Stderr, "would remove BoxCraft lease=%s machine=%s reason=%s\n", current.LeaseID, core.Blank(current.MachineID, "unresolved"), reason)
 		return nil
 	}
@@ -234,7 +253,7 @@ func (b *backend) cleanupLease(ctx context.Context, r record, dryRun bool) error
 		return err
 	}
 	defer unlockLibrary()
-	if err := b.releaseLocked(ctx, &current, releaseRequest{claim: claim, claimExists: exists}); err != nil {
+	if err := b.releaseLocked(ctx, &current, release); err != nil {
 		return err
 	}
 	fmt.Fprintf(b.rt.Stderr, "removed BoxCraft lease=%s machine=%s reason=%s\n", current.LeaseID, core.Blank(current.MachineID, "none"), reason)

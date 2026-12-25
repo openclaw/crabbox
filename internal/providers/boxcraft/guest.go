@@ -13,7 +13,7 @@ import (
 
 const guestPollInterval = 500 * time.Millisecond
 
-const guestReadyCheck = `test "$(uname -s)" = Linux && command -v bash >/dev/null && command -v git >/dev/null && command -v rsync >/dev/null && command -v tar >/dev/null`
+const guestReadyCheck = `test "$(uname -sm)" = "Linux x86_64" && command -v bash >/dev/null && command -v git >/dev/null && command -v rsync >/dev/null && command -v tar >/dev/null`
 
 // A clone starts with the template's SSH host keys and machine ID. Journald
 // restarts because it stores logs under the machine ID it read at boot.

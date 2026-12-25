@@ -13,6 +13,7 @@ import (
 	"time"
 
 	core "github.com/openclaw/crabbox/internal/cli"
+	"github.com/openclaw/crabbox/internal/testutil"
 )
 
 func TestLeaseLifecycle(t *testing.T) {
@@ -116,6 +117,8 @@ func TestAcquireRefusesBeforeCloning(t *testing.T) {
 		"template with a data disk": func(f *fixture) {
 			f.fake.find(templateID).DataDisks = []machineDataDisk{{ID: otherID}}
 		},
+		"32-bit template":    func(f *fixture) { f.fake.find(templateID).Disk = &machineDisk{Architecture: "x86"} },
+		"relative key":       func(f *fixture) { f.cfg.BoxCraft.SSHKey = "backend_test.go" },
 		"encrypted template": func(f *fixture) { f.fake.find(templateID).encrypted = true },
 		"missing CLI":        func(f *fixture) { f.cfg.BoxCraft.CLIPath = "missing-cli" },
 		"missing key":        func(f *fixture) { f.cfg.BoxCraft.SSHKey = "/nonexistent" },
@@ -343,8 +346,10 @@ func (f fixture) requireUnresolved(t *testing.T, r record, mention string) {
 	if err := f.stop(t, r.LeaseID); err == nil || !strings.Contains(err.Error(), mention) {
 		t.Fatalf("stop err=%v, want a refusal naming %s", err, mention)
 	}
-	if err := f.Cleanup(t.Context(), core.CleanupRequest{}); err == nil || !strings.Contains(err.Error(), mention) {
-		t.Fatalf("cleanup err=%v, want a refusal naming %s", err, mention)
+	for _, dryRun := range []bool{true, false} {
+		if err := f.Cleanup(t.Context(), core.CleanupRequest{DryRun: dryRun}); err == nil || !strings.Contains(err.Error(), mention) {
+			t.Fatalf("cleanup dryRun=%t err=%v, want a refusal naming %s", dryRun, err, mention)
+		}
 	}
 	for _, verb := range []string{"edit", "suspend", "power", "remove", "kept-disks --delete"} {
 		if f.fake.called(verb) != 0 {
@@ -620,6 +625,8 @@ func TestDoctor(t *testing.T) {
 		"QEMU without VNC": {change: func(f *fixture) { f.fake.qemuErr = "-vnc: invalid option" }, failed: "qemu"},
 		"running template": {change: func(f *fixture) { f.fake.find(templateID).state = "running" }, failed: "template"},
 		"data disk":        {change: func(f *fixture) { f.fake.find(templateID).DataDisks = []machineDataDisk{{ID: otherID}} }, failed: "template"},
+		"32-bit disk":      {change: func(f *fixture) { f.fake.find(templateID).Disk = &machineDisk{Architecture: "x86"} }, failed: "template"},
+		"relative key":     {change: func(f *fixture) { f.cfg.BoxCraft.SSHKey = "backend_test.go" }, failed: "ssh-key"},
 		"encrypted disk":   {change: func(f *fixture) { f.fake.find(templateID).encrypted = true }, failed: "template"},
 		"missing template": {change: func(f *fixture) { f.fake.machines = f.fake.machines[1:] }, failed: "template"},
 		"missing library":  {change: func(f *fixture) { f.cfg.BoxCraft.Library += "x"; f.fake.library += "x" }, failed: "template"},
@@ -664,13 +671,16 @@ func TestParseGuestIdentityRejectsUnexpectedOutput(t *testing.T) {
 
 func TestConfigureRejectsUnsupportedInputs(t *testing.T) {
 	for name, change := range map[string]func(*core.Config){
-		"relative library": func(c *core.Config) { c.BoxCraft.Library = "library.json" },
-		"no library":       func(c *core.Config) { c.BoxCraft.Library = "" },
-		"windows":          func(c *core.Config) { c.TargetOS = core.TargetWindows },
-		"desktop":          func(c *core.Config) { c.Desktop = true },
-		"user":             func(c *core.Config) { c.BoxCraft.User = "-oProxyCommand=x" },
-		"root work root":   func(c *core.Config) { c.BoxCraft.WorkRoot = "/tmp/.." },
-		"tailscale":        func(c *core.Config) { c.Tailscale.Enabled = true },
+		"relative library":                func(c *core.Config) { c.BoxCraft.Library = "library.json" },
+		"no library":                      func(c *core.Config) { c.BoxCraft.Library = "" },
+		"windows":                         func(c *core.Config) { c.TargetOS = core.TargetWindows },
+		"desktop":                         func(c *core.Config) { c.Desktop = true },
+		"user":                            func(c *core.Config) { c.BoxCraft.User = "-oProxyCommand=x" },
+		"root work root":                  func(c *core.Config) { c.BoxCraft.WorkRoot = "/tmp/.." },
+		"tailscale":                       func(c *core.Config) { c.Tailscale.Enabled = true },
+		"CLI in the working directory":    func(c *core.Config) { c.BoxCraft.CLIPath = "./boxcraft-cli" },
+		"CLI below the working directory": func(c *core.Config) { c.BoxCraft.CLIPath = "bin/boxcraft-cli" },
+		"empty CLI":                       func(c *core.Config) { c.BoxCraft.CLIPath = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := core.BaseConfig()
@@ -687,41 +697,34 @@ func TestConfigureRejectsUnsupportedInputs(t *testing.T) {
 	}
 }
 
-func TestRecordedKeyPathDoesNotDependOnWorkingDirectory(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+func TestConfigureExpandsHomePaths(t *testing.T) {
+	home := testutil.IsolateUserDirs(t).Home
+	cfg := core.BaseConfig()
+	cfg.BoxCraft.Library, cfg.BoxCraft.CLIPath, cfg.BoxCraft.SSHKey = "~/library.json", "~/bin/boxcraft-cli", "~/key"
+	configured, err := (Provider{}).Configure(cfg, core.Runtime{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "key"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	got := configured.(*backend).cfg.BoxCraft
+	if got.Library != filepath.Join(home, "library.json") || got.CLIPath != filepath.Join(home, "bin/boxcraft-cli") || got.SSHKey != filepath.Join(home, "key") {
+		t.Fatalf("paths=%+v", got)
 	}
-	for name, set := range map[string]func(*core.Config){
-		"dedicated": func(c *core.Config) { c.BoxCraft.SSHKey = "key" },
-		"shared":    func(c *core.Config) { c.SSHKey = "./key" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			t.Chdir(root)
-			cfg := f.cfg
-			cfg.BoxCraft.SSHKey = ""
-			set(&cfg)
-			configured, err := (Provider{}).Configure(cfg, f.rt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b := configured.(*backend)
-			b.hostOS, b.hostArch = f.hostOS, f.hostArch
-			f.backend = b
-			lease := f.acquire(t, "", true)
-			t.Chdir(filepath.Join(root, "sub"))
-			reused, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, Repo: f.repo})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Stat(reused.SSH.Key); err != nil || !filepath.IsAbs(reused.SSH.Key) {
-				t.Fatalf("reused key %q: %v", reused.SSH.Key, err)
-			}
-		})
+}
+
+func TestDryRunReportsConflictingMachine(t *testing.T) {
+	f := newFixture(t)
+	var log bytes.Buffer
+	f.rt.Stderr = &log
+	lease := f.acquire(t, "", true)
+	f.clock.now = f.clock.now.Add(365 * 24 * time.Hour)
+	f.fake.find(lease.Server.CloudID).Config.Name = "renamed"
+	for _, dryRun := range []bool{true, false} {
+		if err := f.Cleanup(t.Context(), core.CleanupRequest{DryRun: dryRun}); err == nil || strings.Contains(log.String(), "would remove") {
+			t.Fatalf("cleanup dryRun=%t err=%v log=%s", dryRun, err, log.String())
+		}
+	}
+	if f.fake.called("power") != 0 || len(f.fake.machines) != 3 {
+		t.Fatalf("calls=%q", f.fake.calls)
 	}
 }
 

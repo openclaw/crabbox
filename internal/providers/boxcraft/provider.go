@@ -87,6 +87,9 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 		return nil, core.Exit(2, "boxcraft.library must be the absolute path of a dedicated BoxCraft library file")
 	}
 	settings.CLIPath = core.ExpandUserPath(settings.CLIPath)
+	if !filepath.IsAbs(settings.CLIPath) && (settings.CLIPath == "" || strings.ContainsAny(settings.CLIPath, `/\`)) {
+		return nil, core.Exit(2, "boxcraft.cliPath must be an absolute path or a command name found on PATH, not %q", settings.CLIPath)
+	}
 	settings.Template = strings.ToLower(settings.Template)
 	if !validPOSIXUser.MatchString(settings.User) {
 		return nil, core.Exit(2, "boxcraft.user %q is not a valid POSIX account name", settings.User)
@@ -95,11 +98,7 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	if !path.IsAbs(settings.WorkRoot) || settings.WorkRoot == "/" {
 		return nil, core.Exit(2, "boxcraft.workRoot must be an absolute guest directory below /")
 	}
-	key, err := templateKey(cfg)
-	if err != nil {
-		return nil, err
-	}
-	settings.SSHKey = key
+	settings.SSHKey = templateKey(cfg)
 	cfg.Provider = providerName
 	cfg.TargetOS = core.TargetLinux
 	cfg.BoxCraft = settings
@@ -110,15 +109,12 @@ func (p Provider) Configure(cfg core.Config, rt core.Runtime) (core.Backend, err
 	return &backend{cfg: cfg, rt: rt, hostOS: runtime.GOOS, hostArch: runtime.GOARCH}, nil
 }
 
-func templateKey(cfg core.Config) (string, error) {
+func templateKey(cfg core.Config) string {
 	key := cfg.BoxCraft.SSHKey
 	if key == "" && !core.IsSSHKeyFromRepository(&cfg) {
 		key = cfg.SSHKey
 	}
-	if key == "" {
-		return "", nil
-	}
-	return filepath.Abs(core.ExpandUserPath(key))
+	return core.ExpandUserPath(key)
 }
 
 func (Provider) ConfigShowSection(cfg core.Config) core.ProviderConfigShowSection {
