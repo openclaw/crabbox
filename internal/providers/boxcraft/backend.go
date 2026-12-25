@@ -380,9 +380,14 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 		return empty, err
 	}
 	core.SetServerLeaseClaimSnapshot(&lease.Server, claim, exists)
-	if req.ReleaseOnly {
+	if req.ReleaseOnly || status != stateReady {
 		lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
+	}
+	if req.ReleaseOnly || req.StatusOnly && status != stateReady {
 		return lease, nil
+	}
+	if status != stateReady {
+		return empty, core.Exit(5, "BoxCraft lease %s is not running (state=%s); stop it and acquire a new one", r.LeaseID, status)
 	}
 	if req.NoLocalStateMutations {
 		if err := core.ObserveLeaseSSHTrust(&lease.SSH, r.LeaseID); errors.Is(err, os.ErrNotExist) {
@@ -397,9 +402,6 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 	}
 	if req.StatusOnly {
 		return lease, nil
-	}
-	if status != stateReady {
-		return empty, core.Exit(5, "BoxCraft lease %s is not running (state=%s); stop it and acquire a new one", r.LeaseID, status)
 	}
 	if !exists || !b.claimMatches(claim, r) {
 		return empty, core.Exit(4, "BoxCraft lease %s has no matching local claim; stop it and acquire a new one", r.LeaseID)
@@ -456,9 +458,22 @@ func (b *backend) Touch(ctx context.Context, req core.TouchRequest) (core.Server
 	defer unlock()
 	updated, err := shared.CommitClaimTouch(ctx, req, shared.ClaimTouchPolicy{
 		Provider: providerName,
-		Authorize: func(_ context.Context, lease core.LeaseTarget, claim core.LeaseClaim) error {
-			if r.State != stateReady || lease.Server.CloudID != r.MachineID || !b.claimMatches(claim, r) {
+		Authorize: func(ctx context.Context, lease core.LeaseTarget, claim core.LeaseClaim) error {
+			if lease.Server.CloudID != r.MachineID || !b.claimMatches(claim, r) {
 				return core.Exit(4, "BoxCraft lease %s does not match its claim; refusing touch", r.LeaseID)
+			}
+			status := lease.Server.Status
+			if status == stateReady {
+				machines, err := b.machines(ctx)
+				if err != nil {
+					return err
+				}
+				if status, err = b.observe(ctx, r, machines); err != nil {
+					return err
+				}
+			}
+			if status != stateReady {
+				return core.Exit(5, "BoxCraft lease %s is not running (state=%s); refusing touch", r.LeaseID, core.Blank(status, "unknown"))
 			}
 			return shared.AuthorizeClaimActivity(claim)
 		},

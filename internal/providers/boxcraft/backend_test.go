@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -80,19 +81,50 @@ func TestReadOnlyResolveReportsLiveStateWithPinnedTrust(t *testing.T) {
 	if lease.SSH.KnownHostsFile != acquired.SSH.KnownHostsFile || lease.SSH.HostKeyAlias != acquired.SSH.HostKeyAlias || lease.SSH.HostKeyAlias == "" {
 		t.Fatalf("read-only target %+v does not use the lease's trust %+v", lease.SSH, acquired.SSH)
 	}
-	f.fake.find(acquired.Server.CloudID).state = "off"
-	if lease := observe(); lease.Server.Status != "off" || lease.Server.Labels["state"] != "off" {
-		t.Fatalf("powered-off machine reported as %+v", lease.Server)
-	}
-	f.fake.machines = f.fake.machines[:2]
-	if lease := observe(); lease.Server.Labels["state"] != "missing" {
-		t.Fatalf("missing machine reported as %+v", lease.Server)
-	}
 	if err := os.RemoveAll(filepath.Dir(acquired.SSH.KnownHostsFile)); err != nil {
 		t.Fatal(err)
 	}
 	if lease := observe(); lease.SSH.Host != "" {
 		t.Fatalf("read-only target %+v has an address without pinned trust", lease.SSH)
+	}
+}
+
+func TestLeaseWithoutItsRunningMachineIsNeitherReachableNorRenewed(t *testing.T) {
+	for want, change := range map[string]func(*fixture, *fakeMachine){
+		"conflict":       func(_ *fixture, m *fakeMachine) { m.Config.Name = "renamed" },
+		"off":            func(_ *fixture, m *fakeMachine) { m.state = "off" },
+		stateInterrupted: func(_ *fixture, m *fakeMachine) { m.state = stateInterrupted },
+		"missing":        func(f *fixture, _ *fakeMachine) { f.fake.machines = f.fake.machines[:2] },
+	} {
+		t.Run(want, func(t *testing.T) {
+			f := newFixture(t)
+			lease := f.acquire(t, "", true)
+			change(&f, f.fake.find(lease.Server.CloudID))
+			before, _, err := core.ReadLeaseClaimWithPresence(lease.LeaseID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.clock.now = f.clock.now.Add(time.Minute)
+			for _, readOnly := range []bool{true, false} {
+				seen, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, StatusOnly: true, NoLocalStateMutations: readOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if seen.Server.Status != want || seen.Server.Labels["state"] != want || seen.SSH.Host != "" || seen.SSH.Port != "" {
+					t.Fatalf("status readOnly=%t server=%+v ssh=%+v, want state %s and no address", readOnly, seen.Server, seen.SSH, want)
+				}
+				if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: seen, State: "running"}); err == nil {
+					t.Fatal("renewed a lease whose machine is not running under its identity")
+				}
+				if _, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, NoLocalStateMutations: readOnly}); err == nil {
+					t.Fatalf("resolved a connection to a lease in state %s", want)
+				}
+			}
+			after, _, err := core.ReadLeaseClaimWithPresence(lease.LeaseID)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("claim changed from %+v to %+v (err=%v)", before, after, err)
+			}
+		})
 	}
 }
 
@@ -752,4 +784,80 @@ func TestStopRemovesMachineWhenSSHPinCannotBeInstalled(t *testing.T) {
 		t.Fatalf("records=%v machines=%d log=%s", records, len(f.fake.machines), log.String())
 	}
 	f.requireUntouched(t)
+}
+
+func TestTouchChecksBothTheObservedAndTheCurrentMachine(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	m := f.fake.find(lease.Server.CloudID)
+	status := func() core.LeaseTarget {
+		t.Helper()
+		seen, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, StatusOnly: true, NoLocalStateMutations: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen
+	}
+	ready := status()
+	name := m.Config.Name
+	m.Config.Name = "renamed"
+	if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: ready, State: "ready"}); err == nil {
+		t.Fatal("renewed a lease whose machine was renamed after it was observed")
+	}
+	conflict := status()
+	m.Config.Name = name
+	if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: conflict, State: "conflict"}); err == nil {
+		t.Fatal("renewed a lease from an observation that showed a conflict")
+	}
+	current := status()
+	if current.Server.Labels["state"] != stateReady {
+		t.Fatalf("restored machine reported as %+v", current.Server)
+	}
+	if _, err := f.Touch(t.Context(), core.TouchRequest{Lease: current, State: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeptFolderWithoutProvenOwnershipIsRefused(t *testing.T) {
+	renamed := "renamed"
+	for name, saved := range map[string]*string{"another name": &renamed, "no name": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			var log bytes.Buffer
+			f.rt.Stderr = &log
+			lease := f.acquire(t, "", true)
+			f.clock.now = f.clock.now.Add(365 * 24 * time.Hour)
+			f.fake.machines = f.fake.machines[:2]
+			f.fake.kept = []keptFolder{{ID: lease.Server.CloudID, Name: saved}}
+			for _, dryRun := range []bool{true, false} {
+				if err := f.Cleanup(t.Context(), core.CleanupRequest{DryRun: dryRun}); err == nil || !strings.Contains(err.Error(), "cannot confirm") || strings.Contains(log.String(), "would remove") {
+					t.Fatalf("cleanup dryRun=%t err=%v log=%s", dryRun, err, log.String())
+				}
+			}
+			if err := f.stop(t, lease.LeaseID); err == nil || len(f.fake.kept) != 1 {
+				t.Fatalf("stop err=%v kept=%v", err, f.fake.kept)
+			}
+			f.onlyRecord(t)
+			f.fake.kept = nil
+			f.requireRetired(t, record{LeaseID: lease.LeaseID})
+		})
+	}
+}
+
+func TestStopFinishesRemovalThatLostTheSavedName(t *testing.T) {
+	f := newFixture(t)
+	lease := f.acquire(t, "", true)
+	f.fake.keepDisk = true
+	f.fake.before["kept-disks"] = func() error { return errors.New("library busy") }
+	if err := f.stop(t, lease.LeaseID); err == nil {
+		t.Fatal("stop reported success with the disk still present")
+	}
+	delete(f.fake.before, "kept-disks")
+	f.fake.kept[0].Name = nil
+	if err := f.stop(t, lease.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 || len(f.fake.kept) != 0 {
+		t.Fatalf("records=%v kept=%v", records, f.fake.kept)
+	}
 }

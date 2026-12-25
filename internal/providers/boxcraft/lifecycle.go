@@ -63,8 +63,14 @@ func (b *backend) verifyRelease(ctx context.Context, r record, req releaseReques
 		if err != nil {
 			return err
 		}
-		if _, err := ownedMachine(r, machines); err != nil {
+		owned, err := ownedMachine(r, machines)
+		if err != nil {
 			return err
+		}
+		if owned == nil {
+			if _, err := b.ownsKeptFolder(ctx, r); err != nil {
+				return err
+			}
 		}
 	}
 	if !req.claimExists {
@@ -183,15 +189,31 @@ func (b *backend) destroy(ctx context.Context, r *record, teardown func(context.
 	return nil
 }
 
+// boxcraft-cli remove saves the machine's name in a folder it keeps, but only on a
+// best-effort basis, so a nameless folder counts as owned only once Crabbox itself
+// began the removal:
+// https://github.com/storytold/boxcraft/blob/a296a6abb796e333ca1233fda41bb17fed84f96b/crates/engine/src/storage.rs
+func (b *backend) ownsKeptFolder(ctx context.Context, r record) (bool, error) {
+	folder, found, err := b.keptFolder(ctx, r.MachineID)
+	if err != nil || !found {
+		return false, err
+	}
+	name := "no saved name"
+	if folder.Name != nil {
+		name = fmt.Sprintf("the name %q", *folder.Name)
+	}
+	if folder.Name != nil && *folder.Name == r.OwnedName || folder.Name == nil && r.State == stateDeleting {
+		return true, nil
+	}
+	return false, core.Exit(5, "BoxCraft kept folder %s has %s, so Crabbox cannot confirm that it belongs to lease %s; inspect it, delete it with boxcraft-cli --library %s kept-disks --delete %s --confirm if you no longer need it, then stop the lease again", r.MachineID, name, r.LeaseID, core.ShellQuote(b.cfg.BoxCraft.Library), r.MachineID)
+}
+
 // boxcraft-cli remove exits 0 when it dropped the definition but could not
 // delete the machine's files.
 func (b *backend) deleteKeptFolder(ctx context.Context, r record) error {
-	folder, found, err := b.keptFolder(ctx, r.MachineID)
-	if err != nil || !found {
+	owned, err := b.ownsKeptFolder(ctx, r)
+	if err != nil || !owned {
 		return err
-	}
-	if folder.Name != nil && *folder.Name != r.OwnedName {
-		return core.Exit(5, "BoxCraft kept folder %s belongs to %q, not lease %s", r.MachineID, *folder.Name, r.LeaseID)
 	}
 	return b.box(ctx, nil, boxCommand{args: []string{"kept-disks", "--delete", r.MachineID, "--confirm"}, ownGroup: true})
 }

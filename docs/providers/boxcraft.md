@@ -160,8 +160,17 @@ copy ends, so the new machine is always recorded.
 `stop` and `cleanup` delete a machine only when its UUID and its random name both
 match the lease's record, and the local claim is unchanged. The UUID comes only
 from the reply to Crabbox's own clone command. If either differs,
-`list` shows `conflict` and deletion is refused. Renaming a leased machine in
-BoxCraft has this effect; rename it back and retry.
+`list` and `status` show `conflict` and deletion is refused. Renaming a leased
+machine in BoxCraft has this effect; rename it back and retry.
+
+The same check applies to a disk that BoxCraft kept after someone removed the
+machine's definition. `stop` and `cleanup` delete it only if the name BoxCraft
+saved with it matches too, or if Crabbox had already begun removing that machine.
+
+Unless the machine is running under its recorded UUID and name, `status` reports
+the state it found, such as `conflict`, `off` or `missing`, with no SSH address and
+`ready=false`. Nothing renews the lease in that state: `heartbeat` fails, and
+`status --wait` warns and leaves the claim unchanged.
 
 If acquisition fails after the clone exists, the lease stays in `crabbox list`
 with the state `recovery` so you can inspect the machine. Remove it with
