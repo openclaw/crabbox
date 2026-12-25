@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -406,7 +407,7 @@ func TestRunTerminalOutcomeAndRetention(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			t.Setenv("TMPDIR", t.TempDir())
-			repo := filepath.Join(home, "repo")
+			repo := filepath.Join(home, "work tree")
 			if err := os.Mkdir(repo, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -427,9 +428,12 @@ func TestRunTerminalOutcomeAndRetention(t *testing.T) {
 							return core.LocalCommandResult{ExitCode: 5, Stderr: cleanupCause.Error()}, cleanupCause, true
 						}
 					case "run":
-						// Readiness also uses machine run, but only the workload has cwd.
-						if !strings.Contains(strings.Join(req.Args, " "), " --cwd ") {
+						cwd := slices.Index(req.Args, "--cwd")
+						if cwd < 0 {
 							break
+						}
+						if cwd+1 >= len(req.Args) || req.Args[cwd+1] != repo {
+							t.Fatalf("machine run arguments %q do not pass --cwd %q", req.Args, repo)
 						}
 						commands++
 						for i, arg := range req.Args {
