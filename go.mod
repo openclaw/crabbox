@@ -10,15 +10,15 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/alecthomas/kong v1.17.0
 	github.com/alibaba/OpenSandbox/sdks/sandbox/go v1.3.0
-	github.com/aws/aws-sdk-go-v2 v1.49.0
+	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.26
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
-	github.com/aws/aws-sdk-go-v2/service/ec2 v1.352.0
+	github.com/aws/aws-sdk-go-v2/service/ec2 v1.356.1
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.13.3
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.43.15
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.84.3
 	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0
-	github.com/aws/smithy-go v1.28.13
+	github.com/aws/smithy-go v1.31.2
 	github.com/containernetworking/cni v1.3.1
 	github.com/creack/pty v1.1.24
 	github.com/daytona/clients/api-client-go v0.238.0
@@ -90,12 +90,12 @@ require (
 	github.com/apex/log v1.9.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.28 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.31 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.14 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.13 // indirect
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1 // indirect
 	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
