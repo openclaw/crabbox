@@ -14,9 +14,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.2
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.356.1
-	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.13.3
+	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.15.2
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.45.2
-	github.com/aws/aws-sdk-go-v2/service/ssm v1.84.3
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
 	github.com/aws/smithy-go v1.31.2
 	github.com/containernetworking/cni v1.3.1
