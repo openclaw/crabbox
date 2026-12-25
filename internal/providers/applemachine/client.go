@@ -22,8 +22,6 @@ type machine struct {
 }
 
 func (b *backend) command(ctx context.Context, args []string, dir string) (core.LocalCommandResult, error) {
-	// Keep native diagnostics without the runner's cancel-on-overflow capture:
-	// arbitrarily large workload streams must still reach their writers once.
 	const diagnosticLimit = 16 << 10
 	stdout, stderr := prefixbuffer.NewLimited(diagnosticLimit), prefixbuffer.NewLimited(diagnosticLimit)
 	stream := func(writer io.Writer, capture *prefixbuffer.Buffer) io.Writer {
@@ -107,7 +105,6 @@ func (b *backend) removeMachine(ctx context.Context, name string) error {
 	return nil
 }
 
-// Control responses are private, bounded, and never accepted after a partial failure.
 func (b *backend) control(ctx context.Context, args []string) (core.LocalCommandResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

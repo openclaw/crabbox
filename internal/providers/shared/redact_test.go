@@ -93,7 +93,6 @@ func TestErrorWithMessageDoesNotOwnInnerExitOrClassification(t *testing.T) {
 		if !core.AsExitError(wrapped, &selected) || selected != inner {
 			t.Fatalf("inner selection changed: %+v", selected)
 		}
-		// This is the selection used by main; a presentation wrapper is not a safe-display boundary.
 		if selected.Message != "inner diagnostic" || wrapped.Error() != "outer presentation" {
 			t.Fatal("display boundaries conflated")
 		}

@@ -18,7 +18,6 @@ import (
 
 const machineOwnershipFile = ".crabbox-owner"
 
-// Query the daemon: the calling process's CONTAINER_APP_ROOT can point elsewhere.
 func (b *backend) storageRoot(ctx context.Context) (string, error) {
 	result, err := b.control(ctx, []string{"system", "status", "--format", "json"})
 	if err != nil {
@@ -34,7 +33,6 @@ func (b *backend) storageRoot(ctx context.Context) (string, error) {
 	if err := json.Unmarshal([]byte(result.Stdout), &health); err != nil {
 		return "", fmt.Errorf("decode Apple container daemon status: %w", err)
 	}
-	// Apple Container 1.0 emits appRoot at the top level; newer versions use paths.
 	appRoot := health.AppRoot
 	if health.Paths != nil {
 		appRoot = health.Paths.AppRoot
@@ -196,8 +194,6 @@ func (b *backend) verifyMachineIdentity(ctx context.Context, claim core.LeaseCla
 }
 
 func (b *backend) deleteBoundMachine(ctx context.Context, claim core.LeaseClaim) error {
-	// A prior delete may have succeeded before confirmation failed. Absence can
-	// retire the unchanged claim, but must never authorize another name-only rm.
 	present, err := b.boundMachinePresent(ctx, claim)
 	if err != nil || !present {
 		return err
@@ -238,7 +234,6 @@ func (b *backend) boundMachinePresent(ctx context.Context, claim core.LeaseClaim
 			return true, nil
 		}
 	}
-	// Inventory alone cannot prove persistent storage was removed.
 	path := filepath.Join(root, "plugin-state", "machine-apiserver", "machines", claim.CloudID)
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		return false, fmt.Errorf("Apple Machine %q storage absence is unconfirmed: %v", claim.CloudID, err)

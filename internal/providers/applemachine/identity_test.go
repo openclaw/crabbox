@@ -820,14 +820,32 @@ func TestControlRejectsPartialOrInvalidInspection(t *testing.T) {
 			t.Fatalf("accepted %q", output)
 		}
 	}
-	for _, result := range []core.LocalCommandResult{{ExitCode: 1, Stdout: `[{"id":"crabbox-test","status":"running"}]`}, {Stdout: strings.Repeat("x", 1024*1024+1)}} {
+	const valid = `[{"id":"crabbox-test","status":"running"}]`
+	atLimit := valid + strings.Repeat(" ", (1<<20)-len(valid))
+	overLimit := atLimit + " "
+	for _, result := range []core.LocalCommandResult{
+		{ExitCode: 1, Stdout: valid},
+		{Stdout: overLimit},
+		{Stdout: valid, Stderr: overLimit},
+	} {
 		runner := &recordingRunner{fallback: result}
 		if _, err := testBackend(runner).inspectMachine(t.Context(), "crabbox-test"); err == nil {
-			t.Fatal("accepted failed/oversized response")
+			t.Fatalf("accepted exit %d with %d stdout bytes and %d stderr bytes", result.ExitCode, len(result.Stdout), len(result.Stderr))
 		}
 		if runner.requests[0].MaxCapturedOutputBytes == 0 {
 			t.Fatal("unbounded control capture")
 		}
+	}
+
+	runner := &recordingRunner{fallback: core.LocalCommandResult{Stdout: atLimit, Stderr: atLimit}}
+	b := testBackend(runner)
+	var stdout, stderr strings.Builder
+	b.rt.Stdout, b.rt.Stderr = &stdout, &stderr
+	if _, err := b.inspectMachine(t.Context(), "crabbox-test"); err != nil {
+		t.Fatalf("inspect response at the capture limit: %v", err)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("inspection forwarded %d stdout bytes and %d stderr bytes", stdout.Len(), stderr.Len())
 	}
 }
 

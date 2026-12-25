@@ -8,7 +8,6 @@ import (
 )
 
 func TestRejectServiceRunOptions(t *testing.T) {
-	// Each rejection also enables every later guard, pinning the full precedence.
 	for _, tc := range []struct {
 		name string
 		req  core.RunRequest
