@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -448,9 +449,8 @@ func TestGCPGetServerCancellationReachesHTTPTransport(t *testing.T) {
 }
 
 func TestGCPListCrabboxServersAggregatesZones(t *testing.T) {
-	var gotPath string
-	var gotFilter string
-	var gotPartialSuccess string
+	var wantComplete atomic.Bool
+	var retriedPage atomic.Bool
 	fallbackLeaseID := "cbx_333333333333"
 	fallbackSlug := "fallback-zone"
 	fallbackName := LeaseProviderName(fallbackLeaseID, fallbackSlug)
@@ -458,63 +458,79 @@ func TestGCPListCrabboxServersAggregatesZones(t *testing.T) {
 	otherSlug := "other-zone"
 	otherName := LeaseProviderName(otherLeaseID, otherSlug)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotFilter = r.URL.Query().Get("filter")
-		gotPartialSuccess = r.URL.Query().Get("returnPartialSuccess")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"items": map[string]any{
-				"zones/europe-west2-b": map[string]any{
-					"instances": []map[string]any{{
-						"name":   fallbackName,
-						"status": "RUNNING",
-						"labels": map[string]string{
-							"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
-							"lease": fallbackLeaseID, "slug": fallbackSlug,
-						},
-						"networkInterfaces": []map[string]any{{
-							"accessConfigs": []map[string]string{{"natIP": "203.0.113.33"}},
-						}},
-					}, {
-						"name":   "crabbox-forged",
-						"status": "RUNNING",
-						"labels": map[string]string{
-							"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
-							"lease": "cbx_555555555555", "slug": "forged",
-						},
+		if r.URL.Path != "/compute/v1/projects/project/aggregated/instances" {
+			t.Errorf("path=%q", r.URL.Path)
+		}
+		query := r.URL.Query()
+		if query.Get("filter") != "labels.crabbox = true" || query.Get("returnPartialSuccess") != strconv.FormatBool(!wantComplete.Load()) {
+			t.Errorf("filter=%q returnPartialSuccess=%q", query.Get("filter"), query.Get("returnPartialSuccess"))
+		}
+		items := map[string]any{
+			"zones/europe-west2-b": map[string]any{
+				"instances": []map[string]any{{
+					"name":   fallbackName,
+					"status": "RUNNING",
+					"labels": map[string]string{
+						"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
+						"lease": fallbackLeaseID, "slug": fallbackSlug,
+					},
+					"networkInterfaces": []map[string]any{{
+						"accessConfigs": []map[string]string{{"natIP": "203.0.113.33"}},
 					}},
-				},
-				"zones/us-central1-a": map[string]any{
-					"instances": []map[string]any{{
-						"name":   otherName,
-						"status": "RUNNING",
-						"labels": map[string]string{
-							"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
-							"lease": otherLeaseID, "slug": otherSlug,
-						},
-					}},
-				},
+				}, {
+					"name":   "crabbox-forged",
+					"status": "RUNNING",
+					"labels": map[string]string{
+						"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
+						"lease": "cbx_555555555555", "slug": "forged",
+					},
+				}},
 			},
-		}); err != nil {
-			t.Fatal(err)
+			"zones/us-central1-a": map[string]any{
+				"instances": []map[string]any{{
+					"name":   otherName,
+					"status": "RUNNING",
+					"labels": map[string]string{
+						"crabbox": "true", "created_by": "crabbox", "provider": "gcp",
+						"lease": otherLeaseID, "slug": otherSlug,
+					},
+				}},
+			},
+		}
+		page := map[string]any{"items": items}
+		switch query.Get("pageToken") {
+		case "":
+			delete(items, "zones/us-central1-a")
+			page["nextPageToken"] = "second-page"
+		case "second-page":
+			if retriedPage.CompareAndSwap(false, true) {
+				http.Error(w, "retry later", http.StatusServiceUnavailable)
+				return
+			}
+			delete(items, "zones/europe-west2-b")
+		default:
+			t.Errorf("unexpected page token %q", query.Get("pageToken"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(page); err != nil {
+			t.Error(err)
 		}
 	}))
 	defer server.Close()
 
-	instances, err := gcpcompute.NewInstancesRESTClient(context.Background(), option.WithoutAuthentication(), option.WithEndpoint(server.URL))
+	var cfg Config
+	cfg.GCP.Project = "project"
+	cfg.GCP.Zone = "europe-west2-a"
+	client, err := newGCPClientWithOptions(t.Context(), cfg, option.WithoutAuthentication(), option.WithEndpoint(server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer instances.Close()
-	client := &GCPClient{Project: "project", Zone: "europe-west2-a", instances: instances}
-	servers, err := client.ListCrabboxServers(context.Background())
+	defer client.instances.Close()
+	defer client.firewalls.Close()
+	servers, err := client.ListCrabboxServers(t.Context())
 	if err != nil {
 		t.Fatal(err)
-	}
-	if gotPath != "/compute/v1/projects/project/aggregated/instances" {
-		t.Fatalf("path=%q", gotPath)
-	}
-	if gotFilter != "labels.crabbox = true" || gotPartialSuccess != "true" {
-		t.Fatalf("filter=%q returnPartialSuccess=%q", gotFilter, gotPartialSuccess)
 	}
 	if len(servers) != 2 {
 		t.Fatalf("servers=%v", servers)
@@ -526,12 +542,13 @@ func TestGCPListCrabboxServersAggregatesZones(t *testing.T) {
 		t.Fatalf("other server=%#v", servers[1])
 	}
 
-	_, err = client.ListCrabboxServersComplete(context.Background())
+	wantComplete.Store(true)
+	complete, err := client.ListCrabboxServersComplete(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotPartialSuccess != "false" {
-		t.Fatalf("complete returnPartialSuccess=%q", gotPartialSuccess)
+	if !retriedPage.Load() || !reflect.DeepEqual(complete, servers) {
+		t.Fatalf("complete inventory differs from the retried partial inventory: %#v", complete)
 	}
 }
 
