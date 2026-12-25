@@ -448,6 +448,49 @@ func TestUnregisteredCloneDiskKeepsRecord(t *testing.T) {
 	}
 }
 
+func TestInterruptedDiskCopyKeepsRecord(t *testing.T) {
+	for name, leave := range map[string]func(*testing.T, *fixture, func()) record{
+		"BoxCraft killed while copying": func(t *testing.T, f *fixture, stage func()) record {
+			f.fake.before["clone"] = func() error { stage(); return errors.New("signal: killed") }
+			if _, err := f.Acquire(t.Context(), core.AcquireRequest{Repo: f.repo}); err == nil {
+				t.Fatal("acquisition succeeded")
+			}
+			return f.onlyRecord(t)
+		},
+		"host stops while copying": func(t *testing.T, f *fixture, stage func()) record {
+			r := interruptedClone(t, *f)
+			stage()
+			f.clock.now = f.clock.now.Add(cloneTimeout)
+			return r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			machines := f.fake.library + ".machines"
+			older, copied := filepath.Join(machines, "allocating-older"), filepath.Join(machines, "allocating-lease")
+			if err := os.MkdirAll(older, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r := leave(t, &f, func() {
+				if err := os.Mkdir(copied, 0o700); err != nil {
+					t.Error(err)
+				}
+			})
+			f.requireUnresolved(t, r, copied)
+			if _, err := os.Stat(copied); err != nil {
+				t.Fatalf("unproven copy was removed: %v", err)
+			}
+			if err := os.Remove(copied); err != nil {
+				t.Fatal(err)
+			}
+			f.requireRetired(t, r)
+			if _, err := os.Stat(older); err != nil {
+				t.Fatalf("unrelated copy was removed: %v", err)
+			}
+		})
+	}
+}
+
 func TestUnresolvedCloneSurvivesFailedInspection(t *testing.T) {
 	for _, verb := range []string{"list", "kept-disks"} {
 		t.Run(verb, func(t *testing.T) {
@@ -680,4 +723,30 @@ func TestRecordedKeyPathDoesNotDependOnWorkingDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStopRemovesMachineWhenSSHPinCannotBeInstalled(t *testing.T) {
+	f := newFixture(t)
+	var log bytes.Buffer
+	f.rt.Stderr = &log
+	lease := f.acquire(t, "", true)
+	if err := os.Remove(lease.SSH.KnownHostsFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lease.SSH.KnownHostsFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := f.Resolve(t.Context(), core.ResolveRequest{ID: lease.LeaseID, ReleaseOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ReleaseLease(t.Context(), core.ReleaseLeaseRequest{Lease: resolved, GuardedRemoteCleanup: func(context.Context, core.LeaseTarget) {
+		t.Error("teardown attempted without a pinned host key")
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := f.records(); len(records) != 0 || len(f.fake.machines) != 2 || !strings.Contains(log.String(), "skipped guest cleanup") {
+		t.Fatalf("records=%v machines=%d log=%s", records, len(f.fake.machines), log.String())
+	}
+	f.requireUntouched(t)
 }

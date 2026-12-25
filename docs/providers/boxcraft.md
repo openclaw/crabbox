@@ -134,8 +134,8 @@ agent, SSH user and tools.
 
 Under a host-wide library lock, Crabbox:
 
-1. records the lease, a random machine name, a loopback port and the UUIDs of the
-   machine folders that `boxcraft-cli kept-disks` already lists;
+1. records the lease, a random machine name, a loopback port and the machine
+   folders and unfinished disk copies that the library already has unregistered;
 2. clones the template under that name and records the clone's UUID;
 3. switches the clone to NAT, adds one `127.0.0.1:PORT -> guest:22` forward and
    starts it.
@@ -173,6 +173,9 @@ copy may still be running. After that both check the library:
 - If a machine has the recorded name, or `kept-disks` lists a folder that was not
   there before the clone and is not saved under another name, they fail, name it
   and keep the record.
+- If `LIBRARY.machines` has an `allocating-*` folder that was not there before the
+  clone, they do the same. BoxCraft builds a disk in such a folder, and one stays
+  behind when BoxCraft is killed during the copy. `kept-disks` does not list it.
 - Otherwise they retire the record.
 
 To settle such a lease, inspect what the error names, remove it with BoxCraft, and
@@ -183,12 +186,17 @@ boxcraft-cli --library LIBRARY remove UUID --delete-files --confirm
 boxcraft-cli --library LIBRARY kept-disks --delete UUID --confirm
 ```
 
-Use the first command for a machine and the second for a folder. `disk UUID
---recover` turns a complete folder back into a machine so you can look inside it.
+Use the first command for a machine and the second for a folder that `kept-disks`
+lists. `disk UUID --recover` turns such a folder back into a machine so you can
+look inside it. Delete an `allocating-*` folder by hand once no BoxCraft process
+uses it.
 
 If QEMU was killed or the host lost power, `list` shows `interrupted` and the lease
 cannot be reused. BoxCraft will not delete such a machine until QEMU has exited
 cleanly, so `stop` and `cleanup` first start it without a network and power it off.
+
+`stop` does not need SSH. If Crabbox cannot pin the guest's host key, it skips its
+cleanup inside the guest with a warning and still deletes the machine.
 
 Leases expire only when something runs `crabbox cleanup --provider boxcraft`;
 BoxCraft enforces no deadline of its own.

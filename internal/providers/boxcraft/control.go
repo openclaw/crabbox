@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -282,6 +284,40 @@ func (b *backend) keptFolders(ctx context.Context) ([]keptFolder, error) {
 		return nil, core.Exit(5, "boxcraft-cli kept-disks returned no list")
 	}
 	return report.KeptDisks, nil
+}
+
+// unfinishedCopies lists the folders in which BoxCraft builds a disk before it
+// publishes it. A killed boxcraft-cli leaves its folder behind, and kept-disks
+// omits it:
+// https://github.com/storytold/boxcraft/blob/a296a6abb796e333ca1233fda41bb17fed84f96b/docs/STORAGE.md
+func (b *backend) unfinishedCopies() ([]string, error) {
+	root := b.cfg.BoxCraft.Library + ".machines"
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	var copies []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "allocating-") {
+			copies = append(copies, filepath.Join(root, entry.Name()))
+		}
+	}
+	return copies, nil
+}
+
+func (b *backend) unregisteredFolders(ctx context.Context) ([]string, error) {
+	kept, err := b.keptFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	folders, err := b.unfinishedCopies()
+	if err != nil {
+		return nil, err
+	}
+	for _, folder := range kept {
+		folders = append(folders, folder.ID)
+	}
+	return folders, nil
 }
 
 func (b *backend) keptFolder(ctx context.Context, id string) (keptFolder, bool, error) {

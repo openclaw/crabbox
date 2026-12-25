@@ -85,8 +85,9 @@ func (b *backend) cloneMayRun(r record) bool {
 }
 
 // requireNoCloneRemains fails while the library holds anything an unconfirmed
-// clone could have left. boxcraft-cli clone publishes the disk folder before it
-// registers the machine, and neither one proves that this lease created it.
+// clone could have left. boxcraft-cli clone builds the disk in one folder,
+// publishes it as another and then registers the machine, and none of these
+// proves that this lease created it.
 func (b *backend) requireNoCloneRemains(ctx context.Context, r record) error {
 	machines, err := b.machines(ctx)
 	if err != nil {
@@ -101,10 +102,19 @@ func (b *backend) requireNoCloneRemains(ctx context.Context, r record) error {
 		return err
 	}
 	for _, folder := range folders {
-		if slices.Contains(r.KeptFolders, folder.ID) || folder.Name != nil && *folder.Name != r.OwnedName {
+		if slices.Contains(r.KnownFolders, folder.ID) || folder.Name != nil && *folder.Name != r.OwnedName {
 			continue
 		}
 		return core.Exit(5, "BoxCraft folder %s appeared after lease %s began cloning and may hold its disk; inspect it with boxcraft-cli --library %s kept-disks, delete it with kept-disks --delete %s --confirm if it is the leftover clone, then stop the lease again", folder.ID, r.LeaseID, library, folder.ID)
+	}
+	copies, err := b.unfinishedCopies()
+	if err != nil {
+		return err
+	}
+	for _, folder := range copies {
+		if !slices.Contains(r.KnownFolders, folder) {
+			return core.Exit(5, "unfinished BoxCraft disk copy %s appeared after lease %s began cloning; if no BoxCraft process is using it and it is the leftover clone, delete that folder, then stop the lease again", folder, r.LeaseID)
+		}
 	}
 	return nil
 }
@@ -127,11 +137,11 @@ func (b *backend) destroy(ctx context.Context, r *record, teardown func(context.
 			return err
 		}
 		if teardown != nil && r.State == stateReady && state == "running" {
-			lease, err := b.connectedTarget(*r, stateReady)
-			if err != nil {
-				return err
+			if lease, err := b.connectedTarget(*r, stateReady); err != nil {
+				fmt.Fprintf(b.rt.Stderr, "warning: skipped guest cleanup for BoxCraft lease=%s: %v\n", r.LeaseID, err)
+			} else {
+				teardown(ctx, lease)
 			}
-			teardown(ctx, lease)
 		}
 		r.State = stateDeleting
 		r.Labels["state"] = stateDeleting

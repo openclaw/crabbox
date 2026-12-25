@@ -169,13 +169,9 @@ func (b *backend) newRecord(ctx context.Context, leaseID string, req core.Acquir
 	if err := b.checkTemplate(ctx, machines); err != nil {
 		return record{}, err
 	}
-	kept, err := b.keptFolders(ctx)
+	known, err := b.unregisteredFolders(ctx)
 	if err != nil {
 		return record{}, err
-	}
-	keptIDs := make([]string, 0, len(kept))
-	for _, folder := range kept {
-		keptIDs = append(keptIDs, folder.ID)
 	}
 	records, err := b.records()
 	if err != nil {
@@ -207,7 +203,7 @@ func (b *backend) newRecord(ctx context.Context, leaseID string, req core.Acquir
 	return record{
 		Version: recordVersion, LeaseID: leaseID, Slug: slug, Library: settings.Library, Template: settings.Template,
 		OwnedName: name, Port: port, User: settings.User, SSHKey: settings.SSHKey, WorkRoot: settings.WorkRoot,
-		KeptFolders: keptIDs, State: stateCloning, Keep: req.Keep, Created: now, Labels: labels,
+		KnownFolders: known, State: stateCloning, Keep: req.Keep, Created: now, Labels: labels,
 	}, nil
 }
 
@@ -377,6 +373,10 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 		return empty, err
 	}
 	core.SetServerLeaseClaimSnapshot(&lease.Server, claim, exists)
+	if req.ReleaseOnly {
+		lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
+		return lease, nil
+	}
 	if req.NoLocalStateMutations {
 		if err := core.ObserveLeaseSSHTrust(&lease.SSH, r.LeaseID); errors.Is(err, os.ErrNotExist) {
 			lease.SSH = core.SSHTarget{TargetOS: core.TargetLinux}
@@ -388,7 +388,7 @@ func (b *backend) Resolve(ctx context.Context, req core.ResolveRequest) (core.Le
 	if err := core.PrepareLeaseSSHTrust(&lease.SSH, r.LeaseID); err != nil {
 		return empty, err
 	}
-	if req.ReleaseOnly || req.StatusOnly {
+	if req.StatusOnly {
 		return lease, nil
 	}
 	if status != stateReady {

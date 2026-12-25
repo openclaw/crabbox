@@ -35,7 +35,7 @@ type record struct {
 	Template       string            `json:"template"`
 	OwnedName      string            `json:"ownedName"`
 	MachineID      string            `json:"machineId,omitempty"`
-	KeptFolders    []string          `json:"keptFolders,omitempty"`
+	KnownFolders   []string          `json:"knownFolders,omitempty"`
 	Port           int               `json:"port"`
 	User           string            `json:"user"`
 	SSHKey         string            `json:"sshKey"`
