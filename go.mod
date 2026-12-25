@@ -37,7 +37,7 @@ require (
 	github.com/sirupsen/logrus v1.10.2
 	github.com/tailscale/hujson v0.0.0-20261128205455-cb690bbf4833
 	github.com/zitadel/oidc/v3 v3.55.1
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/api v0.319.0
