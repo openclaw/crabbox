@@ -172,9 +172,6 @@ func TestProviderSpecAndAliases(t *testing.T) {
 }
 
 func TestAliasDoesNotCollideWithLocalContainer(t *testing.T) {
-	// The bare "container" alias belongs to local-container; apple-container
-	// must not steal it. Cross-provider registry collisions are asserted in
-	// internal/providers/all; here we guard the provider's own alias set.
 	for _, alias := range (Provider{}).Spec().Aliases {
 		if alias == "container" {
 			t.Fatalf("apple-container must not declare the 'container' alias")
