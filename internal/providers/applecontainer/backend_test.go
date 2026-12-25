@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -320,6 +321,10 @@ func TestCreateContainerBuildsRunArgs(t *testing.T) {
 	if call.Name != "container" {
 		t.Fatalf("binary=%q want container", call.Name)
 	}
+	command := []string{cfg.AppleContainer.Image, "/bin/sh", "-lc", bootstrapScript}
+	if len(call.Args) < len(command) || !slices.Equal(call.Args[len(call.Args)-len(command):], command) {
+		t.Fatal("container run must end with the image and its bootstrap command")
+	}
 	args := strings.Join(call.Args, "\n")
 	for _, want := range []string{
 		"run\n-d",
@@ -336,15 +341,11 @@ func TestCreateContainerBuildsRunArgs(t *testing.T) {
 		"--cpus\n4",
 		"--memory\n8g",
 		"--dns\n1.1.1.1",
-		"debian:bookworm",
-		"/bin/sh",
-		"-lc",
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("run args missing %q:\n%s", want, args)
 		}
 	}
-	// No host port publishing: Apple containers are reachable directly.
 	if strings.Contains(args, "-p\n") {
 		t.Fatalf("apple-container should not publish host ports:\n%s", args)
 	}
@@ -610,7 +611,9 @@ func TestResolveAndSSHTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := b.prepareLease(context.Background(), b.configForRun(), c, leaseID, slug, false)
+	cfg := b.configForRun()
+	cfg.SSHPort = "2222"
+	lease, err := b.prepareLease(context.Background(), cfg, c, leaseID, slug, false)
 	if err != nil {
 		t.Fatal(err)
 	}
