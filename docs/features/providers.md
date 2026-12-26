@@ -70,7 +70,7 @@ guard (some have provider-native expiry instead):
 - `coder`, `codesandbox`, `colab`, `crownest`, `cua`, `cubesandbox`, `daytona`, `docker-sandbox`, `e2b`.
 - `exe-dev`, `external`, `fastapi-cloud`, `freestyle`, `github-codespaces`, `hostinger`, `hyperv`, `islo`.
 - `kubevirt`, `local-container`, `lume`, `machine0`, `modal`, `morph`, `mxc`, `namespace-devbox`.
-- `namespace-instance`, `nomad`, `nvidia-brev`, `opencomputer`, `opensandbox`, `orgo`, `parallels`, `phala`.
+- `namespace-instance`, `nomad`, `nvidia-brev`, `opencomputer`, `opensandbox`, `orgo`, `parallels`, `phala`, `platinum`.
 - `proxmox`, `railway`, `runpod`, `sealos-devbox`, `semaphore`, `serve`, `smolvm`, `sprites`.
 - `ssh`, `superserve`, `tart`, `tenki`, `tensorlake`, `unikraft-cloud`, `upstash-box`, `vast`.
 - `vercel-sandbox`, `wandb`, `windows-sandbox`, `xcp-ng`.

@@ -37,6 +37,10 @@ type ProviderConfigValidator interface {
 	ValidateConfig(cfg Config) error
 }
 
+type ProviderRunConfigValidator interface {
+	ValidateRunConfig(cfg Config) error
+}
+
 // ProviderConfiguredFeatures supplies features enabled by trusted runtime
 // configuration. Spec remains the conservative, configuration-free catalog.
 type ProviderConfiguredFeatures interface {

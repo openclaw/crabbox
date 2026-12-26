@@ -17,11 +17,12 @@ import (
 // still called, but no session or permission to delete is inferred from an ID.
 // Recovery explicitly reports a durable recovery claim after failed acquisition.
 type DelegatedSandbox struct {
-	LeaseID        string
-	Slug           string
-	CleanupCommand string
-	Unlock         func()
-	Recovery       *DelegatedSandboxRecovery
+	LeaseID            string
+	Slug               string
+	CleanupCommand     string
+	KeepOnFailureHints core.DelegatedRunHints
+	Unlock             func()
+	Recovery           *DelegatedSandboxRecovery
 }
 
 // DelegatedSandboxRecovery reports an authorized durable claim left after the
@@ -218,7 +219,7 @@ func RunDelegatedSandbox(ctx context.Context, req core.RunRequest, lifecycle Del
 		if result.Session != nil && !acquireFailed {
 			shouldStop := acquired && !req.Keep
 			if retErr != nil && reuseAdmitted {
-				core.HandleDelegatedRunFailure(stderr, req, lifecycle.Provider, sandbox.LeaseID, sandbox.Slug, lifecycle.IdleTimeout, lifecycle.TTL, acquired, &shouldStop)
+				core.HandleDelegatedRunFailureWithHints(stderr, req, lifecycle.Provider, sandbox.LeaseID, sandbox.Slug, lifecycle.IdleTimeout, lifecycle.TTL, acquired, &shouldStop, sandbox.KeepOnFailureHints)
 			}
 			result.Session.Kept = true
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)

@@ -69,7 +69,7 @@ func (a App) loginWithToken(ctx context.Context, brokerURL, provider string, bro
 	if token == "" {
 		return Exit(2, "broker token from stdin is empty")
 	}
-	path, cfg, err := writeBrokerLogin(brokerURL, token, provider, brokerMode)
+	path, cfg, err := writeBrokerLogin(brokerURL, token, provider, brokerMode, a.Stderr)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func (a App) loginWithGitHub(ctx context.Context, cfg Config, provider string, n
 			if provider == "" {
 				provider = poll.Provider
 			}
-			path, cfg, err := writeBrokerLogin(brokerURL, poll.Token, provider, brokerMode)
+			path, cfg, err := writeBrokerLogin(brokerURL, poll.Token, provider, brokerMode, a.Stderr)
 			if err != nil {
 				return err
 			}
@@ -446,7 +446,7 @@ func (a App) logout(_ context.Context, args []string) error {
 		file.Broker.Token = ""
 	}
 	file.CoordinatorToken = ""
-	written, err := writeUserFileConfig(file)
+	written, err := writeUserFileConfig(file, a.Stderr)
 	if err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (a App) whoami(ctx context.Context, args []string) error {
 	return nil
 }
 
-func writeBrokerLogin(brokerURL, token, provider string, brokerMode BrokerMode) (string, Config, error) {
+func writeBrokerLogin(brokerURL, token, provider string, brokerMode BrokerMode, warnings ...io.Writer) (string, Config, error) {
 	path := writableConfigPath()
 	if path == "" {
 		return "", Config{}, Exit(2, "user config directory is unavailable")
@@ -508,7 +508,7 @@ func writeBrokerLogin(brokerURL, token, provider string, brokerMode BrokerMode) 
 		file.Broker.Provider = brokerProvider
 		file.Provider = brokerProvider
 	}
-	written, err := writeUserFileConfig(file)
+	written, err := writeUserFileConfig(file, warnings...)
 	if err != nil {
 		return "", Config{}, err
 	}
