@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Update the Scaleway SDK to v1.44.0. Invalid-credential errors omit the supplied value and keep the expected-format guidance. Thanks @dependabot.
-
 ### Added
 
 - History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
@@ -37,6 +35,8 @@
 - AWS: alert separately when the oldest watchdog candidate reaches 24 hours, even if the candidate count alarm is already active. [PR 3374](https://github.com/openclaw/crabbox/pull/3374).
 
 ### Fixed
+
+- Scaleway: update the SDK to v1.44.0 so invalid-credential errors omit the supplied value and keep the expected-format guidance. [PR 3549](https://github.com/openclaw/crabbox/pull/3549). Thanks @dependabot.
 
 - GCP: preserve cross-zone listing and complete cleanup inventories with the updated Compute SDK.
 
