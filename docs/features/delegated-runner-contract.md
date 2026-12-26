@@ -216,8 +216,8 @@ Delegated providers must reject SSH-only run features unless they implement an
 equivalent contract:
 
 - `--fresh-pr`;
-- uploaded POSIX scripts, except module-run providers that explicitly treat
-  scripts as module source;
+- uploaded scripts, except providers that advertise `FeatureShellScriptRun`
+  for shell scripts or `FeatureModuleRun` for module source;
 - `--full-resync` and checksum rsync;
 - local stdout/stderr capture files;
 - capture-on-fail bundles;
