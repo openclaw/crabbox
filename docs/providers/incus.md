@@ -42,6 +42,29 @@ Named remote resolution uses the official Incus client config loader, so the
 provider can reuse `incus remote add ...`, project defaults, and local TLS
 material instead of shelling out to the `incus` CLI.
 
+### Upgrading HTTPS remotes to Incus client 7.8
+
+Incus 7.8 requires a configured server certificate pin to match even when the
+endpoint has a certificate signed by a trusted CA. This affects named HTTPS
+remotes and explicit addresses with a configured pin.
+
+Before upgrading, compare the saved pin with the daemon certificate supplied
+through a trusted Incus administrator channel. If the client copy is stale
+and the daemon still has the identity recorded when the lease was acquired,
+refresh only the client pin. For a named remote this is the certificate in
+the Incus client's `servercerts` directory. For an explicit pin this is the
+file at `incus.tlsServerCert`. Keep the original remote name, endpoint,
+project, and lease ID. Run `crabbox doctor --provider incus` to confirm the
+endpoint and project are reachable. Normal lease operations still verify the
+recorded ownership claim.
+
+For a planned change to the daemon certificate itself, stop or release
+existing leases according to their retention policy while the original
+daemon identity is still active. A retained lease still holds its original
+claim. If the daemon certificate changed while a claim was active, retain
+the claim and coordinate recovery with the Incus administrator. A refreshed
+client pin does not change the fingerprint recorded in the lease claim.
+
 ## Doctor contract
 
 `crabbox doctor --provider incus` is read-only. It resolves the same

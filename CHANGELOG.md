@@ -94,6 +94,8 @@
 
 ### Changed
 
+- Incus: upgrade the Go client to 7.8 and document how to refresh a stale client certificate pin while preserving an existing lease claim. [Dependency update](https://github.com/openclaw/crabbox/pull/3545). Thanks @dependabot.
+
 - Give routine GitHub Actions updates a seven-day cooldown and route them through maintainer review.
 
 - AWS: refresh the SDK modules used for credentials, EC2, and service quotas.
