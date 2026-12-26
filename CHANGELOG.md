@@ -92,6 +92,8 @@
 - AWS image qualification: verify the seeded promotion on the exact refresh source lease while preserving the existing AWS authority limits. [PR 3398](https://github.com/openclaw/crabbox/pull/3398).
 - AWS developer images: allow rebakes to migrate the promoted image's managed Go 1.27.0 aliases while preserving conflicts for unrelated tools. [PR 3344](https://github.com/openclaw/crabbox/pull/3344).
 
+- Pond: refresh HuJSON for comment and patch handling in tailnet policy updates.
+
 ### Changed
 
 - Give routine GitHub Actions updates a seven-day cooldown and route them through maintainer review.
