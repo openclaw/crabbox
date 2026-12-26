@@ -42,6 +42,67 @@ Named remote resolution uses the official Incus client config loader, so the
 provider can reuse `incus remote add ...`, project defaults, and local TLS
 material instead of shelling out to the `incus` CLI.
 
+### Upgrading HTTPS remotes to Incus client 7.8
+
+Incus 7.8 checks a configured server certificate pin against the certificate
+presented to the client on its HTTPS connection, including when that certificate
+chains to a trusted CA. If a proxy terminates HTTPS for the configured endpoint,
+the pin applies to the proxy's certificate. Crabbox separately checks the daemon
+identity recorded in leases and native checkpoints.
+
+A named TLS remote with Incus keepalive enabled can connect through a local
+Unix socket served by the installed Incus CLI. The local proxy makes the
+outbound HTTPS connection and uses its own client's certificate verifier.
+Upgrade that Incus installation as part of the transition and let any proxy
+from the old installation expire before using doctor to validate the new
+connection. Crabbox disables this local keepalive path for OIDC remotes.
+An explicit Incus address connects without the local keepalive proxy.
+[Incus keepalive implementation](https://github.com/lxc/incus/blob/v7.8.0/shared/cliconfig/keepalive.go)
+
+Find the pin that the connection uses:
+
+- For a named HTTPS remote in the user configuration, check
+  `servercerts/<remote>.crt` under `INCUS_CONF` or the default Incus client
+  configuration directory. For a system-wide remote, check the same relative
+  path under `INCUS_GLOBAL_CONF` or `/etc/incus`.
+  [Incus global remotes](https://linuxcontainers.org/incus/docs/main/remotes/#configure-a-global-remote)
+- For an explicit `incus.address`, `incus.tlsServerCert` takes precedence.
+  When it is unset, Crabbox looks for an Incus remote with the same address
+  and loads that remote's `servercerts/<remote>.crt` if present. It checks the
+  selected remote first, then looks for another matching remote. Pins inherited
+  this way use the same user or system-wide location as the matching remote.
+
+Compare the effective pin with the HTTPS server certificate supplied through a
+trusted Incus administrator channel. Separately verify the daemon-reported
+certificate fingerprint against the recorded lease claim. If only the client
+copy is stale and the daemon identity is unchanged, refresh the effective pin.
+Keep the original remote, endpoint, project, and lease ID. Run
+`crabbox doctor --provider incus` to check inventory access. Normal lease
+operations still verify the ownership claim.
+
+Before a planned change to the daemon certificate, verify each retained
+[native disk checkpoint](#native-disk-checkpoints) while its original daemon
+identity is active. Use `crabbox checkpoint inspect <checkpoint-id> --verify`.
+If you need the disk data after rotation, coordinate a private image export with
+the Incus administrator and verify recovery from the export before proceeding.
+Keep the local checkpoint record for any unresolved capture or cleanup.
+[Incus image export](https://linuxcontainers.org/incus/docs/main/reference/manpages/incus/image/export/)
+
+Retire affected leases while their original daemon identity is active. With
+`incus.deleteOnRelease: false`, stopping leaves the guest, key, and claim in
+place. When deleting the guest is appropriate, use the original connection
+settings and the canonical lease ID for a lease with a current ownership claim:
+
+```sh
+crabbox stop --provider incus --incus-delete-on-release=true <lease-id>
+```
+
+Confirm deletion before rotating the daemon certificate. Retire older,
+name-based claims through Incus as described in [Lease behavior](#lease-behavior).
+If the daemon certificate has already changed, preserve unresolved lease and
+checkpoint records and coordinate recovery with the Incus administrator.
+Refreshing the HTTPS pin leaves the daemon identity in those records intact.
+
 ## Doctor contract
 
 `crabbox doctor --provider incus` is read-only. It resolves the same

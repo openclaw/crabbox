@@ -98,6 +98,8 @@
 
 ### Changed
 
+- Incus: upgrade the Go client to 7.8 and document how to identify HTTPS verifiers, retire affected leases, and verify native checkpoints before certificate rotation. [PR 3550](https://github.com/openclaw/crabbox/pull/3550), [dependency update](https://github.com/openclaw/crabbox/pull/3545). Thanks @dependabot.
+
 - Give routine GitHub Actions updates a seven-day cooldown and route them through maintainer review.
 
 - AWS: refresh the SDK modules used for credentials, EC2, and service quotas.
