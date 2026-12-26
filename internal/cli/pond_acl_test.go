@@ -751,3 +751,44 @@ func TestPondACLRestrictedSelfPeeringRowsAreNotComplete(t *testing.T) {
 		})
 	}
 }
+
+func TestPondACLPolicyReadSize(t *testing.T) {
+	const limit = 256 * 1024
+	const prefix = "{\"tagOwners\":{}}\n"
+	exactPolicy := prefix + strings.Repeat(" ", limit-len(prefix))
+	for _, tc := range []struct {
+		name      string
+		policy    string
+		oversized bool
+	}{
+		{name: "at limit", policy: exactPolicy},
+		{name: "over limit", policy: exactPolicy + " ", oversized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet {
+					writes.Add(1)
+					return
+				}
+				w.Header().Set("ETag", `"test-etag"`)
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, tc.policy)
+			}))
+			defer srv.Close()
+			t.Setenv(crabboxTailnetAPIURLEnvVar, srv.URL)
+			client := newPondTailnetACLClient("test-only")
+			if tc.oversized {
+				err := pondACLEnsure(context.Background(), client, "-", "user", "alpha")
+				if err == nil || !strings.Contains(err.Error(), "tailnet policy exceeds") || writes.Load() != 0 {
+					t.Fatalf("oversized policy: err=%v, writes=%d", err, writes.Load())
+				}
+				return
+			}
+			body, etag, err := client.GetPolicy(context.Background(), "-")
+			if err != nil || body != tc.policy || etag != `"test-etag"` {
+				t.Fatalf("complete policy: err=%v, bytes=%d, etag=%q", err, len(body), etag)
+			}
+		})
+	}
+}
