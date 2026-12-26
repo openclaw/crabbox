@@ -48,22 +48,38 @@ Incus 7.8 requires a configured server certificate pin to match even when the
 endpoint has a certificate signed by a trusted CA. This affects named HTTPS
 remotes and explicit addresses with a configured pin.
 
-Before upgrading, compare the saved pin with the daemon certificate supplied
-through a trusted Incus administrator channel. If the client copy is stale
-and the daemon still has the identity recorded when the lease was acquired,
-refresh only the client pin. For a named remote this is the certificate in
-the Incus client's `servercerts` directory. For an explicit pin this is the
-file at `incus.tlsServerCert`. Keep the original remote name, endpoint,
-project, and lease ID. Run `crabbox doctor --provider incus` to confirm the
-endpoint and project are reachable. Normal lease operations still verify the
-recorded ownership claim.
+Find the pin that the connection uses:
 
-For a planned change to the daemon certificate itself, stop or release
-existing leases according to their retention policy while the original
-daemon identity is still active. A retained lease still holds its original
-claim. If the daemon certificate changed while a claim was active, retain
-the claim and coordinate recovery with the Incus administrator. A refreshed
-client pin does not change the fingerprint recorded in the lease claim.
+- For a named HTTPS remote, check `servercerts/<remote>.crt` in the Incus
+  client configuration directory.
+- For an explicit `incus.address`, `incus.tlsServerCert` takes precedence.
+  When it is unset, Crabbox looks for an Incus remote with the same address
+  and loads that remote's `servercerts/<remote>.crt` if present. It checks the
+  selected remote first, then looks for another matching remote.
+
+Compare the effective pin with the HTTPS server certificate supplied through a
+trusted Incus administrator channel. Separately verify the daemon-reported
+certificate fingerprint against the recorded lease claim. If only the client
+copy is stale and the daemon identity is unchanged, refresh the effective pin.
+Keep the original remote, endpoint, project, and lease ID. Run
+`crabbox doctor --provider incus` to check inventory access. Normal lease
+operations still verify the ownership claim.
+
+Before a planned change to the daemon certificate, retire affected leases
+while their original daemon identity is active. With
+`incus.deleteOnRelease: false`, stopping leaves the guest, key, and claim in
+place. When deleting the guest is appropriate, use the original connection
+settings and the canonical lease ID for a lease with a current ownership claim:
+
+```sh
+crabbox stop --provider incus --incus-delete-on-release=true <lease-id>
+```
+
+Confirm deletion before rotating the daemon certificate. Retire older,
+name-based claims through Incus as described in [Lease behavior](#lease-behavior).
+If the daemon certificate has already changed, preserve any unresolved claim
+and coordinate recovery with the Incus administrator. Refreshing the HTTPS
+pin leaves the fingerprint recorded in the lease claim intact.
 
 ## Doctor contract
 
