@@ -590,7 +590,7 @@ not change a successful allocation or retained lease; Blacksmith warmup emits
 final completion/timing after the sync attempt. An upload whose response is lost
 may already have been accepted, so it is not retried.
 
-`/portal/leases/{id-or-slug}` shows lease state, bridge status, the latest Linux
+`/portal/leases/{id-or-slug}` shows lease state, bridge status, the latest host
 telemetry, copy-ready `ssh`/`run`/WebVNC/code commands, a recent-runs grid, and a
 stop action. `/portal/runs/{run-id}` shows the command, owner, lease, exit
 status, JUnit summary, an event table, and a log tail. The portal run pages mirror

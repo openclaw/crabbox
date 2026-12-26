@@ -33,7 +33,7 @@ live in the [Command Reference](../commands/README.md).
 - [Broker auth and routing](broker-auth-routing.md): GitHub login, shared bearer
   tokens, trusted proxy identity, optional Cloudflare Access, and public routes.
 - [Auth and admin](auth-admin.md): login/logout/whoami and trusted operator controls.
-- [Telemetry](telemetry.md): lightweight Linux load, memory, disk, uptime, and per-run resource samples.
+- [Telemetry](telemetry.md): lightweight load, memory, disk, uptime, and per-run resource samples on Linux and macOS.
 - [History and logs](history-logs.md): coordinator run records, events, and retained remote output.
 - [Cost and usage](cost-usage.md): guardrails, provider-backed pricing, and reporting.
 - [Marketplace credits gateway](marketplace-credits.md): preview status and advisory quotes; no payment, credit reservation, or lease provisioning.
