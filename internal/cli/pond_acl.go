@@ -20,6 +20,8 @@ import (
 // budget is roughly twice this (one GET + at most one PUT).
 const pondACLEnsureTimeout = 6 * time.Second
 
+const pondTailnetPolicyMaxBytes = 256 * 1024
+
 // Tailnet API base URL resolution. CRABBOX_TS_API_URL wins over TS_API_URL so
 // operators can point the CLI at a self-hosted control plane (e.g. Headscale)
 // without leaking that override into other Tailscale tooling running in the
@@ -510,7 +512,7 @@ func (c *livePondTailnetACLClient) GetPolicy(ctx context.Context, tailnet string
 		return "", "", err
 	}
 	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, pondTailnetPolicyMaxBytes+1))
 	if readErr != nil {
 		return "", "", readErr
 	}
@@ -523,6 +525,9 @@ func (c *livePondTailnetACLClient) GetPolicy(ctx context.Context, tailnet string
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", "", tailscaleAPIError(resp.StatusCode, body)
+	}
+	if len(body) > pondTailnetPolicyMaxBytes {
+		return "", "", fmt.Errorf("tailnet policy exceeds %d bytes", pondTailnetPolicyMaxBytes)
 	}
 	// Missing ETag on a 2xx response means concurrent-edit safety via
 	// If-Match isn't possible — we never PUT without a CAS token, so treat
