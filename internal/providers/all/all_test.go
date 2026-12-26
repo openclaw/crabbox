@@ -123,7 +123,7 @@ func TestManualBatchBCodespacesGenericTypeInput(t *testing.T) {
 }
 
 func TestProviderActionsRunnerRestrictions(t *testing.T) {
-	restricted := map[string]bool{"local-container": true, "apple-container": true, "multipass": true, "serve": true, "utm": true, "ssh-host": true}
+	restricted := map[string]bool{"boxcraft": true, "local-container": true, "apple-container": true, "multipass": true, "serve": true, "utm": true, "ssh-host": true}
 	for _, name := range allBuiltInProviderNames() {
 		provider, err := core.ProviderFor(name)
 		if err != nil {
@@ -1464,6 +1464,9 @@ func offlineConformanceConfig(provider string) (core.Config, bool) {
 	switch provider {
 	case "azure-sandbox":
 		return cfg, true
+	case "boxcraft":
+		cfg.BoxCraft.Library = "/srv/boxcraft/library.json"
+		return cfg, true
 	case "agent-sandbox":
 		cfg.AgentSandbox.Context = "agent-context"
 		cfg.AgentSandbox.WarmPool = "linux-pool"
@@ -1536,6 +1539,7 @@ func allBuiltInProviderNames() []string {
 		"azure-sandbox",
 		"blaxel",
 		"blacksmith-testbox",
+		"boxcraft",
 		"boxd",
 		"cloud-run-sandbox",
 		"cloudflare",

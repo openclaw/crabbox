@@ -40,7 +40,7 @@ func TestDirectLeasePolicy(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"ssh", "local-container", "docker-sandbox", "multipass", "firecracker", "lume", "tart", "hyperv", "windows-sandbox", "apple-container", "apple-machine", "apple-vm", "anthropic-sandbox-runtime", "mxc"} {
+	for _, name := range []string{"ssh", "local-container", "docker-sandbox", "boxcraft", "multipass", "firecracker", "lume", "tart", "hyperv", "windows-sandbox", "apple-container", "apple-machine", "apple-vm", "anthropic-sandbox-runtime", "mxc"} {
 		if !directLeaseExempt(name) {
 			t.Fatalf("missing local exemption %s", name)
 		}
