@@ -50,6 +50,15 @@ chains to a trusted CA. If a proxy terminates HTTPS for the configured endpoint,
 the pin applies to the proxy's certificate. Crabbox separately checks the daemon
 identity recorded in leases and native checkpoints.
 
+A named TLS remote with Incus keepalive enabled can connect through a local
+Unix socket served by the installed Incus CLI. The local proxy makes the
+outbound HTTPS connection and uses its own client's certificate verifier.
+Upgrade that Incus installation as part of the transition and let any proxy
+from the old installation expire before using doctor to validate the new
+connection. Crabbox disables this local keepalive path for OIDC remotes.
+An explicit Incus address connects without the local keepalive proxy.
+[Incus keepalive implementation](https://github.com/lxc/incus/blob/v7.8.0/shared/cliconfig/keepalive.go)
+
 Find the pin that the connection uses:
 
 - For a named HTTPS remote in the user configuration, check
