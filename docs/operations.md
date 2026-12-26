@@ -60,7 +60,7 @@ CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=namespace-devbox  CRABBOX_LIVE_REPO=/path/
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=namespace-instance CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=semaphore         CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=sprites           CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
-CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=tenki CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
+CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=luxor CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=machine0 CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_MACHINE0_SIZE=medium CRABBOX_LIVE_MACHINE0_IMAGE=ubuntu-24-04 CRABBOX_LIVE_MACHINE0_REGION=eu CRABBOX_LIVE_MACHINE0_KEY=ci-key CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=wandb CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_REPO=/path/to/my-app scripts/live-smoke.sh
 CRABBOX_LIVE=1 CRABBOX_LIVE_PROVIDERS=kubevirt CRABBOX_LIVE_COORDINATOR=0 CRABBOX_LIVE_KUBEVIRT_TEMPLATE=/path/to/vm.yaml scripts/live-smoke.sh
@@ -143,9 +143,10 @@ Per-provider smoke prerequisites:
   in the environment. `scripts/live-smoke.sh` refuses to call Sprites until the
   CLI is available, then creates one sprite, verifies SSH, runs one command,
   lists normalized inventory, and stops the lease.
-- **Tenki** — the authenticated `tenki` CLI on `PATH`; run `tenki login` and
-  complete the browser flow. `scripts/live-smoke.sh` refuses to call Crabbox
-  Tenki lifecycle commands until `tenki status --json` reports a logged-in CLI,
+- **Luxor** (formerly Tenki) — the authenticated Luxor CLI on `PATH` (`luxor`, or
+  the legacy `tenki` command); run `luxor login` and complete the browser flow.
+  `scripts/live-smoke.sh` refuses to call Crabbox Luxor lifecycle commands
+  until `luxor status --json` reports a logged-in CLI,
   then creates one session, runs one no-sync command, verifies paused-session
   status waits do not resume it, and stops the lease.
 - **Machine0** — the authenticated `machine0` CLI on `PATH` or

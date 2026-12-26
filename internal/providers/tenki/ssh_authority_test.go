@@ -47,6 +47,12 @@ func authorityTestSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
+type tenkiVersionRunner struct{}
+
+func (tenkiVersionRunner) Run(context.Context, core.LocalCommandRequest) (core.LocalCommandResult, error) {
+	return core.LocalCommandResult{Stdout: "luxor version v2.29.0\n"}, nil
+}
+
 func authorityTestSetup(t *testing.T) authorityTestMaterial {
 	t.Helper()
 	home := t.TempDir()
@@ -56,6 +62,9 @@ func authorityTestSetup(t *testing.T) authorityTestMaterial {
 	t.Setenv("TENKI_AUTH_TOKEN", authorityTestToken)
 	t.Setenv("TENKI_API_KEY", "")
 	t.Setenv("TENKI_API_ENDPOINT", "")
+	for _, name := range []string{"LUXOR_CONFIG_FILE", "LUXOR_AUTH_TOKEN", "LUXOR_API_KEY", "LUXOR_API_ENDPOINT"} {
+		t.Setenv(name, "")
+	}
 	ca, client := authorityTestSigner(t), authorityTestSigner(t)
 	cert := &ssh.Certificate{Key: client.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"tenki"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {
@@ -105,7 +114,7 @@ func authorityTestServer(t *testing.T, issue authorityTestIssuer, discovery auth
 }
 
 func authorityTestPrepare(ctx context.Context, server *httptest.Server, output tenkiSSHCommandOutput) (string, string, error) {
-	backend := &tenkiBackend{rt: core.Runtime{HTTP: server.Client()}}
+	backend := &tenkiBackend{rt: core.Runtime{Exec: tenkiVersionRunner{}, HTTP: server.Client()}}
 	return backend.prepareSSHAuthority(ctx, core.Config{Tenki: core.TenkiConfig{Endpoint: server.URL}}, output)
 }
 

@@ -194,8 +194,8 @@ and schedule cleanup, or stop the lease explicitly. Existing GCP guests retain t
 them to receive the updated idle reaper. See [cleanup](cleanup.md) and the
 provider documentation for supported lifecycle behavior.
 
-Tenki is an exception: kept leases are sticky and ignore TTL, and native idle
-expiry is unsupported. Use `--keep=false` to pass TTL as Tenki's maximum duration,
+Luxor is an exception: kept leases are sticky and ignore TTL, and native idle
+expiry is unsupported. Use `--keep=false` to pass TTL as Luxor's maximum duration,
 which pauses the sandbox when reached. Explicitly stop the lease to destroy it.
 
 ## Naming and grouping
@@ -205,7 +205,7 @@ it and may append a short suffix if an active lease already uses that slug.
 
 `--lease-id cbx_<12 lowercase hex>` is the automation idempotency contract for
 providers that explicitly support fixed identities. Direct AWS, Azure, DigitalOcean,
-Machine0, Daytona, Incus, Tenki, RunPod, Parallels, Proxmox, Boat, Apple Container, and local-container leases,
+Machine0, Daytona, Incus, Luxor, RunPod, Parallels, Proxmox, Boat, Apple Container, and local-container leases,
 Agent Sandbox delegated leases, managed coordinator leases, and explicitly capable
 external providers accept it. Replaying the same normalized create intent
 returns or joins the same live lease, including after the creating process loses
@@ -245,7 +245,7 @@ honors caller cancellation. Fixed-ID leases remain available for explicit recove
 or stop; ordinary creates keep their token-bound cancellation cleanup.
 
 A fixed lease ID is single-use. Direct AWS, Azure, DigitalOcean, Machine0, Daytona,
-Incus, Tenki, RunPod, Parallels, Proxmox, Boat, Apple Container, and local-container
+Incus, Luxor, RunPod, Parallels, Proxmox, Boat, Apple Container, and local-container
 acquisitions fail closed if their bound resource later disappears. Successful
 stop and missing-resource cleanup replace the live local claim with a compact
 terminal tombstone, so the ID remains rejected after release. Use a new

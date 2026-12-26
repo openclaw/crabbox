@@ -2,6 +2,7 @@ package tenki
 
 import (
 	"flag"
+	"slices"
 	"strings"
 
 	core "github.com/openclaw/crabbox/internal/cli"
@@ -26,12 +27,38 @@ func (Provider) ClaimScope(cfg core.Config) string {
 	return "endpoint:" + endpoint + "|workspace:" + strings.TrimSpace(cfg.Tenki.Workspace) + "|project:" + strings.TrimSpace(cfg.Tenki.Project)
 }
 
+// Both production URLs reach the same service, so a claim recorded under either
+// one stays valid when the configured URL changes to the other.
+func tenkiClaimScopes(cfg core.Config) []string {
+	scopes := []string{(Provider{}).ClaimScope(cfg)}
+	switch strings.TrimRight(strings.TrimSpace(cfg.Tenki.Endpoint), "/") {
+	case tenkiProductionAPI:
+		cfg.Tenki.Endpoint = tenkiLegacyProductionAPI
+	case tenkiLegacyProductionAPI:
+		cfg.Tenki.Endpoint = tenkiProductionAPI
+	default:
+		return scopes
+	}
+	return append(scopes, (Provider{}).ClaimScope(cfg))
+}
+
+func tenkiRecordedScope(cfg core.Config, recorded string) string {
+	scopes := tenkiClaimScopes(cfg)
+	if slices.Contains(scopes, recorded) {
+		return recorded
+	}
+	return scopes[0]
+}
+
 func (Provider) Spec() core.ProviderSpec {
 	auth := core.DirectProviderAuthentication(core.ProviderAuthenticationCLI)
-	auth[0].Description = "Tenki SSH credentials currently expire after about 10 minutes (server policy; the signed validity window includes clock tolerance). Crabbox refreshes them before new connections; established commands can continue beyond expiry."
+	auth[0].Description = "Luxor SSH credentials currently expire after about 10 minutes (server policy; the signed validity window includes clock tolerance). Crabbox refreshes them before new connections; established commands can continue beyond expiry."
 	return core.ProviderSpec{
-		Authentication:   auth,
+		Authentication: auth,
+		// Tenki rebranded to Luxor. The canonical name stays, because leases and
+		// claims persist it.
 		Name:             tenkiProvider,
+		Aliases:          []string{"luxor"},
 		Family:           tenkiProvider,
 		Kind:             core.ProviderKindSSHLease,
 		Targets:          []core.TargetSpec{{OS: core.TargetLinux}},

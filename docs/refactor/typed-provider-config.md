@@ -81,7 +81,7 @@ without mutating the DTO. Accepted user/root markers and the immediate generic
 SSH-user flag effect remain in wrappers, followed by the existing exact-provider
 default application. All compiled defaults are generated scalar values.
 
-Tenki's eleven-field owner is `internal/cli/config_tenki.go`. Raw file strings,
+Luxor's eleven-field owner is `internal/cli/config_tenki.go`. Raw file strings,
 positive-only file integers, and tolerant environment integers retain their
 existing source rules. Accepted endpoint/gateway provenance remains in core
 wrappers, while raw flag provenance uses the generated visitor at the existing

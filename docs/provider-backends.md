@@ -290,7 +290,7 @@ type IdempotentLeaseIDBackend interface {
 ```
 
 The ASCII Box, AWS, Azure, DigitalOcean, Daytona, GitHub Codespaces, Incus, Linode, Machine0, local-container, Parallels,
-Proxmox, RunPod, Sprites, and Tenki direct backends implement this capability; coordinator-backed
+Proxmox, RunPod, Sprites, and Luxor direct backends implement this capability; coordinator-backed
 leases support it through the coordinator wrapper. External
 backends support it only when their configured protocol explicitly advertises
 idempotent lease IDs. `crabbox warmup --lease-id` rejects other backends before
@@ -596,7 +596,7 @@ internal/providers/ssh                  # static / BYO SSH backend
 internal/providers/daytona              # Daytona SSH lease + delegated SDK backend
 internal/providers/kubevirt             # generic KubeVirt SSH backend
 internal/providers/external             # executable provider protocol
-internal/providers/tenki                # Tenki sandbox SSH backend
+internal/providers/tenki                # Luxor sandbox SSH backend
 internal/providers/namespace            # Namespace devbox SSH backend
 internal/providers/namespaceinstance    # Namespace Compute instance SSH backend
 internal/providers/semaphore            # Semaphore SSH lease backend

@@ -64,7 +64,7 @@ Automation may instead supply the canonical ID with `warmup --lease-id` on
 supported backends. Check `fixed-lease-id` in `crabbox providers --json` and the
 provider's recovery contract. These include direct AWS, Azure, DigitalOcean,
 Daytona, Incus, Linode, Machine0, local-container, Parallels, Proxmox, RunPod,
-Scaleway, Tenki, Boat, delegated Agent Sandbox, and managed coordinator leases.
+Scaleway, Luxor, Boat, delegated Agent Sandbox, and managed coordinator leases.
 Scaleway implements fixed IDs but currently omits the offline catalog feature.
 That ID is an
 immutable create identity: an identical semantic replay returns the same
@@ -87,8 +87,8 @@ material through recovery; successful stop retains a terminal receipt so the
 same ID cannot create another machine. The catalog capability is a preflight
 signal, not permission to adopt a resource by name or ID alone.
 
-Tenki records its exact session and recovery attempt before reuse. See
-[Tenki fixed lease IDs](../providers/tenki.md#fixed-lease-ids-for-orchestration)
+Luxor records its exact session and recovery attempt before reuse. See
+[Luxor fixed lease IDs](../providers/tenki.md#fixed-lease-ids-for-orchestration)
 for attestation, retained recovery state, and terminal receipt behavior.
 
 Boat records a keyed creation intent before submission and permits one recovery
