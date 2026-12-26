@@ -64,6 +64,11 @@ export interface NodeUpgradeContext {
   upgraded: boolean;
 }
 
+interface PendingAlarm {
+  time: number;
+  id: string | null;
+}
+
 export class NodeCoordinatorRuntime implements CoordinatorRuntime {
   readonly provisioning: ProvisioningRuntime = this;
   readonly storage: PostgresCoordinatorStorage;
@@ -86,6 +91,7 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
   private provisioningRun: Promise<void> | undefined;
   private wakeHintRun: Promise<void> | undefined;
   private wakeHintPending = false;
+  private pendingAlarm: PendingAlarm | undefined;
   private provisioningScanner?: ReturnType<typeof setInterval>;
   private readonly maintenance = new AsyncOperationTracker();
 
@@ -126,10 +132,12 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
       retryDelay: 5,
       retryBackoff: true,
     });
-    await this.boss.work(alarmQueue, { pollingIntervalSeconds: 1 }, async () => {
+    await this.boss.work(alarmQueue, { pollingIntervalSeconds: 1 }, async ([job]) => {
+      if (!this.pendingAlarm?.id || this.pendingAlarm.id === job?.id) this.pendingAlarm = undefined;
       await this.runAlarm();
     });
     await this.boss.work(reconcileQueue, { pollingIntervalSeconds: 5 }, async () => {
+      this.pendingAlarm = undefined;
       await this.runAlarm();
     });
     await this.boss.schedule(reconcileQueue, "*/15 * * * *", null, {
@@ -320,9 +328,13 @@ export class NodeCoordinatorRuntime implements CoordinatorRuntime {
   private async sendWakeHint(): Promise<void> {
     try {
       const time = await this.getAlarm();
+      if (this.pendingAlarm?.id && this.pendingAlarm.time === time) return;
+      this.pendingAlarm = undefined;
       await this.removePendingAlarms();
       if (time !== undefined) {
-        await this.boss.send(alarmQueue, null, {
+        const alarm: PendingAlarm = { time, id: null };
+        this.pendingAlarm = alarm;
+        alarm.id = await this.boss.send(alarmQueue, null, {
           startAfter: new Date(Math.max(Date.now(), time)),
           singletonKey: "fleet",
           retryLimit: 5,
