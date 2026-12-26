@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the Scaleway SDK to v1.44.0. Invalid-credential errors omit the supplied value and keep the expected-format guidance. Thanks @dependabot.
+
 ### Added
 
 - History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
