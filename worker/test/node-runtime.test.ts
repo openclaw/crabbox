@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => {
     createQueue: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
     work: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "worker-id"),
     schedule: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
-    send: vi.fn<(...args: unknown[]) => Promise<string>>(async () => "job-id"),
+    send: vi.fn<(...args: unknown[]) => Promise<string | null>>(async () => "job-id"),
     getDb: () => ({ executeSql }),
   };
   const storage = {
@@ -373,6 +373,72 @@ describe("NodeCoordinatorRuntime", () => {
       expect(params).toEqual(["coordinator-alarm"]);
       expect(sql).toContain("state in ('created', 'retry')");
       expect(sql).not.toMatch(/\boffset\b/i);
+    }
+  });
+
+  it("keeps an unchanged alarm and replaces it once when the wake time changes", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const first = Date.now() + 120_000;
+    const next = first - 60_000;
+    try {
+      await runtime.scheduleAlarm(first);
+      mocks.executeSql.mockClear();
+      mocks.boss.send.mockClear();
+
+      await runtime.scheduleAlarm(first);
+      await runtime.commitAndWake(async (tx) => tx.put("unrelated", true));
+      expect(mocks.executeSql).not.toHaveBeenCalled();
+      expect(mocks.boss.send).not.toHaveBeenCalled();
+
+      await runtime.scheduleAlarm(next);
+      await runtime.scheduleAlarm(next);
+      expect(mocks.executeSql).toHaveBeenCalledTimes(1);
+      expect(mocks.boss.send).toHaveBeenCalledExactlyOnceWith(
+        "coordinator-alarm",
+        null,
+        expect.objectContaining({ startAfter: new Date(next) }),
+      );
+      await runtime.clearAlarm();
+      await runtime.scheduleAlarm(next);
+      expect(mocks.boss.send).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it("allows a delivered alarm to schedule a successor at the same deadline", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const time = Date.now() + 60_000;
+    try {
+      await runtime.start(() => runtime.scheduleAlarm(time));
+      mocks.boss.send.mockClear();
+      await runtime.scheduleAlarm(time);
+      const deliver = mocks.boss.work.mock.calls.find(
+        ([name]) => name === "coordinator-alarm",
+      )![2] as (jobs: { id: string }[]) => Promise<void>;
+      await deliver([{ id: "job-id" }]);
+      expect(mocks.boss.send).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it("retries an unconfirmed alarm and forgets the old deadline after a failed replacement", async () => {
+    const runtime = new NodeCoordinatorRuntime("postgresql://example.invalid/test");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const first = Date.now() + 120_000;
+    try {
+      mocks.boss.send.mockResolvedValueOnce(null);
+      await runtime.scheduleAlarm(first);
+      await runtime.scheduleAlarm(first);
+      expect(mocks.boss.send).toHaveBeenCalledTimes(2);
+      mocks.boss.send.mockRejectedValueOnce(new Error("lost queue notification"));
+      await runtime.scheduleAlarm(first - 60_000);
+      await runtime.scheduleAlarm(first);
+      expect(mocks.boss.send).toHaveBeenCalledTimes(4);
+    } finally {
+      log.mockRestore();
+      await runtime.stop();
     }
   });
 

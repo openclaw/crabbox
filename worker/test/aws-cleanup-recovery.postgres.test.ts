@@ -293,6 +293,35 @@ it("upgrades stored keys and replaces only pending alarms on the recovery databa
   }
 }, 30_000);
 
+it("retains the pending alarm job until its deadline changes", async () => {
+  const runtime = new NodeCoordinatorRuntime(database.href);
+  const pending = async () =>
+    (
+      await runtime.storage.pool.query<{ id: string; start_after: Date }>(
+        `select id, start_after from crabbox_jobs.job
+         where name = 'coordinator-alarm' and state in ('created', 'retry')`,
+      )
+    ).rows;
+  try {
+    await runtime.start(async () => {});
+    const first = Date.now() + 3_600_000;
+    const next = first - 60_000;
+    await runtime.scheduleAlarm(first);
+    const original = await pending();
+    expect(original).toEqual([{ id: expect.any(String), start_after: new Date(first) }]);
+    await runtime.scheduleAlarm(first);
+    expect(await pending()).toEqual(original);
+    await runtime.scheduleAlarm(next);
+    const replacement = await pending();
+    expect(replacement).toEqual([{ id: expect.any(String), start_after: new Date(next) }]);
+    expect(replacement[0]!.id).not.toBe(original[0]!.id);
+    await runtime.clearAlarm();
+    expect(await pending()).toEqual([]);
+  } finally {
+    await runtime.stop();
+  }
+}, 30_000);
+
 async function physicalScopes(runtime: NodeCoordinatorRuntime, keys: string[]) {
   // Independently inspect the real compatibility table, not a coordinator cache or a fake Pool.
   const result = await runtime.storage.pool.query<{ key: string; scope: string | null }>(
