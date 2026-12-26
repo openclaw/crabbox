@@ -146,6 +146,7 @@ func (c *e2bClient) doJSONWithHeaders(ctx context.Context, method, path string, 
 	}
 	req.Header.Set("X-API-Key", c.apiKey)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "crabbox/"+core.Version())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

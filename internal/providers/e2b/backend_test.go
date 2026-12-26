@@ -2033,6 +2033,7 @@ func TestJSONRequestAdoptionEnvelope(t *testing.T) {
 			}
 			headers := http.Header{"X-Api-Key": []string{"synthetic-token"}}
 			headers.Set("Accept", "application/json")
+			headers.Set("User-Agent", "crabbox/"+core.Version())
 			if tc.body != nil {
 				headers.Set("Content-Type", "application/json")
 			}
