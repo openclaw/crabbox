@@ -21,8 +21,8 @@ require (
 	github.com/aws/smithy-go v1.31.2
 	github.com/containernetworking/cni v1.3.1
 	github.com/creack/pty v1.1.24
-	github.com/daytona/clients/api-client-go v0.238.0
-	github.com/daytona/clients/sdk-go v0.238.0
+	github.com/daytona/clients/api-client-go v0.242.0
+	github.com/daytona/clients/sdk-go v0.242.0
 	github.com/dlclark/regexp2 v1.12.0 // indirect
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
 	github.com/gofrs/flock v0.13.2
@@ -110,7 +110,7 @@ require (
 	github.com/containernetworking/plugins v1.9.1 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect
 	github.com/cyphar/filepath-securejoin v0.7.0 // indirect
-	github.com/daytona/clients/toolbox-api-client-go v0.238.0
+	github.com/daytona/clients/toolbox-api-client-go v0.242.0
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1
