@@ -6,6 +6,10 @@
 
 - AWS developer images: preserve the promoted Linux root disk size when capturing a refreshed AMI. [PR 3397](https://github.com/openclaw/crabbox/pull/3397).
 
+### Changed
+
+- Incus: upgrade the Go client to 7.8 and document how to refresh a stale client certificate pin while preserving an existing lease claim. [Dependency update](https://github.com/openclaw/crabbox/pull/3545). Thanks @dependabot.
+
 ## 0.86.0 - 2026-12-30
 
 ### Added
