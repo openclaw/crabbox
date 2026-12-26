@@ -168,6 +168,10 @@ func TestAWSFixedPinnedAttemptNeverResubmitsRunInstances(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if params.Get("Action") == "DescribeImages" && params.Get("ImageId.1") != "" {
+			writeAWSRootImageFixture(w)
+			return
+		}
 		if params.Get("Action") != "RunInstances" {
 			t.Fatalf("action=%q", params.Get("Action"))
 		}
@@ -242,6 +246,8 @@ func TestAWSFixedTerminalRunInstancesRejectionCleansKeyBeforeClearingAttempt(t *
 			writeEC2XML(w, `<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>sg-fixed</groupId></item></securityGroupInfo></DescribeSecurityGroupsResponse>`)
 		case "AuthorizeSecurityGroupIngress":
 			writeEC2XML(w, `<AuthorizeSecurityGroupIngressResponse />`)
+		case "DescribeImages":
+			writeAWSRootImageFixture(w)
 		case "RunInstances":
 			writeEC2Error(w, "Blocked", "encoded authorization detail must not escape", http.StatusBadRequest)
 		case "DeleteKeyPair":
@@ -304,7 +310,7 @@ func TestAWSFixedTerminalRunInstancesRejectionCleansKeyBeforeClearingAttempt(t *
 	if !persisted || !cleared || control.PinnedAttempt != nil {
 		t.Fatalf("persisted=%t cleared=%t pinned=%#v", persisted, cleared, control.PinnedAttempt)
 	}
-	wantActions := []string{"DescribeKeyPairs", "ImportKeyPair", "DescribeSecurityGroups", "AuthorizeSecurityGroupIngress", "RunInstances", "DeleteKeyPair"}
+	wantActions := []string{"DescribeKeyPairs", "ImportKeyPair", "DescribeSecurityGroups", "AuthorizeSecurityGroupIngress", "DescribeImages", "RunInstances", "DeleteKeyPair"}
 	if !slices.Equal(actions, wantActions) {
 		t.Fatalf("actions=%v, want %v", actions, wantActions)
 	}
@@ -341,6 +347,10 @@ func TestAWSOrdinaryRunInstancesOmitsFixedAttemptTags(t *testing.T) {
 		params, err := url.ParseQuery(string(body))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if params.Get("Action") == "DescribeImages" && params.Get("ImageId.1") != "" {
+			writeAWSRootImageFixture(w)
+			return
 		}
 		for name := range params {
 			if !strings.HasSuffix(name, ".Key") {
@@ -381,6 +391,10 @@ func TestAWSRunInstancesUserDataPreservesOSTransportBoundary(t *testing.T) {
 				params, err := url.ParseQuery(string(body))
 				if err != nil {
 					t.Fatal(err)
+				}
+				if params.Get("Action") == "DescribeImages" && params.Get("ImageId.1") != "" {
+					writeAWSRootImageFixture(w)
+					return
 				}
 				if got := params.Get("Action"); got != "RunInstances" {
 					t.Fatalf("action=%q, want RunInstances", got)
@@ -827,6 +841,8 @@ func TestAWSExactTypeQuotaRejectionPreservesQuotaGuidance(t *testing.T) {
 			writeEC2XML(w, `<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>sg-quota-test</groupId></item></securityGroupInfo></DescribeSecurityGroupsResponse>`)
 		case "AuthorizeSecurityGroupIngress":
 			writeEC2XML(w, `<AuthorizeSecurityGroupIngressResponse />`)
+		case "DescribeImages":
+			writeAWSRootImageFixture(w)
 		case "RunInstances":
 			launches++
 			if r.Form.Get("InstanceType") != "t3.small" {
@@ -1551,6 +1567,10 @@ func TestAWSMacOSFallbackResolvesAMIForEachInstanceType(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if params.Get("Action") == "DescribeImages" && params.Get("ImageId.1") != "" {
+			writeAWSRootImageFixture(w)
+			return
+		}
 		switch action := params.Get("Action"); action {
 		case "DescribeKeyPairs":
 			writeEC2XML(w, `<DescribeKeyPairsResponse><keySet><item><keyName>crabbox-test</keyName><publicKey>`+publicKey+`</publicKey></item></keySet></DescribeKeyPairsResponse>`)
@@ -1730,6 +1750,11 @@ func writeEC2XML(w http.ResponseWriter, body string) {
 func writeSTSXML(w http.ResponseWriter, body string) {
 	w.Header().Set("content-type", "text/xml")
 	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + body))
+}
+
+// Launch-only fixtures still need the selected image's root metadata.
+func writeAWSRootImageFixture(w http.ResponseWriter) {
+	writeEC2XML(w, `<DescribeImagesResponse><imagesSet><item><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>`)
 }
 
 func writeEC2Error(w http.ResponseWriter, code, message string, status int) {

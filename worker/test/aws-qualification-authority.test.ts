@@ -2703,6 +2703,11 @@ class FakeSigner {
       return xml("<CreateImageResponse><imageId>ami-created</imageId></CreateImageResponse>");
     }
     if (action === "DescribeImages") {
+      if (parameters["ImageId.1"] === "ami-base") {
+        return xml(
+          "<DescribeImagesResponse><imagesSet><item><imageId>ami-base</imageId><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>",
+        );
+      }
       if (parameters["ImageId.1"] === "ami-11111111" || this.options.borrowedInventory) {
         return xml(`<DescribeImagesResponse><imagesSet><item>
           <imageId>ami-11111111</imageId><imageOwnerId>${this.accountId}</imageOwnerId>
@@ -2715,7 +2720,7 @@ class FakeSigner {
       const visible =
         this.imageActive && this.imageDescribeCalls > (this.options.delayedImageVisibility ?? 0);
       return xml(
-        `<DescribeImagesResponse><imagesSet>${visible ? `<item><imageId>ami-created</imageId><tagSet><item><key>crabbox_qualification_run</key><value>${identity.runId}</value></item><item><key>crabbox_qualification_op</key><value>${imageOp(this.calls)}</value></item></tagSet><blockDeviceMapping><item><ebs><snapshotId>snap-child</snapshotId></ebs></item></blockDeviceMapping></item>` : ""}</imagesSet></DescribeImagesResponse>`,
+        `<DescribeImagesResponse><imagesSet>${visible ? `<item><imageId>ami-created</imageId><tagSet><item><key>crabbox_qualification_run</key><value>${identity.runId}</value></item><item><key>crabbox_qualification_op</key><value>${imageOp(this.calls)}</value></item></tagSet><rootDeviceName>/dev/sda1</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><volumeSize>8</volumeSize><snapshotId>snap-child</snapshotId></ebs></item></blockDeviceMapping></item>` : ""}</imagesSet></DescribeImagesResponse>`,
       );
     }
     if (action === "DeregisterImage") {
