@@ -36,6 +36,8 @@
 
 ### Fixed
 
+- Scaleway: update the SDK to v1.44.0 so invalid-credential errors omit the supplied value and keep the expected-format guidance. [PR 3549](https://github.com/openclaw/crabbox/pull/3549). Thanks @dependabot.
+
 - GCP: preserve cross-zone listing and complete cleanup inventories with the updated Compute SDK.
 
 - Coordinator: hide console output from ordinary event readers after run log eviction. [PR 3469](https://github.com/openclaw/crabbox/pull/3469). Thanks @vincentkoc.

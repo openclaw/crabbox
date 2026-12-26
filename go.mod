@@ -33,7 +33,7 @@ require (
 	github.com/lima-vm/go-qcow2reader v0.8.0
 	github.com/lxc/incus/v7 v7.7.0
 	github.com/pkg/sftp v1.13.13
-	github.com/scaleway/scaleway-sdk-go v1.41.0
+	github.com/scaleway/scaleway-sdk-go v1.44.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/tailscale/hujson v0.0.0-20261128205455-cb690bbf4833
 	github.com/zitadel/oidc/v3 v3.55.1
