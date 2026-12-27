@@ -3164,10 +3164,7 @@ CRABBOX_TOOLCACHE
 fi`
 }
 
-func githubActionsRunnerInstallScript(version string, ephemeral bool) string {
-	if version == "" {
-		version = "latest"
-	}
+func githubActionsRunnerInstallScript(release actionsRunnerRelease, ephemeral bool) string {
 	ephemeralArg := ""
 	if ephemeral {
 		ephemeralArg = "--ephemeral"
@@ -3182,30 +3179,12 @@ runner_stage() {
   printf '`+actionsRunnerStagePrefix+`%%s\n' "$1" >&2
 }
 version=%s
-arch="$(uname -m)"
-case "$arch" in
-  x86_64|amd64) runner_arch=x64 ;;
-  aarch64|arm64) runner_arch=arm64 ;;
-  *) echo "unsupported runner arch: $arch" >&2; exit 2 ;;
-esac
+runner_arch=%s
+archive_name=%s
+expected_sha=%s
 if [ "$(id -u)" = 0 ]; then
   export RUNNER_ALLOW_RUNASROOT=1
 fi
-runner_stage release-metadata
-if [ "$version" = latest ]; then
-  release_url=https://api.github.com/repos/actions/runner/releases/latest
-else
-  release_url="https://api.github.com/repos/actions/runner/releases/tags/v${version}"
-fi
-release_json="$(curl -fsSL "$release_url")"
-resolved_version="$(jq -er '.tag_name | strings | sub("^v"; "")' <<<"$release_json")"
-if [ "$version" != latest ] && [ "$resolved_version" != "$version" ]; then
-  echo "runner release metadata resolved unexpected version: wanted=$version got=$resolved_version" >&2
-  exit 1
-fi
-version="$resolved_version"
-archive_name="actions-runner-linux-${runner_arch}-${version}.tar.gz"
-expected_sha="$(jq -er --arg name "$archive_name" '.assets[] | select(.name == $name) | .digest | strings | select(test("^sha256:[0-9a-fA-F]{64}$")) | sub("^sha256:"; "") | ascii_downcase' <<<"$release_json")"
 runner_dir="$HOME/actions-runner"
 mkdir -p "$runner_dir"
 cd "$runner_dir"
@@ -3242,14 +3221,14 @@ if [ -n "${RUNNER_GROUP:-}" ]; then set -- --runnergroup "$RUNNER_GROUP"; fi
 ./config.sh --unattended %s "$@" --url "https://github.com/${RUNNER_REPO}" --token "$RUNNER_TOKEN" --name "$RUNNER_NAME" --labels "$RUNNER_LABELS"
 %s
 
-`, shellQuote(version), ephemeralArg, githubActionsRunnerToolCacheSeedScript())
+`, shellQuote(release.version), shellQuote(release.arch), shellQuote(release.archive), shellQuote(release.digest), ephemeralArg, githubActionsRunnerToolCacheSeedScript())
 }
 
-func githubActionsRunnerInstallScriptForTarget(version string, ephemeral bool, target SSHTarget) string {
+func githubActionsRunnerInstallScriptForTarget(release actionsRunnerRelease, ephemeral bool, target SSHTarget) string {
 	if isWindowsNativeTarget(target) {
-		return githubActionsRunnerInstallPowerShellScript(version, ephemeral)
+		return githubActionsRunnerInstallPowerShellScript(release, ephemeral)
 	}
-	return githubActionsRunnerInstallScript(version, ephemeral)
+	return githubActionsRunnerInstallScript(release, ephemeral)
 }
 
 func githubActionsRunnerInstallRemoteCommand(target SSHTarget) string {
@@ -3282,10 +3261,7 @@ func githubActionsRunnerInstallInput(repo, name, labels, token, script string) s
 	return githubActionsRunnerCredentialInput(repo, name, labels, token) + script
 }
 
-func githubActionsRunnerInstallPowerShellScript(version string, ephemeral bool) string {
-	if version == "" {
-		version = "latest"
-	}
+func githubActionsRunnerInstallPowerShellScript(release actionsRunnerRelease, ephemeral bool) string {
 	ephemeralArg := ""
 	if ephemeral {
 		ephemeralArg = `, "--ephemeral"`
@@ -3301,34 +3277,9 @@ function Write-CrabboxRunnerStage([string]$Stage) {
 }
 ` + windowsSetupProgramPowerShell + `
 $version = %s
-$arch = $env:PROCESSOR_ARCHITECTURE
-switch -Regex ($arch) {
-  "^(AMD64|x86_64)$" { $runnerArch = "x64"; break }
-  "^ARM64$" { $runnerArch = "arm64"; break }
-  default { throw "unsupported runner arch: $arch" }
-}
-Write-CrabboxRunnerStage "release-metadata"
-if ($version -eq "latest") {
-  $releaseUri = "https://api.github.com/repos/actions/runner/releases/latest"
-} else {
-  $releaseUri = "https://api.github.com/repos/actions/runner/releases/tags/v$version"
-}
-$release = Invoke-RestMethod -Uri $releaseUri -UseBasicParsing -TimeoutSec 60
-$resolvedVersion = ($release.tag_name -replace "^v", "")
-if ($version -ne "latest" -and $resolvedVersion -ne $version) {
-  throw "runner release metadata resolved unexpected version: wanted=$version got=$resolvedVersion"
-}
-$version = $resolvedVersion
-$archiveName = "actions-runner-win-$runnerArch-$version.zip"
-$asset = @($release.assets | Where-Object { $_.name -eq $archiveName })
-if ($asset.Count -ne 1) {
-  throw "runner release metadata has no unique asset named $archiveName"
-}
-$digestMatch = [Regex]::Match([string]$asset[0].digest, "^sha256:(?<sha>[0-9a-fA-F]{64})$")
-if (-not $digestMatch.Success) {
-  throw "runner release asset has no valid SHA-256 digest for $archiveName"
-}
-$expectedSha = $digestMatch.Groups["sha"].Value.ToLowerInvariant()
+$runnerArch = %s
+$archiveName = %s
+$expectedSha = %s
 $runnerDir = Join-Path $HOME "actions-runner"
 New-Item -ItemType Directory -Force -Path $runnerDir | Out-Null
 Set-Location -LiteralPath $runnerDir
@@ -3359,7 +3310,7 @@ $configArgs = @("--unattended"%s, "--url", "https://github.com/$env:RUNNER_REPO"
 if ($env:RUNNER_GROUP) { $configArgs += @("--runnergroup", $env:RUNNER_GROUP) }
 Invoke-CrabboxRunnerConfig -Arguments $configArgs -TimeoutSeconds 180 -LogName "crabbox-config.log"
 `
-	return fmt.Sprintf(script, psQuote(version), ephemeralArg)
+	return fmt.Sprintf(script, psQuote(release.version), psQuote(release.arch), psQuote(release.archive), psQuote(release.digest), ephemeralArg)
 }
 
 func githubActionsRegistrationToken(ctx context.Context, scope string, childEnvDenylist []string) (string, error) {
