@@ -81,7 +81,7 @@ endpoint=next(a for a in args if a.startswith(('orgs/','repos/')))
 with (r/'operations').open('a') as f: f.write('gh '+' '.join(args)+'\n')
 if endpoint=='repos/actions/runner/releases/tags/v2.337.0':
  assert args==['api','--hostname','github.com',endpoint]
- if os.environ.get('FIXTURE_RELEASE_FAIL'): sys.exit(1)
+ if os.environ.get('FIXTURE_RELEASE_FAIL'): print('gh: Not Found (HTTP 404)', file=sys.stderr); sys.exit(1)
  print(json.dumps(dict(tag_name='v2.337.0', assets=[dict(name='actions-runner-linux-x64-2.337.0.tar.gz', digest='sha256:'+'a'*64)])))
  sys.exit(0)
 assert endpoint.startswith(os.environ['FIXTURE_SCOPE']+'/actions/runners/') or endpoint==os.environ['FIXTURE_SCOPE']+'/actions/runners?per_page=1'
@@ -172,7 +172,7 @@ if os.environ.get('FIXTURE_CONFIG_GATE'):
 			if org {
 				t.Setenv("FIXTURE_RELEASE_FAIL", "1")
 				err := app.Run(t.Context(), args)
-				if err == nil || !strings.Contains(err.Error(), "runner release metadata") {
+				if err == nil || !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "v2.337.0") {
 					t.Fatalf("metadata failure: %v", err)
 				}
 				operations, err := os.ReadFile(filepath.Join(root, "operations"))

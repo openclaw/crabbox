@@ -18,6 +18,7 @@ type actionsRunnerRelease struct {
 
 var runnerVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
 var runnerDigestPattern = regexp.MustCompile(`^sha256:[0-9a-fA-F]{64}$`)
+var runnerReleaseHTTPStatus = regexp.MustCompile(`\bHTTP [45][0-9]{2}\b`)
 
 func resolveActionsRunnerRelease(ctx context.Context, target SSHTarget, version, machine string) (actionsRunnerRelease, error) {
 	arch, err := NormalizeArchitecture(machine)
@@ -44,9 +45,29 @@ func resolveActionsRunnerRelease(ctx context.Context, target SSHTarget, version,
 		if ctx.Err() != nil {
 			return actionsRunnerRelease{}, context.Cause(ctx)
 		}
-		return actionsRunnerRelease{}, Exit(7, "could not read GitHub Actions runner release metadata")
+		return actionsRunnerRelease{}, runnerReleaseLookupError(version, err)
 	}
 	return selectActionsRunnerRelease(data, version, arch, isWindowsNativeTarget(target))
+}
+
+func runnerReleaseLookupError(version string, err error) error {
+	switch status := runnerReleaseHTTPStatus.FindString(err.Error()); status {
+	case "HTTP 404":
+		if version != "" && version != "latest" {
+			return Exit(7, "GitHub Actions runner release v%s not found (HTTP 404). Check the requested version against actions/runner releases.", version)
+		}
+		return Exit(7, "No latest GitHub Actions runner release found (HTTP 404). Check published releases in actions/runner.")
+	case "HTTP 401":
+		return Exit(7, "GitHub Actions runner release lookup failed (HTTP 401). Run gh auth status --hostname github.com on the machine running Crabbox.")
+	case "HTTP 403":
+		return Exit(7, "GitHub Actions runner release lookup failed (HTTP 403). Check actions/runner access and API rate limits on the machine running Crabbox.")
+	case "HTTP 429":
+		return Exit(7, "GitHub Actions runner release lookup failed (HTTP 429). Retry after the API rate limit resets.")
+	case "":
+		return Exit(7, "Could not read GitHub Actions runner release metadata. Check GitHub connectivity and gh auth status on the machine running Crabbox.")
+	default:
+		return Exit(7, "GitHub Actions runner release lookup failed (%s). Check GitHub service status and access to actions/runner.", status)
+	}
 }
 
 func selectActionsRunnerRelease(data, requested, arch string, windows bool) (actionsRunnerRelease, error) {

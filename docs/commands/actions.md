@@ -78,8 +78,10 @@ and `service-start`.
 For new registrations, Crabbox uses the invoking machine’s `gh` login to read
 `actions/runner` release metadata before requesting a registration token. The
 guest downloads the selected archive from GitHub and verifies its SHA-256
-checksum before extraction. If `release-metadata` fails, check access to the
-public `actions/runner` repository from the machine running Crabbox.
+checksum before extraction. For an HTTP 404 at `release-metadata`, check that
+the requested version has a published release in `actions/runner`. For access
+errors, check `gh auth status --hostname github.com` and API rate limits on
+the machine running Crabbox.
 
 On native Windows, runner setup (installation, registration, GitHub online
 readiness, and workflow dispatch) is also bounded, by a separate budget of the

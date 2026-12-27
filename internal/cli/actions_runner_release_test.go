@@ -70,6 +70,40 @@ printf '%s' "$METADATA"
 	}
 }
 
+func TestActionsRunnerReleaseLookupErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX gh fixture")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := `#!/bin/sh
+echo "gh: fixture-private $FIXTURE_REASON" >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ version, reason, want string }{
+		{"2.999.0", "(HTTP 404)", "Check the requested version"},
+		{"latest", "HTTP 404", "Check published releases"},
+		{"", "(HTTP 401)", "gh auth status"},
+		{"2.337.0", "(HTTP 403)", "access and API rate limits"},
+		{"latest", "(HTTP 429)", "rate limit resets"},
+		{"latest", "(HTTP 503)", "GitHub service status"},
+		{"latest", "connection refused", "connectivity"},
+	} {
+		t.Setenv("FIXTURE_REASON", tc.reason)
+		_, err := resolveActionsRunnerRelease(t.Context(), SSHTarget{}, tc.version, "amd64")
+		if err == nil || ExitCodeForError(err, 0) != 7 || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "fixture-private") {
+			t.Errorf("lookup %q %q: %v", tc.version, tc.reason, err)
+			continue
+		}
+		if status := strings.Trim(tc.reason, "()"); strings.HasPrefix(status, "HTTP ") && !strings.Contains(err.Error(), status) {
+			t.Errorf("missing %q: %v", status, err)
+		}
+	}
+}
+
 func TestActionsRunnerReleaseRejectsInvalidMetadata(t *testing.T) {
 	const name = "actions-runner-linux-x64-2.337.0.tar.gz"
 	asset := fmt.Sprintf(`{"name":%q,"digest":"sha256:%s"}`, name, strings.Repeat("b", 64))
