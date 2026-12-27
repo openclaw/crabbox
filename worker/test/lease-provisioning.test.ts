@@ -1050,6 +1050,17 @@ describe("durable Azure admission and reconstruction", () => {
       ),
     ]);
     expect(responses.map((response) => response.status).toSorted()).toEqual([202, 429]);
+    const fixedID = "cbx_000000000003";
+    const denied = await coordinator.fetch(
+      request("PUT", `/v1/leases/${fixedID}`, {
+        ...input(),
+        leaseID: fixedID,
+        createAttemptID: undefined,
+      }),
+    );
+    expect(denied.status).toBe(429);
+    expect(denied.headers.get("Crabbox-Creation-Rejection-Reason")).toBe("active_lease_limit");
+    expect(await storage.get(`lease:${fixedID}`)).toBeUndefined();
     expect((await storage.list({ prefix: "lease-provisioning:" })).size).toBe(1);
     expect(azure.mutations).toHaveLength(0);
   });

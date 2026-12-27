@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,8 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 	const leaseID = "cbx_0123456789ab"
 	for _, tc := range []struct {
 		name, provider, body string
+		reasons              []string
+		wantReason           string
 		status               int
 		redirect             int
 		flags                []string
@@ -32,10 +35,18 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 		wantRejected         bool
 	}{
 		{name: "fixed AWS", provider: "aws", wantRejected: true},
-		{name: "region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, wantRejected: true},
+		{name: "active lease capacity", provider: "aws", reasons: []string{"active_lease_limit"}, wantRejected: true, wantReason: "active_lease_limit"},
+		{name: "monthly budget", provider: "aws", reasons: []string{"monthly_budget"}, wantRejected: true, wantReason: "monthly_budget"},
+		{name: "price unverifiable", provider: "aws", reasons: []string{"price_unverifiable"}, wantRejected: true, wantReason: "price_unverifiable"},
+		{name: "unknown reason", provider: "aws", reasons: []string{"future_diagnostic_sentinel"}, wantRejected: true},
+		{name: "empty reason", provider: "aws", reasons: []string{""}, wantRejected: true},
+		{name: "repeated reason", provider: "aws", reasons: []string{"monthly_budget", "monthly_budget"}, wantRejected: true},
+		{name: "combined reasons", provider: "aws", reasons: []string{"monthly_budget, active_lease_limit"}, wantRejected: true},
+		{name: "reason in diagnostic only", provider: "aws", body: `{"error":"cost_limit_exceeded","reason":"monthly_budget","message":"active_lease_limit"}`, wantRejected: true},
+		{name: "region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, reasons: []string{"monthly_budget"}, wantRejected: true, wantReason: "monthly_budget"},
 		{name: "ambiguous region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, ambiguousFirst: true},
 		{name: "fixed Azure", provider: "azure", wantRejected: true},
-		{name: "resource constrained", provider: "aws", flags: []string{"--min-vcpus", "4"}, wantRejected: true},
+		{name: "resource constrained", provider: "aws", flags: []string{"--min-vcpus", "4"}, reasons: []string{"active_lease_limit"}, wantRejected: true, wantReason: "active_lease_limit"},
 		{name: "timing opt out", provider: "aws", withoutTiming: true},
 		{name: "generated identity", provider: "aws", withoutFixedID: true},
 		{name: "other rate limit", provider: "aws", body: `{"error":"rate_limited"}`},
@@ -113,6 +124,14 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
+				reasons := tc.reasons
+				// A plausible header cannot qualify any otherwise ambiguous response.
+				if !tc.wantRejected && reasons == nil {
+					reasons = []string{"monthly_budget"}
+				}
+				for _, reason := range reasons {
+					w.Header().Add("Crabbox-Creation-Rejection-Reason", reason)
+				}
 				if tc.shortBody {
 					w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 				}
@@ -181,15 +200,15 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 				if err := json.Unmarshal([]byte(line), &report); err != nil {
 					t.Fatal(err)
 				}
-				var rejected struct {
-					Version          int    `json:"version"`
-					RequestedLeaseID string `json:"requestedLeaseId"`
-					Code             string `json:"code"`
-				}
+				var rejected map[string]any
 				if err := json.Unmarshal(report["creationRejected"], &rejected); err != nil {
 					t.Fatal(err)
 				}
-				if rejected.Version != 1 || rejected.RequestedLeaseID != leaseID || rejected.Code != "cost_limit_exceeded" ||
+				want := map[string]any{"version": float64(1), "requestedLeaseId": leaseID, "code": "cost_limit_exceeded"}
+				if tc.wantReason != "" {
+					want["reason"] = tc.wantReason
+				}
+				if !reflect.DeepEqual(rejected, want) ||
 					string(report["provider"]) != `"`+tc.provider+`"` || string(report["exitCode"]) != "1" {
 					t.Fatalf("unexpected rejection: %s", line)
 				}
@@ -198,7 +217,7 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 						t.Errorf("rejection contains allocated identity or cleanup field %s", key)
 					}
 				}
-				if strings.Contains(line, "diagnostic sentinel") || strings.Contains(line, "fixture-token") {
+				if strings.Contains(line, "diagnostic sentinel") || strings.Contains(line, "future_diagnostic_sentinel") || strings.Contains(line, "fixture-token") {
 					t.Fatal("timing record leaked response or credential material")
 				}
 			}
@@ -248,7 +267,7 @@ func TestCoordinatorCreationRejectionExcludesExpiredContexts(t *testing.T) {
 						} else {
 							cancel()
 						}
-						return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header),
+						return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Crabbox-Creation-Rejection-Reason": {"active_lease_limit"}},
 							Body: io.NopCloser(strings.NewReader(`{"error":"cost_limit_exceeded"}`))}, nil
 					}),
 				}}

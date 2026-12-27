@@ -61,8 +61,9 @@ type CoordinatorHTTPError struct {
 	Message    string
 	retryAfter time.Duration
 	// Diagnostics alone cannot authorize creation-rejection output.
-	responseComplete     bool
-	responseUnredirected bool
+	responseComplete        bool
+	responseUnredirected    bool
+	creationRejectionReason string
 }
 
 func (e CoordinatorHTTPError) Error() string {
@@ -2890,6 +2891,7 @@ func (c *CoordinatorClient) doHTTPWithHeaders(ctx context.Context, method, path 
 	if errors.As(err, &response) {
 		response.retryAfter = coordinatorReadRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		response.responseUnredirected = !redirected
+		response.creationRejectionReason = knownCreationRejectionReason(resp.Header.Values("Crabbox-Creation-Rejection-Reason"))
 		return response
 	}
 	return err

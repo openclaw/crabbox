@@ -230,7 +230,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 			writeErr := writeTimingJSON(a.Stdout, timingReport{
 				Provider: providerName,
 				CreationRejected: &CreationRejection{
-					Version: 1, RequestedLeaseID: rejected.requestedLeaseID, Code: "cost_limit_exceeded",
+					Version: 1, RequestedLeaseID: rejected.requestedLeaseID, Code: "cost_limit_exceeded", Reason: rejected.reason,
 				},
 				TotalMs: time.Since(started).Milliseconds(), ExitCode: 1,
 				RunStatus: RunStatusFailed, ErrorKind: RunErrorProvider,

@@ -614,6 +614,7 @@ import {
   addLeaseToActiveLimitUsage,
   addLeaseToCostLimitUsage,
   costLimits,
+  costLimitRejection,
   createCostLimitUsage,
   enforceCostLimitUsage,
   enforceBudgetLimitUsage,
@@ -627,6 +628,7 @@ import {
   requestOrg,
   createUsageSummary,
   type CostLimits,
+  type CostLimitRejection,
   type CostLimitUsage,
   type LeaseRate,
   type OwnerCapacity,
@@ -4577,8 +4579,9 @@ export class FleetCoordinator {
           org,
           admission.accessLeases,
         );
-        const limit = enforceCostLimitUsage(admission.costUsage, lease, costLimits(this.env));
-        if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
+        const limit = costLimitRejection(admission.costUsage, lease, costLimits(this.env));
+        if (limit)
+          return admissionLimitResponse(limit, Boolean(fixedLeaseID && !checkpointAuthorization));
         admissionFence.beginCommit();
         return undefined;
       });
@@ -5174,10 +5177,13 @@ export class FleetCoordinator {
         };
       }
       const limitError = measureCreationStepSync("admission.limit_check", () =>
-        enforceCostLimitUsage(admission.costUsage, record, limits),
+        costLimitRejection(admission.costUsage, record, limits),
       );
       if (limitError) {
-        return json({ error: "cost_limit_exceeded", message: limitError }, { status: 429 });
+        return admissionLimitResponse(
+          limitError,
+          Boolean(fixedLeaseID && !checkpointAuthorization),
+        );
       }
       const persist = async (storage: CoordinatorStorageView) => {
         admissionFence.assertActive();
@@ -6146,8 +6152,8 @@ export class FleetCoordinator {
           { status: 409 },
         );
       }
-      const limit = enforceCostLimitUsage(admissionState.costUsage, record, costLimits(this.env));
-      if (limit) return json({ error: "cost_limit_exceeded", message: limit }, { status: 429 });
+      const limit = costLimitRejection(admissionState.costUsage, record, costLimits(this.env));
+      if (limit) return admissionLimitResponse(limit, Boolean(fixedCreate));
       admissionFence.beginCommit();
       await clearHostReservations(transaction, clearedHostReservations);
       if (currentAttempt && attempt)
@@ -25823,6 +25829,18 @@ function createAttemptConflictResponse(): Response {
       message: "requested lease id is permanently bound to another create attempt",
     },
     { status: 409 },
+  );
+}
+
+// Only a refusal at the admission check carries a reason. A budget failure during
+// provider fallback can also return 429, but the lease has already been admitted.
+function admissionLimitResponse(limit: CostLimitRejection, fixed: boolean): Response {
+  return json(
+    { error: "cost_limit_exceeded", message: limit.message },
+    {
+      status: 429,
+      headers: fixed ? { "Crabbox-Creation-Rejection-Reason": limit.reason } : {},
+    },
   );
 }
 
