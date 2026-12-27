@@ -22,9 +22,8 @@ func TestActionsRunnerRegistrationLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX guest fixture")
 	}
-	jq, err := exec.LookPath("jq")
-	if err != nil {
-		t.Skip("jq is required by the runner installer")
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is required to read guest runner state")
 	}
 	for _, org := range []bool{false, true} {
 		t.Run(fmt.Sprintf("org=%t", org), func(t *testing.T) {
@@ -79,8 +78,13 @@ import json,os,sys
 from pathlib import Path
 r=Path(os.environ['FIXTURE_ROOT']); args=sys.argv[1:]
 endpoint=next(a for a in args if a.startswith(('orgs/','repos/')))
-assert endpoint.startswith(os.environ['FIXTURE_SCOPE']+'/actions/runners/') or endpoint==os.environ['FIXTURE_SCOPE']+'/actions/runners?per_page=1'
 with (r/'operations').open('a') as f: f.write('gh '+' '.join(args)+'\n')
+if endpoint=='repos/actions/runner/releases/tags/v2.337.0':
+ assert args==['api','--hostname','github.com',endpoint]
+ if os.environ.get('FIXTURE_RELEASE_FAIL'): print('gh: Not Found (HTTP 404)', file=sys.stderr); sys.exit(1)
+ print(json.dumps(dict(tag_name='v2.337.0', assets=[dict(name='actions-runner-linux-x64-2.337.0.tar.gz', digest='sha256:'+'a'*64)])))
+ sys.exit(0)
+assert endpoint.startswith(os.environ['FIXTURE_SCOPE']+'/actions/runners/') or endpoint==os.environ['FIXTURE_SCOPE']+'/actions/runners?per_page=1'
 if 'registration-token' in ' '.join(args): print('fixture-secret-token'); sys.exit(0)
 if '?per_page=1' in ' '.join(args):
  if os.environ.get('FIXTURE_READ_DENIED'): print('HTTP 403',file=sys.stderr); sys.exit(1)
@@ -95,8 +99,7 @@ if os.environ.get('FIXTURE_CANCEL_STAGE')=='verify':
  conn.request('GET','/'); conn.getresponse().read(); conn.close()
 print((r/'api').read_text())
 `)
-			write(filepath.Join(bin, "curl"), "#!/bin/sh\nprintf '{}'\n")
-			write(filepath.Join(bin, "jq"), "#!/bin/sh\ncase \"$*\" in *tag_name*) printf 2.337.0;; *digest*) printf '"+strings.Repeat("a", 64)+"';; *) exec "+shellQuote(jq)+" \"$@\";; esac\n")
+			write(filepath.Join(bin, "curl"), "#!/bin/sh\necho guest-request >>\"$FIXTURE_ROOT/operations\"\nexit 7\n")
 			write(filepath.Join(bin, "uname"), "#!/bin/sh\nprintf 'x86_64\\n'\n")
 			write(filepath.Join(bin, "sudo"), "#!/bin/sh\nif [ \"$1\" = tee ]; then cat >/dev/null; elif [ \"$1\" = systemctl ]; then shift; exec systemctl \"$@\"; fi\n")
 			write(filepath.Join(bin, "systemctl"), `#!/usr/bin/env python3
@@ -165,6 +168,22 @@ if os.environ.get('FIXTURE_CONFIG_GATE'):
 			}
 			if _, err := os.Stat(filepath.Join(root, "operations")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("invalid scope reached transport: %v", err)
+			}
+			if org {
+				t.Setenv("FIXTURE_RELEASE_FAIL", "1")
+				err := app.Run(t.Context(), args)
+				if err == nil || !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "v2.337.0") {
+					t.Fatalf("metadata failure: %v", err)
+				}
+				operations, err := os.ReadFile(filepath.Join(root, "operations"))
+				if err != nil || !strings.Contains(string(operations), "repos/actions/runner/releases/") ||
+					strings.Contains(string(operations), "registration-token") || strings.Contains(string(operations), "configured") {
+					t.Fatalf("metadata failure reached registration: %s %v", operations, err)
+				}
+				if _, err := os.Stat(receiptPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("metadata failure produced a receipt: %v", err)
+				}
+				t.Setenv("FIXTURE_RELEASE_FAIL", "")
 			}
 			if !org {
 				// The guest install runs without the claim lock: a lease renewal
@@ -321,9 +340,11 @@ if os.environ.get('FIXTURE_CONFIG_GATE'):
 			}); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv("FIXTURE_RELEASE_FAIL", "1")
 			run(args...) // Existing owned registration is reused, never replaced.
+			t.Setenv("FIXTURE_RELEASE_FAIL", "")
 			data, _ := os.ReadFile(filepath.Join(root, "operations"))
-			if strings.Count(string(data), "configured\n") != 1 {
+			if strings.Contains(string(data), "guest-request") || strings.Count(string(data), "configured\n") != 1 {
 				t.Fatalf("unexpected reconfiguration: %s", data)
 			}
 			if err := app.Run(t.Context(), append(append([]string{}, args...), "--labels", "different")); err == nil || !strings.Contains(err.Error(), "labels differ") {
@@ -739,6 +760,10 @@ func TestWindowsRunnerSetupBudgetIsNativeWindowsOnly(t *testing.T) {
 	}
 }
 
+func testWindowsRunnerRelease() actionsRunnerRelease {
+	return actionsRunnerRelease{version: "2.337.0", arch: "arm64", archive: "actions-runner-win-arm64-2.337.0.zip", digest: strings.Repeat("b", 64)}
+}
+
 func TestGitHubActionsRunnerInstallPowerShellScriptParses(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows PowerShell parser is required")
@@ -748,7 +773,7 @@ func TestGitHubActionsRunnerInstallPowerShellScriptParses(t *testing.T) {
 		t.Skip("Windows PowerShell is required")
 	}
 	scriptPath := filepath.Join(actionsRunnerFixtureDirectory(t), "runner-install.ps1")
-	if err := os.WriteFile(scriptPath, []byte(githubActionsRunnerInstallPowerShellScript("latest", true)), 0o600); err != nil {
+	if err := os.WriteFile(scriptPath, []byte(githubActionsRunnerInstallPowerShellScript(testWindowsRunnerRelease(), true)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	command := `$syntaxItems = $null

@@ -601,6 +601,7 @@ jobs:
           $required = @(
             'TestRemoteActionsWorkspaceOriginNativeWindows',
             'TestReadActionsWorkspaceStateNativeWindows',
+            'TestGitHubActionsRunnerInstallPowerShellScriptParses',
             'TestWindowsNativeStdinRuntime',
             'TestWindowsNativeStdinSynchronousPipe',
             'TestWindowsNativeRemoteCommandProcessStreamsAndArgv',
