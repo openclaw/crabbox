@@ -4,6 +4,8 @@
 
 ### Added
 
+- Cloudflare: see why a lease ended in Worker logs with `crabbox.lease.ended`. [PR 3555](https://github.com/openclaw/crabbox/pull/3555). Thanks @altaywtf.
+
 - History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
 
 - Coordinator: preview run log counts by completion time and log disposition with `crabbox admin run-log-inventory --before <UTC-instant>`. [PR 3466](https://github.com/openclaw/crabbox/pull/3466). Thanks @vincentkoc.
