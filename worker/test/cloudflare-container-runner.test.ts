@@ -232,7 +232,10 @@ type CapturedInternalRequest = {
   requests: Request[];
 };
 
-function envWithCapture(capture: CapturedInternalRequest): Parameters<typeof worker.fetch>[1] {
+function envWithCapture(
+  capture: CapturedInternalRequest,
+  sandbox?: Harness["sandbox"],
+): Parameters<typeof worker.fetch>[1] {
   return {
     CRABBOX_RUNNER_TOKEN: "runner-token",
     CrabboxSandbox: {
@@ -244,6 +247,7 @@ function envWithCapture(capture: CapturedInternalRequest): Parameters<typeof wor
         return {
           async fetch(request: Request): Promise<Response> {
             capture.requests.push(request);
+            if (sandbox) return sandbox.fetch(request);
             return Response.json({ ok: true });
           },
         };
@@ -1233,9 +1237,10 @@ describe("Cloudflare runner lifecycle", () => {
   });
 
   it.each([
-    ["released", "stopped"],
-    ["ttl_expired", "expired"],
-  ])("preserves %s when cleanup settles the startup monitor", async (reason, state) => {
+    ["release", "released", "stopped"],
+    ["alarm", "ttl_expired", "expired"],
+    ["delete after expiry", "ttl_expired", "stopped"],
+  ])("preserves the startup reason on %s", async (action, reason, state) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
     const { sandbox, storage, container } = harness();
     const exit = deferred<void>();
@@ -1244,13 +1249,23 @@ describe("Cloudflare runner lifecycle", () => {
     const response = createLease(sandbox, reason === "ttl_expired" ? { ttlSeconds: 1 } : {});
     await vi.advanceTimersByTimeAsync(1_000);
     expect(container.hangingProbes).toBe(0);
-    if (reason === "released") {
-      await sandbox.fetch(
+    let stopped: Response | undefined;
+    if (action === "release") {
+      stopped = await sandbox.fetch(
         new Request("http://crabbox.internal/__crabbox/destroy", { method: "DELETE" }),
       );
-    } else {
+    } else if (action === "alarm") {
       await sandbox.alarm();
+    } else {
+      stopped = await worker.fetch(
+        new Request("https://runner.example/v1/sandboxes/cbx_test", {
+          method: "DELETE",
+          headers: { Authorization: "Bearer runner-token" },
+        }),
+        envWithCapture({ names: [], requests: [] }, sandbox),
+      );
     }
+    expect(stopped?.status).toBe(action === "alarm" ? undefined : 200);
     expect(container.running).toBe(false);
     exit.resolve();
     await vi.advanceTimersByTimeAsync(10_000);
@@ -1259,7 +1274,7 @@ describe("Cloudflare runner lifecycle", () => {
     await expect(created.json()).resolves.toMatchObject({
       state,
       error:
-        state === "expired"
+        reason === "ttl_expired"
           ? "lease expired during startup; retry with a longer lease or idle timeout"
           : "lease was stopped while it was starting",
     });

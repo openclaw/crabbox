@@ -213,7 +213,7 @@ export class CrabboxSandbox extends DurableObject<Env> {
     await this.destroyContainer();
     const meta = (await this.leaseMeta()) ?? emptyLeaseMeta();
     const error =
-      meta.state === "expired"
+      meta.state === "expired" || meta.expiredAt !== undefined
         ? "lease expired during startup; retry with a longer lease or idle timeout"
         : "lease was stopped while it was starting";
     return json({ error, ...leaseResponse(meta) }, 409);
