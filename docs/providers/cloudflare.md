@@ -439,10 +439,15 @@ Cloudflare can report exit 137 when the runner [destroys a container](https://de
 during normal cleanup. The exit code alone cannot tell you whether the container
 ran out of memory. Check the command's exit status separately.
 
-Use `wrangler tail --config wrangler.cloudflare.jsonc` from `worker/` or search
-[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
-for `crabbox.lease.ended` if you enabled log retention. Match `objectId` to the
-Durable Object and use `durationMs` for the elapsed time since lease creation.
+To retain [Durable Object logs](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/#view-logs)
+for requests and alarms, set `"observability": { "enabled": true }` at the top
+level of `worker/wrangler.cloudflare.jsonc` and redeploy the runner. The default
+configuration leaves this unset.
+
+In the Cloudflare dashboard, open **Durable Objects**, select the runner's
+`CrabboxSandbox` namespace, then open **Observability**. Search for
+`crabbox.lease.ended`. Match `objectId` to the Durable Object and use
+`durationMs` for the elapsed time since lease creation.
 
 | `reason` | What the runner observed |
 | --- | --- |

@@ -1232,6 +1232,35 @@ describe("Cloudflare runner lifecycle", () => {
     await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state: "stopped" });
   });
 
+  it.each([
+    ["released", "stopped"],
+    ["ttl_expired", "expired"],
+  ])("preserves %s when cleanup settles the startup monitor", async (reason, state) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    const { sandbox, storage, container } = harness();
+    const exit = deferred<void>();
+    vi.spyOn(container, "monitor").mockReturnValue(exit.promise);
+    container.hangingProbes = 1;
+    const response = createLease(sandbox, reason === "ttl_expired" ? { ttlSeconds: 1 } : {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(container.hangingProbes).toBe(0);
+    if (reason === "released") {
+      await sandbox.fetch(
+        new Request("http://crabbox.internal/__crabbox/destroy", { method: "DELETE" }),
+      );
+    } else {
+      await sandbox.alarm();
+    }
+    expect(container.running).toBe(false);
+    exit.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const created = await response;
+    expect(created.status).toBe(409);
+    await expect(created.json()).resolves.toMatchObject({ state });
+    await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason }));
+  });
+
   it("does not publish a lease stopped while its container started", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
     const { sandbox, storage, container } = harness();

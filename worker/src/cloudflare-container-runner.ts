@@ -187,7 +187,9 @@ export class CrabboxSandbox extends DurableObject<Env> {
     try {
       await this.ensureRunning(meta);
     } catch (error) {
-      if (error instanceof LeaseStoppedError) return this.stoppedDuringCreate();
+      if (error instanceof LeaseStoppedError || (await this.leaseMeta())?.state !== "running") {
+        return this.stoppedDuringCreate();
+      }
       const stopped: LeaseMetadata = {
         ...meta,
         state: "stopped",
