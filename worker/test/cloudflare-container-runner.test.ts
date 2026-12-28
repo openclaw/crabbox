@@ -1256,7 +1256,13 @@ describe("Cloudflare runner lifecycle", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     const created = await response;
     expect(created.status).toBe(409);
-    await expect(created.json()).resolves.toMatchObject({ state });
+    await expect(created.json()).resolves.toMatchObject({
+      state,
+      error:
+        state === "expired"
+          ? "lease expired during startup; retry with a longer lease or idle timeout"
+          : "lease was stopped while it was starting",
+    });
     await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state });
     expect(console.info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason }));
   });

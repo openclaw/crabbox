@@ -212,7 +212,11 @@ export class CrabboxSandbox extends DurableObject<Env> {
   private async stoppedDuringCreate(): Promise<Response> {
     await this.destroyContainer();
     const meta = (await this.leaseMeta()) ?? emptyLeaseMeta();
-    return json({ error: "lease was stopped while it was starting", ...leaseResponse(meta) }, 409);
+    const error =
+      meta.state === "expired"
+        ? "lease expired during startup; retry with a longer lease or idle timeout"
+        : "lease was stopped while it was starting";
+    return json({ error, ...leaseResponse(meta) }, 409);
   }
 
   private async leaseStatus(): Promise<Response> {

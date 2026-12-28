@@ -440,9 +440,21 @@ during normal cleanup. The exit code alone cannot tell you whether the container
 ran out of memory. Check the command's exit status separately.
 
 To retain [Durable Object logs](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/#view-logs)
-for requests and alarms, set `"observability": { "enabled": true }` at the top
-level of `worker/wrangler.cloudflare.jsonc` and redeploy the runner. The default
-configuration leaves this unset.
+for requests and alarms, add this top-level setting to `worker/wrangler.cloudflare.jsonc`
+and redeploy the runner. The default configuration leaves it unset.
+
+```json
+{
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  }
+}
+```
+
+This keeps console events, disables automatic [invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+and removes query strings such as upload destinations from request URLs in logs and traces.
 
 In the Cloudflare dashboard, open **Durable Objects**, select the runner's
 `CrabboxSandbox` namespace, then open **Observability**. Search for
