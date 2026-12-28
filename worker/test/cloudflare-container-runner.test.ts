@@ -204,6 +204,7 @@ function harness(running = false): Harness {
   container.running = running;
   let queue: Promise<void> = Promise.resolve();
   const ctx = {
+    id: { toString: () => "fixture-object" },
     storage,
     container,
     waitUntil: (promise: Promise<unknown>) => void promise,
@@ -490,12 +491,42 @@ describe("Cloudflare runner routing", () => {
 
 describe("Cloudflare runner lifecycle", () => {
   beforeEach(() => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-13T18:00:00Z"));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("logs a release once without caller-controlled lease data", async () => {
+    const { sandbox } = harness();
+    await createLease(sandbox, { id: "private-name", labels: { project: "private" } });
+    vi.setSystemTime(new Date("2026-05-13T18:00:03Z"));
+    const stop = () =>
+      sandbox.fetch(new Request("http://crabbox.internal/__crabbox/destroy", { method: "DELETE" }));
+    await stop();
+    await stop();
+    expect(vi.mocked(console.info).mock.calls).toEqual([
+      [
+        {
+          event: "crabbox.lease.ended",
+          objectId: "fixture-object",
+          reason: "released",
+          durationMs: 3000,
+        },
+      ],
+    ]);
+  });
+
+  it("reports the first deadline even when status detects both deadlines late", async () => {
+    const { sandbox } = harness();
+    await createLease(sandbox, { ttlSeconds: 5, idleTimeoutSeconds: 10 });
+    vi.setSystemTime(new Date("2026-05-13T18:00:11Z"));
+    await sandbox.fetch(crabboxRequest("/__crabbox/status"));
+    expect(console.info).toHaveBeenCalledWith(expect.objectContaining({ reason: "ttl_expired" }));
   });
 
   it("returns a controlled 400 response for invalid durable object JSON", async () => {
@@ -721,6 +752,9 @@ describe("Cloudflare runner lifecycle", () => {
     await expect(status.json()).resolves.toMatchObject({ state: "stopped" });
     const again = await execLease(sandbox);
     expect(again.status).toBe(410);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "workspace_lost" }),
+    );
     await expect(again.json()).resolves.toMatchObject({
       error: "container stopped; its workspace is gone",
     });
@@ -1034,6 +1068,9 @@ describe("Cloudflare runner lifecycle", () => {
     });
     const meta = await storage.get<{ state?: string; stoppedAt?: string }>("crabbox:lease");
     expect(meta).toMatchObject({ state: "stopped" });
+    expect(console.info).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "startup_failed" }),
+    );
     expect(storage.alarm).toBeNull();
   });
 
@@ -1061,6 +1098,7 @@ describe("Cloudflare runner lifecycle", () => {
 
     vi.setSystemTime(new Date("2026-05-13T18:00:11Z"));
     await expect(sandbox.alarm()).rejects.toThrow("cleanup unavailable");
+    expect(console.info).toHaveBeenCalledWith(expect.objectContaining({ reason: "idle_timeout" }));
     expect(container.running).toBe(true);
     expect(storage.alarm).toBeGreaterThan(Date.now());
 
@@ -1071,6 +1109,7 @@ describe("Cloudflare runner lifecycle", () => {
     expect(container.destroyed).toBe(1);
     expect(storage.alarm).toBeNull();
     await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state: "expired" });
+    expect(console.info).toHaveBeenCalledTimes(1);
   });
 
   it("keeps failed stop cleanup scheduled and does not report it complete through status", async () => {

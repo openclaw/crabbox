@@ -433,6 +433,29 @@ crabbox checkpoint fork chk_0123456789abcdef --count 4 --type standard-2 -- pnpm
 Containers run with Internet access. Crabbox does not install
 `ctx.container.interceptOutboundHttp(s)` handlers by default.
 
+## Investigate container exits
+
+Cloudflare can report exit 137 when the runner [destroys a container](https://developers.cloudflare.com/containers/api/durable-object-container/#destroy)
+during normal cleanup. The exit code alone cannot tell you whether the container
+ran out of memory. Check the command's exit status separately.
+
+Use `wrangler tail --config wrangler.cloudflare.jsonc` from `worker/` or search
+[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+for `crabbox.lease.ended` if you enabled log retention. Match `objectId` to the
+Durable Object and use `durationMs` for the elapsed time since lease creation.
+
+| `reason` | What the runner observed |
+| --- | --- |
+| `released` | A client requested a stop, including automatic release after a run. |
+| `ttl_expired` | The lease reached its lifetime limit. |
+| `idle_timeout` | The lease reached its idle limit first. |
+| `startup_failed` | The container failed to start. |
+| `workspace_lost` | A previously started container disappeared while the lease was running. |
+
+The event records the lease decision before cleanup completes. Cleanup can
+still fail and retry. A missing event is inconclusive if logs were sampled or
+the runner never observed the exit.
+
 ## Limitations
 
 - Only Linux delegated `run`, `warmup`, `status`, `stop`, `list`, `doctor`, and
