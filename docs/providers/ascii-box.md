@@ -83,6 +83,17 @@ Keep the same endpoint and organization selector when reusing or stopping a leas
 For fixed-ID API creation, use an organization **ID**, rather than its display
 name, in `BOX_ORG`; omit it or use `personal` for personal billing.
 
+## Usage reports
+
+When the installed CLI advertises `--label <KEY=VALUE>` in `help new`, Crabbox
+adds `created_by=crabbox` to new sandboxes. Use `boat list --label created_by=crabbox`
+in the same organization to find them. Group usage by `created_by` to include
+deleted sandboxes in the [Boat usage report](https://docs.boat.dev/api/reference/sandboxes/get-usage-by-label).
+
+The label identifies the tool. It contains no user, repository or lease name.
+Older clients, clients whose help is unavailable, and fixed-ID creates omit the
+label. Existing sandboxes keep their original labels.
+
 ## Machine sizes
 
 `--type` selects a native Boat size: `small` (2 vCPU / 4 GB), `default`

@@ -162,9 +162,14 @@ func isAsciiBoxLoopbackHost(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+var newBoxLabelOption = regexp.MustCompile(`(?m)^[ \t]*--label[ \t]+<KEY=VALUE>([ \t\r]|$)`)
+
 func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, error) {
 	if req.IdempotencyKey != "" {
 		return c.createKeyedBox(ctx, req)
+	}
+	if err := c.ensureConfig(ctx); err != nil {
+		return boxData{}, fmt.Errorf("ascii-box CLI new failed: %s", c.formatError(core.LocalCommandResult{}, err))
 	}
 	args := []string{"new"}
 	if req.NoSnapshots {
@@ -182,7 +187,21 @@ func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, err
 	if req.TTL > 0 {
 		args = append(args, "--ttl", fmt.Sprintf("%d", int(req.TTL.Round(time.Second).Seconds())))
 	}
-	result, err := c.run(ctx, args...)
+	// Label discovery is optional. Reserve most of a short caller deadline for new.
+	budget := time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	probe, cancel := context.WithTimeout(ctx, budget)
+	help, helpErr := c.runPrepared(probe, "help", "new")
+	cancel()
+	if err := ctx.Err(); err != nil {
+		return boxData{}, err
+	}
+	if helpErr == nil && (newBoxLabelOption.MatchString(help.Stdout) || newBoxLabelOption.MatchString(help.Stderr)) {
+		args = append(args, "--label", "created_by=crabbox")
+	}
+	result, err := c.runPrepared(ctx, args...)
 	if err != nil {
 		partial, parseErr := decodeNewBox(result.Stdout)
 		if partial.createdID != "" {
