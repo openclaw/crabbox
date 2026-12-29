@@ -113,6 +113,7 @@ func TestClientUsesOfficialAsciiBoxCLI(t *testing.T) {
 	}
 	want := []string{
 		"box --no-update --json --org personal --api-url https://ascii.dev status",
+		"box --no-update --json --org personal --api-url https://ascii.dev help new",
 		"box --no-update --json --org personal --api-url https://ascii.dev new --ttl 1800",
 		"box --no-update --json --org personal --api-url https://ascii.dev status",
 		"box --no-update --json --org personal --api-url https://ascii.dev ssh bx_1 -- true",
@@ -150,7 +151,7 @@ func TestClientUsesOfficialAsciiBoxCLI(t *testing.T) {
 			}
 		}
 	}
-	if !hasEnv(runner.env[3], "SSH_AUTH_SOCK=") {
+	if !hasEnv(runner.env[4], "SSH_AUTH_SOCK=") {
 		t.Fatal("SSH setup must disable agent identities")
 	}
 	configBytes, err := os.ReadFile(runner.configPath)
@@ -160,6 +161,60 @@ func TestClientUsesOfficialAsciiBoxCLI(t *testing.T) {
 	var config struct{ Token string }
 	if err := json.Unmarshal(configBytes, &config); err != nil || config.Token != "box_key" {
 		t.Fatalf("CLI configuration does not use the selected credential: %v", err)
+	}
+}
+
+func TestBoatUsageLabel(t *testing.T) {
+	const advertised = "Options:\n      --label <KEY=VALUE>  Label the sandbox.\n"
+	for _, tc := range []struct {
+		name    string
+		help    core.LocalCommandResult
+		helpErr error
+		newErr  error
+		label   bool
+	}{
+		{name: "supported", help: core.LocalCommandResult{Stdout: advertised}, label: true},
+		{name: "stderr", help: core.LocalCommandResult{Stderr: advertised}, label: true},
+		{name: "legacy", help: core.LocalCommandResult{Stdout: "  --ttl <SECONDS>\n"}},
+		{name: "unrelated", help: core.LocalCommandResult{Stdout: "  --labels <KEY=VALUE>\n  See --label <KEY=VALUE>\n  --label <NAME>\n"}},
+		{name: "help failed", help: core.LocalCommandResult{Stderr: advertised}, helpErr: errors.New("unsupported command")},
+		{name: "create failed", help: core.LocalCommandResult{Stdout: advertised}, label: true, newErr: errors.New("lost reply")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			runner := &fakeCommandRunner{configPath: filepath.Join(home, "config.json"), help: commandOutcome{tc.help, tc.helpErr}, newErr: tc.newErr}
+			c := &client{apiKey: "synthetic", org: "team_fixture", cliPath: "boat", home: home, runner: runner}
+			_, err := c.CreateBox(t.Context(), createRequest{NoSnapshots: true, Visibility: "private", NoEnv: true, Type: "small", TTL: time.Minute})
+			if (err != nil) != (tc.newErr != nil) {
+				t.Fatalf("CreateBox error = %v", err)
+			}
+			const base = "boat --no-update --json --org team_fixture "
+			create := base + "new --no-snapshots --visibility private --no-env --type small --ttl 60"
+			if tc.label {
+				create += " --label created_by=crabbox"
+			}
+			want := []string{base + "status", base + "help new", create}
+			if !reflect.DeepEqual(runner.commands, want) {
+				t.Fatalf("commands=%v want=%v", runner.commands, want)
+			}
+		})
+	}
+}
+
+func TestBoatCancellationDuringHelpSkipsCreate(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	home := t.TempDir()
+	runner := &fakeCommandRunner{configPath: filepath.Join(home, "config.json")}
+	c := &client{apiKey: "synthetic", cliPath: "boat", home: home}
+	c.runner = boxCommandRunnerFunc(func(ctx context.Context, req core.LocalCommandRequest) (core.LocalCommandResult, error) {
+		if strings.HasSuffix(strings.Join(req.Args, " "), " help new") {
+			cancel()
+		}
+		return runner.Run(ctx, req)
+	})
+	if _, err := c.CreateBox(ctx, createRequest{TTL: time.Minute}); !errors.Is(err, context.Canceled) || len(runner.commands) != 2 {
+		t.Fatalf("commands=%v err=%v", runner.commands, err)
 	}
 }
 
@@ -1579,6 +1634,7 @@ type fakeCommandRunner struct {
 	requests   []core.LocalCommandRequest
 	env        [][]string
 	configPath string
+	help       commandOutcome
 	newStdout  string
 	newErr     error
 
@@ -1642,6 +1698,8 @@ func (r *fakeCommandRunner) Run(_ context.Context, req core.LocalCommandRequest)
 		return deletionOutcome(testDeletionID, "bx_1", "box", "completed").result, nil
 	case strings.Contains(joined, " status"):
 		return core.LocalCommandResult{Stdout: fmt.Sprintf(`{"account":null,"api":{},"config":{"path":%q}}`, r.configPath)}, nil
+	case strings.HasSuffix(joined, " help new"):
+		return r.help.result, r.help.err
 	case strings.Contains(joined, " new "):
 		if r.newStdout != "" || r.newErr != nil {
 			return core.LocalCommandResult{Stdout: r.newStdout}, r.newErr
