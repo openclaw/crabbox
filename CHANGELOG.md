@@ -39,6 +39,8 @@
 
 ### Fixed
 
+- Run: reapply the lease platform and child environment restrictions when a provider resolves a fresh SSH target at release. Guest cleanup can reuse the prepared runtime on the same route.
+
 - Actions: look up the runner release before requesting a registration token so guests can install runners without calling the GitHub API for metadata. [PR 3554](https://github.com/openclaw/crabbox/pull/3554).
 
 - Scaleway: update the SDK to v1.44.0 so invalid-credential errors omit the supplied value and keep the expected-format guidance. [PR 3549](https://github.com/openclaw/crabbox/pull/3549). Thanks @dependabot.
