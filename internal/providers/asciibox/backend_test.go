@@ -742,7 +742,7 @@ func TestClientTightensExistingConfigFilePermissions(t *testing.T) {
 
 func TestClientRejectsSymlinkConfigFile(t *testing.T) {
 	home := t.TempDir()
-	configPath := filepath.Join(home, "Library/Application Support/ascii/box/config.json")
+	configPath := filepath.Join(home, "Library/Application Support/ascii/box/boat_fixture/config.json")
 	targetPath := filepath.Join(home, "target.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -756,8 +756,12 @@ func TestClientRejectsSymlinkConfigFile(t *testing.T) {
 
 	runner := &fakeCommandRunner{configPath: configPath}
 	client := &client{apiKey: "box_key", apiURL: "https://ascii.dev", cliPath: "box", home: home, runner: runner}
-	if _, err := client.CreateBox(context.Background(), createRequest{TTL: 30 * time.Minute}); err == nil || !strings.Contains(err.Error(), "symlink") {
+	_, err := client.CreateBox(t.Context(), createRequest{TTL: 30 * time.Minute})
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("CreateBox err=%v, want symlink rejection", err)
+	}
+	if strings.Contains(err.Error(), "boat_fixture") || !strings.Contains(err.Error(), "boat_REDACTED") {
+		t.Fatal("CreateBox must redact the configuration path")
 	}
 }
 

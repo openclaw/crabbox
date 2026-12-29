@@ -169,7 +169,7 @@ func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, err
 		return c.createKeyedBox(ctx, req)
 	}
 	if err := c.ensureConfig(ctx); err != nil {
-		return boxData{}, err
+		return boxData{}, fmt.Errorf("ascii-box CLI new failed: %s", c.formatError(core.LocalCommandResult{}, err))
 	}
 	args := []string{"new"}
 	if req.NoSnapshots {
