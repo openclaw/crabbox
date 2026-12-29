@@ -4,7 +4,7 @@
 
 ### Added
 
-- Boat: group new CLI sandboxes under `created_by=crabbox` in usage reports when the installed client supports labels. Thanks @vincentkoc.
+- Boat: group new CLI sandboxes under `created_by=crabbox` in usage reports when the installed client supports labels. [PR 3556](https://github.com/openclaw/crabbox/pull/3556). Thanks @vincentkoc.
 
 - History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
 
