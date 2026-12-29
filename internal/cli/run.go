@@ -5315,7 +5315,7 @@ func (a App) releaseBackendLeaseWithOutcomeBestEffort(ctx context.Context, backe
 		}
 	}
 	if connectionCleanupSafe {
-		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, cfg, lease)
 		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, lease.LeaseID)
 	}
 	outcome, err := a.releaseBackendLease(ctx, backend, cfg, lease)
@@ -5347,7 +5347,7 @@ func (a App) cleanupBackendLeaseLocalConnectionsBestEffort(ctx context.Context, 
 	}
 }
 
-func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context, backend SSHLeaseBackend, lease LeaseTarget) {
+func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context, backend SSHLeaseBackend, cfg Config, lease LeaseTarget) {
 	if lease.SSH.Host == "" {
 		return
 	}
@@ -5361,6 +5361,7 @@ func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context,
 			}
 		}
 	}
+	applyResolvedLeaseConfig(&cfg, lease.Server, &lease.SSH)
 	a.cleanupBackendLeaseRemoteConnectionsBestEffort(ctx, lease)
 }
 
@@ -5397,7 +5398,7 @@ func (a App) releaseBackendLease(ctx context.Context, backend SSHLeaseBackend, c
 	request := ReleaseLeaseRequest{Lease: lease, Force: true, DeferProviderCleanupObservation: true}
 	if !releaseLeaseConnectionCleanupSafe(backend) {
 		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
-			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, cfg, lease)
 		}
 	}
 	var outcome ReleaseLeaseOutcome
@@ -5969,7 +5970,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 	}
 	connectionCleanupSafe := releaseLeaseConnectionCleanupSafe(sshBackend)
 	if connectionCleanupSafe {
-		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, coordinatorCleanupCfg, lease)
 		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, *id, lease.LeaseID)
 	}
 	request := ReleaseLeaseRequest{
@@ -5980,7 +5981,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 	}
 	if !connectionCleanupSafe {
 		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
-			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, coordinatorCleanupCfg, lease)
 		}
 	}
 	var outcome ReleaseLeaseOutcome
