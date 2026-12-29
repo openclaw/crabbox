@@ -201,6 +201,37 @@ func TestBoatUsageLabel(t *testing.T) {
 	}
 }
 
+func TestBoatHelpTimeoutPreservesCreateBudget(t *testing.T) {
+	home := t.TempDir()
+	for _, budget := range []time.Duration{time.Minute, 600 * time.Millisecond} {
+		t.Run(budget.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), budget)
+				defer cancel()
+				runner := &fakeCommandRunner{configPath: filepath.Join(home, "config.json")}
+				c := &client{apiKey: "synthetic", cliPath: "boat", home: home}
+				c.runner = boxCommandRunnerFunc(func(ctx context.Context, req core.LocalCommandRequest) (core.LocalCommandResult, error) {
+					if strings.HasSuffix(strings.Join(req.Args, " "), " help new") {
+						<-ctx.Done()
+						return core.LocalCommandResult{}, ctx.Err()
+					}
+					return runner.Run(ctx, req)
+				})
+				start := time.Now()
+				if _, err := c.CreateBox(ctx, createRequest{TTL: time.Minute}); err != nil {
+					t.Fatal(err)
+				}
+				if elapsed := time.Since(start); elapsed <= 0 || elapsed > time.Second || elapsed >= budget/2 {
+					t.Fatalf("help took %s of %s", elapsed, budget)
+				}
+				if len(runner.commands) != 2 || !strings.HasSuffix(runner.commands[1], " new --ttl 60") {
+					t.Fatalf("commands=%v", runner.commands)
+				}
+			})
+		})
+	}
+}
+
 func TestBoatCancellationDuringHelpSkipsCreate(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

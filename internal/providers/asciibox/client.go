@@ -187,7 +187,14 @@ func (c *client) CreateBox(ctx context.Context, req createRequest) (boxData, err
 	if req.TTL > 0 {
 		args = append(args, "--ttl", fmt.Sprintf("%d", int(req.TTL.Round(time.Second).Seconds())))
 	}
-	help, helpErr := c.runPrepared(ctx, "help", "new")
+	// Label discovery is optional. Reserve most of a short caller deadline for new.
+	budget := time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	probe, cancel := context.WithTimeout(ctx, budget)
+	help, helpErr := c.runPrepared(probe, "help", "new")
+	cancel()
 	if err := ctx.Err(); err != nil {
 		return boxData{}, err
 	}
