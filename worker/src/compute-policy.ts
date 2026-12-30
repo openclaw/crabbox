@@ -45,6 +45,17 @@ export function standardComputeAllowedClasses(
   return new Set(configured.length > 0 ? configured : defaultStandardComputeClasses);
 }
 
+export function isNonStandardAzureVMSize(rawSize: string): boolean {
+  const size = rawSize
+    .trim()
+    .toLowerCase()
+    .replace(/^standard_/, "");
+  if (!size) return false;
+  if (/^(?:m|hb|hc|hx)[0-9]/.test(size)) return true;
+  const vcpu = /^[a-z]+([0-9]+)/.exec(size);
+  return vcpu !== null && Number(vcpu[1]) >= 96;
+}
+
 /**
  * Classifies non-standard AWS EC2 instance types (bare-metal, HPC, high-memory,
  * or 24xlarge+ sizes). GPU/accelerator families are separately gated by gpu-policy.ts.
@@ -99,6 +110,14 @@ export function nonStandardComputeReasons(
     reasons.push("dedicated_host");
   }
   const provider: Provider = config.provider;
+  if (provider === "azure") {
+    const candidates = [config.serverType, input?.serverType ?? ""];
+    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
+      if (isNonStandardAzureVMSize(raw)) {
+        reasons.push(`azure:${raw}`);
+      }
+    }
+  }
   if (provider === "gcp") {
     const candidates = [config.serverType, input?.serverType ?? ""];
     for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
