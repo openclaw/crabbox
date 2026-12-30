@@ -79,6 +79,14 @@ export function isNonStandardGCPMachineType(rawType: string): boolean {
   return vcpu !== null && Number(vcpu[1]) >= 96;
 }
 
+export function isNonStandardOVHFlavor(rawFlavor: string): boolean {
+  const flavor = rawFlavor.trim().toLowerCase();
+  if (!flavor) return false;
+  if (/^(?:r[0-9]|i[0-9]|bm(?:-|$))/.test(flavor)) return true;
+  const ram = /^[a-z][0-9]+-([0-9]+)$/.exec(flavor);
+  return ram !== null && Number(ram[1]) >= 256;
+}
+
 export function nonStandardComputeReasons(
   config: Pick<
     LeaseConfig,
@@ -123,6 +131,14 @@ export function nonStandardComputeReasons(
     for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
       if (isNonStandardGCPMachineType(raw)) {
         reasons.push(`gcp:${raw}`);
+      }
+    }
+  }
+  if (provider === "ovh") {
+    const candidates = [config.serverType, input?.serverType ?? ""];
+    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
+      if (isNonStandardOVHFlavor(raw)) {
+        reasons.push(`ovh:${raw}`);
       }
     }
   }
