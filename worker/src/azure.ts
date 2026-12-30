@@ -36,6 +36,7 @@ import {
   ProvisioningAttemptsError,
   type ReserveCandidate,
 } from "./provisioning-attempts";
+import { shellQuote, splitCommaList, uniqueStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   Env,
@@ -3241,11 +3242,10 @@ export class AzureClient {
       azureSnapshotPath(this.resourceGroup, azureResourceName(name)),
       API_VERSIONS.disks,
     );
-    return azureSnapshotProviderImage(
-      snapshot,
-      azureResourceName(name),
-      snapshot.location || this.defaultLocation,
-    );
+    return {
+      ...azureSnapshotProviderImage(snapshot, azureResourceName(name), snapshot.location ?? ""),
+      state: snapshot.properties?.provisioningState?.toLowerCase() || "unknown",
+    };
   }
 
   private async deleteDiskSnapshot(name: string): Promise<void> {
@@ -4740,10 +4740,6 @@ function azureReconciliationMachines(
     .filter((machine): machine is ProviderMachine => Boolean(machine));
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\"'\"'")}'`;
-}
-
 function azureProviderImage(
   image: AzureManagedImage,
   fallbackName: string,
@@ -5139,17 +5135,6 @@ export function conciseAzureProvisioningMessage(message: string): string {
   const parsed = parseAzureStatusMessage(message);
   const raw = parsed || message;
   return raw.split(/\n|\. /, 1)[0]?.trim() || raw.trim();
-}
-
-function splitCommaList(value: string): string[] {
-  return value
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.filter(Boolean))];
 }
 
 function parseAzureStatusMessage(message: string): string {

@@ -648,6 +648,73 @@ func TestPOSIXRuntimeCapabilityTargets(t *testing.T) {
 	}
 }
 
+func TestNativeRuntimeGuardedGuestCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX SSH fixture")
+	}
+	for _, tc := range []struct {
+		name        string
+		denied      []string
+		changedHost bool
+		changedEnv  bool
+	}{
+		{name: "empty boundary"},
+		{name: "run boundary", denied: []string{"CONTROL_ONLY"}},
+		{name: "changed host", changedHost: true},
+		{name: "changed policy", changedEnv: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			dir := t.TempDir()
+			isolateRunTestUserDirs(t, dir)
+			logPath := installRecordingSSH(t, dir, `case "$match" in *watched*) exit 0 ;; esac`)
+			runEnvProfileTestConnectionCleanupSafe = false
+			t.Cleanup(func() { runEnvProfileTestConnectionCleanupSafe = true })
+
+			cfg := Config{TargetOS: targetLinux, runEnvDenylist: tc.denied}
+			lease := LeaseTarget{LeaseID: "cbx_001122334455", SSH: SSHTarget{
+				Host: "example.invalid", User: "fixture", Port: "22", TargetOS: targetLinux, NoControlMaster: true,
+				NetworkKind: NetworkPublic, ReadyCheck: "fixture",
+			}}
+			target := lease.SSH
+			applyResolvedLeaseConfig(&cfg, lease.Server, &target)
+			s := testNativeRuntimeScope()
+			s.manifest = "selected fixture"
+			ctx := context.WithValue(runtimeLeaseContext(t.Context(), lease.LeaseID), nativeRuntimeScopeKey{}, s)
+			ctx, err := s.admit(ctx, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.changedHost {
+				lease.SSH.Host = "changed.invalid"
+			}
+			if tc.changedEnv {
+				lease.SSH.ChildEnvDenylist = []string{"PROVIDER_ONLY"}
+			}
+			var stderr strings.Builder
+			app := App{Stdout: io.Discard, Stderr: &stderr}
+			outcome, err := app.releaseBackendLease(ctx, runEnvProfileTestBackend{}, cfg, lease)
+			if err != nil || !outcome.Terminal {
+				t.Fatalf("release: %+v, %v", outcome, err)
+			}
+			log, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runs := strings.Count(string(log), "watched")
+			if tc.changedHost || tc.changedEnv {
+				if runs != 0 || !strings.Contains(stderr.String(), errNativeRuntimeUnprepared.Error()) {
+					t.Fatalf("changed route dispatched %d native commands: %s", runs, stderr.String())
+				}
+				return
+			}
+			if runs != 2 || strings.Contains(stderr.String(), errNativeRuntimeUnprepared.Error()) {
+				t.Fatalf("expected hydration stop and egress cleanup on admitted runtime, got %d runs: %s", runs, stderr.String())
+			}
+		})
+	}
+}
+
 func TestNativeRuntimeLinuxAdmission(t *testing.T) {
 	s := testNativeRuntimeScope()
 	s.manifest = "selected fixture"

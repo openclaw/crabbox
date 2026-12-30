@@ -1423,8 +1423,9 @@ Run-specific flags:
 --artifact-glob <glob>       Repeatable.
 --require-artifact <glob>    Repeatable.
 --require-artifact-change <path>  Repeatable; Linux SSH, created or changed bytes.
---download <remote=local>    Repeatable.
+--download <remote=local>    Repeatable (1 GiB per-file limit, 1 GiB disk reserve).
 --download-on-failure <remote=local>  Repeatable; confirmed nonzero Linux SSH exit.
+--aws-region-only <region>   Bind a coordinator-managed fixed AWS --lease-id to one region.
 --capture-stdout <local path>
 --capture-stderr <local path>
 --capture-on-fail            Compatibility alias.

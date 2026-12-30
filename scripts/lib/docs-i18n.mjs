@@ -31,7 +31,6 @@ export function loadTranslations(root, pages) {
   return translations;
 }
 
-// Translate text and accessible labels only. Executable examples and markup never enter the catalog.
 export function localizeHTML(html, messages) {
   const message = (key) => Object.hasOwn(messages, key) ? messages[key] : undefined;
   const translate = (text) => {

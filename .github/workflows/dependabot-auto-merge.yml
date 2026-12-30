@@ -38,7 +38,7 @@ jobs:
 
           pr_json="$(
             gh pr view "$PR_NUMBER" --repo "$REPOSITORY" \
-              --json author,baseRefName,headRefOid,headRepository,isDraft,state
+              --json author,baseRefName,changedFiles,files,headRefOid,headRepository,isDraft,state
           )"
           if ! jq -e \
             --arg sha "$HEAD_SHA" \
@@ -52,6 +52,16 @@ jobs:
               .headRepository.nameWithOwner == $repository
             ' <<<"$pr_json" >/dev/null; then
             echo "Skipping PR #$PR_NUMBER: it is not the current same-repository Dependabot update."
+            exit 0
+          fi
+
+          if ! jq -e '
+            (.files | type == "array") and
+            .changedFiles > 0 and
+            .changedFiles == (.files | length) and
+            all(.files[]; .changeType == "MODIFIED" and (.path == "go.mod" or .path == "go.sum"))
+          ' <<<"$pr_json" >/dev/null; then
+            echo "Skipping PR #$PR_NUMBER: automatic merges only cover Go dependency files."
             exit 0
           fi
 

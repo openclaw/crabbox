@@ -39,8 +39,6 @@ else
   exit 2
 fi
 
-# Go's parser merges duplicate atomic blocks. Validate the whole input before
-# filtering, so corrupt records outside the gated files cannot disappear.
 go tool cover -func="$profile" >/dev/null
 
 awk '

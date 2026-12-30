@@ -92,9 +92,6 @@ create table coordinator_kv (
   value_text_updated_at timestamptz,
   updated_at timestamptz not null default now()
 );
-
-create index coordinator_kv_updated_at_idx
-  on coordinator_kv (updated_at);
 ```
 
 Use parameterized prefix queries. Keep pg-boss in its own schema. Do not place

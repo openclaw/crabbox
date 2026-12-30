@@ -118,7 +118,6 @@ func (c SandboxClaimCleanup[T]) one(ctx context.Context, dryRun bool, listed cor
 	if err := c.Delete(ctx, sandboxID); err != nil && !c.IsNotFound(err) {
 		return outcome, err
 	}
-	// A successful provider action still needs durable finalization after cancellation.
 	if err := core.RemoveLeaseClaimIfUnchanged(claim.LeaseID, claim); err != nil {
 		return outcome, err
 	}

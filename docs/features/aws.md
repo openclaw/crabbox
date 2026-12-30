@@ -80,7 +80,12 @@ instead of silently picking another type. During capacity incidents, prefer
 
 Give AWS more regional headroom with `CRABBOX_CAPACITY_REGIONS` or
 `capacity.regions`. Brokered launches try the requested `aws.region` first,
-then the coordinator's preferred region and configured capacity regions. Direct
+then the coordinator's preferred region and configured capacity regions.
+Setting `CRABBOX_CAPACITY_REGIONS` adds fallback candidates; it does not remove
+coordinator-configured regions. To keep a coordinator-managed fixed AWS lease
+strictly in one region, pass `--aws-region-only <region>` with `--provider aws`
+and `--lease-id <cbx_...>` (which uses `PUT /v1/leases/<id>/region-bound`).
+Direct
 launches try the primary region first, then each configured region in order. Pin
 specific zones with
 `CRABBOX_CAPACITY_AVAILABILITY_ZONES`. The public coordinator defaults its pool

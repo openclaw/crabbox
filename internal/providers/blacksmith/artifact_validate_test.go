@@ -54,7 +54,7 @@ func TestBlacksmithArtifactArchiveCollectorFormats(t *testing.T) {
 				tar.Header{Name: longName, Format: format, Typeflag: tar.TypeReg, Size: 3},
 				tar.Header{Name: "reports/hardlink", Format: format, Typeflag: tar.TypeLink, Linkname: longName},
 				tar.Header{Name: "reports/link", Format: format, Typeflag: tar.TypeSymlink, Linkname: "/outside/" + strings.Repeat("target-", 30)},
-				tar.Header{Name: "reports/nested/line\nbreak", Format: format, Typeflag: tar.TypeReg},
+				tar.Header{Name: "reports/nest\ned/line\nbreak", Format: format, Typeflag: tar.TypeReg},
 			)
 			// GNU tar normally pads the archive to a 20-block record.
 			raw = append(raw, make([]byte, (10240-len(raw)%10240)%10240)...)

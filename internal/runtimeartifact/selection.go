@@ -6,6 +6,11 @@ import (
 	"fmt"
 )
 
+// ResolveSource selects one artifact source before guest access. An explicit or
+// discovered pack is authoritative: any load/capability error is returned, never
+// replaced by compilation. Only a development controller without a pack may
+// select the explicitly supplied filesystem compiler. Supervisor selection never
+// invokes that compiler and returns nil for its existing CLI-only shell route.
 func ResolveSource(ctx context.Context, controllerPath, explicitManifest string, required Requirement, development Source) (Source, error) {
 	return resolveSource(ctx, controllerPath, explicitManifest, distribution, required, development)
 }

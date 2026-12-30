@@ -1132,15 +1132,15 @@ func readLocalHistory(id string) (localHistoryRecord, string, *TestResultSummary
 		return localHistoryRecord{}, "", nil, os.ErrNotExist
 	}
 	record = localHistoryProjection(record)
-	if record.Version == 1 || !time.Now().Before(localRecordStamp(record).Add(localHistoryMaxAge)) {
-		return record, "", nil, nil
-	}
 	if record.RecordingState != "terminal" {
 		if lockErr == nil {
 			record.RecordingState = "incomplete"
 		}
 		record.Stdout.Availability = "unavailable"
 		record.Stderr.Availability = "unavailable"
+		return record, "", nil, nil
+	}
+	if record.Version == 1 || !time.Now().Before(localRecordStamp(record).Add(localHistoryMaxAge)) {
 		return record, "", nil, nil
 	}
 	data, err := localHistoryReadBytes(dir, "log.txt", maxRunLogBytes)

@@ -228,17 +228,10 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 	if err := requireMacOS(); err != nil {
 		return core.DoctorResult{}, err
 	}
-	// `container system status` reports whether the background API service is
-	// running. We use it as the readiness probe before listing.
 	statusResult, statusErr := b.container(ctx, []string{"system", "status"}, nil)
 	if statusErr != nil {
 		return core.DoctorResult{}, core.Exit(2, "%s system status failed (is the container CLI installed and started with `container system start`?): %s", providerName, commandDetail(statusResult, statusErr))
 	}
-	// The lease path shells out to `container run` with detached mode, `--user`,
-	// `--label`, and `--dns`. Probe that surface here so doctor fails fast on a
-	// CLI whose service/list API exists but whose `run` subcommand is absent or
-	// incompatible, instead of reporting ready and then failing on every
-	// warmup/run.
 	if err := b.checkRunSurface(ctx); err != nil {
 		return core.DoctorResult{}, err
 	}
@@ -410,8 +403,6 @@ func (b *backend) Cleanup(ctx context.Context, req core.CleanupRequest) error {
 			continue
 		}
 		if fixedAppleContainerLeaseKind.IsFixedClaim(claim) && claim.FixedCreateIntent.State != "acquired" {
-			// A native create can finish after the inventory snapshot without
-			// updating its pending claim when startup fails. Keep its recovery path.
 			fmt.Fprintf(b.rt.Stderr, "skip claim lease=%s reason=pending-fixed-acquisition\n", claim.LeaseID)
 			continue
 		}
@@ -491,15 +482,6 @@ func (b *backend) createContainerWithFixedIntentLockState(ctx context.Context, c
 		return "", err
 	}
 
-	// `container run [<options>] <image> [<arguments>...]`. We detach (-d) and
-	// pass the same Crabbox bootstrap contract used by local-container via
-	// environment variables; command exec and file sync happen over standard
-	// Crabbox SSH afterwards. Apple's runtime assigns a routable IP, so no
-	// host port publishing is required.
-	// Force the bootstrap to run as root: it installs packages, creates the SSH
-	// user, writes /etc/sudoers.d, and starts sshd. An image with a non-root
-	// default USER would otherwise exit before sshd starts and leave `crabbox
-	// run` waiting on port 22 until timeout.
 	args := []string{
 		"run", "-d",
 		"--name", name,
@@ -889,11 +871,6 @@ func (b *backend) serverFromContainer(c inspectContainer, cfg core.Config) core.
 	return server
 }
 
-// checkRunSurface verifies the `container run` subcommand exists and advertises
-// the options the lease path depends on (`--user`, `--label`, `--dns`, and
-// `--arch` when architecture was explicit). It uses
-// `run --help`, which has no side effects, so doctor can detect an incompatible
-// CLI before any lease is attempted.
 func (b *backend) checkRunSurface(ctx context.Context) error {
 	result, err := b.container(ctx, []string{"run", "--help"}, nil)
 	if err != nil {
@@ -1025,9 +1002,6 @@ func uniqueAppleContainerDNSServers(servers []string, limit int) []string {
 	return unique
 }
 
-// bootstrapScript provisions sshd, the Crabbox SSH user and work root inside a
-// Debian/Ubuntu-compatible image. It mirrors the local-container contract but
-// is intentionally provider-owned so Apple-specific assumptions stay isolated.
 const bootstrapScript = `
 set -eu
 export DEBIAN_FRONTEND=noninteractive

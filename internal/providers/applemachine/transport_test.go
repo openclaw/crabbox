@@ -33,8 +33,6 @@ func transportBackend(t *testing.T) (*backend, *recordingRunner, *machineFixture
 	return testBackend(runner), runner, fixture, repo
 }
 
-// Apple Container 1.0.0 through 1.6.1 pass machine-run words to init, which
-// invokes the user's shell with -c "$*". Exercise that reparse with a real sh.
 func reparseMachineCommand(ctx context.Context, req core.LocalCommandRequest, words []string) (core.LocalCommandResult, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(words, " "))
 	cmd.Dir = req.Dir

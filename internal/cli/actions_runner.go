@@ -36,6 +36,7 @@ type actionsRunnerSettings struct {
 }
 
 type actionsRunnerGuest struct {
+	Arch     string                 `json:"arch"`
 	Settings *actionsRunnerSettings `json:"settings"`
 	Active   *bool                  `json:"active"`
 	Version  string                 `json:"version"`
@@ -100,6 +101,7 @@ func (a App) registerActionsRunner(ctx context.Context, cfg Config, target SSHTa
 	// the guest install, so lease renewals keep committing while setup runs.
 	err := withActionsRunnerRegistrationLock(ctx, leaseID, func() error {
 		var reserved *leaseClaim
+		var machine string
 		var fingerprint string
 		err := WithDurableLeaseClaimLockContext(ctx, leaseID, func(claim *leaseClaim, exists bool, persist func() error) error {
 			// A lease heartbeat may advance lifecycle labels and last use between the
@@ -170,11 +172,17 @@ func (a App) registerActionsRunner(ctx context.Context, cfg Config, target SSHTa
 			if _, err := actionsRunnerControl(ctx, target, remoteClearActionsRunnerSettings(target, previous)); err != nil {
 				return err
 			}
+			machine = guest.Arch
 			snapshot := cloneLeaseClaim(*claim)
 			reserved = &snapshot
 			return nil
 		})
 		if err != nil || reserved == nil {
+			return err
+		}
+		fmt.Fprintln(a.Stderr, "actions runner setup stage=release-metadata")
+		release, err := resolveActionsRunnerRelease(bootstrapCtx, target, cfg.Actions.RunnerVersion, machine)
+		if err != nil {
 			return err
 		}
 		fmt.Fprintln(a.Stderr, "actions runner setup stage=registration-token")
@@ -185,7 +193,7 @@ func (a App) registerActionsRunner(ctx context.Context, cfg Config, target SSHTa
 			}
 			return err
 		}
-		script := githubActionsRunnerInstallScriptForTarget(cfg.Actions.RunnerVersion, cfg.Actions.Ephemeral, target)
+		script := githubActionsRunnerInstallScriptForTarget(release, cfg.Actions.Ephemeral, target)
 		if isWindowsNativeTarget(target) {
 			script = "$env:RUNNER_GROUP = " + psQuote(group) + "\n" + script
 		} else {
@@ -547,7 +555,7 @@ if ($settings) {
   if ($task -and $task.State -eq "Running") { $active = $true }
   ` + versionRead + `
 }
-@{settings=$settings;active=$active;version=$version} | ConvertTo-Json -Depth 5 -Compress
+@{settings=$settings;active=$active;version=$version;arch=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Depth 5 -Compress
 `)
 	}
 	if checkVersion {
@@ -573,7 +581,7 @@ done <<STATE
 $state
 STATE
 [ -n "$active" ] || { echo 'runner service state is unknown' >&2; exit 2; }
-printf '%s' "$settings" | jq -c --argjson active "$active" --arg version "$version" '{settings:., active:$active, version:$version}'`
+printf '%s' "$settings" | jq -c --argjson active "$active" --arg version "$version" --arg arch "$(uname -m)" '{settings:., active:$active, version:$version, arch:$arch}'`
 
 }
 

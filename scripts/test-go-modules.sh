@@ -11,7 +11,6 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 found=0
-# An explicit template honors the caller's temporary root on BSD/macOS too.
 modules_file="$(mktemp "${TMPDIR:-${TMP:-${TEMP:-/tmp}}}/crabbox-go-modules.XXXXXX")"
 cleanup() {
   rm -f "$modules_file"
@@ -25,8 +24,6 @@ if ! find "$ROOT" \
   exit 1
 fi
 
-# CI runs the root CLI in separate normal-test shards. Resolve that exact
-# package before any tests; nested modules still keep their complete suites.
 root_packages=()
 if [[ "$exclude_root_cli" -eq 1 ]]; then
   cli_package="$(cd "$ROOT" && go list ./internal/cli)"

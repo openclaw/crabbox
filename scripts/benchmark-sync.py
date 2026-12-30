@@ -87,7 +87,7 @@ def phase_metrics(output):
         if not line.startswith("BenchmarkSyncEfficiency/"):
             continue
         fields = line.split()
-        if len(fields) == 1:  # Go may print a benchmark heading before its result.
+        if len(fields) == 1:
             continue
         if len(fields) < 4 or fields[3] != "ns/op" or (len(fields) - 4) % 2:
             raise ValueError("malformed benchmark result: " + line)
@@ -220,7 +220,6 @@ def main():
                  (root / name.decode()).is_file() and not (root / name.decode()).is_symlink()][:100]
     if len(paths) < args.changes:
         parser.error(f"requested {args.changes} changes but fixture has only {len(paths)} eligible files")
-    # Each requested scenario starts from exactly the committed content.
     for path in paths[:100]:
         content = git(root, "show", "HEAD:" + path.relative_to(root).as_posix())
         if path.read_bytes() != content:

@@ -40,10 +40,7 @@ export class PostgresCoordinatorStorage implements CoordinatorStorage {
       add column if not exists value_text text,
       add column if not exists value_text_updated_at timestamptz
     `);
-    await this.pool.query(`
-      create index if not exists coordinator_kv_updated_at_idx
-      on ${table} (updated_at)
-    `);
+    await this.pool.query(`drop index if exists ${schema}.coordinator_kv_updated_at_idx`);
   }
 
   async ready(): Promise<void> {

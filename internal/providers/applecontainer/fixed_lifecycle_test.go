@@ -188,8 +188,6 @@ func TestFixedCleanupRetainsUnresolvedAttempt(t *testing.T) {
 	if _, err := b.acquireFixed(t.Context(), req, cfg); err == nil {
 		t.Fatal("injected start failure was ignored")
 	}
-	// Cleanup's inventory can predate completion of a native create whose
-	// failed start leaves the durable attempt unchanged.
 	r.hook = func(r *pinnedImageRunner, request core.LocalCommandRequest) (core.LocalCommandResult, error, bool) {
 		if request.Args[0] == "ls" {
 			return core.LocalCommandResult{Stdout: "[]"}, nil, true

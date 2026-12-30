@@ -1237,6 +1237,12 @@ stop_lease "$candidate_lease"
 candidate_lease=""
 wait_for_host_available "$allocated_host" candidate
 
+if [[ -n "${CRABBOX_IMAGE_ADMISSION_HOOK:-}" ]]; then
+  "$CRABBOX_IMAGE_ADMISSION_HOOK" aws macos "$region" "$ami_id" "$source_lease_id" "$candidate_lease_id" >/dev/null 2>&1 || {
+    printf '%s\n' 'Private candidate admission failed before promotion.' >&2
+    exit 1
+  }
+fi
 summary_phase="image-promote"
 image_promote_log="$evidence_dir/image-promote.json"
 rollback_pending=1

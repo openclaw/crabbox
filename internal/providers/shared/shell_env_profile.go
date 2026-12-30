@@ -53,7 +53,6 @@ func (p *PreparedShellEnvProfile) Upload(ctx context.Context, upload func(contex
 	if p.closed || p.uploadAttempted {
 		return errors.New("environment profile upload already attempted or closed")
 	}
-	// A failed response can follow a partial remote write.
 	p.uploadAttempted = true
 	defer func() { _ = os.Remove(p.localPath) }()
 	return upload(ctx, p.localPath, p.remotePath)

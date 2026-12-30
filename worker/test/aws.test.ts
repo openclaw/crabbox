@@ -4312,6 +4312,26 @@ describe("aws provider", () => {
     );
   });
 
+  it.each([["ami-00000002"], ["ami-00000001", "ami-00000002"]])(
+    "refuses an inexact DescribeImages response during image lookup (%s)",
+    async (...ids) => {
+      const entries = ids.map((id) => `<item><imageId>${id}</imageId></item>`).join("");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          ec2XMLResponse(
+            `<DescribeImagesResponse><imagesSet>${entries}</imagesSet></DescribeImagesResponse>`,
+          ),
+        ),
+      );
+      const client = new EC2SpotClient(
+        { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" } as never,
+        "eu-west-1",
+      );
+      await expect(client.getImage("ami-00000001")).rejects.toThrow(/image identity/);
+    },
+  );
+
   it("validates transient AMI ownership and deregistration through the EC2 XML parser", async () => {
     const accountID = "012345678901";
     const imageID = "ami-000000000001";

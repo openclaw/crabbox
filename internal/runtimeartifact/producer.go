@@ -9,11 +9,25 @@ import (
 	"strings"
 )
 
+// ArtifactInput names an already-built companion within the manifest directory.
+// Path must be a slash-separated relative path with no symlink components.
 type ArtifactInput struct {
 	Target Target
 	Path   string
 }
 
+// MarshalLocal prepares a v1 local manifest for already-built, finalized files.
+// manifestDir is where the caller will write the manifest; every input Path is
+// relative to that directory, so the resulting pack remains relocatable.
+//
+// This function reads and inspects files without modifying or executing them.
+// The caller must freeze the controller and companions from one input set and
+// keep them unchanged during preparation and use. Their hashes establish byte
+// pairing, not common-source provenance or runtime protocol implementation.
+//
+// The result is deterministic JSON with targets sorted by OS and architecture,
+// followed by a newline. The caller owns the destination and must atomically
+// publish these bytes only after the pack's files have been finalized.
 func MarshalLocal(ctx context.Context, manifestDir, controllerPath string, inputs []ArtifactInput, protocol string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

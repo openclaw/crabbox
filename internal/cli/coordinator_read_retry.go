@@ -50,7 +50,6 @@ func (c *CoordinatorClient) doRead(ctx context.Context, path string, out any) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// A failed log-body read must not prepend a partial response to its retry.
 		if attempt > 1 {
 			if buffer, ok := out.(*bytes.Buffer); ok {
 				buffer.Reset()

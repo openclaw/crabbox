@@ -34,7 +34,7 @@ func TestIsolateUserDirsWindowsStateHomeOwnerAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-	const fileAllAccess = 0x001f01ff // FILE_ALL_ACCESS after filesystem generic-rights mapping.
+	const fileAllAccess = 0x001f01ff
 	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !sid.Equals(user.User.Sid) || ace.Mask != fileAllAccess {
 		t.Fatal("state home must grant full access only to the current user")
 	}

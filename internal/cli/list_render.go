@@ -109,9 +109,6 @@ func (a App) renderStreamingList(ctx context.Context, cfg Config, backend Backen
 	}
 	a.syncExternalRunnersBestEffort(ctx, cfg, backend)
 	if jsonOut {
-		// Buffered lease JSON keeps its newest-first contract even when the
-		// live-state queries were drained in display order. Native inventory
-		// payloads retain their provider's ordering.
 		leaseView := true
 		for _, entry := range buffered {
 			if _, ok := entry.(CoordinatorLease); !ok {

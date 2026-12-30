@@ -158,7 +158,6 @@ func applyLeaseCreateFlagsForLeaseMode(cfg *Config, fs *flag.FlagSet, values lea
 	return applyLeaseCreateFlagsForTarget(cfg, fs, values, leaseFlagTarget{ID: existingLeaseID, Reuse: existingLeaseID != ""}, mutateExternal)
 }
 
-// Reuse with no ID projects a future follow-up without consulting lease claims.
 type leaseFlagTarget struct {
 	ID                string
 	Reuse             bool
@@ -262,7 +261,6 @@ func applyLeaseCreateFlagsForTarget(cfg *Config, fs *flag.FlagSet, values leaseC
 	if err := applyTargetFlagOverrides(cfg, fs, values.Target); err != nil {
 		return err
 	}
-	// An empty ID preserves explicit routing hints without reading lease claims.
 	if err := autoRouteLeaseProviderForIdentifier(cfg, fs, target.ID); err != nil {
 		return err
 	}

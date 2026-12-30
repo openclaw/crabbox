@@ -700,10 +700,23 @@ type coordinatorCreationRejectedError struct {
 	cause            error
 	provider         string
 	requestedLeaseID string
+	reason           string
 }
 
 func (e coordinatorCreationRejectedError) Error() string { return e.cause.Error() }
 func (e coordinatorCreationRejectedError) Unwrap() error { return e.cause }
+
+// Keep the diagnostic body (including its existing size limit) independent of
+// this optional header. Unknown, combined or repeated values are not evidence.
+func knownCreationRejectionReason(values []string) string {
+	if len(values) == 1 {
+		switch values[0] {
+		case "active_lease_limit", "monthly_budget", "price_unverifiable":
+			return values[0]
+		}
+	}
+	return ""
+}
 
 func qualifyCoordinatorCreationRejection(cfg Config, leaseID string, err error) *coordinatorCreationRejectedError {
 	// Require the original typed response, not one cause of a joined transport,
@@ -739,7 +752,7 @@ func qualifyCoordinatorCreationRejection(cfg Config, leaseID string, err error) 
 	if providerErr != nil {
 		return nil
 	}
-	return &coordinatorCreationRejectedError{cause: err, provider: provider, requestedLeaseID: leaseID}
+	return &coordinatorCreationRejectedError{cause: err, provider: provider, requestedLeaseID: leaseID, reason: response.creationRejectionReason}
 }
 
 type coordinatorLeaseIDConflict struct{ err error }

@@ -15,14 +15,24 @@ func TestRunTimelineAccountsForEveryMillisecond(t *testing.T) {
 	if total != 5 {
 		t.Fatalf("total=%d, want 5", total)
 	}
+	wantPhases := []RunnerPhase{
+		{Name: "local.prepare", Ms: 1},
+		{Name: "history.admit", Ms: 1},
+		{Name: "command", Ms: 1},
+		{Name: "history.finish", Ms: 2},
+	}
+	if len(phases) != len(wantPhases) {
+		t.Fatalf("got %d phases, want %d: %+v", len(phases), len(wantPhases), phases)
+	}
 	var sum int64
-	for _, phase := range phases {
-		if phase.Name == "unattributed" || phase.Ms <= 0 {
-			t.Fatalf("invalid phase: %+v", phase)
+	for i, phase := range phases {
+		want := wantPhases[i]
+		if phase.Name != want.Name || phase.Ms != want.Ms {
+			t.Fatalf("phase %d: got %s=%dms, want %s=%dms", i, phase.Name, phase.Ms, want.Name, want.Ms)
 		}
 		sum += phase.Ms
 	}
-	if sum != total || phases[len(phases)-1].Name != "history.finish" {
+	if sum != total {
 		t.Fatalf("total=%d sum=%d phases=%+v", total, sum, phases)
 	}
 	if len(timeline.phases) != len(phases)-1 {

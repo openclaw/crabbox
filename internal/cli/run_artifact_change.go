@@ -62,8 +62,6 @@ func initialArtifactChanges(paths []string) []ArtifactChangeResult {
 	return results
 }
 
-// Snapshots travel over stdin/stdout, never argv or retained workspace files.
-// Keep the post-command bytes so collection cannot reread a different file.
 func snapshotArtifactChanges(ctx context.Context, target SSHTarget, workdir string, paths []string) ([]artifactChangeSnapshot, error) {
 	if len(paths) == 0 {
 		return nil, nil

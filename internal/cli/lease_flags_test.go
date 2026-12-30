@@ -82,3 +82,24 @@ func TestLoginKEXInvalidFlagRejectedBeforeResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseRoutingSkipsUnrelatedClaimsForAnEmptyIdentifier(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := leaseClaimPath("cbx_1257aaaa0010")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "{")
+
+	fs := newFlagSet("test", io.Discard)
+	cfg := Config{Provider: "hetzner"}
+	if err := autoRouteLeaseProviderForIdentifier(&cfg, fs, ""); err != nil || cfg.Provider != "hetzner" {
+		t.Fatalf("empty identifier: provider=%q, err=%v", cfg.Provider, err)
+	}
+
+	err = autoRouteLeaseProviderForIdentifier(&cfg, fs, "some-slug")
+	var claimErr *leaseClaimFileError
+	if !errors.As(err, &claimErr) || claimErr.code != "invalid_json" {
+		t.Fatalf("named identifier: got %v, want invalid claim JSON", err)
+	}
+}

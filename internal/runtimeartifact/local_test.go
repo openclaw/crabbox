@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,7 +79,7 @@ func TestFilesystemArtifactSource(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer second.Close()
-				data[0] ^= 0xff // The producer still owns its original buffer.
+				data[0] ^= 0xff
 				if got := first.Identity(); got != (Identity{Target: target, ProtocolVersion: "1", Size: int64(len(want)), SHA256: digest(want), Capability: Filesystem, BuildID: buildID}) {
 					t.Fatalf("filesystem identity: %+v", got)
 				}
@@ -240,6 +242,40 @@ func TestOpenLocal(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.Close()
+	})
+	t.Run("independent_streams", func(t *testing.T) {
+		dir, m := makePack(t)
+		path := filepath.Join(dir, "runtime.json")
+		writeFile(t, path, manifestBytes(t, m))
+		set, err := OpenLocalSet(t.Context(), path, filepath.Join(dir, "controller"), "CBX-REMOTE-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := Target{"linux", "amd64"}
+		first, err := set.Open(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := set.Open(t.Context(), target)
+		if err != nil {
+			first.Close()
+			t.Fatal(err)
+		}
+		defer second.Close()
+		var prefix [1]byte
+		_, readErr := io.ReadFull(first, prefix[:])
+		position, seekErr := second.Seek(0, io.SeekCurrent)
+		closeErr := first.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("first stream: read %v, close %v", readErr, closeErr)
+		}
+		if seekErr != nil || position != 0 {
+			t.Errorf("second stream offset after first read: got %d, want 0, err %v", position, seekErr)
+		}
+		got, err := io.ReadAll(second)
+		if err != nil || !bytes.Equal(got, amd64) {
+			t.Fatalf("second stream after closing first: got %d bytes, want %d, err %v", len(got), len(amd64), err)
+		}
 	})
 	t.Run("snapshot_both_targets", func(t *testing.T) {
 		dir, m := makePack(t)
@@ -459,6 +495,33 @@ func TestMetadataReadLimit(t *testing.T) {
 	}
 }
 
+func TestELFSharedLibraryPolicy(t *testing.T) {
+	const nameTable = "\x00libfixture.so\x00"
+	const headerSize, sectionSize, entrySize = 64, 64, 16
+	const dynamicOffset = headerSize + 3*sectionSize
+	header := elf.Header64{
+		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+		Type:  uint16(elf.ET_DYN), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+		Ehsize: headerSize, Shoff: headerSize, Shentsize: sectionSize, Shnum: 3,
+	}
+	sections := [3]elf.Section64{
+		{},
+		{Type: uint32(elf.SHT_DYNAMIC), Off: dynamicOffset, Size: 2 * entrySize, Link: 2, Addralign: 8, Entsize: entrySize},
+		{Type: uint32(elf.SHT_STRTAB), Off: dynamicOffset + 2*entrySize, Size: uint64(len(nameTable)), Addralign: 1},
+	}
+	entries := [2]elf.Dyn64{{Tag: int64(elf.DT_NEEDED), Val: 1}, {Tag: int64(elf.DT_NULL)}}
+	var image bytes.Buffer
+	for _, part := range []any{header, sections, entries} {
+		if err := binary.Write(&image, binary.LittleEndian, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image.WriteString(nameTable)
+	if err := inspectFormat(bytes.NewReader(image.Bytes()), Target{"linux", "amd64"}); err == nil || !strings.Contains(err.Error(), "ELF requires shared libraries") {
+		t.Fatalf("shared library dependency: %v", err)
+	}
+}
+
 func TestELFPolicy(t *testing.T) {
 	valid := func() *elf.File {
 		return &elf.File{FileHeader: elf.FileHeader{Class: elf.ELFCLASS64, Data: elf.ELFDATA2LSB, Machine: elf.EM_X86_64, Type: elf.ET_EXEC, OSABI: elf.ELFOSABI_NONE}}
@@ -606,7 +669,13 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := MarshalCapabilities(t.Context(), dir, controller, inputs)
+	reordered := slices.Clone(inputs)
+	slices.Reverse(reordered)
+	for i, in := range reordered {
+		reordered[i].Capabilities = slices.Clone(in.Capabilities)
+		slices.Reverse(reordered[i].Capabilities)
+	}
+	again, err := MarshalCapabilities(t.Context(), dir, controller, reordered)
 	if err != nil || !bytes.Equal(data, again) {
 		t.Fatalf("deterministic manifest: %v", err)
 	}
@@ -666,7 +735,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := OpenCapabilitySet(t.Context(), manifestPath, controller, required); err == nil {
 		t.Fatal("v1 inferred filesystem capability")
 	}
-	// A partial operator pack need not provide the official six-target inventory.
 	partial, err := MarshalCapabilities(t.Context(), dir, controller, inputs[:1])
 	if err != nil {
 		t.Fatal(err)
@@ -679,7 +747,6 @@ func TestCapabilityManifestRoundTrip(t *testing.T) {
 	if _, err := partialSet.Open(t.Context(), Target{"windows", "amd64"}); err == nil {
 		t.Fatal("missing target admitted")
 	}
-	// The existing snapshot continues to select its original six entries.
 	a, err = set.Open(t.Context(), Target{"windows", "arm64"})
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ import {
   withGitHubRequestDeadline,
   type GitHubRequestDeadline,
 } from "./github-request";
+import { envList } from "./shared-helpers";
 import type { Env } from "./types";
 
 const defaultMembershipCacheSeconds = 5 * 60;
@@ -479,13 +480,6 @@ function trimMembershipCache(cache = membershipCache): void {
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
-}
-
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
 }
 
 function teamKey(org: string, slug: string): string {

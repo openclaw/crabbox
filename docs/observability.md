@@ -170,7 +170,7 @@ and writing, so a concurrent replacement of its parent path cannot redirect the
 capture. Failed archive writes remove the incomplete bundle through that same
 directory.
 
-SSH workload captures receive the scrubbed stdout and stderr streams. Provider-specific captures, downloaded files, and other bundle contents can still contain secrets. Review the files before sharing them. On Unix-like hosts, Crabbox
+Retained run logs, streamed events, and JUnit results receive scrubbed stdout and stderr streams. Explicit `--capture-stdout` and `--capture-stderr` files preserve raw bytes and can contain credentials. Provider-specific captures, downloaded files, and other bundle contents can also contain secrets. Review all capture files before sharing them. On Unix-like hosts, Crabbox
 creates local captures, downloads, proofs, and failure bundles with owner-only
 file permissions (`0600`); new output directories use `0700`.
 

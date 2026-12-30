@@ -11,6 +11,9 @@ import (
 )
 
 func (a App) history(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "run-log-inventory" {
+		return a.ownRunLogInventory(ctx, args[1:])
+	}
 	if len(args) > 0 && (args[0] == "prune" || args[0] == "delete") {
 		return a.localHistoryMaintenance(args)
 	}
@@ -206,8 +209,6 @@ func (a App) attach(ctx context.Context, args []string) error {
 		return err
 	}
 	for {
-		// Sample the run before reading events. The coordinator commits the
-		// terminal state and its final event together.
 		run, err := coord.Run(ctx, *runID)
 		if err != nil {
 			return err
@@ -232,7 +233,6 @@ type attachReplay struct {
 }
 
 func (r *attachReplay) drain(ctx context.Context, coord *CoordinatorClient, runID string, eventCount int) error {
-	// Older coordinators can omit the count. Read through the first short page.
 	for eventCount == 0 || r.after < eventCount {
 		events, err := coord.RunEvents(ctx, runID, r.after, coordinatorControlRunEventLimit)
 		if err != nil {

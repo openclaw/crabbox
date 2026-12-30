@@ -28,7 +28,6 @@ func TestSSHProxyWordsRemainLiteralAfterPercentAndShellParsing(t *testing.T) {
 	for _, word := range []string{"", "with spaces", "$HOME", "$(printf unexpected)", "`printf unexpected`", `a"b\c`, "it's literal", "%h-%%-%p", "a\nb"} {
 		t.Run(word, func(t *testing.T) {
 			encoded := QuoteSSHProxyCommandWord(word)
-			// OpenSSH consumes percent escapes before invoking the shell.
 			expanded := strings.NewReplacer("%%", "%", "%h", "example.invalid", "%p", "2222").Replace(encoded)
 			out, err := exec.CommandContext(t.Context(), sh, "-c", "printf '%s' "+expanded).Output()
 			if err != nil || string(out) != word {

@@ -42,6 +42,9 @@ export interface Env {
     timestamp: string;
   };
   HETZNER_TOKEN: string;
+  CRABBOX_AWS_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_AZURE_SHARED_IMAGE_ADMISSION?: string;
+  CRABBOX_SHARED_IMAGE_RECORDS?: { get(key: string, type: "json"): Promise<unknown> };
   CRABBOX_AWS_QUALIFICATION_TRANSPORT?: AWSQualificationTransportBinding;
   awsCredentialProvider?: AWSCredentialProvider;
   AWS_ACCESS_KEY_ID?: string;
@@ -151,6 +154,10 @@ export interface Env {
   CRABBOX_GITHUB_REVOKED_USERS?: string;
   CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS?: string;
   CRABBOX_GITHUB_ADMIN_OWNERS?: string;
+  CRABBOX_GPU_ALLOWED_OWNERS?: string;
+  CRABBOX_STANDARD_COMPUTE_ONLY?: string;
+  CRABBOX_STANDARD_COMPUTE_ALLOWED_CLASSES?: string;
+  CRABBOX_NONSTANDARD_COMPUTE_ALLOWED_OWNERS?: string;
   CRABBOX_PUBLIC_URL?: string;
   CRABBOX_CODE_ORIGIN_TEMPLATE?: string;
   CRABBOX_ALLOW_QUERY_BRIDGE_TICKETS?: string;
@@ -1189,6 +1196,8 @@ export interface ProviderFastSnapshotRestore {
 }
 
 export interface PromotedImageRecord extends ProviderImage {
+  qualificationDigest?: string;
+  rollbackDigest?: string;
   promotedAt: string;
   revision?: string;
   catalogOnly?: boolean;
@@ -1211,6 +1220,7 @@ export interface RunRecord {
   estimatedHourlyUSD?: number;
   commandSHA256?: string;
   workloadEvidenceVersion?: 1;
+  githubVerifiedAtAdmission?: true;
   leaseBinding?: boolean;
   eventAppendIdempotent?: boolean;
   id: string;
@@ -1238,6 +1248,7 @@ export interface RunRecord {
   logTruncated: boolean;
   logEvicted?: "storage_pressure" | "retention";
   storedLogBytes?: number;
+  logIncidentHold?: true;
   commandStatus?: number;
   cleanupFailure?: string;
   blockedStage?: string;

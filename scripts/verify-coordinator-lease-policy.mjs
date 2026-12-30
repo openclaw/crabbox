@@ -151,6 +151,26 @@ export async function readCoordinatorDeployment(options) {
   return { deploymentId: deployment.id, versionId: versions[0].version_id };
 }
 
+export const imageAdmissionBindings = ["CRABBOX_AWS_SHARED_IMAGE_ADMISSION", "CRABBOX_AZURE_SHARED_IMAGE_ADMISSION"];
+
+function activeImageAdmission(bindings) {
+  return imageAdmissionBindings.filter(name => {
+    const matches = bindings.filter(binding => binding?.name === name);
+    if (matches.length > 1 || (matches.length && matches[0].type !== "secret_text"))
+      throw new Error("Invalid shared image admission binding; deployment stopped.");
+    return matches.length === 1;
+  });
+}
+
+function imageReaderNamespace(bindings) {
+  const matches = bindings.filter(binding => binding?.name === "CRABBOX_SHARED_IMAGE_RECORDS");
+  if (!matches.length) return undefined;
+  if (matches.length !== 1 || matches[0].type !== "kv_namespace" ||
+      !/^[0-9a-f]{32}$/.test(matches[0].namespace_id ?? ""))
+    throw new Error("Invalid shared image reader binding; deployment stopped.");
+  return matches[0].namespace_id;
+}
+
 // Bind readable policy to a stable serving deployment, not a staged version.
 export async function readCoordinatorPolicySnapshot(options, absentBindings = []) {
   const deployment = await readCoordinatorDeployment(options);
@@ -159,6 +179,12 @@ export async function readCoordinatorPolicySnapshot(options, absentBindings = []
   const policy = policyBinding(settings.bindings);
   const servingBindings = version.resources?.bindings;
   const serving = policyBinding(servingBindings);
+  const activeAdmission = activeImageAdmission(servingBindings);
+  if (!isDeepStrictEqual(activeAdmission, activeImageAdmission(settings.bindings)))
+    throw new Error("Settings and serving image admission differ; deployment stopped.");
+  const imageNamespace = imageReaderNamespace(servingBindings);
+  if (imageReaderNamespace(settings.bindings) !== imageNamespace)
+    throw new Error("Settings and serving shared image readers differ; deployment stopped.");
   const after = await readCoordinatorDeployment(options);
   if (!isDeepStrictEqual(deployment, after))
     throw new Error("Coordinator deployment changed during policy capture; deployment stopped.");
@@ -182,6 +208,8 @@ export async function readCoordinatorPolicySnapshot(options, absentBindings = []
   return {
     ...deployment,
     ...policy,
+    ...(activeAdmission.length ? {activeAdmission} : {}),
+    ...(imageNamespace ? {imageNamespace} : {}),
     ...(retiredAdapterCredentials.length > 0 ? { retiredAdapterCredentials } : {}),
   };
 }
@@ -190,6 +218,8 @@ export function assertPolicySnapshotUnchanged(before, after) {
   if (
     before.deploymentId !== after.deploymentId ||
     before.versionId !== after.versionId ||
+    before.imageNamespace !== after.imageNamespace ||
+    !isDeepStrictEqual(before.activeAdmission, after.activeAdmission) ||
     !isDeepStrictEqual(normalizeOverrides(before.document), normalizeOverrides(after.document))
   )
     throw new Error(

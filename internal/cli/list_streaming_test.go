@@ -70,8 +70,6 @@ func TestListStreamingRetainedBeforeLaterPagesLiveFirstAndDeduplicates(t *testin
 						res["leases"] = []CoordinatorLease{{ID: "cbx_first", Provider: "aws", State: "active", CloudID: "cbx_first", Pond: "alpha"}}
 						res["nextCursor"] = "page-two"
 					} else {
-						// Page two cannot finish until page one's row has reached
-						// the command writer, rather than merely an internal buffer.
 						select {
 						case <-out.written:
 						case <-time.After(2 * time.Second):
@@ -408,8 +406,9 @@ func TestListStreamingAllIncludesUnmatchedInventory(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/pool" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"machines": []CoordinatorMachine{
-				{ID: "live-machine", Labels: map[string]string{"lease": "live"}},
 				{ID: "other-machine", Labels: map[string]string{"lease": "old"}},
+				{ID: "live-machine", Labels: map[string]string{"lease": "live"}},
+				{ID: "another-machine", Labels: map[string]string{"lease": "old"}},
 			}})
 			return
 		}
@@ -439,6 +438,15 @@ func TestListStreamingAllIncludesUnmatchedInventory(t *testing.T) {
 				if !strings.Contains(stdout.String(), "live-machine") || !strings.Contains(stdout.String(), "other-machine") {
 					t.Fatalf("stdout=%s stderr=%s", &stdout, &stderr)
 				}
+				if format == "--json" {
+					var machines []CoordinatorMachine
+					if err := json.Unmarshal(stdout.Bytes(), &machines); err != nil {
+						t.Fatal(err)
+					}
+					if len(machines) != 3 || machines[0].ID != "live-machine" || machines[1].ID != "other-machine" || machines[2].ID != "another-machine" {
+						t.Fatalf("unexpected machine order: %s", &stdout)
+					}
+				}
 				if format == "" && !strings.Contains(stdout.String(), "other provider inventory:") {
 					t.Fatalf("unexpected inventory section: %s", &stdout)
 				}
@@ -455,7 +463,6 @@ func TestListStreamingLegacyCoordinatorFiltersLocally(t *testing.T) {
 					if !retained && (r.URL.Query().Get("state") == "" || r.URL.Query().Get("view") == "current") {
 						t.Errorf("default requested history: %s", r.URL)
 					}
-					// Older coordinators may ignore both state and view filters.
 					_ = json.NewEncoder(w).Encode(map[string]any{"leases": []CoordinatorLease{
 						{ID: "cbx_active", Provider: "aws", State: "active"},
 						{ID: "cbx_pending", Provider: "aws", State: "provisioning"},

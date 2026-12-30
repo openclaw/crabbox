@@ -68,7 +68,5 @@ func (o SandboxObservation) Labels(claim *core.LeaseClaim) map[string]string {
 	if keep := claim.Labels["keep"]; keep == "true" || keep == "false" {
 		labels["keep"] = keep
 	}
-	// Local policy and usage are not a provider-enforced deletion schedule.
-	// In particular, a read must not compute a new expiry from today's config.
 	return labels
 }

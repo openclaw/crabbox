@@ -1347,6 +1347,7 @@ fi
 
 outcome_stage="source_prepare"
 source_lease="$(warmup source)"
+bake_source_lease="$source_lease"
 jq -n --argjson stock "$stock_source" --argjson root "${source_root_gb:-0}" --arg lease "$source_lease" \
   '{stockSource: ($stock == 1), rootGB: $root, leaseId: $lease}' \
   >"$log_dir/image-mint-${log_image_name}-${log_id}-source.json"
@@ -1388,6 +1389,7 @@ fi
 
 outcome_stage="candidate_smoke"
 candidate_lease="$(warmup candidate "$ami_id")"
+bake_candidate_lease="$candidate_lease"
 smoke "$candidate_lease"
 printf 'candidate AMI smoke passed: %s\n' "$ami_id"
 
@@ -1407,6 +1409,12 @@ if [[ "$measured" == "1" ]]; then
 fi
 
 outcome_stage="promotion"
+if [[ -n "${CRABBOX_IMAGE_ADMISSION_HOOK:-}" ]]; then
+  "$CRABBOX_IMAGE_ADMISSION_HOOK" aws "$target" "$candidate_region" "$ami_id" "$bake_source_lease" "$bake_candidate_lease" >/dev/null 2>&1 || {
+    printf '%s\n' 'Private candidate admission failed before promotion.' >&2
+    exit 1
+  }
+fi
 promote_args=(image promote --target "$target" --json --expected-current-image capture)
 [[ -n "$region" ]] && promote_args+=(--region "$region")
 [[ "$target" == "linux" && -n "${CRABBOX_OS:-}" ]] && promote_args+=(--os "$CRABBOX_OS")

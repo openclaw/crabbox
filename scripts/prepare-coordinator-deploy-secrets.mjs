@@ -14,6 +14,19 @@ if (process.env.CLEAR_DAYTONA_SNAPSHOT === "true" && snapshot) {
 }
 
 const secrets = {};
+for (const binding of ["CRABBOX_AWS_SHARED_IMAGE_ADMISSION", "CRABBOX_AZURE_SHARED_IMAGE_ADMISSION"]) {
+  const raw = process.env[binding];
+  if (!raw) continue;
+  try {
+    const { admissionPolicy } = await import("../worker/src/shared-image-attestation.ts");
+    const policy = admissionPolicy(raw);
+    if (!policy.records && !/^[0-9a-f]{32}$/.test(process.env.CRABBOX_SHARED_IMAGE_NAMESPACE_ID ?? ""))
+      fail("Select the private namespace before enabling the shared image reader.");
+    secrets[binding] = JSON.stringify(policy);
+  } catch {
+    fail("Shared image admission requires a valid private reader policy.");
+  }
+}
 const bundle = process.env.CRABBOX_ARTIFACTS_CREDENTIALS_JSON;
 if (bundle) {
   const invalidBundle =

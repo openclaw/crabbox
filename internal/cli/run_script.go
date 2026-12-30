@@ -170,7 +170,6 @@ func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, e
 	if len(startup) > 0 {
 		body = commandWithStartup(SSHTarget{TargetOS: targetLinux}, body, startup[0])
 	}
-	// Uploaded scripts retain their login startup directory semantics.
 	if script.Shebang {
 		b.WriteString(remotePortableShellInvocation(body))
 	} else {
@@ -180,7 +179,6 @@ func remoteRunScriptCommandWithEnvFiles(workdir string, env map[string]string, e
 	}
 	b.WriteByte(' ')
 	if !strings.HasPrefix(script.RemotePath, "/") {
-		// Use the workspace captured before env files or login startup change cwd.
 		b.WriteString(`"$1"/`)
 	}
 	b.WriteString(shellQuote(script.RemotePath))

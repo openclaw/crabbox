@@ -22,6 +22,7 @@ import {
 import { leaseProviderLabels, providerLabelValue } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
 import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
+import { positiveFloat, roundUSD, sleep } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type { Env, HetznerSSHKey, HetznerServer, ProviderMachine } from "./types";
 
@@ -602,22 +603,9 @@ export function eurToUSD(env: Env): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1.08;
 }
 
-function positiveFloat(value: string): number | undefined {
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function roundUSD(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
 async function safeBody(response: Response): Promise<string> {
   const text = await response.text();
   return (text.length > 500 ? `${text.slice(0, 500)}...` : text).replace(/\s+/g, " ").trim();
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {

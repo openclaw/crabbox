@@ -161,7 +161,6 @@ func AppendDelegatedRunFailure(result core.RunResult, primary, secondary error, 
 		return result, ExitErrorWithCause(firstCode, secondary.Error(), secondary)
 	}
 	joined := errors.Join(primary, secondary)
-	// The CLI prints the selected ExitError message, not the joined error.
 	return result, ExitErrorWithCause(result.ExitCode, joined.Error(), joined)
 }
 
@@ -251,8 +250,6 @@ func RunDelegatedSandbox(ctx context.Context, req core.RunRequest, lifecycle Del
 				CommandMs: result.Command.Milliseconds(), TotalMs: result.Total.Milliseconds(),
 				ExitCode: result.ExitCode, Label: strings.TrimSpace(req.Label), Workdir: lifecycle.Workdir,
 			}, result, retErr))
-			// A failed writer cannot emit an agreed record. Still report the I/O
-			// failure without replacing an existing command/cleanup failure.
 			appendFailure(err, 1)
 		}
 	}()
@@ -372,8 +369,6 @@ func RunDelegatedSandbox(ctx context.Context, req core.RunRequest, lifecycle Del
 	return result, nil
 }
 
-// Keep the public exit contract and the cause without printing raw provider
-// diagnostics a second time (which can undo adapter redaction).
 type sandboxRunError struct {
 	core.ExitError
 	cause error
@@ -381,7 +376,6 @@ type sandboxRunError struct {
 
 func (e *sandboxRunError) Unwrap() []error { return []error{e.ExitError, e.cause} }
 
-// DiagnosticMessage is the display boundary; causes remain available to Is/As.
 func (e *sandboxRunError) DiagnosticMessage() string { return e.Message }
 
 func (e *sandboxRunError) RunClassificationCause() error {

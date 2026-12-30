@@ -2,8 +2,6 @@ package cli
 
 import "time"
 
-// The foreground timeline measures exclusive wall time, including the waits
-// for background work. It never adds concurrent request durations together.
 type runTimeline struct {
 	started time.Time
 	last    time.Time
@@ -20,8 +18,6 @@ func (t *runTimeline) advance(name string) {
 }
 
 func (t *runTimeline) advanceAt(name string, now time.Time) {
-	// Round cumulative boundaries, so even sub-millisecond phases account for
-	// exactly the elapsed total rather than accumulating truncation losses.
 	ms := durationMillisecondsCeil(now.Sub(t.started)) - durationMillisecondsCeil(t.last.Sub(t.started))
 	if ms > 0 {
 		t.phases = append(t.phases, RunnerPhase{Name: t.name, Ms: ms})

@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	gcpcompute "cloud.google.com/go/compute/apiv1"
 	"cloud.google.com/go/compute/apiv1/computepb"
+	"github.com/googleapis/gax-go/v2"
 	"github.com/openclaw/crabbox/internal/rootdisk"
+	restcompute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
-	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"google.golang.org/protobuf/proto"
 )
@@ -41,6 +44,7 @@ type GCPClient struct {
 
 	instances     *gcpcompute.InstancesClient
 	firewalls     *gcpcompute.FirewallsClient
+	inventory     *restcompute.InstancesService
 	clientOptions []option.ClientOption
 }
 
@@ -55,6 +59,12 @@ func newGCPClientWithOptions(ctx context.Context, cfg Config, opts ...option.Cli
 	if cfg.GCP.Zone == "" {
 		return nil, Exit(3, "gcp zone is required (set gcp.zone or CRABBOX_GCP_ZONE)")
 	}
+	inventory, err := restcompute.NewService(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("gcp inventory client: %w", err)
+	}
+	// An endpoint override supplies the same service root to both Compute clients.
+	inventory.BasePath = strings.TrimSuffix(strings.TrimRight(inventory.BasePath, "/"), "/compute/v1") + "/compute/v1/"
 	instances, err := gcpcompute.NewInstancesRESTClient(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("gcp instances client: %w", err)
@@ -87,6 +97,7 @@ func newGCPClientWithOptions(ctx context.Context, cfg Config, opts ...option.Cli
 		FallbackPorts:  cfg.SSHFallbackPorts,
 		instances:      instances,
 		firewalls:      firewalls,
+		inventory:      inventory.Instances,
 		clientOptions:  opts,
 	}, nil
 }
@@ -389,40 +400,51 @@ func (c *GCPClient) ListCrabboxServersComplete(ctx context.Context) ([]Server, e
 }
 
 func (c *GCPClient) listCrabboxServers(ctx context.Context, returnPartialSuccess bool) ([]Server, error) {
+	if err := gax.ValidatePathExpressions(c.Project); err != nil {
+		return nil, err
+	}
+	// The Compute client no longer exposes this REST option. Cleanup explicitly
+	// requests a complete inventory before treating absent leases as gone.
+	partialSuccess := googleapi.QueryParameter("returnPartialSuccess", strconv.FormatBool(returnPartialSuccess))
+	call := c.inventory.AggregatedList(c.Project).Filter("labels.crabbox = true")
+	call.Header().Set("x-goog-request-params", "project="+url.QueryEscape(c.Project))
 	var servers []Server
-	it := c.instances.AggregatedList(ctx, &computepb.AggregatedListInstancesRequest{
-		Project:              c.Project,
-		Filter:               proto.String("labels.crabbox = true"),
-		ReturnPartialSuccess: proto.Bool(returnPartialSuccess),
-	})
 	for {
-		item, err := it.Next()
-		if err == iterator.Done {
-			break
-		}
+		var page *restcompute.InstanceAggregatedList
+		err := gax.Invoke(ctx, func(ctx context.Context, _ gax.CallSettings) error {
+			var err error
+			page, err = call.Context(ctx).Do(partialSuccess)
+			return err
+		}, c.instances.CallOptions.AggregatedList...)
 		if IsGCPNotFound(err) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		zone := gcpResourceName(item.Key)
-		for _, instance := range item.Value.GetInstances() {
-			if instance == nil {
-				continue
-			}
-			instanceZone := zone
-			if instance.GetZone() != "" {
-				instanceZone = gcpResourceName(instance.GetZone())
-			}
-			if instanceZone == "" {
-				instanceZone = c.Zone
-			}
-			server := gcpInstanceToServer(instanceZone, instance)
-			if IsCanonicalGCPServer(server) {
-				servers = append(servers, server)
+		for scope, item := range page.Items {
+			zone := gcpResourceName(scope)
+			for _, instance := range item.Instances {
+				if instance == nil {
+					continue
+				}
+				instanceZone := zone
+				if instance.Zone != "" {
+					instanceZone = gcpResourceName(instance.Zone)
+				}
+				if instanceZone == "" {
+					instanceZone = c.Zone
+				}
+				server := gcpInventoryInstanceToServer(instanceZone, instance)
+				if IsCanonicalGCPServer(server) {
+					servers = append(servers, server)
+				}
 			}
 		}
+		if page.NextPageToken == "" {
+			break
+		}
+		call.PageToken(page.NextPageToken)
 	}
 	sort.Slice(servers, func(i, j int) bool {
 		if servers[i].Labels["zone"] != servers[j].Labels["zone"] {
@@ -611,23 +633,10 @@ func optionalString(value string) *string {
 }
 
 func gcpInstanceToServer(zone string, instance *computepb.Instance) Server {
-	s := Server{Provider: "gcp", Labels: map[string]string{}}
 	if instance == nil {
-		return s
+		return Server{Provider: "gcp", Labels: map[string]string{}}
 	}
-	s.CloudID = instance.GetName()
-	s.Name = instance.GetName()
-	s.Status = instance.GetStatus()
-	if instance.GetId() != 0 {
-		s.ID = int64(instance.GetId())
-	}
-	if instance.Labels != nil {
-		s.Labels = decodeGCPTailscaleLabels(instance.Labels)
-	}
-	s.Labels["zone"] = zone
-	if instance.GetMachineType() != "" {
-		s.ServerType.Name = gcpResourceName(instance.GetMachineType())
-	}
+	s := gcpServerFromInstance(zone, instance.GetName(), instance.GetStatus(), instance.GetMachineType(), instance.GetId(), instance.Labels)
 	for _, ni := range instance.GetNetworkInterfaces() {
 		for _, ac := range ni.GetAccessConfigs() {
 			if ac.GetNatIP() != "" {
@@ -636,6 +645,33 @@ func gcpInstanceToServer(zone string, instance *computepb.Instance) Server {
 			}
 		}
 	}
+	return s
+}
+
+func gcpInventoryInstanceToServer(zone string, instance *restcompute.Instance) Server {
+	s := gcpServerFromInstance(zone, instance.Name, instance.Status, instance.MachineType, instance.Id, instance.Labels)
+	for _, ni := range instance.NetworkInterfaces {
+		if ni == nil {
+			continue
+		}
+		for _, ac := range ni.AccessConfigs {
+			if ac != nil && ac.NatIP != "" {
+				s.PublicNet.IPv4.IP = ac.NatIP
+				return s
+			}
+		}
+	}
+	return s
+}
+
+func gcpServerFromInstance(zone, name, status, machineType string, id uint64, labels map[string]string) Server {
+	decoded := decodeGCPTailscaleLabels(labels)
+	if decoded == nil {
+		decoded = make(map[string]string, 1)
+	}
+	decoded["zone"] = zone
+	s := Server{Provider: "gcp", Name: name, CloudID: name, Status: status, ID: int64(id), Labels: decoded}
+	s.ServerType.Name = gcpResourceName(machineType)
 	return s
 }
 

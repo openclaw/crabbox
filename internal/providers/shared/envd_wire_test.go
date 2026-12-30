@@ -171,8 +171,6 @@ type envdWireFailureWriter struct{ err error }
 
 func (w envdWireFailureWriter) Write([]byte) (int, error) { return 0, w.err }
 
-// Controlled finite reads make upload completion observable without requiring
-// cancellation to interrupt arbitrary borrowed readers.
 type envdMultipartObservedReader struct {
 	entered, release    chan struct{}
 	once                sync.Once
@@ -462,7 +460,6 @@ func TestUploadEnvdFileReturnsBorrowedReaderBeforeCallerClosesArchive(t *testing
 		bodyDone := make(chan struct{}, 1)
 		primary := errors.New("synthetic HTTP rejection")
 		client := &http.Client{Transport: testutil.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			// A conforming transport may close the request body after returning headers.
 			go func() { _, _ = io.Copy(io.Discard, req.Body); _ = req.Body.Close(); bodyDone <- struct{}{} }()
 			<-source.entered
 			return &http.Response{StatusCode: 403, Status: "403 Forbidden", Header: make(http.Header), Body: io.NopCloser(strings.NewReader("rejected"))}, nil
@@ -474,7 +471,6 @@ func TestUploadEnvdFileReturnsBorrowedReaderBeforeCallerClosesArchive(t *testing
 				SetHeaders: func(*http.Request) {}, SummarizeError: func(b []byte) string { return string(b) },
 				APIError: func(int, string, string) error { return primary },
 			})
-			// ArchiveWorkspace owns closing its prepared file after Upload returns an error.
 			source.returned.Store(true)
 			_ = file.Close()
 			result <- err

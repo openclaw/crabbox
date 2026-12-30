@@ -810,3 +810,17 @@ test("missing metrics inputs explicitly disable both deployed routes", () => {
   assert.ok(workflow.includes("CRABBOX_POOL_METRICS_ACCESS_JSON: ${{ secrets.CRABBOX_POOL_METRICS_ACCESS_JSON || 'disabled' }}"));
   assert.ok(workflow.includes("CRABBOX_OWNER_METRICS: ${{ vars.CRABBOX_OWNER_METRICS == 'true' && 'true' || 'false' }}"));
 });
+
+test("provider admission is optional and an active KV reader requires a namespace", (t) => {
+  const issuerKey = Buffer.alloc(32, 1).toString("base64");
+  for (const binding of ["CRABBOX_AWS_SHARED_IMAGE_ADMISSION", "CRABBOX_AZURE_SHARED_IMAGE_ADMISSION"]) {
+    assert.ok(workflow.includes(binding + ": ${{ secrets." + binding + " }}"));
+    assert.equal(runPrepare(t, {[binding]: "bad"}).status, 1);
+    assert.equal(runPrepare(t, {[binding]: JSON.stringify({issuerKey})}).status, 1);
+    const raw = JSON.stringify({issuerKey, records: {}});
+    const prepared = runPrepare(t, {[binding]: raw});
+    assert.equal(prepared.status, 0, prepared.stderr);
+    assert.deepEqual(JSON.parse(prepared.contents), {[binding]: raw});
+    assert.equal(prepared.mode, 0o600);
+  }
+});

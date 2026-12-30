@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -171,9 +172,6 @@ func TestProviderSpecAndAliases(t *testing.T) {
 }
 
 func TestAliasDoesNotCollideWithLocalContainer(t *testing.T) {
-	// The bare "container" alias belongs to local-container; apple-container
-	// must not steal it. Cross-provider registry collisions are asserted in
-	// internal/providers/all; here we guard the provider's own alias set.
 	for _, alias := range (Provider{}).Spec().Aliases {
 		if alias == "container" {
 			t.Fatalf("apple-container must not declare the 'container' alias")
@@ -320,6 +318,10 @@ func TestCreateContainerBuildsRunArgs(t *testing.T) {
 	if call.Name != "container" {
 		t.Fatalf("binary=%q want container", call.Name)
 	}
+	command := []string{cfg.AppleContainer.Image, "/bin/sh", "-lc", bootstrapScript}
+	if len(call.Args) < len(command) || !slices.Equal(call.Args[len(call.Args)-len(command):], command) {
+		t.Fatal("container run must end with the image and its bootstrap command")
+	}
 	args := strings.Join(call.Args, "\n")
 	for _, want := range []string{
 		"run\n-d",
@@ -336,15 +338,11 @@ func TestCreateContainerBuildsRunArgs(t *testing.T) {
 		"--cpus\n4",
 		"--memory\n8g",
 		"--dns\n1.1.1.1",
-		"debian:bookworm",
-		"/bin/sh",
-		"-lc",
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("run args missing %q:\n%s", want, args)
 		}
 	}
-	// No host port publishing: Apple containers are reachable directly.
 	if strings.Contains(args, "-p\n") {
 		t.Fatalf("apple-container should not publish host ports:\n%s", args)
 	}
@@ -610,7 +608,9 @@ func TestResolveAndSSHTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := b.prepareLease(context.Background(), b.configForRun(), c, leaseID, slug, false)
+	cfg := b.configForRun()
+	cfg.SSHPort = "2222"
+	lease, err := b.prepareLease(context.Background(), cfg, c, leaseID, slug, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,8 +1074,11 @@ func TestDoctorReportsMissingCLI(t *testing.T) {
 		},
 	}
 	b := testBackend(runner)
-	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err == nil {
-		t.Fatal("doctor passed despite failing system status")
+	if _, err := b.Doctor(context.Background(), core.DoctorRequest{}); err == nil || !strings.Contains(err.Error(), "system status failed") {
+		t.Fatalf("doctor error = %v, want system status failed", err)
+	}
+	if got := len(runner.calls); got != 1 {
+		t.Fatalf("doctor made %d CLI calls, want only the failing status probe", got)
 	}
 }
 
@@ -1104,7 +1107,6 @@ func TestDoctorRejectsIncompatibleRunCLI(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("doctor run-surface probe only exercised on macOS/Apple silicon")
 	}
-	// `system status` succeeds but the `run` subcommand is missing/incompatible.
 	t.Run("run subcommand missing", func(t *testing.T) {
 		runner := &recordingRunner{
 			responses: map[string]core.LocalCommandResult{
@@ -1118,7 +1120,6 @@ func TestDoctorRejectsIncompatibleRunCLI(t *testing.T) {
 			t.Fatal("doctor passed despite missing run subcommand")
 		}
 	})
-	// `run --help` works but does not advertise the options the lease path needs.
 	t.Run("run missing required options", func(t *testing.T) {
 		runner := &recordingRunner{
 			responses: map[string]core.LocalCommandResult{

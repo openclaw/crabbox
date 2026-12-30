@@ -788,3 +788,37 @@ func TestLocalHistoryEvidenceExpiryAndLegacyView(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalHistoryReadNormalizesInterruptedLegacyAndExpiredRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		updated time.Time
+	}{
+		{name: "abandoned v1", version: 1, updated: time.Now().UTC()},
+		{name: "expired nonterminal v2", version: 2, updated: time.Now().UTC().Add(-(localHistoryMaxAge + time.Hour))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localHistoryTestHome(t)
+			rec := localHistoryTestRecord(950 + tc.version)
+			rec.Version = tc.version
+			rec.RecordingState = "active"
+			rec.StartedAt = tc.updated.Format(time.RFC3339Nano)
+			rec.UpdatedAt = tc.updated.Format(time.RFC3339Nano)
+			writer, err := beginLocalHistory(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, log, summary, err := readLocalHistory(rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.RecordingState != "incomplete" || got.Stdout.Availability != "unavailable" || got.Stderr.Availability != "unavailable" || log != "" || summary != nil {
+				t.Fatalf("got=%+v log=%q summary=%+v", got, log, summary)
+			}
+		})
+	}
+}

@@ -3193,3 +3193,28 @@ test("stock-source refuses an ignored stock request before image capture", async
   assert.doesNotMatch(log, /checkpoint create|image promote/);
   assert.match(log, /stop --provider aws --target linux cbx_source/);
 });
+
+test("a rejected private candidate handoff blocks first promotion and retains failure cleanup", async (t) => {
+  const fake = await setupFakeCrabbox();
+  t.after(() => rm(fake.dir, {recursive: true, force: true}));
+  const hook = path.join(fake.dir, "admit");
+  await writeFile(hook, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CRABBOX_FAKE_LOG.args"\nexit 1\n', {mode: 0o700});
+  const result = await runScript(["--target", "linux", "--region", "eu-west-1", "--run"], {
+    CRABBOX_BIN: fake.fake, CRABBOX_FAKE_LOG: fake.log, CRABBOX_IMAGE_ADMISSION_HOOK: hook,
+    CRABBOX_IMAGE_LOG_DIR: path.join(fake.dir, "logs"),
+  });
+  assert.equal(result.code, 1, result.stderr);
+  assert.deepEqual((await readFile(fake.log + ".args", "utf8")).trim().split("\n"),
+    ["aws", "linux", "eu-west-1", "ami-devtools", "cbx_source", "cbx_candidate"]);
+  const log = await readFile(fake.log, "utf8");
+  assert.doesNotMatch(log, /args image promote/);
+  assert.match(log, /args checkpoint delete chk_devtools/);
+});
+
+test("measured admission runs after candidate measurements and before any promotion receipt", async (t) => {
+  const fake = await measuredFixture(t);
+  const result = await runScript(fake.args, {...fake.env, CRABBOX_IMAGE_ADMISSION_HOOK: "/usr/bin/false"}, fake.script);
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /Private candidate admission failed before promotion/);
+  assert.doesNotMatch(await readFile(fake.log, "utf8"), /args image promote/);
+});

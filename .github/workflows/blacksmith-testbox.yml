@@ -34,7 +34,7 @@ jobs:
         # v6
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           go-version-file: go.mod
           cache: false
 
@@ -67,5 +67,5 @@ jobs:
 
       - name: Run Testbox
         # v2
-        uses: useblacksmith/run-testbox@5ca05834db1d3813554d1dd109e5f2087a8d7cbc
+        uses: useblacksmith/run-testbox@9b976c32aa3bcbffb348889673585a5deee1b2f3
         if: success()

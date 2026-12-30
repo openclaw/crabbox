@@ -32,11 +32,6 @@ const pondHostsFile = "/etc/hosts.cbx"
 // within a single user-visible interaction window.
 const pondHostsRefreshPeriod = "30s"
 
-// maxRequestedPondNameLength bounds the user-visible portion of the label.
-// Provider label values are already capped at 63 characters by
-// sanitizeProviderLabelValue; we use a stricter limit here so the same name
-// also fits inside future hostname-derived identifiers (e.g. `<pond>.<peer>`)
-// without truncation.
 const maxRequestedPondNameLength = 41
 
 // maxPondTailscaleTagOwnerLength bounds the owner segment of the pond ACL
@@ -55,8 +50,6 @@ func NormalizePondName(value string) string {
 	return NormalizeLeaseSlug(value)
 }
 
-// requestedPondName validates a user-supplied `--pond <name>` flag value.
-// Empty input is allowed: callers treat that as "no pond assignment".
 func requestedPondName(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", nil
@@ -71,9 +64,6 @@ func requestedPondName(value string) (string, error) {
 	return name, nil
 }
 
-// filterServersByPond returns the subset of servers whose pond label matches
-// the requested name. The filter is a no-op when pond is empty so callers can
-// pass `--pond` through unconditionally.
 func filterServersByPond(servers []Server, pond string) []Server {
 	pond = NormalizePondName(pond)
 	if pond == "" {

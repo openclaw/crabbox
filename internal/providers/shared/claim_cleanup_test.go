@@ -2,6 +2,7 @@ package shared
 
 import (
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -40,15 +41,17 @@ func TestClaimIdleCleanupDue(t *testing.T) {
 
 func TestClaimIdleCleanupDueRejectsOverflow(t *testing.T) {
 	for _, raw := range []int64{9223372037, 18446744074} {
-		seconds := int(raw)
-		if int64(seconds) != raw {
-			continue // These persisted values cannot exist on a 32-bit host.
-		}
-		claim := core.LeaseClaim{IdleTimeoutSeconds: seconds, LastUsedAt: "2026-09-01T00:00:00Z"}
-		due, reason := ClaimIdleCleanupDue(claim, time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
-		if due || reason != "invalid idle timeout" {
-			t.Fatalf("seconds=%d: got (%v, %q), want (false, invalid idle timeout)", raw, due, reason)
-		}
+		t.Run(strconv.FormatInt(raw, 10), func(t *testing.T) {
+			seconds := int(raw)
+			if int64(seconds) != raw {
+				t.Skip("overflow value does not fit int")
+			}
+			claim := core.LeaseClaim{IdleTimeoutSeconds: seconds, LastUsedAt: "2026-09-01T00:00:00Z"}
+			due, reason := ClaimIdleCleanupDue(claim, time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
+			if due || reason != "invalid idle timeout" {
+				t.Fatalf("seconds=%d: got (%v, %q), want (false, invalid idle timeout)", raw, due, reason)
+			}
+		})
 	}
 }
 

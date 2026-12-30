@@ -9,6 +9,7 @@ import {
 } from "./github-membership";
 import { GitHubTransientError } from "./github-request";
 import { bearerToken } from "./http";
+import { envList } from "./shared-helpers";
 import { timingSafeEqual } from "./timing-safe";
 import type { Env } from "./types";
 
@@ -216,13 +217,6 @@ function authContextForPayload(
   };
 }
 
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
 export function requestWithAuthContext(request: Request, auth: AuthContext): Request {
   const headers = new Headers(request.headers);
   headers.delete("cf-access-authenticated-user-email");
@@ -267,6 +261,24 @@ export function requestWithAuthContext(request: Request, auth: AuthContext): Req
     headers.delete("x-crabbox-github-sealed-credential");
   }
   return new Request(request, { headers });
+}
+
+export function verifiedGitHubRunPrincipal(
+  request: Request,
+): { owner: string; org: string } | undefined {
+  const owner = request.headers.get("x-crabbox-owner") ?? "";
+  const accountID = githubAccountID(owner);
+  const org = request.headers.get("x-crabbox-org");
+  if (
+    request.headers.get("x-crabbox-auth") !== "github" ||
+    accountID === undefined ||
+    owner !== `github:${accountID}` ||
+    !org ||
+    !request.headers.get("x-crabbox-github-token-id") ||
+    !request.headers.get("x-crabbox-github-sealed-credential")?.trim()
+  )
+    return undefined;
+  return { owner, org };
 }
 
 // Reader-first migration: old Workers may forward an untrusted new-name header.
@@ -600,7 +612,7 @@ export function userTokenSigningConfigurationError(env: SessionAuthEnv): string 
   return undefined;
 }
 
-function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): boolean {
+export function scopedAdapterSecretOverlap(value: string, env: ScopedAdapterSecrets): boolean {
   return [
     env.CRABBOX_RUNTIME_ADAPTER_CONNECTOR_TOKEN,
     env.CRABBOX_RUNTIME_ADAPTER_LIFECYCLE_TOKEN,

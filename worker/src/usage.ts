@@ -5,6 +5,7 @@ import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
 import { providerRequestTimeoutMs } from "./provider-deadline";
 import { pricingFallback, type PricingFallback } from "./provider-pricing";
+import { roundUSD, splitCommaList } from "./shared-helpers";
 import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
@@ -222,10 +223,10 @@ export function costLimits(env: Env): CostLimits {
     ),
     maxActiveLeasesPerOrg: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_ORG),
     capacityAdminOwners: [
-      ...envList(env.CRABBOX_CAPACITY_ADMIN_OWNERS),
-      ...envList(env.CRABBOX_DEPLOYMENT_CAPACITY_ADMIN_OWNERS),
+      ...splitCommaList(env.CRABBOX_CAPACITY_ADMIN_OWNERS),
+      ...splitCommaList(env.CRABBOX_DEPLOYMENT_CAPACITY_ADMIN_OWNERS),
     ].map((owner) => owner.toLowerCase()),
-    sharedCapacityOverrideOwners: envList(env.CRABBOX_SHARED_CAPACITY_OVERRIDE_OWNERS).map(
+    sharedCapacityOverrideOwners: splitCommaList(env.CRABBOX_SHARED_CAPACITY_OVERRIDE_OWNERS).map(
       (owner) => owner.toLowerCase(),
     ),
     maxActiveLeasesPerCapacityAdmin: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_CAPACITY_ADMIN),
@@ -347,22 +348,44 @@ export function activeLeaseLimitBlocker(
   return null;
 }
 
+export interface CostLimitRejection {
+  reason: "active_lease_limit" | "monthly_budget" | "price_unverifiable";
+  message: string;
+}
+
 export function enforceCostLimitUsage(
   usage: CostLimitUsage,
   candidate: LeaseRecord,
   limits: CostLimits,
 ): string {
+  return costLimitRejection(usage, candidate, limits)?.message ?? "";
+}
+
+export function costLimitRejection(
+  usage: CostLimitUsage,
+  candidate: LeaseRecord,
+  limits: CostLimits,
+): CostLimitRejection | undefined {
   const activeLimits = activeLeaseLimitsForOwner(limits, candidate.owner);
   switch (activeLeaseLimitBlocker(usage, activeLimits)) {
     case "fleet":
-      return `fleet active lease limit exceeded: ${usage.activeLeases + 1}/${activeLimits.fleet}`;
+      return {
+        reason: "active_lease_limit",
+        message: `fleet active lease limit exceeded: ${usage.activeLeases + 1}/${activeLimits.fleet}`,
+      };
     case "owner":
-      return `active lease limit for owner exceeded: ${usage.ownerActiveLeases + 1}/${activeLimits.owner}`;
+      return {
+        reason: "active_lease_limit",
+        message: `active lease limit for owner exceeded: ${usage.ownerActiveLeases + 1}/${activeLimits.owner}`,
+      };
     case "org":
-      return `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`;
+      return {
+        reason: "active_lease_limit",
+        message: `active lease limit for org exceeded: ${usage.orgActiveLeases + 1}/${activeLimits.org}`,
+      };
   }
 
-  return enforceBudgetLimitUsage(usage, candidate, limits);
+  return budgetLimitRejection(usage, candidate, limits);
 }
 
 export function enforceBudgetLimitUsage(
@@ -371,6 +394,15 @@ export function enforceBudgetLimitUsage(
   limits: CostLimits,
   existingReservationUSD?: number,
 ): string {
+  return budgetLimitRejection(usage, candidate, limits, existingReservationUSD)?.message ?? "";
+}
+
+function budgetLimitRejection(
+  usage: CostLimitUsage,
+  candidate: Pick<LeaseRecord, "maxEstimatedUSD" | "pricingFallback">,
+  limits: CostLimits,
+  existingReservationUSD?: number,
+): CostLimitRejection | undefined {
   const unbounded = fallbackLimit(candidate.pricingFallback)
     ? undefined
     : candidate.pricingFallback;
@@ -380,7 +412,10 @@ export function enforceBudgetLimitUsage(
     (limits.maxMonthlyUSDPerOrg > 0 && (unbounded || usage.pricingFallbacks?.org))
   ) {
     if (unbounded) {
-      return `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`;
+      return {
+        reason: "price_unverifiable",
+        message: `monthly budget cannot be verified: ${unbounded.message}; restore provider pricing or configure an explicit CRABBOX_COST_RATES_JSON rate`,
+      };
     }
     const scope =
       limits.maxMonthlyUSD > 0 && usage.pricingFallbacks?.fleet
@@ -393,7 +428,10 @@ export function enforceBudgetLimitUsage(
     const commands = ids
       .map((id) => `crabbox usage resolve ${id} --cost <usd> --reason "<reason>"`)
       .join("; ");
-    return `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`;
+    return {
+      reason: "price_unverifiable",
+      message: `monthly budget cannot be verified: existing committed cost uses a fallback after a failed provider quote; blocking leases: ${ids.join(", ")}${remaining > 0 ? ` and ${remaining} more` : ""}; running leases must end before resolving; an admin must resolve each lease: ${commands || 'crabbox usage resolve <lease-id> --cost <usd> --reason "<reason>"'} (or use --accept-estimate --reason "<reason>" instead of --cost <usd> --reason "<reason>")`,
+    };
   }
   const headroom = (used: number, limit: number): string =>
     existingReservationUSD === undefined
@@ -401,17 +439,26 @@ export function enforceBudgetLimitUsage(
       : `; remaining headroom ${formatUSD(Math.max(0, limit - used - existingReservationUSD))}`;
 
   if (overBudget(usage.committedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSD)) {
-    return `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget exceeded: ${formatUSD(usage.committedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSD)}${headroom(usage.committedUSD, limits.maxMonthlyUSD)}`,
+    };
   }
   if (
     overBudget(usage.ownerCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOwner)
   ) {
-    return `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget for owner exceeded: ${formatUSD(usage.ownerCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOwner)}${headroom(usage.ownerCommittedUSD, limits.maxMonthlyUSDPerOwner)}`,
+    };
   }
   if (overBudget(usage.orgCommittedUSD, candidate.maxEstimatedUSD, limits.maxMonthlyUSDPerOrg)) {
-    return `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`;
+    return {
+      reason: "monthly_budget",
+      message: `monthly budget for org exceeded: ${formatUSD(usage.orgCommittedUSD + candidate.maxEstimatedUSD)}/${formatUSD(limits.maxMonthlyUSDPerOrg)}${headroom(usage.orgCommittedUSD, limits.maxMonthlyUSDPerOrg)}`,
+    };
   }
-  return "";
+  return undefined;
 }
 
 export function usageSummary(
@@ -694,13 +741,6 @@ function envFloat(value: string | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 export function activeLeaseLimitsForOwner(limits: CostLimits, owner: string) {
   const capacityAdmin =
     limits.maxActiveLeasesPerCapacityAdmin > 0 &&
@@ -737,10 +777,6 @@ function parseTime(value: string, fallback: Date): Date {
 
 export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
-}
-
-function roundUSD(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 function formatUSD(value: number): string {

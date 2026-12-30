@@ -51,7 +51,7 @@ describe("PostgresCoordinatorStorage", () => {
       expect.stringContaining("create schema if not exists crabbox"),
       expect.stringContaining("create table if not exists crabbox.coordinator_kv"),
       expect.stringContaining("add column if not exists value_text text"),
-      expect.stringContaining("create index if not exists coordinator_kv_updated_at_idx"),
+      expect.stringContaining("drop index if exists crabbox.coordinator_kv_updated_at_idx"),
     ]);
   });
 

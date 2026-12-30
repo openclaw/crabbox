@@ -304,8 +304,8 @@ func TestNewClientSanitizesSDKValidationError(t *testing.T) {
 	for _, tc := range []struct {
 		name, accessKey, secretKey, want string
 	}{
-		{"access key", "invalid-access-key", "invalid-secret-key", "Scaleway SDK client configuration failed: scaleway-sdk-go: invalid access key format '<redacted>', expected SCWXXXXXXXXXXXXXXXXX format"},
-		{"secret key", testScalewayAccessKey, "invalid-secret-key", "Scaleway SDK client configuration failed: scaleway-sdk-go: invalid secret key format '<redacted>', expected a UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"},
+		{"access key", "invalid-access-key", "invalid-secret-key", "Scaleway SDK client configuration failed: scaleway-sdk-go: invalid access key format, expected SCWXXXXXXXXXXXXXXXXX format"},
+		{"secret key", testScalewayAccessKey, "invalid-secret-key", "Scaleway SDK client configuration failed: scaleway-sdk-go: invalid secret key format, expected a UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearScalewayEnv(t)

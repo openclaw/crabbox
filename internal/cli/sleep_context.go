@@ -10,7 +10,6 @@ func SleepContext(ctx context.Context, delay time.Duration) error {
 	return sleepContext(ctx, delay)
 }
 
-// sleepContext waits for delay or returns early when ctx is cancelled.
 func sleepContext(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

@@ -4,6 +4,7 @@ package privatefile
 
 import "os"
 
+// CreateTemp creates an empty private file. The caller owns closing and removing it.
 func CreateTemp(dir, pattern string) (*os.File, error) {
 	file, err := os.CreateTemp(dir, pattern)
 	if err != nil {

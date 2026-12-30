@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,7 +198,7 @@ func TestInspectMachineDecodesAppleJSON(t *testing.T) {
 }
 
 func TestRunUsesHomeMountedRepoAndEnv(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir()) // claims (and their lock files) must stay out of the real state dir
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	originalGOOS, originalGOARCH := hostGOOS, hostGOARCH
 	hostGOOS, hostGOARCH = "darwin", "arm64"
 	t.Cleanup(func() { hostGOOS, hostGOARCH = originalGOOS, originalGOARCH })
@@ -232,6 +233,9 @@ func TestRunUsesHomeMountedRepoAndEnv(t *testing.T) {
 	}
 	if result.Session.CleanupCommand != "crabbox stop --provider apple-machine --id "+core.ShellQuote(leaseID) {
 		t.Fatalf("cleanup command=%q", result.Session.CleanupCommand)
+	}
+	if claim, ok, err := core.ReadLeaseClaimWithPresence(leaseID); err != nil || !ok || claim.Slug != slug {
+		t.Fatalf("kept lease %q: claim present=%t slug=%q err=%v", leaseID, ok, claim.Slug, err)
 	}
 	req := runner.requests[len(runner.requests)-1]
 	got := strings.Join(req.Args, " ")
@@ -291,7 +295,7 @@ func TestRunTimingJSONClassifiesCommandFailure(t *testing.T) {
 }
 
 func TestRunDeletesOneShotMachineSession(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir()) // one-shot Run claims a generated lease id; keep the claim lock out of the real state dir
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	originalGOOS, originalGOARCH := hostGOOS, hostGOARCH
 	hostGOOS, hostGOARCH = "darwin", "arm64"
 	t.Cleanup(func() { hostGOOS, hostGOARCH = originalGOOS, originalGOARCH })
@@ -319,6 +323,12 @@ func TestRunDeletesOneShotMachineSession(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(args, "\n"), "machine rm crabbox-") {
 		t.Fatalf("remove command not recorded: %v", args)
+	}
+	if !core.IsCanonicalLeaseID(result.LeaseID) {
+		t.Fatalf("one-shot lease ID = %q", result.LeaseID)
+	}
+	if _, ok, err := core.ReadLeaseClaimWithPresence(result.LeaseID); err != nil || ok {
+		t.Fatalf("one-shot lease %q: claim present=%t err=%v", result.LeaseID, ok, err)
 	}
 }
 
@@ -397,7 +407,7 @@ func TestRunTerminalOutcomeAndRetention(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			t.Setenv("TMPDIR", t.TempDir())
-			repo := filepath.Join(home, "repo")
+			repo := filepath.Join(home, "work tree")
 			if err := os.Mkdir(repo, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -418,9 +428,12 @@ func TestRunTerminalOutcomeAndRetention(t *testing.T) {
 							return core.LocalCommandResult{ExitCode: 5, Stderr: cleanupCause.Error()}, cleanupCause, true
 						}
 					case "run":
-						// Readiness also uses machine run, but only the workload has cwd.
-						if !strings.Contains(strings.Join(req.Args, " "), " --cwd ") {
+						cwd := slices.Index(req.Args, "--cwd")
+						if cwd < 0 {
 							break
+						}
+						if cwd+1 >= len(req.Args) || req.Args[cwd+1] != repo {
+							t.Fatalf("machine run arguments %q do not pass --cwd %q", req.Args, repo)
 						}
 						commands++
 						for i, arg := range req.Args {

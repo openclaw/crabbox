@@ -62,7 +62,6 @@ function headingAnchors(markdown, file) {
   if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
     return new Set(scanSiteMarkdownLines(markdown).filter((entry) => entry.kind === "heading" && entry.id).map((entry) => entry.id));
   }
-  // Repository-only Markdown keeps its existing GitHub-oriented anchor contract.
   return repositoryHeadingAnchors(markdown);
 }
 

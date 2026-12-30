@@ -12,13 +12,17 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
 
 ## Detect Crabbox
 
+- Follow the consuming repository's proof policy for local tests, PR CI,
+  remote execution, and provider changes.
+- Establish trust in the source, config, and configured local helpers before
+  live diagnostics or repository automation. For untrusted source, use an
+  approved isolated route that keeps credentials out of the workload.
 - Treat repo-root `crabbox.yaml` or `.crabbox.yaml` as an intentional signal to
   use this skill for validation work. `.crabbox.yml` is not a supported config
   filename.
 - If neither config exists, `command -v crabbox` still identifies an installed
-  CLI. Run `crabbox doctor` before depending on it for remote work.
-- Inspect config before executing it. Detection does not imply permission to
-  expose secrets, bypass command approval, or start paid infrastructure.
+  CLI. Detection does not imply permission to expose secrets, bypass command
+  approval, or start paid infrastructure.
 
 ## Source Of Truth
 
@@ -30,11 +34,9 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
   `command -v crabbox && crabbox --version && crabbox --help | sed -n '1,120p'`.
 - Use `crabbox providers` or `crabbox providers --json` for the current
   provider/capability matrix; provider docs can lag the compiled binary.
-- Use `crabbox doctor` for live readiness checks and `crabbox config show` to
-  inspect merged config without printing secrets.
-- Prefer local targeted tests for tight edit loops. Move to Crabbox for broad
-  suites, package-heavy checks, Docker/E2E/live-provider proof, cross-OS proof,
-  UI proof, or commands that bog down the local machine.
+- Use `crabbox config show --json` to inspect merged config offline before
+  establishing trust. Its output redacts secret values.
+- With trusted inputs, use `crabbox doctor` for live readiness checks.
 
 ## Auth And Config
 
@@ -100,7 +102,6 @@ Warm and reuse a lease:
 crabbox warmup --class beast --idle-timeout 90m
 crabbox status --id <cbx_id-or-slug> --wait
 crabbox run --id <cbx_id-or-slug> -- pnpm test:changed
-crabbox run --id <cbx_id-or-slug> --full-resync -- pnpm test:changed
 crabbox stop <cbx_id-or-slug>
 ```
 
@@ -158,7 +159,6 @@ forcing huge uploads.
 ```sh
 crabbox sync-plan
 crabbox run --debug --timing-json -- pnpm test
-crabbox run --full-resync -- pnpm test
 ```
 
 Use fresh PR checkout when local dependency churn or dirty sync would confuse
@@ -174,9 +174,10 @@ the current GitHub origin. Non-GitHub hosts are rejected. Fresh PR checkout is
 an SSH-run sync feature; delegated providers reject it. Native Windows SSH
 targets are supported.
 
-When a warm lease smells stale, prefer `--full-resync` (alias `--fresh-sync`) to
-reset the remote workdir, skip the sync fingerprint fast path, reseed Git when
-possible, and upload the checkout from scratch.
+For stale files on a compatible SSH lease you own, inspect `crabbox sync-plan`
+before using `--full-resync` (alias `--fresh-sync`). It resets the remote workdir,
+reseeds Git when possible, and uploads the checkout from scratch. Verify the
+execution checkout and dependency inputs before accepting the result as proof.
 
 ## Scripts, Shells, And Windows Targets
 
@@ -471,8 +472,7 @@ crabbox stop <lease>
   list the provider, then rebuild or install a current binary.
 - Bad local config: compare `crabbox config show`, pass `--provider ...`
   explicitly, and run `crabbox doctor`.
-- Sync surprise: run `crabbox sync-plan`, add excludes, then retry with
-  `--debug --timing-json` or `--full-resync`.
+- Sync surprise: inspect `crabbox sync-plan` and retry with `--debug --timing-json`.
 - Raw box missing Node/pnpm/Docker: use `--preflight`; hydrate first if the
   repo has an Actions workflow, or include setup in the command/script.
 - Command failed: keep the `run_...` handle, inspect `results`, then rerun the

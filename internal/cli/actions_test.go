@@ -293,12 +293,14 @@ func TestGitHubActionsRunnerLabels(t *testing.T) {
 }
 
 func TestGitHubActionsRunnerInstallScriptUsesOfficialRunner(t *testing.T) {
-	got := githubActionsRunnerInstallScript("latest", true)
+	release := actionsRunnerRelease{version: "2.337.0", arch: "x64", archive: "actions-runner-linux-x64-2.337.0.tar.gz", digest: strings.Repeat("a", 64)}
+	got := githubActionsRunnerInstallScript(release, true)
+	if strings.Contains(got, "api.github.com") {
+		t.Fatal("guest still requests release metadata")
+	}
 	for _, want := range []string{
-		"https://api.github.com/repos/actions/runner/releases/latest",
-		"https://api.github.com/repos/actions/runner/releases/tags/v${version}",
+		release.archive, release.digest,
 		"https://github.com/actions/runner/releases/download/",
-		".assets[] | select(.name == $name) | .digest",
 		"sha256sum \"$archive\"",
 		"runner archive checksum mismatch",
 		"RUNNER_ALLOW_RUNASROOT=1",
@@ -322,13 +324,14 @@ func TestGitHubActionsRunnerInstallScriptUsesOfficialRunner(t *testing.T) {
 }
 
 func TestGitHubActionsRunnerInstallPowerShellScriptUsesOfficialWindowsRunner(t *testing.T) {
-	got := githubActionsRunnerInstallScriptForTarget("latest", true, SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal})
+	release := testWindowsRunnerRelease()
+	got := githubActionsRunnerInstallScriptForTarget(release, true, SSHTarget{TargetOS: targetWindows, WindowsMode: windowsModeNormal})
+	if strings.Contains(got, "api.github.com") {
+		t.Fatal("Windows guest still requests release metadata")
+	}
 	for _, want := range []string{
-		"https://api.github.com/repos/actions/runner/releases/latest",
-		"https://api.github.com/repos/actions/runner/releases/tags/v$version",
-		"actions-runner-win-$runnerArch-$version.zip",
-		"$release.assets | Where-Object { $_.name -eq $archiveName }",
-		"^sha256:(?<sha>[0-9a-fA-F]{64})$",
+		release.archive, release.digest,
+		"https://github.com/actions/runner/releases/download/",
 		"Get-FileHash -LiteralPath $zip -Algorithm SHA256",
 		"runner archive checksum mismatch",
 		".\\config.cmd",
@@ -373,13 +376,6 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$out" ]; then printf archive >"$out"; else printf '{}'; fi
 `,
-		"jq": `#!/bin/sh
-case "$*" in
-  *tag_name*) printf '2.335.1' ;;
-  *digest*) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
-  *) exit 2 ;;
-esac
-`,
 		"sha256sum": `#!/bin/sh
 printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  %s\n' "$1"
 `,
@@ -395,7 +391,9 @@ exit 99
 		}
 	}
 	tarCalled := filepath.Join(root, "tar-called")
-	cmd := exec.Command("bash", "-c", githubActionsRunnerInstallScript("2.335.1", true))
+	cmd := exec.Command("bash", "-c", githubActionsRunnerInstallScript(actionsRunnerRelease{
+		version: "2.335.1", arch: "x64", archive: "actions-runner-linux-x64-2.335.1.tar.gz", digest: strings.Repeat("a", 64),
+	}, true))
 	cmd.Env = append(os.Environ(),
 		"HOME="+root,
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -433,6 +431,7 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 	}{
 		{name: "default", fresh: true, wantNode: true, wantGo: true},
 		{name: "BOM registration", registration: "bom", fresh: true, wantNode: true, wantGo: true},
+		{name: "group writable runner home", change: "home-writable"},
 		{name: "writable existing dotenv", change: "dotenv-writable", dotEnv: "LANG=C\n"},
 		{name: "malformed registration", registration: "malformed"},
 		{name: "malformed BOM registration", registration: "malformed-bom"},
@@ -479,6 +478,13 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
+				t.Fatal(err)
+			}
+			homeMode := os.FileMode(0o700)
+			if tc.change == "home-writable" {
+				homeMode = 0o770
+			}
+			if err := os.Chmod(root, homeMode); err != nil {
 				t.Fatal(err)
 			}
 			runner := filepath.Join(root, "actions-runner")
@@ -602,7 +608,6 @@ func TestGitHubActionsRunnerSeedsOnlyOwnedDefaultToolCache(t *testing.T) {
 			}
 			write(filepath.Join(bin, "curl"), "#!/bin/sh\nout=\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = -o ]; then shift; out=\"$1\"; fi\n  shift\ndone\nif [ -n \"$out\" ]; then cp \"$HOME/runner.tar.gz\" \"$out\"; else printf '{}'; fi\n", 0o755)
 			write(filepath.Join(bin, "sha256sum"), "#!/usr/bin/env python3\nimport hashlib\nimport sys\nwith open(sys.argv[1], 'rb') as archive:\n    print(hashlib.sha256(archive.read()).hexdigest() + '  ' + sys.argv[1])\n", 0o755)
-			write(filepath.Join(bin, "jq"), "#!/bin/sh\ncase \"$*\" in *tag_name*) printf 2.337.0;; *digest*) printf '"+runnerDigest+"';; *) exit 2;; esac\n", 0o755)
 			write(filepath.Join(bin, "uname"), "#!/bin/sh\nprintf '"+map[bool]string{true: "aarch64", false: "x86_64"}[tc.change == "arm"]+"\\n'\n", 0o755)
 			// Nothing privileged or networked runs: only the generated owner's filesystem logic.
 			write(filepath.Join(bin, "sudo"), "#!/bin/sh\nif [ \"$1\" = tee ]; then cat >/dev/null; elif [ \"$1\" = systemctl ]; then shift; exec systemctl \"$@\"; fi\n", 0o755)
@@ -699,7 +704,9 @@ esac
 				"/opt/crabbox/toolchain-archives", archives,
 				"4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb", nodeDigest,
 				"7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840", goDigest,
-			).Replace(githubActionsRunnerInstallScript("2.337.0", true) + "\n" + githubActionsRunnerStartScript(SSHTarget{TargetOS: targetLinux}))
+			).Replace(githubActionsRunnerInstallScript(actionsRunnerRelease{
+				version: "2.337.0", arch: runnerArch, archive: "actions-runner-linux-" + runnerArch + "-2.337.0.tar.gz", digest: runnerDigest,
+			}, true) + "\n" + githubActionsRunnerStartScript(SSHTarget{TargetOS: targetLinux}))
 			// The installer runs in its own shell and must not alter the caller's umask.
 			cmd := exec.Command("bash", "-c", "umask 002; bash -c \"$1\"; result=$?; [ \"$(umask)\" = 0002 ] || exit 99; exit \"$result\"", "fixture", script)
 			cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + root,
@@ -725,6 +732,9 @@ esac
 			}
 			if tc.fresh {
 				modes[versionMarker] = 0o600
+			}
+			if tc.change == "home-writable" && !strings.Contains(string(output), "runner-toolcache: skipped nonowned runner configuration") {
+				t.Fatalf("group writable home was not rejected: %s", output)
 			}
 			if tc.change == "dotenv-writable" {
 				modes[".env"] = 0o664
