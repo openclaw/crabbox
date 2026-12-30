@@ -952,7 +952,7 @@ interface WorkspaceCreateRequest {
   };
 }
 
-interface WorkspaceRecord {
+export interface WorkspaceRecord {
   id: string;
   leaseID: string;
   owner: string;
@@ -25074,7 +25074,7 @@ type ImageDefaultAliasState =
   | { alias: ImageDefaultAliasName; state: "absent" }
   | { alias: ImageDefaultAliasName; state: "present"; image: PromotedImageRecord };
 
-type ImageDefaultState = (
+export type ImageDefaultState = (
   | { state: "absent" }
   | { state: "present"; imageId: string; revision: string }
 ) & { aliases?: ImageDefaultAliasState[] };

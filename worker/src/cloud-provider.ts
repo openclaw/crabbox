@@ -1,5 +1,7 @@
+import type { CheckpointDeletionHold } from "./checkpoints";
 import type { LeaseConfig, leaseConfig } from "./config";
 import type { CoordinatorStorage, CoordinatorStorageView } from "./coordinator-runtime";
+import type { ImageDefaultState, WorkspaceRecord } from "./fleet";
 import type {
   ProviderProvisioningCleanupClaim,
   ProviderResumableProvisioning,
@@ -7,7 +9,10 @@ import type {
 import type { ReserveCandidate } from "./provisioning-attempts";
 import type { ProviderPoolAccess } from "./ready-pool-access";
 import type {
+  CoordinatorCheckpointRecord,
+  CoordinatorCheckpointScope,
   LeaseImageIdentity,
+  LeaseProvisioningTiming,
   LeaseRecord,
   LeaseRequest,
   ProviderAccessTimingObserver,
@@ -15,8 +20,8 @@ import type {
   ProviderFastSnapshotRestore,
   ProviderImage,
   ProviderMachine,
+  ProvisioningAttempt,
   ReadyPoolImageIdentity,
-  WorkspaceRecord,
 } from "./types";
 
 export interface ProviderReadinessCheck {
