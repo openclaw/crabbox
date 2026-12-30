@@ -264,7 +264,8 @@ describe("signed-in run log inventory", () => {
       (storage.values.get("run:" + inserted.run.id) as RunRecord).githubVerifiedAtAdmission,
     ).toBe(true);
     expect((await insert(1, "fixture-admin")).status).toBe(201);
-    expect((await insert(1)).status).toBe(200);
+    expect((await insert(1)).status).toBe(404);
+    expect((await insert(1, "fixture-admin")).status).toBe(200);
     expect(
       (storage.values.get("run:" + runID(1)) as RunRecord).githubVerifiedAtAdmission,
     ).toBeUndefined();

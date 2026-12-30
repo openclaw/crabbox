@@ -69653,12 +69653,15 @@ describe("bounded run log storage", () => {
       const org = headers["x-crabbox-org"];
       const leaseOwner = "lessor@example.com";
       const run = testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
         id,
         owner,
         org,
         startedAt: new Date().toISOString(),
         leaseIDs: [],
         leaseOwners: [{ owner: leaseOwner, org }],
+        readers: [leaseOwner],
       });
       storage.seed(`run:${id}`, run);
       const env = {
@@ -69683,13 +69686,13 @@ describe("bounded run log storage", () => {
         id: "a".repeat(32),
         type: "stdout",
         phase: "command",
-        data: "synthetic event data",
+        data: "synthetic event data\n",
         message: "synthetic event message",
       };
       const original = await (
         await call("PUT", api + "/events", output)
       ).json<{ event: RunEventRecord }>();
-      expect(original.event).toMatchObject({ seq: 1, data: output.data, message: output.message });
+      expect(original.event).toMatchObject({ seq: 1, data: output.data });
       const identityKey = `runevent-id:${id}:${output.id}`;
       const identity = structuredClone(storage.value(identityKey));
       expect(identity).toMatchObject({ seq: 1, fingerprint: expect.any(String) });
@@ -69843,7 +69846,7 @@ describe("bounded run log storage", () => {
         return validate(socket, attachment);
       },
     );
-    const output = { type: "stdout", stream: "stdout", data: "mid-broadcast fixture" };
+    const output = { type: "stdout", stream: "stdout", data: "mid-broadcast fixture\n" };
     const response = await fleet.fetch(
       request("POST", `/v1/runs/${id}/events`, { headers, body: output }),
     );
@@ -69873,7 +69876,8 @@ describe("bounded run log storage", () => {
     const { event } = await response.json<{ event: RunEventRecord }>();
     expect(event).toMatchObject({ seq: 1, type: body.type, message: "[output unavailable]\n" });
     expect(event).not.toHaveProperty("data");
-    expect(storage.value(key)).toMatchObject(body);
+    expect(storage.value(key)).toMatchObject({ type: body.type });
+    expect(storage.value(key)).not.toHaveProperty("data");
   });
 
   it("conceals restricted historical output even from an authenticated admin", async () => {
@@ -69945,7 +69949,14 @@ describe("bounded run log storage", () => {
     for (const id of [held, oldestEligible]) {
       storage.seed(
         `run:${id}`,
-        testRun({ id, state: "succeeded", logBytes: 4, endedAt: "2000-01-01T00:00:00Z" }),
+        testRun({
+          evidenceVersion: 1,
+          workloadEvidenceVersion: 1,
+          id,
+          state: "succeeded",
+          logBytes: 4,
+          endedAt: "2000-01-01T00:00:00Z",
+        }),
       );
       storage.seed(`runlog:${id}`, "tail");
     }
@@ -69957,7 +69968,13 @@ describe("bounded run log storage", () => {
     ).toBe(200);
     storage.seed(
       `run:${incoming}`,
-      testRun({ id: incoming, owner: "alice@example.com", org: "example-org" }),
+      testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
+        id: incoming,
+        owner: "alice@example.com",
+        org: "example-org",
+      }),
     );
     expect(
       (
@@ -69975,6 +69992,8 @@ describe("bounded run log storage", () => {
     storage.seed(
       `run:${ageNeighbor}`,
       testRun({
+        evidenceVersion: 1,
+        workloadEvidenceVersion: 1,
         id: ageNeighbor,
         state: "succeeded",
         endedAt: "2000-01-01T00:00:00Z",
