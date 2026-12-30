@@ -2919,9 +2919,9 @@ describe("aws provider", () => {
           }
           const params = new URLSearchParams(await request.clone().text());
           const action = params.get("Action") ?? "";
-          const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-          if (securityGroupResponse) {
-            return securityGroupResponse;
+          const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+          if (prerequisiteResponse) {
+            return prerequisiteResponse;
           }
           if (action === "DescribeKeyPairs") {
             return ec2XMLResponse(
@@ -3042,7 +3042,8 @@ describe("aws provider", () => {
   );
 
   it("uses the capability-selected AMI for a Linux region", async () => {
-    let imageQueries = 0;
+    let discoveryQueries = 0;
+    const rootDevices: (string | null)[] = [];
     let runImage = "";
     let userData = "";
     vi.stubGlobal(
@@ -3056,8 +3057,8 @@ describe("aws provider", () => {
         }
         const params = new URLSearchParams(await request.clone().text());
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) return prerequisiteResponse;
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
             "<DescribeKeyPairsResponse><keySet><item><keyName>crabbox-cbx</keyName><publicKey>ssh-ed25519 test</publicKey></item></keySet></DescribeKeyPairsResponse>",
@@ -3067,10 +3068,11 @@ describe("aws provider", () => {
           return ec2InstanceTypesResponse(params, { "t3.small": 2 });
         }
         if (action === "DescribeImages") {
-          imageQueries += 1;
+          discoveryQueries += 1;
           return ec2XMLResponse("<DescribeImagesResponse><imagesSet /></DescribeImagesResponse>");
         }
         if (action === "RunInstances") {
+          rootDevices.push(params.get("BlockDeviceMapping.1.DeviceName"));
           runImage = params.get("ImageId") ?? "";
           userData = params.get("UserData") ?? "";
           return ec2XMLResponse(`<?xml version="1.0" encoding="UTF-8"?>
@@ -3112,8 +3114,9 @@ describe("aws provider", () => {
       "alice@example.com",
     );
 
+    expect(rootDevices).toEqual(["/dev/xvda"]);
     expect(runImage).toBe("ami-capable");
-    expect(imageQueries).toBe(0);
+    expect(discoveryQueries).toBe(0);
     expect(await gunzipBase64(userData)).not.toContain("\napt:\n");
   });
 
@@ -3121,7 +3124,7 @@ describe("aws provider", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-02T00:00:00Z"));
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
-    const imageQueries: string[] = [];
+    const discoveryQueries: string[] = [];
     const hostTypes: string[] = [];
     const runImages: string[] = [];
     const runTypes: string[] = [];
@@ -3137,9 +3140,9 @@ describe("aws provider", () => {
         const body = await request.clone().text();
         const params = new URLSearchParams(body);
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3156,7 +3159,7 @@ describe("aws provider", () => {
           }
           const architecture = params.get("Filter.1.Value.1") ?? "";
           const name = params.get("Filter.2.Value.1") ?? "";
-          imageQueries.push(`${name}:${architecture}`);
+          discoveryQueries.push(`${name}:${architecture}`);
           const imageID =
             architecture === "x86_64_mac"
               ? "ami-x86-mac"
@@ -3263,7 +3266,7 @@ describe("aws provider", () => {
       ]),
     });
     expect(encoded).not.toContain("private-image-canary");
-    expect(imageQueries).toEqual(
+    expect(discoveryQueries).toEqual(
       failImage
         ? []
         : [
@@ -3292,9 +3295,9 @@ describe("aws provider", () => {
         }
         const params = new URLSearchParams(await request.clone().text());
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3404,9 +3407,9 @@ describe("aws provider", () => {
         }
         const params = new URLSearchParams(await request.clone().text());
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3496,8 +3499,8 @@ describe("aws provider", () => {
         }
         const params = new URLSearchParams(await request.clone().text());
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) return prerequisiteResponse;
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
             "<DescribeKeyPairsResponse><keySet><item><keyName>crabbox-cbx</keyName><publicKey>ssh-ed25519 test</publicKey></item></keySet></DescribeKeyPairsResponse>",
@@ -3582,7 +3585,7 @@ describe("aws provider", () => {
 
   it("does not reuse a pinned macOS AMI after changing fallback host families", async () => {
     const runImages: string[] = [];
-    const imageQueries: string[] = [];
+    const discoveryQueries: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3595,9 +3598,9 @@ describe("aws provider", () => {
         const body = await request.clone().text();
         const params = new URLSearchParams(body);
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3607,7 +3610,7 @@ describe("aws provider", () => {
         if (action === "DescribeImages") {
           const architecture = params.get("Filter.1.Value.1") ?? "";
           const name = params.get("Filter.2.Value.1") ?? "";
-          imageQueries.push(`${name}:${architecture}`);
+          discoveryQueries.push(`${name}:${architecture}`);
           const imageID = architecture === "x86_64_mac" ? "ami-x86-mac" : "ami-arm-mac";
           return ec2XMLResponse(`<?xml version="1.0" encoding="UTF-8"?>
 <DescribeImagesResponse>
@@ -3682,14 +3685,14 @@ describe("aws provider", () => {
       "alice@example.com",
     );
 
-    expect(imageQueries).toContain("amzn-ec2-macos-14.*:x86_64_mac");
+    expect(discoveryQueries).toContain("amzn-ec2-macos-14.*:x86_64_mac");
     expect(runImages).toEqual(["ami-x86-mac"]);
     expect(result.serverType).toBe("mac1.metal");
   });
 
   it("uses scoped promoted macOS AMIs for fallback host families", async () => {
     const runImages: string[] = [];
-    let imageQueries = 0;
+    let discoveryQueries = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3702,9 +3705,9 @@ describe("aws provider", () => {
         const body = await request.clone().text();
         const params = new URLSearchParams(body);
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3712,7 +3715,7 @@ describe("aws provider", () => {
           );
         }
         if (action === "DescribeImages") {
-          imageQueries += 1;
+          discoveryQueries += 1;
           return ec2XMLResponse(`<?xml version="1.0" encoding="UTF-8"?>
 <DescribeImagesResponse>
   <imagesSet>
@@ -3790,7 +3793,7 @@ describe("aws provider", () => {
     );
 
     expect(runImages).toEqual(["ami-promoted-mac1"]);
-    expect(imageQueries).toBe(0);
+    expect(discoveryQueries).toBe(0);
     expect(result.serverType).toBe("mac1.metal");
     expect(result.imageID).toBe("ami-promoted-mac1");
   });
@@ -3808,9 +3811,9 @@ describe("aws provider", () => {
         }
         const params = new URLSearchParams(await request.clone().text());
         const action = params.get("Action") ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -3897,12 +3900,12 @@ describe("aws provider", () => {
         const body = await request.clone().text();
         const params = Object.fromEntries(new URLSearchParams(body));
         const action = params.Action ?? "";
-        const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(
+        const prerequisiteResponse = ec2LaunchPrerequisiteResponse(
           action,
           new URLSearchParams(body),
         );
-        if (securityGroupResponse) {
-          return securityGroupResponse;
+        if (prerequisiteResponse) {
+          return prerequisiteResponse;
         }
         if (action === "DescribeKeyPairs") {
           return ec2XMLResponse(
@@ -4048,7 +4051,7 @@ describe("aws provider", () => {
       return "sg-123";
     };
     client.ec2 = async (action, params) => {
-      calls.push(`${action}:${params?.ImageId ?? ""}`);
+      calls.push(`${action}:${params?.ImageId ?? params?.["ImageId.1"] ?? ""}`);
       if (action === "DeregisterImage") {
         if (!deregistered) throw new Error("provider busy");
         return { requestId: "req-deregister", return: true };
@@ -4057,6 +4060,17 @@ describe("aws provider", () => {
         return {
           instanceTypeSet: {
             item: { instanceType: "t3.small", vCpuInfo: { defaultVCpus: 2 } },
+          },
+        };
+      }
+      if (action === "DescribeImages") {
+        return {
+          imagesSet: {
+            item: {
+              imageId: params?.["ImageId.1"],
+              rootDeviceName: "/dev/xvda",
+              blockDeviceMapping: { item: { deviceName: "/dev/xvda", ebs: { volumeSize: "8" } } },
+            },
           },
         };
       }
@@ -4112,6 +4126,7 @@ describe("aws provider", () => {
       "capture:ami-transient",
       "wait:ami-transient",
       "DescribeInstanceTypes:",
+      "DescribeImages:ami-transient",
       "RunInstances:ami-transient",
       "DeregisterImage:ami-transient",
       ...(deregistered ? ["complete-image"] : []),
@@ -4614,10 +4629,17 @@ describe("aws provider", () => {
   });
 });
 
-function ec2ConfiguredSecurityGroupResponse(
+function ec2LaunchPrerequisiteResponse(
   action: string,
   params: URLSearchParams,
 ): Response | undefined {
+  const imageID = params.get("ImageId.1");
+  if (action === "DescribeImages" && imageID) {
+    return ec2XMLResponse(`<DescribeImagesResponse><imagesSet><item>
+      <imageId>${imageID}</imageId><rootDeviceName>/dev/xvda</rootDeviceName>
+      <blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping>
+    </item></imagesSet></DescribeImagesResponse>`);
+  }
   if (action === "DescribeSecurityGroups") {
     const groupID = params.get("GroupId.1") ?? params.get("GroupId") ?? "sg-123";
     return ec2XMLResponse(
@@ -4684,8 +4706,8 @@ function awsMarketFallbackHarness(
       }
       const params = new URLSearchParams(await request.clone().text());
       const action = params.get("Action") ?? "";
-      const securityGroupResponse = ec2ConfiguredSecurityGroupResponse(action, params);
-      if (securityGroupResponse) return securityGroupResponse;
+      const prerequisiteResponse = ec2LaunchPrerequisiteResponse(action, params);
+      if (prerequisiteResponse) return prerequisiteResponse;
       if (action === "DescribeKeyPairs") {
         return ec2XMLResponse(
           "<DescribeKeyPairsResponse><keySet><item><keyName>test-key</keyName><publicKey>ssh-ed25519 test</publicKey></item></keySet></DescribeKeyPairsResponse>",

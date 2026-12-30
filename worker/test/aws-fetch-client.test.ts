@@ -436,6 +436,10 @@ async function capacityTransport(options: {
             )
             .join("")}</instanceTypeSet></DescribeInstanceTypesResponse>`,
         );
+      } else if (action === "DescribeImages" && params.get("ImageId.1") === "ami-test") {
+        response.end(
+          "<DescribeImagesResponse><imagesSet><item><imageId>ami-test</imageId><rootDeviceName>/dev/xvda</rootDeviceName><blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeSize>8</volumeSize></ebs></item></blockDeviceMapping></item></imagesSet></DescribeImagesResponse>",
+        );
       } else if (action === "DescribeHosts") {
         response.end(
           "<DescribeHostsResponse><hostSet><item><hostId>h-pinned</hostId><hostState>available</hostState><hostProperties><instanceType>mac1.metal</instanceType></hostProperties></item></hostSet></DescribeHostsResponse>",
