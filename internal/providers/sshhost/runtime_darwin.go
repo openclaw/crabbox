@@ -137,11 +137,7 @@ func createMacAccount(ctx context.Context, r *runtimeState, save func() error) e
 	gid, _ := strconv.Atoi(r.GID)
 	return os.Chown(r.Home, uid, gid)
 }
-func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ string, save func() error) error {
-	if r.Home != "/Library/crabbox-host-accounts/"+r.User+"/home" {
-		return fmt.Errorf("invalid managed home binding")
-	}
-	base := filepath.Dir(filepath.Dir(r.Home))
+func prepareMacAccountRoot(base string) error {
 	if err := os.MkdirAll(base, 0711); err != nil {
 		return err
 	}
@@ -149,11 +145,25 @@ func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ st
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
 		return fmt.Errorf("unsafe managed account root")
 	}
+	if err := os.Chmod(base, 0711); err != nil {
+		return err
+	}
+	return nil
+}
+
+func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ string, save func() error) error {
+	if r.Home != "/Library/crabbox-host-accounts/"+r.User+"/home" {
+		return fmt.Errorf("invalid managed home binding")
+	}
+	base := filepath.Dir(filepath.Dir(r.Home))
+	if err := prepareMacAccountRoot(base); err != nil {
+		return err
+	}
 	control := filepath.Dir(r.Home)
 	if err := os.Mkdir(control, 0711); err != nil && !os.IsExist(err) {
 		return err
 	}
-	info, err = os.Lstat(control)
+	info, err := os.Lstat(control)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
 		return fmt.Errorf("unsafe managed account directory")
 	}
