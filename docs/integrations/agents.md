@@ -111,6 +111,19 @@ Install `crabbox-quickstart` for first contact, or when the repository has no
 provider login, a named job, secrets, or artifacts. Install both when
 newcomers and regular users share a repository.
 
+### Install into an empty skills directory
+
+Choose a directory your agent scans. Check its physical location, including
+symlinks and junctions in the parent path. Use a directory you control outside
+any retained skill source or shared checkout, with no entry for the skill name
+you plan to install. If the agent already finds `crabbox`, follow the
+[migration steps](#migrate-an-existing-crabbox-skill).
+
+GitHub CLI also updates the user skills lock at `~/.agents/.skill-lock.json`
+when you supply `--dir`. Check that the lockfile and its physical parent are
+under your control outside shared checkouts before using the installer. If a
+repository supplies a commit pin, use that full SHA for `--pin`.
+
 GitHub CLI 2.90 or newer maps Agent Skills into many host-specific locations:
 
 ```sh
@@ -142,6 +155,56 @@ missing.
 Keep `--pin refs/heads/main` until the chosen release contains the requested
 skill. Omit it only when GitHub CLI's latest-release resolution includes that
 skill.
+
+### Migrate an existing Crabbox skill
+
+Keep the current skill available until the replacement is ready. Start by
+checking every skills directory the active agent scans. Resolve the physical
+parent of the existing `crabbox` entry, following symlinks or junctions in the
+parent path. On POSIX, run `(cd "$skills_dir" && pwd -P)` after setting
+`skills_dir` to the directory you intend to use. If the parent resolves into a
+retained catalog, a source checkout, or shared storage, leave its entries and
+targets in place. Use an operator-approved independent directory only if your
+agent can switch to it and stop discovering the old copy. Keep the existing
+skill if you cannot verify an independent path or make that switch.
+
+Create an empty private staging directory on the destination's filesystem and
+outside every skill discovery directory. Set `crabbox_stage` to its absolute
+path. The pin below publishes just one regular `SKILL.md` file. For a different
+pin, confirm the full file inventory and expected checksums and stage the
+complete skill directory.
+
+```sh
+crabbox_pin=6b3bbea1b6b999e440c5f945280e2a58841602f9
+mkdir "$crabbox_stage/crabbox" &&
+  curl --fail --location --output "$crabbox_stage/crabbox/SKILL.md" \
+    "https://raw.githubusercontent.com/openclaw/crabbox/$crabbox_pin/skills/crabbox/SKILL.md"
+```
+
+For this pin, check that the file's SHA-256 is
+`84f82356888a01cadb02b0c5e76009d4224b0ca1807951315c12b937f139aea7`
+and that the frontmatter declares `name: crabbox`. Use `sha256sum`,
+`shasum -a 256`, or PowerShell's `Get-FileHash -Algorithm SHA256`. If the
+download or verification fails, keep using the current skill.
+
+Once the staged copy is verified, switch locally:
+
+- For a directory you control, move only the old `crabbox` directory or
+  symlink entry to a rollback location outside discovery. Leave any symlink
+  target in place. Move the staged `crabbox` directory into the empty
+  destination on the same filesystem.
+- If the old parent is shared or checkout-backed, move the staged copy into
+  the approved independent directory while it is outside active discovery.
+  Switch the agent's discovery settings so it finds the new copy and stops
+  scanning the old one.
+
+Use your agent's skill inventory to confirm it finds exactly one `crabbox`.
+If the move or discovery check fails, take the new copy out of discovery and
+restore the saved entry or the previous discovery settings. Keep the previous
+working copy available for rollback.
+
+The raw download and local move leave skill-manager tracking alone. Keep the
+existing tracking state until you deliberately choose a manager for this skill.
 
 ### Discover from crabbox.sh
 
