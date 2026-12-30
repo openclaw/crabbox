@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { EC2SpotClient } from "../src/aws";
 import { leaseConfig } from "../src/config";
+import { coordinatorRequestQueue } from "../src/coordinator-runtime";
 import { GCPClient } from "../src/gcp";
 import type { Env } from "../src/types";
 
@@ -381,3 +382,14 @@ it.each(["global/images/test", "global/images/family/test", "global/snapshots/te
     );
   },
 );
+
+it("routes AWS image refresh lease requests directly", () => {
+  for (const [method, path] of [
+    ["PUT", "/v1/leases/cbx_abcdef123456/aws-image-refresh"],
+    ["POST", "/v1/leases/aws-image-refresh"],
+  ] as const) {
+    expect(
+      coordinatorRequestQueue(new Request(`https://coordinator.test${path}`, { method })),
+    ).toBe("direct");
+  }
+});
