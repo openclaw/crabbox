@@ -284,7 +284,7 @@ Catalog category: `direct-cloud`. Daytona also supports coordinator-backed SSH.
 | [sealos-devbox](docs/providers/sealos-devbox.md) | Sealos DevBox Linux workspace over SSHGate or NodePort. |
 | [sprites](docs/providers/sprites.md) | Fast Linux microVM over provider SSH proxy. |
 | [tencentcloud](docs/providers/tencentcloud.md) | Linux SSH leases on Tencent Cloud CVM. |
-| [tenki](docs/providers/tenki.md) | Managed Linux sandboxes through Tenki's SSH gateway and certificates. |
+| [tenki](docs/providers/tenki.md) | Managed Linux sandboxes over SSH through Luxor (formerly Tenki). |
 | [vultr](docs/providers/vultr.md) | Direct Linux VM on Vultr. |
 
 ### Delegated sandboxes

@@ -481,7 +481,8 @@ func transformLeaseClaimForRepo(existing *leaseClaim, leaseID, slug, provider, p
 			existing.Provider = provider
 		}
 	}
-	if providerScope != "" {
+	// A fixed claim is invalid unless its scope equals its create intent's.
+	if providerScope != "" && (existing.FixedCreateIntent == nil || existing.FixedCreateIntent.ProviderScope == "") {
 		existing.ProviderScope = providerScope
 	}
 	if pond = NormalizePondName(pond); pond != "" {

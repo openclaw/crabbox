@@ -948,12 +948,33 @@ sprites_smoke() {
   lease=""
 }
 
+resolve_tenki_cli() {
+  local resolved
+  resolved="$(cd "$repo" && type -P "$1")" || return 1
+  # Crabbox refuses bare names found through a relative PATH entry.
+  [[ "$1" == */* || "$resolved" == /* ]] || return 1
+  printf '%s' "$resolved"
+}
+
 tenki_smoke() {
   need_tool jq
   need_tool rg
 
-  local tenki_cli="${CRABBOX_TENKI_CLI:-${TENKI_CLI:-tenki}}"
-  need_tool "$tenki_cli"
+  local tenki_config tenki_cli
+  capture_stdout tenki_config run_in_repo "$cb" config show --provider tenki --json
+  tenki_cli="$(jq -r '.tenki.cliPath // empty' <<<"$tenki_config")"
+  if [[ -z "$tenki_cli" ]]; then
+    echo "luxor smoke requires a crabbox build whose config show reports tenki.cliPath" >&2
+    exit 2
+  fi
+  if [[ "$tenki_cli" == luxor ]] && ! resolve_tenki_cli luxor >/dev/null && resolve_tenki_cli tenki >/dev/null; then
+    tenki_cli=tenki
+  fi
+  if ! resolve_tenki_cli "$tenki_cli" >/dev/null; then
+    echo "missing required tool: $tenki_cli" >&2
+    exit 2
+  fi
+  tenki_cli="$(resolve_tenki_cli "$tenki_cli")"
   local tenki_endpoint="${CRABBOX_TENKI_ENDPOINT:-${TENKI_ENDPOINT:-$(config_value tenki.endpoint || true)}}"
   local tenki_sandbox_args=()
   if [[ -n "$tenki_endpoint" ]]; then
@@ -961,12 +982,12 @@ tenki_smoke() {
   fi
 
   local auth
-  capture_stdout auth "$tenki_cli" status --json
+  capture_stdout auth run_in_repo "$tenki_cli" status --json
   if ! printf '%s\n' "$auth" | jq -e '.status | startswith("Logged in")' >/dev/null; then
-    echo "tenki smoke requires an authenticated Tenki CLI; run tenki login" >&2
+    echo "luxor smoke requires an authenticated CLI; run $tenki_cli login" >&2
     return 2
   fi
-  "$tenki_cli" --version
+  run_in_repo "$tenki_cli" --version
   printf '%s\n' "$auth" | jq '{status,api_endpoint,workspace_id,project_id}'
 
   local lease=""
@@ -1007,7 +1028,7 @@ tenki_smoke() {
   printf '%s\n' "$list_json" | jq 'map({id,serverId,slug,provider,state})'
   if ! printf '%s\n' "$list_json" | jq -e --arg lease "$lease" --arg session "$session" \
     'any(.[]; .id == $lease and .serverId == $session and .provider == "tenki")' >/dev/null; then
-    echo "tenki list JSON missing lease=$lease session=$session" >&2
+    echo "luxor list JSON missing lease=$lease session=$session" >&2
     return 1
   fi
   local all_list_json
@@ -1016,21 +1037,21 @@ tenki_smoke() {
     '{items:length, smoke_matches:(map(select(.id == $lease and .serverId == $session and .provider == "tenki")) | length), unmanaged:(map(select((.labels.crabbox // "") != "true")) | length)}'
   if ! printf '%s\n' "$all_list_json" | jq -e --arg lease "$lease" --arg session "$session" \
     'any(.[]; .id == $lease and .serverId == $session and .provider == "tenki")' >/dev/null; then
-    echo "tenki list --all JSON missing lease=$lease session=$session" >&2
+    echo "luxor list --all JSON missing lease=$lease session=$session" >&2
     return 1
   fi
 
-  "$tenki_cli" sandbox pause "${tenki_sandbox_args[@]}" --session "$session"
+  run_in_repo "$tenki_cli" sandbox pause "${tenki_sandbox_args[@]}" --session "$session"
   local pause_timeout="${CRABBOX_LIVE_TENKI_PAUSE_TIMEOUT:-60}"
   local pause_deadline=$((SECONDS + pause_timeout))
   local state=""
   while (( SECONDS < pause_deadline )); do
-    state="$("$tenki_cli" sandbox get "${tenki_sandbox_args[@]}" --output json "$session" | jq -r '.state // ""' | tr '[:upper:]' '[:lower:]')"
+    state="$(run_in_repo "$tenki_cli" sandbox get "${tenki_sandbox_args[@]}" --output json "$session" | jq -r '.state // ""' | tr '[:upper:]' '[:lower:]')"
     [[ "$state" == "paused" ]] && break
     sleep 1
   done
   if [[ "$state" != "paused" ]]; then
-    echo "tenki session did not pause within ${pause_timeout}s; last state=${state:-unknown}" >&2
+    echo "luxor session did not pause within ${pause_timeout}s; last state=${state:-unknown}" >&2
     return 1
   fi
 
@@ -1043,15 +1064,15 @@ tenki_smoke() {
   fi
   printf '%s\n' "$paused_out"
   if [[ "$paused_status" -ne 5 ]]; then
-    echo "paused Tenki status wait exited $paused_status, want 5" >&2
+    echo "paused Luxor status wait exited $paused_status, want 5" >&2
     return 1
   fi
-  state="$("$tenki_cli" sandbox get "${tenki_sandbox_args[@]}" --output json "$session" | jq -r '.state // ""' | tr '[:upper:]' '[:lower:]')"
+  state="$(run_in_repo "$tenki_cli" sandbox get "${tenki_sandbox_args[@]}" --output json "$session" | jq -r '.state // ""' | tr '[:upper:]' '[:lower:]')"
   if [[ "$state" != "paused" ]]; then
-    echo "paused Tenki status wait changed session state to ${state:-unknown}" >&2
+    echo "paused Luxor status wait changed session state to ${state:-unknown}" >&2
     return 1
   fi
-  echo "tenki paused-session readiness check preserved state=paused"
+  echo "luxor paused-session readiness check preserved state=paused"
 
   stop_provider_lease tenki "$lease" "$slug"
   local claims_json
@@ -1794,7 +1815,7 @@ if has_provider sprites; then
   sprites_smoke
 fi
 
-if has_provider tenki; then
+if has_provider luxor || has_provider tenki; then
   tenki_smoke
 fi
 

@@ -1243,6 +1243,10 @@ test("Tenki live smoke requires authenticated CLI before provider mutation", () 
 set -euo pipefail
 input="$(cat)"
 case "$*" in
+  *.tenki.cliPath*)
+    printf '%s\\n' "${fakeTenki}"
+    exit 0
+    ;;
   *'startswith("Logged in")'*)
     case "$input" in
       *'"status":"Logged in'*) exit 0 ;;
@@ -1263,6 +1267,9 @@ printf '%s\\n' "$*" >>"${crabboxLog}"
 case "$*" in
   "config path")
     exit 0
+    ;;
+  "config show --provider tenki --json")
+    printf '{}\\n'
     ;;
   *)
     printf 'unexpected crabbox args: %s\\n' "$*" >&2
@@ -1298,8 +1305,6 @@ esac
       CRABBOX_LIVE_COORDINATOR: "0",
       CRABBOX_LIVE_PROVIDERS: "tenki",
       CRABBOX_LIVE_REPO: repoRoot,
-      CRABBOX_TENKI_ENDPOINT: "https://sandbox.tenki.test",
-      TENKI_CLI: fakeTenki,
     },
     encoding: "utf8",
   });
@@ -1307,7 +1312,7 @@ esac
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(
     result.stderr,
-    /tenki smoke requires an authenticated Tenki CLI; run tenki login/,
+    new RegExp(`luxor smoke requires an authenticated CLI; run ${fakeTenki} login`),
   );
   const crabboxCalls = fs.readFileSync(crabboxLog, "utf8");
   assert.match(crabboxCalls, /^config path$/m);
@@ -1322,6 +1327,78 @@ esac
   assert.match(tenkiCalls, /^status --json$/m);
   assert.doesNotMatch(tenkiCalls, /^--version$/m);
   assert.doesNotMatch(tenkiCalls, /^sandbox /m);
+});
+
+test("Tenki live smoke selects the same CLI as the adapter", () => {
+  for (const tc of [
+    { installed: ["luxor", "tenki"], cli: "luxor", ran: "luxor" },
+    { installed: ["tenki"], cli: "luxor", ran: "tenki" },
+    { installed: ["tenki"], relative: ["luxor"], cli: "luxor", ran: "tenki" },
+    { installed: ["luxor", "tenki"], cli: "tenki", ran: "tenki" },
+    { installed: [], relative: ["custom"], cli: "relbin/custom", ran: "custom" },
+    { installed: [], cli: "luxor", missing: "missing required tool: luxor" },
+    { installed: [], relative: ["tenki", "luxor"], cli: "luxor", missing: "missing required tool: luxor" },
+    { installed: ["luxor"], cli: "tenki", missing: "missing required tool: tenki" },
+    { installed: ["tenki"], cli: "/opt/luxor/bin/luxor", missing: "missing required tool: /opt/luxor/bin/luxor" },
+    { installed: ["luxor", "tenki"], missing: "luxor smoke requires a crabbox build whose config show reports tenki.cliPath" },
+  ]) {
+    const name = JSON.stringify(tc);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crabbox-live-tenki-cli-"));
+    const bin = path.join(dir, "bin");
+    const fakeCrabbox = path.join(bin, "crabbox");
+    const cliLog = path.join(dir, "cli.log");
+    const repo = path.join(dir, "repo");
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(repo, "relbin"), { recursive: true });
+    fs.writeFileSync(cliLog, "");
+    writeExecutable(path.join(bin, "rg"), "#!/usr/bin/env bash\nexit 0\n");
+    writeExecutable(
+      fakeCrabbox,
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "config path" ]] && exit 0
+if [[ "$*" == "config show --provider tenki --json" ]]; then
+  printf '%s\\n' '${JSON.stringify({ tenki: { cliPath: tc.cli } })}'
+  exit 0
+fi
+printf 'unexpected crabbox args: %s\\n' "$*" >&2
+exit 99
+`,
+    );
+    for (const file of [
+      ...tc.installed.map((cli) => path.join(bin, cli)),
+      ...(tc.relative ?? []).map((cli) => path.join(repo, "relbin", cli)),
+    ]) {
+      const cli = path.basename(file);
+      writeExecutable(
+        file,
+        `#!/usr/bin/env bash
+printf '%s %s\\n' "${cli}" "$*" >>"${cliLog}"
+printf '{"status":"Logged out"}\\n'
+`,
+      );
+    }
+
+    const env = {
+      ...process.env,
+      PATH: ["relbin", bin, "/usr/bin", "/bin"].join(path.delimiter),
+      CRABBOX_BIN: fakeCrabbox,
+      CRABBOX_LIVE: "1",
+      CRABBOX_LIVE_COORDINATOR: "0",
+      CRABBOX_LIVE_PROVIDERS: "tenki",
+      CRABBOX_LIVE_REPO: repo,
+    };
+    const result = spawnSync("bash", ["scripts/live-smoke.sh"], { cwd: repoRoot, env, encoding: "utf8" });
+
+    assert.equal(result.status, 2, name + result.stdout + result.stderr);
+    if (tc.missing) {
+      assert.match(result.stderr, new RegExp(`^${tc.missing}$`, "m"), name);
+      assert.equal(fs.readFileSync(cliLog, "utf8"), "", name);
+    } else {
+      assert.equal(fs.readFileSync(cliLog, "utf8"), `${tc.ran} status --json\n`, name);
+      assert.match(result.stderr, new RegExp(`run \\S*/${tc.ran} login$`, "m"), name);
+    }
+  }
 });
 
 test("Tenki live smoke proves paused status waits do not resume the session", async (t) => {
@@ -1342,7 +1419,9 @@ set -euo pipefail
 printf '%s\\n' "$*" >>"\${CRABBOX_FAKE_LOG:?}"
 case "$1" in
   config)
-    exit 0
+    if [[ "$2" == show ]]; then
+      printf '{"tenki":{"cliPath":"%s","endpoint":"https://redacted.tenki.test"}}\\n' "\${TENKI_FAKE_CLI:?}"
+    fi
     ;;
   doctor)
     printf 'ok provider=tenki\\n'
@@ -1431,7 +1510,7 @@ esac
       CRABBOX_LIVE_PROVIDERS: "tenki",
       CRABBOX_LIVE_REPO: repoRoot,
       CRABBOX_TENKI_ENDPOINT: "https://sandbox.tenki.test",
-      TENKI_CLI: fakeTenki,
+      TENKI_FAKE_CLI: fakeTenki,
       TENKI_FAKE_LOG: tenkiLog,
       TENKI_FAKE_STATE: stateFile,
     },
