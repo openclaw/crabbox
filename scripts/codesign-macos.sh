@@ -84,7 +84,7 @@ if [[ "$IDENTIFIER" == "$CRABBOX_RELEASE_VMD_IDENTIFIER" ]]; then
   }
   sign_args+=(--entitlements "$VMD_ENTITLEMENTS")
 fi
-sign_args+=(--sign "$CODESIGN_IDENTITY" "$BINARY")
+sign_args+=(--keychain "$MAC_RELEASE_CODESIGN_KEYCHAIN" --sign "$CODESIGN_IDENTITY" "$BINARY")
 codesign "${sign_args[@]}"
 
 codesign --verify --strict -R="$REQUIREMENT" --verbose=2 "$BINARY"
