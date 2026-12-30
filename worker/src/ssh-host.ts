@@ -50,7 +50,7 @@ export interface SSHHost {
   architecture: "amd64" | "arm64";
   capabilities: string[];
   template: string;
-  runtime: "native-user" | "mxc-isolation-session";
+  runtime: "native-user" | "mxc-isolation-session" | "macos-vm-user";
   enabled: boolean;
   draining: boolean;
   lastHeartbeat: number;
@@ -201,7 +201,7 @@ export class SSHHostCoordinator {
     if (
       !idPattern.test(input.id ?? "") ||
       !textValue(input.name) ||
-      !["linux", "windows"].includes(input.target ?? "") ||
+      !["linux", "windows", "macos"].includes(input.target ?? "") ||
       !["amd64", "arm64"].includes(input.architecture ?? "") ||
       !textValue(input.template, 256) ||
       !Array.isArray(input.capabilities) ||
@@ -209,7 +209,9 @@ export class SSHHostCoordinator {
       !input.capabilities.every((c) => textValue(c, 64)) ||
       (input.target === "windows"
         ? input.runtime !== "mxc-isolation-session"
-        : input.runtime !== "native-user")
+        : input.target === "macos"
+          ? input.runtime !== "macos-vm-user"
+          : input.runtime !== "native-user")
     )
       return json({ error: "invalid_host" }, { status: 400 });
     let frontDoor: SSHHost["frontDoor"];

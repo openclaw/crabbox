@@ -1,0 +1,132 @@
+//go:build darwin
+
+package sshhost
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestMacGuestGuard(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		err   error
+		want  bool
+	}{
+		{"1\n", nil, true}, {"0\n", nil, false}, {"", errors.New("missing sysctl"), false}, {"true", nil, false},
+	} {
+		if got := validateMacGuest([]byte(tc.value), tc.err) == nil; got != tc.want {
+			t.Fatalf("value=%q accepted=%v", tc.value, got)
+		}
+	}
+}
+func TestMacGroupMembers(t *testing.T) {
+	for _, tc := range []struct {
+		record  string
+		members bool
+	}{
+		{"RealName: marker\nPrimaryGroupID: 20000\n", false},
+		{"GroupMembership: someone\n", true},
+		{"GroupMembers:\n ABCDEF\n", true},
+		{"GroupMembership:\nRealName: marker\n", false},
+	} {
+		if got := macGroupHasMembers([]byte(tc.record)); got != tc.members {
+			t.Fatalf("record=%q members=%v", tc.record, got)
+		}
+	}
+}
+func TestMacAccountOwnership(t *testing.T) {
+	r := &runtimeState{User: "cbh000000000001", Marker: "generation-marker", Home: "/private/home", UID: "20000", GID: "20000"}
+	for _, bad := range []string{"", "UniqueID", "PrimaryGroupID", "RealName", "NFSHomeDirectory", "UserShell", "directory-failure"} {
+		t.Run(bad, func(t *testing.T) {
+			old := macCommand
+			defer func() { macCommand = old }()
+			macCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				if bad == "directory-failure" {
+					return exec.CommandContext(ctx, "/bin/sh", "-c", "exit 1")
+				}
+				value := r.User + "\n"
+				if args[1] == "-read" {
+					attr := args[3]
+					values := map[string]string{"UniqueID": r.UID, "PrimaryGroupID": r.GID, "RealName": r.Marker, "NFSHomeDirectory": r.Home, "UserShell": "/bin/sh"}
+					value = values[attr]
+					if attr == bad {
+						value = "foreign"
+					}
+					value = attr + ": " + value
+				}
+				return exec.CommandContext(ctx, "/usr/bin/printf", "%s", value)
+			}
+			_, err := account(t.Context(), r)
+			if (err != nil) != (bad != "") {
+				t.Fatalf("field=%s err=%v", bad, err)
+			}
+		})
+	}
+}
+func TestMacRuntimeStateBindsLease(t *testing.T) {
+	r, err := newRuntimeState("host", hostAssignment{LeaseID: "cbx_000000000001", Generation: 2, AccessGeneration: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Home, "crabbox-host-accounts/cbh000000000001/home") || !strings.HasSuffix(r.Marker, "-2-3") {
+		t.Fatalf("state=%+v", r)
+	}
+	if _, err := newRuntimeState("host", hostAssignment{LeaseID: "cbx_../../../../"}); err == nil {
+		t.Fatal("accepted invalid lease")
+	}
+}
+
+func TestMacSandboxRestrictsWritesAndDelegation(t *testing.T) {
+	p, err := macSandboxProfile("/Library/Application Support/crabbox-host-accounts/cbh123/home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{"(deny default)", "(subpath \"/Library/Application Support/crabbox-host-accounts/cbh123/home\")", "(allow process-exec process-fork)", `(literal "/dev/ptmx")`, `(regex #"^/dev/ttys[0-9]+$")`, "(allow file-ioctl"} {
+		if !strings.Contains(p, required) {
+			t.Fatalf("missing %s", required)
+		}
+	}
+	if strings.Contains(p, "allow mach-lookup") || strings.Contains(p, "subpath \"/tmp\"") {
+		t.Fatal("sandbox permits global writes or delegation")
+	}
+	if _, err := macSandboxProfile("/bad\"profile"); err == nil {
+		t.Fatal("accepted profile injection")
+	}
+}
+
+func TestMacStopChecksRealAndEffectiveUID(t *testing.T) {
+	old := macCommand
+	defer func() { macCommand = old }()
+	var calls []string
+	realChecks := 0
+	macCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		code := "0"
+		if strings.HasSuffix(name, "pgrep") {
+			code = "1"
+			if args[0] == "-U" {
+				realChecks++
+				if realChecks == 1 {
+					code = "0"
+				}
+			}
+		}
+		return exec.CommandContext(ctx, "/bin/sh", "-c", "exit "+code)
+	}
+	if err := stopMacProcesses(t.Context(), "20000"); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, required := range []string{"pkill -KILL -u 20000", "pkill -KILL -U 20000", "pgrep -u 20000", "pgrep -U 20000"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("missing %s in %s", required, joined)
+		}
+	}
+	if realChecks < 2 {
+		t.Fatal("acknowledged cleanup while a real-UID process remained")
+	}
+}

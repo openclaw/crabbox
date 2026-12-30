@@ -20,8 +20,8 @@ Linux workloads run as a lease-specific unprivileged account, with a read-only
 host filesystem, writable private home, private PID/IPC namespaces, `/tmp`, and
 `/var/tmp`. This is **not a VM or network isolation**: host-readable files and
 network access remain available according to OS permissions. Do not grant the
-lease account sudo, Docker access, or host secrets. macOS enrollment is not
-supported by this runtime; direct macOS SSH remains supported.
+lease account sudo, Docker access, or host secrets. macOS uses a separate VM-only account runtime described below; direct macOS
+SSH remains a separate, direct-only route.
 
 Prepare the machine without an operator login, then enroll its public descriptor
 from an administrator's workstation. The host receives a revocable credential
@@ -265,3 +265,93 @@ and hardware before rollout; it does not establish GPU access or native amd64
 execution. Windows network access is explicitly allowed;
 no network-containment claim is made. Do not deploy based on cross-compilation
 alone. See [validation](../features/managed-host-validation.md) for exact proof.
+
+
+## macOS isolated guests
+
+The `macos-vm-user` runtime is only for dedicated, isolated macOS virtual
+machines, **never the physical Mac Studio or another hypervisor host**. The
+agent requires root inside the guest and refuses startup unless the kernel
+reports `kern.hv_vmm_present=1`. This check is a deployment guard, not hardware
+attestation. The VM lifecycle owner remains responsible for creating, isolating,
+and destroying guests; Crabbox never starts, resets, or deletes a VM.
+
+Each borrow receives a password-locked, hidden local account and private group,
+with no administrator membership, its own home/workspace, and a new pinned SSH
+endpoint. macOS uses a deny-by-default inherited Seatbelt profile via `sandbox-exec`,
+allowing filesystem writes only inside the private home (plus `/dev/null` and
+PTY devices), reads subject to OS permissions, and network access. Mach/XPC
+delegation is denied; tools requiring system services may be incompatible.
+This is not Linux PID/IPC namespace isolation or network containment; the
+dedicated VM is still required. Use only disposable guests without operator secrets or writable
+host shares. Writes outside the private home are denied rather than silently left for a later
+borrower. Qualify the intended toolchain with this restrictive profile; never
+work around a failure by removing confinement. Shared tools
+must be installed by the guest administrator in the template, not by borrowers.
+
+The following steps are performed by the **administrator**, not by granting a
+borrower broader access. Install the reviewed, matching Crabbox CLI in each
+isolated guest using the normal release procedure. On guest #1:
+
+```sh
+sudo crabbox host prepare --coordinator https://broker.example.com \
+  --name 'ClawIndustries TM Mac Studio VM #1' \
+  --template macos-tools-v1 --capabilities build > host.json
+```
+
+Repeat separately inside guest #2 with the literal inventory name
+`ClawIndustries TM Mac Studio VM #2`. Never copy private host state between
+guests. Transfer only the public descriptor to the administrator workstation,
+then enroll it using the existing scoped-credential procedure above:
+
+```sh
+crabbox host enroll --descriptor host.json \
+  --credential-out /secure/operator/host.credential.json
+```
+
+Transfer that guest's private credential through a private channel, then inside
+that same guest:
+
+```sh
+sudo crabbox host install --credential-stdin < /secure/operator/host.credential.json
+sudo crabbox host serve
+```
+
+Run `host serve` under an administrator-managed root service in the guest using
+the same protected state (`/Library/Application Support/crabbox-host`). Do not
+install a daemon on the physical host. Service installation is not performed by
+`host install`; that command installs only the scoped credential. Verify online
+inventory from the administrator workstation before `host enable --id <uuid>`.
+Do not grant the borrower the guest administrator's SSH key or coordinator admin
+credential.
+
+After an administrator enables portable pools on the intended coordinator, the
+pool owner can register qualified guest capacity:
+
+```sh
+crabbox warmup --provider ssh-host --target macos --arch arm64 \
+  --ssh-host 'ClawIndustries TM Mac Studio VM #1' --ttl 2h --idle-timeout 30m
+crabbox pool identity 'ClawIndustries TM Mac Studio VM Pool' \
+  --id <lease-id> --cache-compatibility macos-tools-v1 > pool.json
+crabbox pool register 'ClawIndustries TM Mac Studio VM Pool' \
+  --id <lease-id> --identity-file pool.json --compatibility-key build --access
+crabbox run --provider ssh-host --target macos \
+  --pool 'ClawIndustries TM Mac Studio VM Pool' --pool-access \
+  --pool-identity-file pool.json --pool-compatibility-key build -- make test
+```
+
+Each member is an exclusive guest allocation, not a competing VM allocator.
+Register guest #2 separately after qualification. Pool returns terminate all
+processes matching either the real or effective saved UID, verify account identity, delete its local
+account/home and matching empty private group, and require confirmed cleanup
+before another grant. Directory Services failures, partial account creation,
+foreign group membership, and identity mismatches retain custody/quarantine;
+repair only the exact owned records after investigation, never delete agent
+state to manufacture availability. Root-owned agent state and endpoint control
+files are outside the borrower-writable home.
+
+Before rollout, qualify the complete managed relay/endpoint path in a disposable
+macOS VM against an isolated coordinator: sync/exec and PTY, wrong-key denial,
+retained shell/detached-process termination, two pool generations with fresh
+homes and rotated keys, expiry, crash/restart, and cleanup quarantine. Unit tests
+and cross-builds alone do not establish native runtime qualification.

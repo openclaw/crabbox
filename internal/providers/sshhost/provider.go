@@ -18,7 +18,7 @@ type Provider struct{}
 func (Provider) Spec() core.ProviderSpec {
 	return core.ProviderSpec{Name: "ssh-host", Family: "ssh", Kind: core.ProviderKindSSHLease,
 		Authentication: core.ProviderAuthentication{{Route: "brokered", Methods: []core.ProviderAuthenticationMethod{core.ProviderAuthenticationCoordinator}, Description: "Coordinator login for exclusive operator-managed capacity."}},
-		Targets:        []core.TargetSpec{{OS: core.TargetLinux}, {OS: core.TargetWindows, WindowsMode: core.WindowsModeNormal}},
+		Targets:        []core.TargetSpec{{OS: core.TargetMacOS}, {OS: core.TargetLinux}, {OS: core.TargetWindows, WindowsMode: core.WindowsModeNormal}},
 		Features:       core.FeatureSet{core.FeatureSSH, core.FeatureCrabboxSync}, Coordinator: core.CoordinatorSupported, BrokeredOnly: true,
 		ClassDisposition: core.ProviderClassDispositionUnmapped, ActionsRunnerUnsupported: true}
 }

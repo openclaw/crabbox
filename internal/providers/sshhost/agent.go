@@ -254,6 +254,9 @@ func (Provider) RunAgent(ctx context.Context, cfg core.Config, rt core.Runtime, 
 			target = "macos"
 		}
 		kind := "native-user"
+		if runtime.GOOS == "darwin" {
+			kind = "macos-vm-user"
+		}
 		if target == "windows" {
 			kind = "mxc-isolation-session"
 		}
@@ -481,4 +484,11 @@ func refreshEndpoint(r *runtimeState, deadline int64) error {
 	}
 	c.Deadline = deadline
 	return writeEndpoint(r, c)
+}
+
+func hostTarget() string {
+	if runtime.GOOS == "darwin" {
+		return "macos"
+	}
+	return runtime.GOOS
 }

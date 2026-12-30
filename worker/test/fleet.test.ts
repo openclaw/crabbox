@@ -20586,7 +20586,7 @@ describe("fleet lease identity and idle", () => {
     expect(cleanReturn.status).toBe(200);
   });
 
-  it.each(["linux", "windows"] as const)(
+  it.each(["linux", "windows", "macos"] as const)(
     "generates managed %s pool identities through the provider target contract",
     async (target) => {
       const storage = new MemoryStorage();
@@ -20622,7 +20622,7 @@ describe("fleet lease identity and idle", () => {
           architecture: "amd64",
         },
       });
-      storage.seed(`lease:${lease.id}`, { ...lease, target: "macos" });
+      storage.seed(`lease:${lease.id}`, { ...lease, sshHostAllocation: undefined });
       const unsupported = await fleet.fetch(
         request("POST", "/v1/ready-pools/builders/identity", {
           headers: typedReadyPoolHeaders(),
