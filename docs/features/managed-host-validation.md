@@ -204,43 +204,21 @@ v0.45.0 then returned no findings; the native Windows CMD regression passed
 again (0.36 seconds), and its temporary test root was removed. The qualified
 launcher command and lifecycle behavior did not change.
 
-## macOS VM runtime qualification gate
+## macOS validation
 
-The `macos-vm-user` adapter requires a dedicated disposable macOS VM. Do not run
-its privileged setup or sandbox qualification on a physical Mac, shared host,
-or existing enrolled VM. The VM lifecycle owner supplies the disposable guest;
-the managed host agent is not a VM allocator. Use an isolated coordinator and
-synthetic operator/borrower credentials, not an existing broker or its settings.
+Use a disposable macOS VM, an isolated coordinator, and synthetic credentials.
+Record the OS, architecture, source commit, and binary digest with the PR evidence.
+Test the real borrower path, not just cross-builds or mocked OS commands:
 
-Before calling a build qualified, record guest OS/architecture, hypervisor
-presence, source commit and binary digest, then exercise:
+- Scoped enrollment, root agent startup, and disabled-before-enable inventory.
+- Sync/exec, the intended toolchain, shell exit status, PTY and terminal resize.
+- Private-home writes succeed; global temporary/shared writes and Mach/XPC
+  delegation fail. Wrong endpoint keys and foreign relay identities are rejected.
+- Revocation ends open shells; cleanup removes detached processes (real and
+  effective UID), account, home, group, and endpoint before reuse.
+- Two pool generations get fresh homes and endpoint keys. Expiry works offline;
+  crash/restart recovers custody; ownership mismatches and cleanup failures quarantine.
+- Drain/removal leave the VM running. Remove proof-owned resources afterward.
 
-1. Administrator `host prepare`, workstation enrollment, stdin credential
-   installation, root agent startup, and disabled-before-enable inventory.
-2. Shipped CLI borrower sync/exec, shell exit status, PTY allocation and resize.
-3. Inside the borrower, verify private-home writes work, `/tmp`, `/var/tmp`, and
-   `/Users/Shared` writes are denied, and Mach/XPC delegation cannot bypass the
-   inherited Seatbelt profile. Qualify the intended compiler/toolchain without
-   weakening that profile.
-4. Wrong endpoint keys and foreign relay identities are rejected. Revocation
-   disconnects an existing shell and rejects new access.
-5. A detached child cannot outlive cleanup; both real- and effective-UID
-   process inspection confirms absence. The account, private group, home, and
-   endpoint are removed before inventory becomes available.
-6. Two portable pool generations receive fresh homes and endpoint keys; the
-   second cannot read a first-generation private file or global temporary file.
-7. Expiry cleans without coordinator contact; crash/restart settles retained
-   custody. Foreign ownership, partial Directory Services records, and failed
-   cleanup quarantine rather than admitting another borrower.
-8. Drain/removal leave the guest running and never mutate the physical host or
-   its VM allocator. Remove only proof-owned guest/coordinator resources.
-
-The new descriptor, coordinator exclusivity/pool-target, VM guard, directory
-ownership, sandbox-policy, and real/effective UID command regressions provide
-bounded automated coverage. They do **not** establish that the Seatbelt profile,
-Directory Services operations, PAM/launchd-sensitive tools, or PTYs work on a
-particular macOS build. Keep build-specific native evidence with the review and
-complete the disposable-VM checks before deployment or a qualification claim.
-Guest-to-hypervisor/LAN isolation is a separate deployment prerequisite: the
-runtime allows networking, and account/Seatbelt qualification does not establish
-that network boundary.
+Validate guest-to-host/LAN blocking separately: the account sandbox allows
+networking. See [macOS deployment requirements](../providers/ssh-host.md#macos-guests).

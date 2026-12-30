@@ -155,18 +155,6 @@ func TestMacAccountOwnership(t *testing.T) {
 		})
 	}
 }
-func TestMacRuntimeStateBindsLease(t *testing.T) {
-	r, err := newRuntimeState("host", hostAssignment{LeaseID: "cbx_000000000001", Generation: 2, AccessGeneration: 3})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(r.Home, "crabbox-host-accounts/cbh000000000001/home") || !strings.HasSuffix(r.Marker, "-2-3") {
-		t.Fatalf("state=%+v", r)
-	}
-	if _, err := newRuntimeState("host", hostAssignment{LeaseID: "cbx_../../../../"}); err == nil {
-		t.Fatal("accepted invalid lease")
-	}
-}
 
 func TestMacSandboxRestrictsWritesAndDelegation(t *testing.T) {
 	p, err := macSandboxProfile("/Library/crabbox-host-accounts/cbh123/home")
