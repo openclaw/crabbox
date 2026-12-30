@@ -427,7 +427,7 @@ export class SSHHostCoordinator {
       h.lastHeartbeat = Date.now();
       const cleanup = h.credential?.purpose === "cleanup" ? h.credential.cleanup : undefined;
       const leaseID = h.leaseID ?? cleanup?.leaseID;
-      let l = leaseID ? await s.get<LeaseRecord>(`lease:${leaseID}`) : undefined;
+      const l = leaseID ? await s.get<LeaseRecord>(`lease:${leaseID}`) : undefined;
       if (
         h.leaseID &&
         (!l || !l.sshHostAllocation || l.sshHostAllocation.generation !== h.generation)
