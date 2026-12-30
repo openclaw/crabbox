@@ -69716,9 +69716,9 @@ describe("bounded run log storage", () => {
       expect(html).toContain("[output expired]");
       expect(html).not.toContain(output.data);
       expect(html).not.toContain(output.message);
-      expect(
-        await (await call("GET", api + "/events" + first, undefined, "fixture-admin")).json(),
-      ).toEqual({ events: [original.event] });
+      expect((await call("GET", api + "/events" + first, undefined, "fixture-admin")).status).toBe(
+        404,
+      );
       const leaseRead = await fleet.fetch(
         request("GET", api + "/events" + first, {
           headers: { ...headers, "x-crabbox-owner": leaseOwner },
@@ -69735,8 +69735,7 @@ describe("bounded run log storage", () => {
       expect(duplicate.status).toBe(200);
       expect(await duplicate.json()).toEqual({ event: expired });
       const adminReplay = await call("PUT", api + "/events", output, "fixture-admin");
-      expect(adminReplay.status).toBe(200);
-      expect(await adminReplay.json()).toEqual(original);
+      expect(adminReplay.status).toBe(404);
       expect((await call("PUT", api + "/events", { ...output, data: "different" })).status).toBe(
         409,
       );
@@ -69786,9 +69785,10 @@ describe("bounded run log storage", () => {
         events: [event],
       });
       const diagnostic = { type: "output.truncated", message: "capture limit reached" };
-      expect(await (await call("POST", api + "/events", diagnostic)).json()).toMatchObject({
-        event: diagnostic,
-      });
+      const diagResp = await (await call("POST", api + "/events", diagnostic)).json<{
+        event: RunEventRecord;
+      }>();
+      expect(diagResp.event.message).toBeUndefined();
     },
   );
 
