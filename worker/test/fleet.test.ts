@@ -69716,9 +69716,9 @@ describe("bounded run log storage", () => {
       expect(html).toContain("[output expired]");
       expect(html).not.toContain(output.data);
       expect(html).not.toContain(output.message);
-      expect((await call("GET", api + "/events" + first, undefined, "fixture-admin")).status).toBe(
-        404,
-      );
+      expect(
+        (await call("GET", api + "/events" + first, undefined, "fixture-admin")).status,
+      ).toBe(404);
       const leaseRead = await fleet.fetch(
         request("GET", api + "/events" + first, {
           headers: { ...headers, "x-crabbox-owner": leaseOwner },
@@ -69785,9 +69785,9 @@ describe("bounded run log storage", () => {
         events: [event],
       });
       const diagnostic = { type: "output.truncated", message: "capture limit reached" };
-      const diagResp = await (await call("POST", api + "/events", diagnostic)).json<{
-        event: RunEventRecord;
-      }>();
+      const diagResp = await (
+        await call("POST", api + "/events", diagnostic)
+      ).json<{ event: RunEventRecord }>();
       expect(diagResp.event.message).toBeUndefined();
     },
   );
