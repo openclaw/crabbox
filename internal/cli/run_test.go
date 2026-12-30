@@ -2728,6 +2728,7 @@ exit 0
 				createRunCalls atomic.Int32
 				storedReceipt  terminalRunReceipt
 			)
+			startedAt := time.Now().UTC().Format(time.RFC3339Nano)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				runID := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/v1/runs/"), "/", 2)[0]
 				switch {
@@ -2742,8 +2743,9 @@ exit 0
 						return
 					}
 					var body struct {
-						LeaseID string   `json:"leaseID"`
-						Command []string `json:"command"`
+						LeaseID       string   `json:"leaseID"`
+						Command       []string `json:"command"`
+						CommandSHA256 string   `json:"commandSHA256"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						http.Error(w, err.Error(), http.StatusBadRequest)
@@ -2755,12 +2757,12 @@ exit 0
 					}
 					admittedRunID.Store(runID)
 					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-						ID: runID, LeaseID: leaseID, Provider: "aws", State: "running", Phase: "starting", Command: body.Command,
-						StartedAt: "2026-08-24T00:00:00Z",
+						ID: runID, LeaseID: leaseID, Provider: "aws", State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256,
+						StartedAt: startedAt,
 					}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
 					_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{
-						RunID: runID, Seq: 1, Type: "run.event", CreatedAt: "2026-08-24T00:00:00Z",
+						RunID: runID, Seq: 1, Type: "run.event", CreatedAt: startedAt,
 					}})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/leases/"+leaseID+"/heartbeat":
 					_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
@@ -2777,7 +2779,7 @@ exit 0
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
 						ID: runID, LeaseID: leaseID, Provider: "aws", State: "succeeded",
-						StartedAt: "2026-08-24T00:00:00Z",
+						StartedAt: startedAt,
 					}})
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/"+runID+"/receipt":
 					mu.Lock()
@@ -4584,7 +4586,8 @@ func TestRunCommandReceiptPersistenceFailureFinishesWithRefreshedReceipt(t *test
 			_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+runID:
 			var body struct {
-				Command []string `json:"command"`
+				Command       []string `json:"command"`
+				CommandSHA256 string   `json:"commandSHA256"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -4601,12 +4604,12 @@ func TestRunCommandReceiptPersistenceFailureFinishesWithRefreshedReceipt(t *test
 				t.Errorf("replace receipt path with directory: %v", err)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command,
-				StartedAt: "2026-09-05T00:00:00Z",
+				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256,
+				StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{
-				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: "2026-09-05T00:00:00Z",
+				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/finish":
 			var body struct {
@@ -4936,7 +4939,8 @@ func runCommandSyncOnlyFinalization(t *testing.T, missingEvents bool) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+runID:
 			var body struct {
-				Command []string `json:"command"`
+				Command       []string `json:"command"`
+				CommandSHA256 string   `json:"commandSHA256"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -4944,7 +4948,7 @@ func runCommandSyncOnlyFinalization(t *testing.T, missingEvents bool) {
 			}
 
 			_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command,
+				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256,
 				StartedAt: "2026-09-04T00:00:00Z",
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
@@ -5087,7 +5091,8 @@ func TestRunCommandTerminalReceiptPreservesOriginalAfterCoordinatorFinishFailure
 			_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+runID:
 			var body struct {
-				Command []string `json:"command"`
+				Command       []string `json:"command"`
+				CommandSHA256 string   `json:"commandSHA256"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -5095,12 +5100,12 @@ func TestRunCommandTerminalReceiptPreservesOriginalAfterCoordinatorFinishFailure
 			}
 
 			_ = json.NewEncoder(w).Encode(map[string]any{"run": CoordinatorRun{
-				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command,
-				StartedAt: "2026-08-24T00:00:00Z",
+				ID: runID, LeaseID: leaseID, Provider: lease.Provider, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256,
+				StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"event": CoordinatorRunEvent{
-				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: "2026-08-24T00:00:00Z",
+				RunID: runID, Seq: 1, Type: "run.event", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/"+runID+"/finish":
 			var body struct {
@@ -6982,7 +6987,7 @@ func TestRunCommandPreflightsLocalOutputOptions(t *testing.T) {
 
 func TestFailureStreamCapturesCloseOnCleanup(t *testing.T) {
 	root := t.TempDir()
-	captures, err := openFailureStreamCaptures(filepath.Join(root, "stdout"), filepath.Join(root, "stderr"))
+	captures, err := openFailureStreamCaptures(filepath.Join(root, "stdout"), filepath.Join(root, "stderr"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -11107,4 +11112,17 @@ func shouldUseShell(command []string) bool {
 func releaseCoordinatorLease(ctx context.Context, coord *CoordinatorClient, leaseID, expectedProvider string) error {
 	_, err := releaseCoordinatorLeaseResult(ctx, coord, leaseID, expectedProvider)
 	return err
+}
+
+func TestRecordedFailureBundleContainsOnlyHistoryReference(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const id = "run_0123456789ab"
+	file, _, err := captureFailureBundle(t.Context(), SSHTarget{}, "", "", id, FailureCaptureMetadata{HistorySource: "coordinator", RunID: id, CommandDisplay: "synthetic command", StdoutPath: "does-not-exist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := readTarGzContents(t, file)
+	if len(entries) != 1 || string(entries["crabbox-artifacts/history.json"]) != `{"runId":"run_0123456789ab","source":"coordinator"}` {
+		t.Fatal("unexpected history reference")
+	}
 }

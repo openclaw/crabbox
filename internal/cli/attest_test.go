@@ -277,8 +277,8 @@ func TestTerminalReceiptBoundsLongCommandDisplayWithoutLosingArgvBinding(t *test
 	if receipt.CommandSHA256 != commandSHA256(command) {
 		t.Fatalf("command_sha256=%q", receipt.CommandSHA256)
 	}
-	if !strings.Contains(receipt.Command, receipt.CommandSHA256) {
-		t.Fatalf("bounded command display does not name exact digest: %q", receipt.Command)
+	if receipt.Command != "command" || receipt.SchemaVersion != 3 {
+		t.Fatalf("unexpected command category: %q", receipt.Command)
 	}
 }
 
@@ -313,6 +313,24 @@ func TestTerminalReceiptCrossLanguageGolden(t *testing.T) {
 	}
 	if err := verifyTerminalRunReceiptSignature(receipt); err != nil {
 		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "v2.json")
+	if _, err := writeTerminalRunReceipt(path, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runVerify(t, path); err != nil || !strings.HasPrefix(out, "PASS ") {
+		t.Fatalf("offline v2 original: %q %v", out, err)
+	}
+	receipt.Command += " changed"
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runVerify(t, path); err == nil {
+		t.Fatal("accepted a modified v2 command")
 	}
 }
 
@@ -565,7 +583,7 @@ func TestDelegatedRunReceiptOmitsMissingLeaseID(t *testing.T) {
 			t.Fatalf("delegated receipt should omit empty %s", key)
 		}
 	}
-	if receipt["command"] != "pnpm test" {
+	if receipt["command"] != "test" || receipt["command_sha256"] != commandSHA256([]string{"pnpm", "test"}) {
 		t.Fatalf("unexpected command %v", receipt["command"])
 	}
 	out, err := runVerify(t, path)
@@ -692,9 +710,9 @@ func TestDelegatedRunReceiptUsesSessionIdentityFallbacks(t *testing.T) {
 		Command:     1500 * time.Millisecond,
 		Session: &RunSessionHandle{
 			Provider:   "e2b",
-			LeaseID:    "cbx_session",
+			LeaseID:    "cbx_000000000007",
 			Slug:       "session-slug",
-			RunID:      "run_session",
+			RunID:      "run_000000000007",
 			ActionsURL: "https://github.com/example-org/my-app/actions/runs/7",
 		},
 	}
@@ -713,12 +731,11 @@ func TestDelegatedRunReceiptUsesSessionIdentityFallbacks(t *testing.T) {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		"provider":    "e2b",
-		"lease_id":    "cbx_session",
-		"slug":        "session-slug",
-		"run_id":      "run_session",
-		"actions_url": "https://github.com/example-org/my-app/actions/runs/7",
+	want := map[string]string{"provider": "e2b", "lease_id": "cbx_000000000007", "run_id": "run_000000000007", "command": "command"}
+	for _, key := range []string{"actions_url", "slug"} {
+		if _, ok := receipt[key]; ok {
+			t.Fatalf("unexpected %s", key)
+		}
 	}
 	for key, value := range want {
 		if receipt[key] != value {
@@ -737,7 +754,7 @@ func TestDelegatedRunReceiptPrefersExecutionRunID(t *testing.T) {
 		Provider: "e2b",
 		Session:  &RunSessionHandle{RunID: "run_provider"},
 	}
-	if _, err := writeDelegatedRunReceipt(path, "", Config{Provider: "e2b"}, result, RunRequest{RunID: "run_execution"}); err != nil {
+	if _, err := writeDelegatedRunReceipt(path, "", Config{Provider: "e2b"}, result, RunRequest{RunID: "run_000000000008"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -748,7 +765,7 @@ func TestDelegatedRunReceiptPrefersExecutionRunID(t *testing.T) {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if receipt["run_id"] != "run_execution" {
+	if receipt["run_id"] != "run_000000000008" {
 		t.Fatalf("run_id=%v, want execution metadata run ID", receipt["run_id"])
 	}
 }

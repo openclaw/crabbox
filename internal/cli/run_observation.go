@@ -3,7 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 )
@@ -50,7 +50,7 @@ func beginRunObservation(cfg Config, id string, command []string, warnings io.Wr
 		warnings = io.Discard
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	record := localHistoryRecord{Version: 1, ID: id, RecordingState: "active", Source: "local", CoordinatorState: "none", Provider: cfg.Provider, Target: cfg.TargetOS, CommandDisplay: strings.Join(command, " "), Phase: "admitted", StartedAt: now, UpdatedAt: now, CaptureScope: "unavailable", Stdout: localHistoryStream{Availability: "unavailable"}, Stderr: localHistoryStream{Availability: "unavailable"}, ResultsState: "no-results"}
+	record := localHistoryRecord{Version: 2, ID: id, RecordingState: "active", Source: "local", CoordinatorState: "none", Provider: cfg.Provider, Target: cfg.TargetOS, CommandDisplay: workloadCategory(command), CommandSHA256: commandSHA256(command), Phase: "admitted", StartedAt: now, UpdatedAt: now, CaptureScope: "unavailable", Stdout: localHistoryStream{Availability: "unavailable"}, Stderr: localHistoryStream{Availability: "unavailable"}, ResultsState: "no-results"}
 	secrets := append(configuredDiagnosticSecrets(cfg), extraSecrets...)
 	record.CommandDisplay = RedactDiagnosticSecrets(record.CommandDisplay, secrets...)
 	writer, err := beginLocalHistory(record)
@@ -112,7 +112,7 @@ func (o *RunObservation) CommandWriters(stdout, stderr io.Writer, scope RunOutpu
 		stream.Availability = "retained"
 		safe := newRunEvidenceWriter(&o.log, o.secrets)
 		o.streams = append(o.streams, safe)
-		return io.MultiWriter(w, safe)
+		return io.MultiWriter(w, originalRunLogWriter{&o.log}, safe)
 	}
 	return wrap(stdout, &o.record.Stdout), wrap(stderr, &o.record.Stderr)
 }
@@ -138,7 +138,15 @@ func (o *RunObservation) Results(results *TestResultSummary, availability string
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.results = results
+	if results != nil {
+		clean := *results
+		clean.Files = slices.Clone(results.Files)
+		clean.Failed = slices.Clone(results.Failed)
+		scrubRunResults(&clean, o.secrets)
+		o.results = &clean
+	} else {
+		o.results = nil
+	}
 	o.record.ResultsState = availability
 }
 
@@ -171,7 +179,6 @@ func (o *RunObservation) finish(report timingReport, hasReport bool, err error, 
 	o.record.EndedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	o.record.UpdatedAt = o.record.EndedAt
 	if hasReport {
-		o.record.ImageEvidence = CloneImageEvidence(report.ImageEvidence)
 		if report.Provider != "" {
 			o.record.Provider = report.Provider
 		}
@@ -189,9 +196,6 @@ func (o *RunObservation) finish(report timingReport, hasReport bool, err error, 
 		// No result was produced, so there is no execution exit code to retain.
 		o.record.ExitCode = nil
 		o.record.RunStatus, o.record.ErrorKind = result.Status, result.ErrorKind
-	}
-	if err != nil {
-		o.record.Diagnostic = RedactDiagnosticSecrets(err.Error(), o.secrets...)
 	}
 	if recorder != nil && recorder.coord != nil {
 		o.record.CoordinatorState = "unknown"

@@ -963,15 +963,13 @@ exit 0
 					} else if len(parts) == 4 && parts[3] == "events" {
 						response = map[string]any{"event": CoordinatorRunEvent{RunID: parts[2], Seq: 1}}
 					} else {
-						var body struct {
-							Command []string `json:"command"`
-						}
+						var body CoordinatorRun
 						if r.Method == http.MethodPut {
 							if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 								return nil, err
 							}
 						}
-						response = map[string]any{"run": CoordinatorRun{ID: parts[2], Provider: provider.Spec().Name, State: "running", Phase: "starting", Command: body.Command}}
+						response = map[string]any{"run": CoordinatorRun{ID: parts[2], Provider: provider.Spec().Name, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256}}
 					}
 				default:
 					code = http.StatusNotFound

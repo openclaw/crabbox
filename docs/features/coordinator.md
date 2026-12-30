@@ -332,8 +332,9 @@ successful finish response, the CLI retrieves the stored receipt and requires
 an exact signed match before marking the run recorded. A coordinator that
 predates receipt persistence may accept the unknown finish field, but its
 missing receipt endpoint makes the new CLI fail visibly. Legacy CLIs may still
-finish without receipts. Roll out the coordinator before distributing a
-receipt-bearing CLI.
+finish without receipts. For the v2 to v3 transition, stage the CLI and
+drain signed v2 writers before activating their upgraded coordinator. See the
+[cohort rollout procedure](history-logs.md#command-binding-and-upgrades).
 
 Run-history finish retries transient HTTP 5xx, HTTP 429, and transport failures
 up to three times within one 60-second budget. Between attempts the CLI waits

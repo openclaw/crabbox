@@ -401,6 +401,7 @@ func artifactGlobRegex(glob string) string {
 }
 
 type proofRenderInput struct {
+	HistorySource string
 	ImageEvidence *ImageEvidence
 	Template      ProofTemplateConfig
 	Provider      string
@@ -435,6 +436,12 @@ func writeRunProof(path, templateName string, input proofRenderInput) (runArtifa
 }
 
 func renderRunProof(input proofRenderInput) (string, error) {
+	if input.HistorySource != "" {
+		if (input.HistorySource != "local" && input.HistorySource != "coordinator") || !validArtifactEvidenceRunID(input.RunID) {
+			return "", Exit(2, "invalid recorded run reference")
+		}
+		return fmt.Sprintf("## Recorded run\n\nRead the run with your current credentials.\n\n`crabbox logs --source %s %s`\n", input.HistorySource, input.RunID), nil
+	}
 	input.LogExcerpt = proofConsoleEvidence(input.LogExcerpt, input.Captures)
 	values := proofTemplateValues(input)
 	tmpl := input.Template

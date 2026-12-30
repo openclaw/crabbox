@@ -30,12 +30,12 @@ type streamCaptureMetadata struct {
 	Bytes int64
 }
 
-func openFailureStreamCaptures(stdoutPath, stderrPath string) (*failureStreamCaptures, error) {
-	stdout, err := openFailureStreamCapture("stdout", stdoutPath)
+func openFailureStreamCaptures(stdoutPath, stderrPath string, recorded bool) (*failureStreamCaptures, error) {
+	stdout, err := openFailureStreamCapture("stdout", stdoutPath, recorded)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := openFailureStreamCapture("stderr", stderrPath)
+	stderr, err := openFailureStreamCapture("stderr", stderrPath, recorded)
 	if err != nil {
 		stdout.cleanup()
 		return nil, err
@@ -43,7 +43,10 @@ func openFailureStreamCaptures(stdoutPath, stderrPath string) (*failureStreamCap
 	return &failureStreamCaptures{stdout: stdout, stderr: stderr}, nil
 }
 
-func openFailureStreamCapture(label, explicitPath string) (*failureStreamCapture, error) {
+func openFailureStreamCapture(label, explicitPath string, recorded bool) (*failureStreamCapture, error) {
+	if recorded {
+		return &failureStreamCapture{label: label, explicitPath: explicitPath}, nil
+	}
 	file, path, cleanup, err := openFailureStreamBundleFile(label, explicitPath)
 	if err != nil {
 		return nil, err

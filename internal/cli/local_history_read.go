@@ -320,10 +320,14 @@ func (a App) localHistoryMaintenance(args []string) error {
 		if err != nil {
 			return err
 		}
-		if *jsonOut {
-			return json.NewEncoder(a.Stdout).Encode(map[string]any{"source": "local", "pruned": n})
+		pending, err := prunePendingFinishes()
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(a.Stdout, "pruned %d local history records\n", n)
+		if *jsonOut {
+			return json.NewEncoder(a.Stdout).Encode(map[string]any{"source": "local", "pruned": n, "pendingFinishesPruned": pending})
+		}
+		fmt.Fprintf(a.Stdout, "pruned %d local history records and %d pending finishes\n", n, pending)
 		return nil
 	}
 	if id == "" {

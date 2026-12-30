@@ -171,3 +171,37 @@ func scrubRunResults(results *TestResultSummary, secrets []string) {
 		f.Type = clean(f.Type)
 	}
 }
+
+func workloadCategory(command []string) string {
+	if len(command) > 0 && (command[0] == "--script" || command[0] == "--script-stdin") {
+		return "script"
+	}
+	for _, arg := range command[:min(3, len(command))] {
+		switch arg {
+		case "test", "build", "lint":
+			return arg
+		}
+	}
+	return "command"
+}
+
+func matchesRunCommand(run CoordinatorRun, argv []string) bool {
+	return len(run.Command) == 1 && run.Command[0] == workloadCategory(argv) && run.CommandSHA256 == commandSHA256(argv)
+}
+
+func validWorkloadCategory(value string) bool {
+	switch value {
+	case "test", "lint", "build", "script", "command":
+		return true
+	}
+	return false
+}
+
+// Custom lease aliases are free-form. Bind their exact value without copying
+// the alias to the operational row or terminal receipt.
+func runEvidenceLeaseSlug(id, slug string) string {
+	if slug == "" || slug == NewLeaseSlug(id) {
+		return slug
+	}
+	return sha256Digest([]byte(slug))
+}

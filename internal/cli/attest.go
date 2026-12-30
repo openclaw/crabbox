@@ -23,8 +23,9 @@ import (
 )
 
 const attestReceiptSchemaVersion = 1
+const projectedAttestReceiptSchemaVersion = 4
 const (
-	terminalReceiptSchemaVersion    = 2
+	terminalReceiptSchemaVersion    = 3
 	terminalReceiptType             = "terminal"
 	maxTerminalReceiptBytes         = 16 * 1024
 	maxTerminalReceiptFieldBytes    = 4 * 1024
@@ -35,15 +36,16 @@ const (
 var errDuplicateReceiptKey = errors.New("duplicate key")
 
 type runReceiptInput struct {
-	Provider   string
-	LeaseID    string
-	Slug       string
-	RunID      string
-	Command    string
-	ExitCode   int
-	CommandMs  int64
-	ActionsURL string
-	LogSHA256  string
+	CommandSHA256 string
+	Provider      string
+	LeaseID       string
+	Slug          string
+	RunID         string
+	Command       string
+	ExitCode      int
+	CommandMs     int64
+	ActionsURL    string
+	LogSHA256     string
 }
 
 type terminalRunReceipt struct {
@@ -76,6 +78,7 @@ type terminalRunReceiptInput struct {
 	RunID             string
 	Command           []string
 	CommandDisplay    string
+	CommandSHA256     string
 	ExitCode          int
 	SyncMs            int64
 	CommandMs         int64
@@ -271,15 +274,8 @@ func commandSHA256(command []string) string {
 	return sha256Digest(lengthPrefixedBytes("crabbox-command-v1\x00", command))
 }
 
-func terminalReceiptCommandDisplay(display, digest string) string {
-	if len(display) <= maxTerminalReceiptFieldBytes {
-		return display
-	}
-	return "[command display omitted; exact argv bound by " + digest + "]"
-}
-
 func terminalReceiptSigningBytes(receipt terminalRunReceipt) []byte {
-	return lengthPrefixedBytes("crabbox-terminal-receipt-v2\x00", []string{
+	return lengthPrefixedBytes("crabbox-terminal-receipt-v"+strconv.Itoa(receipt.SchemaVersion)+"\x00", []string{
 		strconv.Itoa(receipt.SchemaVersion),
 		receipt.ReceiptType,
 		receipt.StartedAt,
@@ -326,7 +322,7 @@ func buildTerminalRunReceiptWithKey(key ed25519.PrivateKey, in terminalRunReceip
 		LeaseID:           in.LeaseID,
 		Slug:              in.Slug,
 		RunID:             in.RunID,
-		Command:           terminalReceiptCommandDisplay(in.CommandDisplay, commandDigest),
+		Command:           workloadCategory(in.Command),
 		CommandSHA256:     commandDigest,
 		ExitCode:          in.ExitCode,
 		SyncMs:            in.SyncMs,
@@ -351,8 +347,15 @@ func buildTerminalRunReceiptWithKey(key ed25519.PrivateKey, in terminalRunReceip
 }
 
 func validateTerminalRunReceipt(receipt terminalRunReceipt) error {
-	if receipt.SchemaVersion != terminalReceiptSchemaVersion || receipt.ReceiptType != terminalReceiptType {
+	if (receipt.SchemaVersion != 2 && receipt.SchemaVersion != terminalReceiptSchemaVersion) || receipt.ReceiptType != terminalReceiptType {
 		return fmt.Errorf("unsupported terminal receipt")
+	}
+	if receipt.SchemaVersion == 3 {
+		switch receipt.Command {
+		case "test", "build", "lint", "script", "command":
+		default:
+			return fmt.Errorf("invalid receipt workload category")
+		}
 	}
 	for name, value := range map[string]string{
 		"started_at":          receipt.StartedAt,
@@ -446,7 +449,8 @@ func verifyTerminalRunReceipt(receipt terminalRunReceipt, binding terminalRunRec
 		receipt.LeaseID != binding.LeaseID ||
 		receipt.Slug != binding.Slug ||
 		receipt.RunID != binding.RunID ||
-		receipt.CommandSHA256 != commandSHA256(binding.Command) ||
+		receipt.CommandSHA256 != firstNonBlank(binding.CommandSHA256, commandSHA256(binding.Command)) ||
+		(receipt.SchemaVersion == 3 && binding.CommandSHA256 != "" && (len(binding.Command) != 1 || receipt.Command != binding.Command[0])) ||
 		receipt.ExitCode != binding.ExitCode ||
 		receipt.SyncMs != binding.SyncMs ||
 		receipt.CommandMs != binding.CommandMs ||
@@ -554,6 +558,7 @@ func canonicalReceiptBytes(receipt map[string]any) ([]byte, error) {
 }
 
 var attestReceiptFields = map[string]bool{
+	"command_sha256": true,
 	"schema_version": true,
 	"generated_at":   true,
 	"provider":       true,
@@ -625,8 +630,17 @@ func validateRunReceipt(receipt map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if schemaVersion != attestReceiptSchemaVersion {
+	if schemaVersion != attestReceiptSchemaVersion && schemaVersion != projectedAttestReceiptSchemaVersion {
 		return fmt.Errorf("unsupported schema_version %d", schemaVersion)
+	}
+	if schemaVersion == projectedAttestReceiptSchemaVersion {
+		digest, _ := receipt["command_sha256"].(string)
+		command, _ := receipt["command"].(string)
+		if !validSHA256Digest(digest) || !validWorkloadCategory(command) || receipt["actions_url"] != nil || receipt["slug"] != nil {
+			return fmt.Errorf("invalid projected receipt")
+		}
+	} else if _, exists := receipt["command_sha256"]; exists {
+		return fmt.Errorf("unknown v1 receipt field command_sha256")
 	}
 	generatedAt, err := receiptString(receipt, "generated_at")
 	if err != nil {
@@ -712,6 +726,10 @@ func prepareRunReceipt(path string, key ed25519.PrivateKey, in runReceiptInput) 
 		"command_ms":     in.CommandMs,
 		"public_key":     base64.StdEncoding.EncodeToString(pub),
 	}
+	if in.CommandSHA256 != "" {
+		receipt["schema_version"] = projectedAttestReceiptSchemaVersion
+		receipt["command_sha256"] = in.CommandSHA256
+	}
 	if in.LeaseID != "" {
 		receipt["lease_id"] = in.LeaseID
 	}
@@ -782,7 +800,7 @@ func (a App) verify(ctx context.Context, args []string) error {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return Exit(2, "malformed receipt: %v", err)
 	}
-	if envelope.SchemaVersion == terminalReceiptSchemaVersion {
+	if envelope.SchemaVersion == 2 || envelope.SchemaVersion == terminalReceiptSchemaVersion {
 		receipt, err := decodeTerminalRunReceipt(data)
 		if errors.Is(err, errDuplicateReceiptKey) {
 			return Exit(2, "malformed receipt: duplicate key")

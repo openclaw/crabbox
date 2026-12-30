@@ -1,4 +1,5 @@
-import { base64ToBytes, sha256Hex } from "./encoding";
+import { bytesToBase64, base64ToBytes, sha256Hex } from "./encoding";
+import { safeRunTimestamp, workloadCategories } from "./run-evidence";
 import type { RunRecord, TerminalRunReceipt } from "./types";
 
 const terminalReceiptMaxBytes = 16 * 1024;
@@ -59,7 +60,9 @@ export async function verifyTerminalReceipt(
     startedAt !== Date.parse(binding.run.startedAt) ||
     receipt.provider !== binding.run.provider ||
     receipt.lease_id !== (binding.run.leaseID || undefined) ||
-    receipt.slug !== (binding.run.slug || undefined) ||
+    (receipt.schema_version === 2 && binding.run.legacySlugSHA256
+      ? binding.run.legacySlugSHA256 !== (await sha256Digest(encoder.encode(receipt.slug ?? "")))
+      : receipt.slug !== (binding.run.slug || undefined)) ||
     receipt.run_id !== binding.run.id ||
     receipt.exit_code !== binding.exitCode ||
     receipt.sync_ms !== binding.syncMs ||
@@ -68,7 +71,13 @@ export async function verifyTerminalReceipt(
   ) {
     throw new Error("terminal receipt run binding mismatch");
   }
-  if (receipt.command_sha256 !== (await commandSHA256(binding.run.command))) {
+  if (
+    (receipt.schema_version === 3 &&
+      binding.run.evidenceVersion === 1 &&
+      receipt.command !== binding.run.command[0]) ||
+    receipt.command_sha256 !==
+      (binding.run.commandSHA256 ?? (await commandSHA256(binding.run.command)))
+  ) {
     throw new Error("terminal receipt command binding mismatch");
   }
   const retainedDigest = await sha256Digest(encoder.encode(binding.log));
@@ -78,11 +87,16 @@ export async function verifyTerminalReceipt(
   ) {
     throw new Error("terminal receipt log binding mismatch");
   }
-  const publicKey = decodeBase64(receipt.public_key, 32, "public_key");
+  const publicKey = decodeBase64(
+    receipt.public_key,
+    32,
+    "public_key",
+    receipt.schema_version === 3,
+  );
   if (receipt.signer !== (await sha256Digest(publicKey))) {
     throw new Error("terminal receipt signer mismatch");
   }
-  const signature = decodeBase64(receipt.signature, 64, "signature");
+  const signature = decodeBase64(receipt.signature, 64, "signature", receipt.schema_version === 3);
   const key = await crypto.subtle.importKey("raw", publicKey, "Ed25519", false, ["verify"]);
   if (
     !(await crypto.subtle.verify("Ed25519", key, signature, terminalReceiptSigningBytes(receipt)))
@@ -166,7 +180,9 @@ export function sameTerminalRunBinding(left: RunRecord, right: RunRecord): boole
     left.provider === right.provider &&
     left.leaseID === right.leaseID &&
     left.slug === right.slug &&
+    left.legacySlugSHA256 === right.legacySlugSHA256 &&
     left.startedAt === right.startedAt &&
+    left.commandSHA256 === right.commandSHA256 &&
     left.command.length === right.command.length &&
     left.command.every((argument, index) => argument === right.command[index])
   );
@@ -199,9 +215,19 @@ function parseTerminalReceipt(value: unknown): TerminalRunReceipt {
     if (record[field] === undefined) throw new Error(`terminal receipt is missing ${field}`);
   }
   const receipt = record as unknown as TerminalRunReceipt;
-  if (receipt.schema_version !== 2 || receipt.receipt_type !== "terminal") {
+  if (
+    (receipt.schema_version !== 2 && receipt.schema_version !== 3) ||
+    receipt.receipt_type !== "terminal"
+  ) {
     throw new Error("unsupported terminal receipt");
   }
+  if (
+    receipt.schema_version === 3 &&
+    (!safeRunTimestamp(receipt.started_at) ||
+      !safeRunTimestamp(receipt.ended_at) ||
+      !workloadCategories.some((category) => category === receipt.command))
+  )
+    throw new Error("invalid receipt workload category");
   for (const field of [
     "started_at",
     "ended_at",
@@ -251,12 +277,12 @@ function parseTerminalReceipt(value: unknown): TerminalRunReceipt {
 
 function terminalReceiptSigningBytes(receipt: TerminalRunReceipt): Uint8Array {
   return lengthPrefixedPayload(
-    "crabbox-terminal-receipt-v2\0",
+    `crabbox-terminal-receipt-v${receipt.schema_version}\0`,
     terminalReceiptSigningFields.map((field) => String(receipt[field] ?? "")),
   );
 }
 
-async function commandSHA256(command: string[]): Promise<string> {
+export async function commandSHA256(command: string[]): Promise<string> {
   return sha256Digest(lengthPrefixedPayload("crabbox-command-v1\0", command));
 }
 
@@ -281,10 +307,16 @@ async function sha256Digest(value: BufferSource): Promise<string> {
   return `sha256:${await sha256Hex(value)}`;
 }
 
-function decodeBase64(value: string, length: number, field: string): Uint8Array {
+function decodeBase64(
+  value: string,
+  length: number,
+  field: string,
+  canonical: boolean,
+): Uint8Array {
   try {
     const decoded = base64ToBytes(value);
-    if (decoded.byteLength === length) return decoded;
+    if (decoded.byteLength === length && (!canonical || bytesToBase64(decoded) === value))
+      return decoded;
   } catch {
     // Report one stable validation error below.
   }

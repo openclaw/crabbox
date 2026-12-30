@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -38,16 +40,34 @@ type pendingFinishFixture struct {
 
 func newPendingFinishFixture(t *testing.T) *pendingFinishFixture {
 	t.Helper()
+	return pendingFinishFixtureForVersion(t, 3)
+}
+
+func pendingFinishFixtureForVersion(t *testing.T, version int) *pendingFinishFixture {
+	t.Helper()
 	setAttestTestHome(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("CRABBOX_COORDINATOR_TOKEN", "")
 	f := &pendingFinishFixture{t: t, log: "original task output\n", who: CoordinatorWhoami{Owner: "alice@example.com", Org: "example-org"}}
-	started := time.Date(2026, 8, 23, 10, 0, 0, 0, time.UTC)
+	started := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Second)
 	f.run = CoordinatorRun{ID: "run_123", Owner: f.who.Owner, Org: f.who.Org, LeaseID: "cbx_abc123", Slug: "blue-lobster", Provider: "aws", Command: []string{"false"}, StartedAt: started.Format(time.RFC3339Nano), State: "running"}
 	var err error
 	f.receipt, err = buildTerminalRunReceipt("", terminalRunReceiptInput{Provider: f.run.Provider, LeaseID: f.run.LeaseID, Slug: f.run.Slug, RunID: f.run.ID, Command: f.run.Command, CommandDisplay: "false", ExitCode: 1, SyncMs: 100, CommandMs: 1900, StartedAt: started, EndedAt: started.Add(2 * time.Second), LogSHA256: sha256Digest([]byte(f.log)), RetainedLogSHA256: sha256Digest([]byte(f.log))})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if version == 2 {
+		key, err := ensureAttestKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.receipt.SchemaVersion = 2
+		f.receipt.Command = "false"
+		f.receipt.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(key, terminalReceiptSigningBytes(f.receipt)))
+		f.run.LegacySlugSHA256 = sha256Digest([]byte(f.run.Slug))
+		f.run.Slug = ""
+		f.run.CommandSHA256 = f.receipt.CommandSHA256
+		f.run.Command = []string{"command"}
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
@@ -107,6 +127,19 @@ func (f *pendingFinishFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/runs/run_123/receipt":
 		if len(f.committed) == 0 {
 			http.NotFound(w, r)
+			return
+		}
+		if f.receipt.SchemaVersion == 2 {
+			if r.URL.Query().Get("view") != "commitment" {
+				w.WriteHeader(http.StatusGone)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "legacy_receipt_withheld"})
+				return
+			}
+			digest := sha256Digest([]byte(f.receipt.Signature))
+			if f.badReadback {
+				digest = sha256Digest(nil)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"signatureSHA256": digest})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"receipt": f.receipt})
@@ -552,6 +585,41 @@ func TestPendingFinishBoundTransportDoesNotReauthenticateThroughCurl(t *testing.
 	}
 }
 
+func TestLegacyReceiptRecoveryWithCallerHeldOriginal(t *testing.T) {
+	f := pendingFinishFixtureForVersion(t, 2)
+	path := filepath.Join(t.TempDir(), "original.json")
+	raw, err := json.Marshal(f.pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRABBOX_COORDINATOR", f.server.URL)
+	app := App{Stdout: io.Discard, Stderr: io.Discard}
+	args := []string{f.run.ID, "--recover", path, "--expected-signer", f.receipt.Signer, "--expected-finish-sha256", f.pending.BodySHA256}
+	for range 2 {
+		var out bytes.Buffer
+		app.Stdout = &out
+		if err := app.receipt(t.Context(), args); err != nil {
+			t.Fatal(err)
+		}
+		original, err := decodeTerminalRunReceipt(out.Bytes())
+		if err != nil || original != f.receipt {
+			t.Fatalf("unexpected original: %v", err)
+		}
+	}
+	if err := app.receipt(t.Context(), []string{f.run.ID}); err == nil || !strings.Contains(err.Error(), "caller-held") {
+		t.Fatalf("expected withheld receipt diagnostic, got %v", err)
+	}
+	f.mu.Lock()
+	f.badReadback = true
+	f.mu.Unlock()
+	if err := app.receipt(t.Context(), args); err == nil || !strings.Contains(err.Error(), "commitment differs") {
+		t.Fatalf("accepted conflicting historical readback: %v", err)
+	}
+}
+
 func TestReceiptCommandImportsOriginalFinish(t *testing.T) {
 	f := newPendingFinishFixture(t)
 	path := f.retain()
@@ -600,5 +668,69 @@ func TestRunRecorderFinishUsesOriginalAdmissionClient(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("confirmed finish left pending file: %v", err)
+	}
+}
+
+func TestPendingFinishExpiryAppliesToEntireOriginal(t *testing.T) {
+	f := newPendingFinishFixture(t)
+	body, r, err := validatePendingRunFinish(f.pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, _ := time.Parse(time.RFC3339Nano, r.EndedAt)
+	if _, _, err = reusablePendingRunFinish(f.pending, ended.Add(30*24*time.Hour)); err == nil {
+		t.Fatal("accepted expired recovery")
+	}
+	body.Telemetry = json.RawMessage(`{"samples":[]}`)
+	if got := pendingFinishDeadline(body, r); !got.Equal(ended.Add(7 * 24 * time.Hour)) {
+		t.Fatal(got)
+	}
+	r.ExitCode = 0
+	if got := pendingFinishDeadline(body, r); !got.Equal(ended.Add(24 * time.Hour)) {
+		t.Fatal(got)
+	}
+}
+
+func TestRunReceiptSignatureOnlyAvoidsWorkloadRead(t *testing.T) {
+	f := newPendingFinishFixture(t)
+	f.run.Command = []string{"command"}
+	f.run.CommandSHA256 = f.receipt.CommandSHA256
+	code := f.receipt.ExitCode
+	f.run.ExitCode = &code
+	f.run.EndedAt = f.receipt.EndedAt
+	f.run.SyncMs = f.receipt.SyncMs
+	f.run.CommandMs = f.receipt.CommandMs
+	f.run.LogEvicted = "retention"
+	f.committed = f.pending.Body
+	got, err := readRunReceipt(t.Context(), f.client, f.run.ID, f.receipt.Signer, false)
+	if err != nil || got != f.receipt || f.requests != 2 {
+		t.Fatalf("readback err=%v requests=%d", err, f.requests)
+	}
+}
+
+func TestPendingFinishPrunesAbandonedPublisherTemp(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	name := "." + strings.Repeat("a", 64) + ".json.crabbox-123"
+	for _, path := range []string{name, "notes.json"} {
+		path = filepath.Join(dir, path)
+		if err := os.WriteFile(path, []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := prunePendingFinishPage(root)
+	if removed != 1 || err != nil {
+		t.Fatalf("removed=%d err=%v", removed, err)
+	}
+	if _, err := root.Stat("notes.json"); err != nil {
+		t.Fatal(err)
 	}
 }

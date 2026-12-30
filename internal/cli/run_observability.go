@@ -906,6 +906,7 @@ func psArrayLiteral(values []string) string {
 }
 
 type FailureCaptureMetadata struct {
+	HistorySource  string
 	Provider       string
 	LeaseID        string
 	Slug           string
@@ -985,7 +986,7 @@ func CaptureLocalFailureBundle(nameSeed string, meta FailureCaptureMetadata) (st
 }
 
 func captureFailureBundle(ctx context.Context, target SSHTarget, workdir, leaseID, runID string, meta FailureCaptureMetadata) (string, int, error) {
-	if isWindowsNativeTarget(target) {
+	if meta.HistorySource != "" || isWindowsNativeTarget(target) {
 		return CaptureLocalFailureBundle(firstNonBlank(runID, leaseID, "run"), meta)
 	}
 	return captureFailureArtifacts(ctx, target, workdir, leaseID, runID, meta)
@@ -1011,22 +1012,42 @@ func writeLocalFailureBundle(name, remoteTarPath string, meta FailureCaptureMeta
 		}
 		return counting.Close()
 	}
-	if err := addFailureBundleMetadata(tarWriter, meta); err != nil {
-		err = errors.Join(err, closeErr(false))
-		return localPath, int(counting.N), err
-	}
-	if err := addFailureBundleFile(tarWriter, "crabbox-artifacts/stdout.log", meta.StdoutPath); err != nil {
-		err = errors.Join(err, closeErr(false))
-		return localPath, int(counting.N), err
-	}
-	if err := addFailureBundleFile(tarWriter, "crabbox-artifacts/stderr.log", meta.StderrPath); err != nil {
-		err = errors.Join(err, closeErr(false))
-		return localPath, int(counting.N), err
-	}
-	if remoteTarPath != "" {
-		if err := appendRemoteFailureTar(tarWriter, remoteTarPath, "crabbox-artifacts/remote/"); err != nil {
+	if meta.HistorySource != "" {
+		// A portable pointer can outlive the workload. Materialization requires
+		// the same authorized history read as logs and results.
+		source := "local"
+		if meta.HistorySource == "coordinator" {
+			source = "coordinator"
+		}
+		ref := map[string]string{"source": source}
+		if validArtifactEvidenceRunID(meta.RunID) {
+			ref["runId"] = meta.RunID
+		}
+		data, err := json.Marshal(ref)
+		if err == nil {
+			err = addFailureBundleBytes(tarWriter, "crabbox-artifacts/history.json", data)
+		}
+		if err != nil {
+			return localPath, int(counting.N), errors.Join(err, closeErr(false))
+		}
+	} else {
+		if err := addFailureBundleMetadata(tarWriter, meta); err != nil {
 			err = errors.Join(err, closeErr(false))
 			return localPath, int(counting.N), err
+		}
+		if err := addFailureBundleFile(tarWriter, "crabbox-artifacts/stdout.log", meta.StdoutPath); err != nil {
+			err = errors.Join(err, closeErr(false))
+			return localPath, int(counting.N), err
+		}
+		if err := addFailureBundleFile(tarWriter, "crabbox-artifacts/stderr.log", meta.StderrPath); err != nil {
+			err = errors.Join(err, closeErr(false))
+			return localPath, int(counting.N), err
+		}
+		if remoteTarPath != "" {
+			if err := appendRemoteFailureTar(tarWriter, remoteTarPath, "crabbox-artifacts/remote/"); err != nil {
+				err = errors.Join(err, closeErr(false))
+				return localPath, int(counting.N), err
+			}
 		}
 	}
 	if err := closeErr(true); err != nil {

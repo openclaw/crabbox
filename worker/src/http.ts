@@ -153,6 +153,7 @@ function diagnosticCredentialValueRange(
   conservativeUnterminatedQuotes: boolean,
   enclosingQuote = "",
   continueAfterSemicolon = false,
+  stopAfterContainer = false,
 ): { end: number; preservedEnclosingQuote?: number } {
   let quote = enclosingQuote;
   let quoteClosesAcrossLines = enclosingQuote
@@ -207,6 +208,7 @@ function diagnosticCredentialValueRange(
     if (char === structuredClosers.at(-1)) {
       structuredClosers.pop();
       index++;
+      if (stopAfterContainer && structuredClosers.length === 0) break;
       continue;
     }
     if (char === '"' || char === "'") {
@@ -365,6 +367,21 @@ function redactDiagnosticPass(value: string, secrets: readonly string[]): string
     const fullStart = match.index;
     const secretEnd = full.endsWith('"') ? full.length - 1 : full.length;
     addRedaction(fullStart + quote + 1, fullStart + secretEnd);
+  }
+  // A credential may itself be structured. Collect the whole value span from the
+  // original text so exact-secret and syntax-based redactions can overlap safely.
+  const compoundField =
+    /"(?:authorization|proxy-authorization|x-api-key|x-(?:amz|goog)-security-token|api[-_]?(?:key|token|secret)|auth[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|secret[-_]?access[-_]?key|credentials?|private[-_]?key|secret|session[-_]?token|token|password)"\s*:\s*([[{]|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/gi;
+  let field: RegExpExecArray | null;
+  while ((field = compoundField.exec(value))) {
+    const token = field[1]!;
+    const start = compoundField.lastIndex - token.length;
+    const end =
+      token === "{" || token === "["
+        ? diagnosticCredentialValueRange(value, start, true, "", false, true).end
+        : compoundField.lastIndex;
+    addRedaction(start, end);
+    compoundField.lastIndex = end;
   }
   for (const match of value.matchAll(/"(?:setCookie|set-cookie|cookie)"\s*:\s*\[/gi)) {
     let index = match.index + match[0].length;

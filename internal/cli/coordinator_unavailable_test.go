@@ -89,7 +89,7 @@ func TestCoordinatorRunAdmissionBackoffAndBinding(t *testing.T) {
 					http.Error(w, tc.message, tc.status)
 					return
 				}
-				fmt.Fprintf(w, `{"run":{"id":%q,"state":"running","phase":"starting","command":["true"]}}`, admissionTestRunID)
+				fmt.Fprintf(w, `{"run":{"id":%q,"state":"running","phase":"starting","command":["command"],"commandSHA256":%q}}`, admissionTestRunID, commandSHA256([]string{"true"}))
 			}))
 			defer server.Close()
 			var progress bytes.Buffer
@@ -114,6 +114,25 @@ func TestCoordinatorRunAdmissionBackoffAndBinding(t *testing.T) {
 				t.Fatalf("progress=%q want=%q", progress.String(), want)
 			}
 		})
+	}
+}
+
+func TestCoordinatorDigestAdmissionRequiresUpgradedCoordinator(t *testing.T) {
+	const argument = "synthetic-private-argument"
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		data, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(data), argument) {
+			t.Error("digest admission sent the original argument")
+		}
+		fmt.Fprintf(w, `{"run":{"id":%q,"state":"running","phase":"starting","command":["command"]}}`, admissionTestRunID)
+	}))
+	defer server.Close()
+	client := &CoordinatorClient{BaseURL: server.URL, Client: server.Client()}
+	_, err := client.CreateRun(t.Context(), admissionTestRunID, "", Config{}, []string{"echo", argument}, "", CoordinatorRunSource{})
+	if err == nil || !strings.Contains(err.Error(), "upgrade the coordinator") || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
 

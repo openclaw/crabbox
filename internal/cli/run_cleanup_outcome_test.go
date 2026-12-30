@@ -101,14 +101,12 @@ func TestRunCoordinatorCleanupOutcomes(t *testing.T) {
 						}
 						_, _ = io.WriteString(w, `{"event":{"seq":1}}`)
 					case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/runs/"):
-						var body struct {
-							Command []string `json:"command"`
-						}
+						var body CoordinatorRun
 						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 							http.Error(w, err.Error(), http.StatusBadRequest)
 							return
 						}
-						_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: strings.TrimPrefix(r.URL.Path, "/v1/runs/"), LeaseID: id, State: "running", Phase: "starting", Command: body.Command}})
+						_ = json.NewEncoder(w).Encode(CoordinatorRunResponse{Run: CoordinatorRun{ID: strings.TrimPrefix(r.URL.Path, "/v1/runs/"), LeaseID: id, State: "running", Phase: "starting", Command: body.Command, CommandSHA256: body.CommandSHA256}})
 					case strings.HasSuffix(r.URL.Path, "/finish"):
 						if err := json.NewDecoder(r.Body).Decode(&finish); err != nil {
 							t.Error(err)

@@ -22,20 +22,28 @@ import (
 func TestCoordinatorRunSource(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	synced := Repo{RemoteURL: "git@github.com:Example/Project.git", Head: strings.ToUpper(head)}
-	if got := coordinatorRunSource(synced, FreshPRSpec{}, false); got != (CoordinatorRunSource{Repository: "example/project", Head: head}) {
+	if got := coordinatorRunSource(synced, FreshPRSpec{}, false, nil); got != (CoordinatorRunSource{Repository: "example/project", Head: head}) {
 		t.Fatalf("workspace source=%#v", got)
 	}
-	if got := coordinatorRunSource(synced, FreshPRSpec{Owner: "Example", Repo: "Other", Number: 123}, false); got != (CoordinatorRunSource{Repository: "example/other"}) {
+	if got := coordinatorRunSource(synced, FreshPRSpec{Owner: "Example", Repo: "Other", Number: 123}, false, nil); got != (CoordinatorRunSource{Repository: "example/other"}) {
 		t.Fatalf("fresh PR source=%#v", got)
 	}
-	if got := coordinatorRunSource(synced, FreshPRSpec{}, true); got != (CoordinatorRunSource{}) {
+	if got := coordinatorRunSource(synced, FreshPRSpec{}, true, nil); got != (CoordinatorRunSource{}) {
 		t.Fatalf("no-sync source=%#v", got)
 	}
-	if got := coordinatorRunSource(Repo{RemoteURL: "https://private.example/hidden/project", Head: "main"}, FreshPRSpec{}, false); got != (CoordinatorRunSource{}) {
+	if got := coordinatorRunSource(Repo{RemoteURL: "https://private.example/hidden/project", Head: "main"}, FreshPRSpec{}, false, nil); got != (CoordinatorRunSource{}) {
 		t.Fatalf("unsupported source=%#v", got)
 	}
-	if got := coordinatorRunSource(Repo{RemoteURL: "../private-project", Head: head}, FreshPRSpec{}, false); got != (CoordinatorRunSource{Head: head}) {
+	if got := coordinatorRunSource(Repo{RemoteURL: "../private-project", Head: head}, FreshPRSpec{}, false, nil); got != (CoordinatorRunSource{Head: head}) {
 		t.Fatalf("local source=%#v", got)
+	}
+	tokenRepo := FreshPRSpec{Owner: "example", Repo: "ghp_" + strings.Repeat("z", 36), Number: 1}
+	if got := coordinatorRunSource(synced, tokenRepo, false, nil); got != (CoordinatorRunSource{}) {
+		t.Fatal("source retained a GitHub token")
+	}
+	secrets := []string{"Project", head}
+	if got := coordinatorRunSource(synced, FreshPRSpec{}, false, secrets); got != (CoordinatorRunSource{}) {
+		t.Fatal("source retained a configured repository component or normalized revision credential")
 	}
 }
 
@@ -814,7 +822,7 @@ func TestRunRecorderDefersCreateForExplicitLeaseRuns(t *testing.T) {
 		t,
 		&runRecorderTestResponse{status: http.StatusOK, body: `{"event":{"runID":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","seq":1,"type":"lease.created","leaseID":"cbx_abcdef123456","createdAt":"2026-05-02T00:00:01Z"}}`},
 		func(_ int) runRecorderTestResponse {
-			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"bob@example.com","org":"elsewhere","provider":"aws","class":"standard","serverType":"t3.small","command":["pnpm","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
+			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"bob@example.com","org":"elsewhere","provider":"aws","class":"standard","serverType":"t3.small","command":["test"],"commandSHA256":"` + commandSHA256([]string{"pnpm", "test"}) + `","state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"pnpm", "test"}, "", &harness.stderr, true, admissionTestRunID, CoordinatorRunSource{})
@@ -851,7 +859,7 @@ func TestRunRecorderRecoversTransientCreateBeforeLease(t *testing.T) {
 			if call == 1 {
 				return runRecorderTestResponse{status: http.StatusInternalServerError, body: `{"error":"temporary_unavailable"}`}
 			}
-			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["go","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
+			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["test"],"commandSHA256":"` + commandSHA256([]string{"go", "test"}) + `","state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID, CoordinatorRunSource{})
@@ -927,7 +935,7 @@ func TestRunRecorderRetriesFailedLeaseCreateOnReplacementLease(t *testing.T) {
 			if call <= 2*runAdmissionAttempts {
 				return runRecorderTestResponse{status: http.StatusServiceUnavailable, body: `{"error":"temporary_unavailable"}`}
 			}
-			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_replacement123","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["go","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
+			return runRecorderTestResponse{status: http.StatusOK, body: `{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_replacement123","owner":"alice@example.com","org":"example-org","provider":"aws","class":"standard","serverType":"t3.small","command":["test"],"commandSHA256":"` + commandSHA256([]string{"go", "test"}) + `","state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`}
 		},
 	)
 	rec := newRunRecorder(context.Background(), harness.client, harness.config, []string{"go", "test"}, "", &harness.stderr, false, admissionTestRunID, CoordinatorRunSource{})
@@ -1007,13 +1015,13 @@ func TestRunRecorderSuppressesMissingEventEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/runs/"+admissionTestRunID:
-			_, _ = w.Write([]byte(`{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","slug":"blue-lobster","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["pnpm","test"],"state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`))
+			_, _ = w.Write([]byte(`{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","slug":"blue-lobster","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["test"],"commandSHA256":"` + commandSHA256([]string{"pnpm", "test"}) + `","state":"running","phase":"starting","logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/events":
 			eventRequests++
 			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/finish":
 			finishRequests++
-			_, _ = w.Write([]byte(`{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","slug":"blue-lobster","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["pnpm","test"],"state":"succeeded","phase":"completed","exitCode":0,"logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z","finishedAt":"2026-05-02T00:00:01Z"}}`))
+			_, _ = w.Write([]byte(`{"run":{"id":"run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","leaseID":"cbx_abcdef123456","slug":"blue-lobster","owner":"peter@example.com","org":"openclaw","provider":"aws","class":"standard","serverType":"t3.small","command":["test"],"commandSHA256":"` + commandSHA256([]string{"pnpm", "test"}) + `","state":"succeeded","phase":"completed","exitCode":0,"logBytes":0,"logTruncated":false,"startedAt":"2026-05-02T00:00:00Z","finishedAt":"2026-05-02T00:00:01Z"}}`))
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
@@ -1278,7 +1286,7 @@ func runRecorderTestReceipt(t *testing.T) terminalRunReceipt {
 	t.Helper()
 	setAttestTestHome(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	startedAt := time.Date(2026, 8, 23, 10, 0, 0, 0, time.UTC)
+	startedAt := time.Now().UTC().Add(-time.Second)
 	receipt, err := buildTerminalRunReceipt("", terminalRunReceiptInput{
 		Provider:          "aws",
 		RunID:             "run_123",

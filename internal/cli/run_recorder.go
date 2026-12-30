@@ -91,11 +91,19 @@ func newRunRecorder(ctx context.Context, coord *CoordinatorClient, cfg Config, c
 	return rec
 }
 
+var runSourceTokenPattern = regexp.MustCompile(GitHubTokenPattern)
 var runSourceRepoPattern = regexp.MustCompile("^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 
-func coordinatorRunSource(repo Repo, freshPR FreshPRSpec, noSync bool) CoordinatorRunSource {
+func coordinatorRunSource(repo Repo, freshPR FreshPRSpec, noSync bool, secrets []string) CoordinatorRunSource {
 	if noSync {
 		return CoordinatorRunSource{}
+	}
+	normalize := func(value string) string {
+		canonical := strings.ToLower(value)
+		if scrubRunEvidenceText(value, secrets) != value || (canonical != value && scrubRunEvidenceText(canonical, secrets) != canonical) {
+			return ""
+		}
+		return canonical
 	}
 	var source CoordinatorRunSource
 	if !freshPR.Empty() {
@@ -104,11 +112,11 @@ func coordinatorRunSource(repo Repo, freshPR FreshPRSpec, noSync bool) Coordinat
 		owner, name := githubOwnerRepoFromRemote(repo.RemoteURL)
 		source.Repository = owner + "/" + name
 		if isGitCommitSHA(repo.Head) {
-			source.Head = strings.ToLower(repo.Head)
+			source.Head = normalize(repo.Head)
 		}
 	}
-	if runSourceRepoPattern.MatchString(source.Repository) {
-		source.Repository = strings.ToLower(source.Repository)
+	if runSourceRepoPattern.MatchString(source.Repository) && !runSourceTokenPattern.MatchString(source.Repository) {
+		source.Repository = normalize(source.Repository)
 	} else {
 		source.Repository = ""
 	}
@@ -247,6 +255,7 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 	if r.runID == "" {
 		return r.requireHandle()
 	}
+	slug = runEvidenceLeaseSlug(leaseID, slug)
 	input := CoordinatorRunEventInput{
 		Type:        "lease.created",
 		Phase:       "leased",
@@ -291,7 +300,7 @@ func (r *runRecorder) AttachLease(ctx context.Context, leaseID, slug string, cfg
 				}
 				return Exit(7, "run lease attribution failed for %s: %s", r.runID, detail)
 			}
-			if !run.LeaseBinding || run.State != "running" || run.ID != r.runID || run.Owner != r.runOwner || run.Org != r.runOrg || !slices.Equal(run.Command, r.command) || run.LeaseID != leaseID || !slices.Contains(run.LeaseIDs, leaseID) || run.Slug != slug || run.Provider != cfg.Provider {
+			if !run.LeaseBinding || run.State != "running" || run.ID != r.runID || run.Owner != r.runOwner || run.Org != r.runOrg || !matchesRunCommand(run, r.command) || run.LeaseID != leaseID || !slices.Contains(run.LeaseIDs, leaseID) || run.Slug != slug || run.Provider != cfg.Provider {
 				return Exit(7, "coordinator returned mismatched run lease attribution for %s", r.runID)
 			}
 		} else if needsBinding {
@@ -365,6 +374,9 @@ func (r *runRecorder) attachRun(run CoordinatorRun) {
 	r.runOwner, r.runOrg = run.Owner, run.Org
 	r.leaseBinding = run.LeaseBinding
 	r.leaseID, r.leaseSlug, r.leaseProvider = run.LeaseID, run.Slug, run.Provider
+	if !validSHA256Digest(r.leaseSlug) {
+		r.leaseSlug = runEvidenceLeaseSlug(run.LeaseID, run.Slug)
+	}
 	r.startedAt, _ = time.Parse(time.RFC3339Nano, run.StartedAt)
 	r.attachedAt = time.Now()
 	r.createPending = false
@@ -441,7 +453,7 @@ func (r *runRecorder) Finish(ctx context.Context, target SSHTarget, exitCode int
 				if committed == *receipt && finishErr == nil {
 					// The caller owns terminal output ordering. Cleanup is diagnostic:
 					// it cannot change the confirmed original task result.
-					r.pendingFinishCleanupErr = removePendingRunFinish(pendingPath)
+					r.pendingFinishCleanupErr = removePendingRunFinish(pendingPath, sha256Digest(data))
 					r.finished = true
 					r.terminalConfirmed = true
 					return nil

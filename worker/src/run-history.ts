@@ -6,7 +6,15 @@ import type { RunRecord } from "./types";
 
 export type RunHint = Pick<
   RunRecord,
-  "id" | "startedAt" | "owner" | "org" | "state" | "leaseID" | "leaseIDs" | "leaseOwners"
+  | "id"
+  | "startedAt"
+  | "owner"
+  | "org"
+  | "state"
+  | "leaseID"
+  | "leaseIDs"
+  | "leaseOwners"
+  | "readers"
 >;
 
 const maxRows = 8192;
@@ -63,6 +71,8 @@ function hint({
   leaseID,
   leaseIDs,
   leaseOwners,
+  readers,
+  evidenceVersion,
 }: RunRecord): RunHint {
   return {
     id,
@@ -73,6 +83,7 @@ function hint({
     leaseID,
     ...(leaseIDs && { leaseIDs }),
     ...(leaseOwners && { leaseOwners }),
+    ...(evidenceVersion === 1 && readers && { readers }),
   };
 }
 
@@ -83,6 +94,7 @@ function size(row: RunHint): number {
     (row.owner?.length ?? 0) +
     (row.org?.length ?? 0) +
     (row.leaseID?.length ?? 0);
+  for (const reader of row.readers ?? []) total += reader.length + 8;
   for (const id of row.leaseIDs ?? []) total += id.length + 8;
   for (const entry of row.leaseOwners ?? []) total += entry.owner.length + entry.org.length + 16;
   return total;

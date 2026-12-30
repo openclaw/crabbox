@@ -190,7 +190,7 @@ func TestRunnerPhasesKeepReplacementAttemptsSeparate(t *testing.T) {
 	}
 }
 
-func TestRunnerPhasesDoNotChangeTerminalReceiptV2(t *testing.T) {
+func TestRunnerPhasesDoNotChangeTerminalReceipt(t *testing.T) {
 	report := finalizeTimingReport(TimingReport{
 		Provider:      "aws",
 		RunnerTotalMs: 10,
@@ -218,7 +218,7 @@ func TestRunnerPhasesDoNotChangeTerminalReceiptV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.SchemaVersion != 2 || strings.Contains(string(encoded), "runner") {
+	if receipt.SchemaVersion != terminalReceiptSchemaVersion || strings.Contains(string(encoded), "runner") {
 		t.Fatalf("receipt changed with runner telemetry: %s", encoded)
 	}
 }

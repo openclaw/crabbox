@@ -96,17 +96,17 @@ exit 0
 				case len(parts) >= 3 && parts[1] == "runs":
 					switch {
 					case len(parts) == 3:
-						var input struct{ Command []string }
+						var input CoordinatorRun
 						if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
 							return nil, err
 						}
-						run = CoordinatorRun{ID: parts[2], Owner: "alice", Org: "example", State: "running", Phase: "starting", Command: input.Command, LeaseBinding: true, EventCount: 1}
+						run = CoordinatorRun{ID: parts[2], Owner: "alice", Org: "example", State: "running", Phase: "starting", Command: input.Command, CommandSHA256: input.CommandSHA256, LeaseBinding: true, EventCount: 1}
 						response = map[string]any{"run": run}
 					case parts[3] == "lease":
 						expires = time.Now().Add(time.Second)
 						lease.ExpiresAt = expires.Format(time.RFC3339Nano)
 						ack = time.Now()
-						run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = lease.ID, []string{lease.ID}, lease.Slug, lease.Provider
+						run.LeaseID, run.LeaseIDs, run.Slug, run.Provider = lease.ID, []string{lease.ID}, runEvidenceLeaseSlug(lease.ID, lease.Slug), lease.Provider
 						response = map[string]any{"run": run}
 					case parts[3] == "events":
 						var input CoordinatorRunEventInput

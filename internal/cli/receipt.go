@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -13,6 +14,7 @@ func (a App) receipt(ctx context.Context, args []string) error {
 	runIDValue, args := popLeadingRunID(args)
 	runID := fs.String("id", runIDValue, "run id")
 	recoverPath := fs.String("recover", "", "submit an original pending signed finish file without rerunning work")
+	signatureOnly := fs.Bool("signature-only", false, "verify the signed run binding without reading retained workload output")
 	expectedFinish := fs.String("expected-finish-sha256", "", "required sha256 of the original finish request for recovery")
 	expectedSigner := fs.String("expected-signer", "", "required sha256 signer fingerprint")
 	if err := parseFlags(fs, args); err != nil {
@@ -33,12 +35,15 @@ func (a App) receipt(ctx context.Context, args []string) error {
 	}
 	var receipt terminalRunReceipt
 	if *recoverPath != "" {
+		if *signatureOnly {
+			return Exit(2, "--signature-only cannot be combined with --recover")
+		}
 		receipt, err = recoverPendingRunFinish(ctx, coord, *runID, *recoverPath, *expectedSigner, *expectedFinish)
 	} else {
 		if *expectedFinish != "" {
 			return Exit(2, "--expected-finish-sha256 requires --recover")
 		}
-		receipt, err = readVerifiedTerminalReceipt(ctx, coord, *runID, *expectedSigner)
+		receipt, err = readRunReceipt(ctx, coord, *runID, *expectedSigner, !*signatureOnly)
 	}
 	if err != nil {
 		return err
@@ -51,25 +56,52 @@ func (a App) receipt(ctx context.Context, args []string) error {
 	return nil
 }
 
-func readVerifiedTerminalReceipt(ctx context.Context, coord *CoordinatorClient, runID, expectedSigner string) (terminalRunReceipt, error) {
+func readRunReceipt(ctx context.Context, coord *CoordinatorClient, runID, expectedSigner string, verifyLog bool) (terminalRunReceipt, error) {
+	return readTerminalReceipt(ctx, coord, runID, expectedSigner, verifyLog, nil, pendingFinishBody{})
+}
+
+func readTerminalReceipt(ctx context.Context, coord *CoordinatorClient, runID, expectedSigner string, verifyLog bool, original *terminalRunReceipt, originalBody pendingFinishBody) (terminalRunReceipt, error) {
 	var empty terminalRunReceipt
-	run, err := coord.Run(ctx, runID)
+	run, err := coord.runForReceipt(ctx, runID, original)
 	if err != nil {
 		return empty, err
 	}
 	if run.ExitCode == nil || strings.TrimSpace(run.EndedAt) == "" {
 		return empty, Exit(4, "run %s has no committed terminal evidence", runID)
 	}
-	receipt, err := coord.RunReceipt(ctx, runID)
+	receipt, heldOriginal, err := coord.readRunReceipt(ctx, runID, original)
 	if err != nil {
+		if coordinatorResponseErrorCode(err, http.StatusGone) == "legacy_receipt_withheld" {
+			return empty, Exit(4, "run %s has a verified v2 receipt whose original command text is withheld; verify the caller-held receipt or recover the original pending finish", runID)
+		}
 		if isCoordinatorNotFoundError(err) {
 			return empty, Exit(4, "run %s has no committed terminal receipt; execution remains ambiguous", runID)
 		}
 		return empty, err
 	}
-	logText, err := coord.RunLogs(ctx, runID)
-	if err != nil {
-		return empty, err
+	if run.ID != runID {
+		return empty, Exit(1, "run identity mismatch")
+	}
+	truncated := run.LogTruncated
+	var fullDigest, retainedDigest string
+	if verifyLog {
+		var logText string
+		if heldOriginal {
+			logText = strings.Join(originalBody.LogChunks, "")
+			truncated = originalBody.LogTruncated
+		} else {
+			if run.LogEvicted != "" {
+				return empty, Exit(4, "retained log unavailable; use --signature-only to verify the signed record")
+			}
+			logText, err = coord.RunLogs(ctx, runID)
+			if err != nil {
+				return empty, err
+			}
+		}
+		retainedDigest = sha256Digest([]byte(logText))
+		if !truncated {
+			fullDigest = retainedDigest
+		}
 	}
 	startedAt, err := time.Parse(time.RFC3339Nano, run.StartedAt)
 	if err != nil {
@@ -79,17 +111,12 @@ func readVerifiedTerminalReceipt(ctx context.Context, coord *CoordinatorClient, 
 	if err != nil {
 		return empty, Exit(2, "run %s has invalid endedAt", runID)
 	}
-	retainedDigest := sha256Digest([]byte(logText))
-	fullDigest := retainedDigest
-	if run.LogTruncated {
-		fullDigest = ""
-	}
 	if err := verifyTerminalRunReceipt(receipt, terminalRunReceiptInput{
-		Provider:          run.Provider,
-		LeaseID:           run.LeaseID,
-		Slug:              run.Slug,
-		RunID:             run.ID,
-		Command:           run.Command,
+		Provider: run.Provider,
+		LeaseID:  run.LeaseID,
+		Slug:     run.Slug,
+		RunID:    run.ID,
+		Command:  run.Command, CommandSHA256: run.CommandSHA256,
 		ExitCode:          *run.ExitCode,
 		SyncMs:            run.SyncMs,
 		CommandMs:         run.CommandMs,
@@ -97,7 +124,7 @@ func readVerifiedTerminalReceipt(ctx context.Context, coord *CoordinatorClient, 
 		EndedAt:           endedAt,
 		LogSHA256:         fullDigest,
 		RetainedLogSHA256: retainedDigest,
-		LogTruncated:      run.LogTruncated,
+		LogTruncated:      truncated,
 	}); err != nil {
 		return empty, Exit(1, "receipt verification failed for %s: %v", runID, err)
 	}

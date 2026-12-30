@@ -3,7 +3,7 @@
 `crabbox history` lists recorded remote command runs from the broker. Each run is
 created by [`crabbox run`](run.md) (and run-backed flows such as
 [`crabbox job run`](job.md) or `capsule replay`) and persists its state, phase,
-exit code, duration, and telemetry on the coordinator. This command requires a
+exit code, duration and workload category on the coordinator. This command requires a
 configured broker by default. Existing opt-in local records are also readable
 without a broker; use `--source local` to select local data explicitly.
 
@@ -23,28 +23,29 @@ crabbox history --state failed --limit 100
 --org <name>         Filter to runs scoped to an org.
 --state <state>      Filter by state: running, succeeded, or failed.
 --limit <n>          Maximum runs to return (default 50, broker-capped at 500).
---json               Print the raw run records as JSON.
+--json               Print authorized run summaries as JSON.
 --source <source>     local, coordinator, or all; configured-broker default is unchanged.
 ```
 
 ## Output
 
 The default output prints one line per run with the run ID, lease ID, lease slug,
-state, phase, exit code, duration, start time, an optional resource summary, and
-the executed command:
+state, phase, exit code, duration, start time, and the workload category:
 
 ```text
-run_a1b2c3d4 cbx_0a1b2c3d4e5f swift-crab succeeded phase=command.finished exit=0 duration=42.1s started=2026-05-29T10:15:04Z resources=load=0.42 mem=38% disk=12% command=npm test
+run_a1b2c3d4 cbx_0a1b2c3d4e5f swift-crab succeeded phase=command.finished exit=0 duration=42.1s started=2026-05-29T10:15:04Z command=test
 ```
 
 Missing values render as `-` (for example a still-running run has no exit code).
 Local rows show `status` and `error` separately from the recording lifecycle
 `state`. An acquisition failure before a run result exists has `status=failed`
 and `exit=-`; JSON omits the unavailable `exitCode` rather than reporting zero.
-The `resources=…` segment appears only when a coordinator-backed Linux run
-captured [telemetry](../features/history-logs.md). `--json` emits the full run
-records, including the start/end telemetry snapshots, JUnit result summaries, and
-classification fields (`blockedStage`, `retryLikely`) when present.
+Owners and organization administrators can see operational fields including
+run ownership, workload category, timing, and command digest. Shared readers
+see workload summaries. Repository and checkout details require audited
+administrator access. The run owner can explicitly grant access
+to scrubbed logs and JUnit results. An organization administrator can request
+resource samples through the reason-audited per-run diagnostic route.
 
 Use a run ID from this list with [`logs`](logs.md), [`events`](events.md), or
 [`attach`](attach.md) to inspect a specific run.

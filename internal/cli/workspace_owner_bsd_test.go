@@ -270,8 +270,8 @@ func TestRunFunctionalPreflightContinuation(t *testing.T) {
 			if readErr != nil || local.RunStatus != wantStatus || local.ErrorKind != wantKind || local.ExitCode == nil || *local.ExitCode != wantCode || (blocked && local.CommandMs != 0) {
 				t.Errorf("local observation=%+v err=%v want=%s/%s/%d", local, readErr, wantStatus, wantKind, wantCode)
 			}
-			if err != nil && !strings.Contains(local.Diagnostic, err.Error()) {
-				t.Errorf("local observation lost cause: %q, want %v", local.Diagnostic, err)
+			if local.Diagnostic != "" {
+				t.Errorf("local history persisted a free-form diagnostic: %q", local.Diagnostic)
 			}
 			if tc.lostAck {
 				select {

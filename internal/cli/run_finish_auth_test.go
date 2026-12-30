@@ -54,7 +54,7 @@ func TestRunRecorderFinishRefreshesExpiringToken(t *testing.T) {
 			posts, commits, reads := 0, 0, 0
 			revoked := false
 			var pendingBefore, posted []byte
-			run := CoordinatorRun{ID: "run_123", Owner: "alice@example.com", Org: "example-org", Command: []string{"false"}, State: "running", Phase: "starting", StartedAt: receipt.StartedAt}
+			run := CoordinatorRun{ID: "run_123", Owner: "alice@example.com", Org: "example-org", Command: []string{"command"}, CommandSHA256: receipt.CommandSHA256, State: "running", Phase: "starting", StartedAt: receipt.StartedAt}
 			var server *httptest.Server
 			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				mu.Lock()
@@ -150,7 +150,7 @@ func TestRunRecorderFinishRefreshesExpiringToken(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client(), TokenCommand: helper}, requestedRunID: run.ID, command: run.Command, stderr: io.Discard}
+			rec := &runRecorder{coord: &CoordinatorClient{BaseURL: server.URL, Client: server.Client(), TokenCommand: helper}, requestedRunID: run.ID, command: []string{"false"}, stderr: io.Discard}
 			if err := rec.createRun(context.Background(), "", Config{Provider: "aws"}); err != nil {
 				t.Fatal(err)
 			}

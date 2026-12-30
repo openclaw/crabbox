@@ -49,6 +49,19 @@ func TestRunEvidenceOmissionPreservesOriginalDigest(t *testing.T) {
 	}
 }
 
+func TestArtifactEvidenceRunIDGrammar(t *testing.T) {
+	for _, id := range []string{"run_0123456789ab", "run_0123456789abcdef0123456789abcdef"} {
+		if !validArtifactEvidenceRunID(id) {
+			t.Fatal(id)
+		}
+	}
+	for _, id := range []string{"run_missing", "run_0123456789ab/other", "run_0123456789ab?token=x"} {
+		if validArtifactEvidenceRunID(id) {
+			t.Fatal(id)
+		}
+	}
+}
+
 func TestRunEvidenceFoldedHeaderAndForwardedValue(t *testing.T) {
 	var dst bytes.Buffer
 	w := newRunEvidenceWriter(&dst, runEnvironmentSecrets(map[string]string{"CUSTOM_OPTION": "synthetic-opaque"}))
@@ -82,6 +95,14 @@ func TestRunEvidenceStructuredValues(t *testing.T) {
 		if !strings.Contains(got, safe) {
 			t.Fatalf("lost %q", safe)
 		}
+	}
+}
+
+func TestRecordedProofRequiresAuthorizedHistoryRead(t *testing.T) {
+	id := "run_0123456789ab"
+	proof, err := renderRunProof(proofRenderInput{HistorySource: "coordinator", RunID: id, Command: "synthetic-argument", LogExcerpt: "sample-output", ActionsURL: "https://example.test/private"})
+	if err != nil || !strings.Contains(proof, id) || strings.Contains(proof, "private") || strings.Contains(proof, "sample-output") || strings.Contains(proof, "synthetic-argument") {
+		t.Fatal("unexpected history proof")
 	}
 }
 

@@ -6,14 +6,15 @@ signature and exact coordinator-observable bindings before printing JSON.
 
 ```sh
 crabbox receipt run_a1b2c3d4
+crabbox receipt run_a1b2c3d4 --signature-only
 crabbox receipt run_a1b2c3d4 --expected-signer sha256:<64-hex-digits>
 ```
 
-Verification covers the run ID, lease ID, slug, provider, raw command digest,
+Verification covers the run ID, lease ID and alias binding, provider, raw command digest,
 final exit code, sync and command duration, coordinator start timestamp,
 client-observed end timestamp, retained log hash, truncation state, public key,
 and signer fingerprint. For an untruncated log it also independently checks the
-full stream hash.
+full stream hash. Use `--signature-only` to check the signed fields against the operational record after log expiry or eviction. This mode skips the independent hash of the retained bytes. Recovery always requires full verification.
 
 The receipt's command end timestamp is client-observed. Verification rejects an
 end before the coordinator start or more than 30 seconds after the
@@ -23,15 +24,15 @@ backdate its own signed timestamp.
 The retained log is canonical UTF-8 text: each malformed output byte becomes
 U+FFFD, and the byte-bounded tail starts only at a complete codepoint. Its
 `retained_log_sha256` hashes exactly the text sent to and stored by the
-coordinator. Valid UTF-8 within the cap is unchanged.
+coordinator. Scrubbing can change valid UTF-8 within the cap.
 
-`log_truncated: true` means this text is not byte-complete: bytes were dropped
+`log_truncated: true` means this text is not byte-complete: bytes were redacted, dropped
 at the tail cap, lost through UTF-8 normalization, or routed exclusively to
 local captures. The receipt's `log_sha256` still hashes the full **raw** stream,
 not normalized text. The coordinator cannot independently recompute that raw
 hash from an incomplete representation, but always verifies the retained-text
 hash and signature. When `log_truncated: false`, it also independently checks
-the full-stream hash. This uses the existing schema v2 fields and checks.
+the full-stream hash.
 
 If the run has no committed receipt, the command exits without inferring
 success or failure from logs, events, or lease state. The execution evidence
@@ -50,7 +51,14 @@ through a trusted channel or pinned by an orchestration campaign.
 
 ## Stored JSON contract
 
-The coordinator stores the signed schema v2 object on the terminal run record.
+The coordinator stores the signed schema v3 object on the terminal run record.
+For v2 it verifies the original signed command and log bindings at ingestion.
+A normal read reports that the historical receipt is withheld. With a pending
+v2 finish, recovery checks the locally held bytes, replays the pinned finish,
+and matches the digest of its signature against the coordinator's stored
+digest before returning the original. A standalone v2 receipt can be
+verified offline with `crabbox verify`.
+
 The serialized receipt is limited to 16 KiB. Text fields are limited to 4 KiB;
 `lease_id` and `slug` are limited to 256 bytes. Unknown fields, invalid types,
 and unverifiable signatures are rejected before the terminal transaction.
@@ -72,7 +80,7 @@ submission or readback cannot be confirmed, the returned error includes the
 exact file path, original signer fingerprint, and finish-request digest. These
 pins stay with the failure diagnostic rather than adding progress output after
 the final timing JSON. A normal confirmed finish removes its pending file. An
-ambiguous or conflicting finish keeps it; import never deletes the supplied
+ambiguous or conflicting finish keeps its outbox file until expiry; import never deletes the supplied
 original. If local cleanup fails after a confirmed commit, the original task
 outcome stays committed and a cleanup warning is printed. A removal failure
 leaves the exact pending file intact; a directory-sync failure means removal
@@ -91,9 +99,9 @@ crabbox receipt run_a1b2c3d4 \
 ```
 
 Obtain both pins from the original trusted run, not an untrusted imported file.
-The self-signed receipt authenticates its schema v2 fields, **not** arbitrary
-finish metadata such as parsed test results or telemetry. The separately pinned
-request digest binds those fields and the exact original HTTP bytes. The
+The receipt signature covers the terminal fields listed above. The separately
+pinned request digest binds the exact original HTTP bytes, including parsed
+test results and telemetry. The
 versioned outbox wraps those bytes as base64 with their digest and original
 coordinator, run, owner, and organization. A bare receipt is not a finish file.
 
@@ -105,8 +113,7 @@ bounded retries. It does not reuse an expired admission token or switch to a
 later coordinator/helper. An administrator with a different owner or organization
 is refused too. Static credentials keep their original admission binding.
 Refresh or identity-check failures leave the signed original pending for recovery;
-credentials are never stored in the pending file. This does not change the
-schema-1 envelope or schema-2 signed receipt format.
+credentials are never stored in the pending file. New outbox entries carry v3 receipts and expire after 30 days, or after 24 hours on success and 7 days on failure if they include diagnostic telemetry. Existing v2 originals can be explicitly recovered with both pins. Their signed bytes are preserved.
 
 Recovery checks the private regular file, schema, digest, signature, retained
 log, run identity and original command/timing bindings before submission. It

@@ -99,7 +99,7 @@ func (a App) artifactsCollect(ctx context.Context, args []string) error {
 	provider := registerProviderSelectionFlag(fs, defaults, "provider: hetzner, aws, or ssh")
 	id := fs.String("id", "", "lease id or slug")
 	output := fs.String("output", "", "artifact bundle directory")
-	runID := fs.String("run", "", "optional run id whose retained logs should be copied")
+	runID := fs.String("run", "", "optional run ID for authenticated evidence references")
 	all := fs.Bool("all", false, "collect screenshot, video, GIF, doctor/status, logs, and metadata")
 	screenshot := fs.Bool("screenshot", true, "capture desktop screenshot")
 	video := fs.Bool("video", false, "record desktop video")
@@ -212,7 +212,21 @@ func (a App) artifactsCollect(ctx context.Context, args []string) error {
 		return a.finishArtifactCollectFailure(&result, *jsonOut, err, warning)
 	}
 
-	if *metadata {
+	if strings.TrimSpace(*runID) != "" {
+		// The binding is the durable metadata for this collection. Fetching
+		// lease diagnostic files would create separate unaudited copies.
+		result.Metadata.Slug = ""
+		runLogChildEnvDenylist := appendUniqueStrings(
+			externalDesktopChildEnvDenylist(defaults, defaults.TargetOS),
+			target.ChildEnvDenylist...,
+		)
+		bindingPath, err := collectArtifactRunReference(ctx, cfg, runLogChildEnvDenylist, strings.TrimSpace(*runID), leaseID, dir)
+		if err != nil {
+			return fail(err, artifactWarning{Problem: rescueArtifactCaptureFailed, Detail: err.Error(), Rescue: []string{"crabbox logs " + strings.TrimSpace(*runID)}})
+		}
+		addFile("run-reference", bindingPath)
+	}
+	if *metadata && result.Metadata.RunID == "" {
 		path := filepath.Join(dir, "metadata.json")
 		if err := writeJSONFile(path, result.Metadata); err != nil {
 			return err
@@ -237,7 +251,7 @@ func (a App) artifactsCollect(ctx context.Context, args []string) error {
 		}
 		addFile("screenshot", path)
 	}
-	if *doctor {
+	if *doctor && result.Metadata.RunID == "" {
 		path := filepath.Join(dir, "doctor.txt")
 		out, err := runSSHOutput(ctx, target, desktopDoctorRemoteCommand(target))
 		if err != nil {
@@ -253,29 +267,14 @@ func (a App) artifactsCollect(ctx context.Context, args []string) error {
 		}
 		addFile("doctor", path)
 	}
-	if *webvncStatus {
+	if *webvncStatus && result.Metadata.RunID == "" {
 		if path, ok, err := a.writeArtifactWebVNCStatus(ctx, cfg, target, leaseID, dir, &result.Warnings); err != nil {
 			return err
 		} else if ok {
 			addFile("webvnc-status", path)
 		}
 	}
-	if strings.TrimSpace(*runID) != "" {
-		runLogChildEnvDenylist := appendUniqueStrings(
-			externalDesktopChildEnvDenylist(defaults, defaults.TargetOS),
-			target.ChildEnvDenylist...,
-		)
-		logPath, runPath, err := writeArtifactRunLogs(ctx, cfg, runLogChildEnvDenylist, strings.TrimSpace(*runID), dir)
-		if err != nil {
-			return fail(err, artifactWarning{
-				Problem: rescueArtifactCaptureFailed,
-				Detail:  err.Error(),
-				Rescue:  []string{"crabbox logs " + strings.TrimSpace(*runID)},
-			})
-		}
-		addFile("logs", logPath)
-		addFile("run", runPath)
-	}
+
 	if *video {
 		if target.TargetOS != targetLinux && !isWindowsNativeTarget(target) {
 			err := Exit(2, "artifacts collect --video currently requires target=linux with ffmpeg/x11grab or native Windows desktop capture")
@@ -614,6 +613,15 @@ func (a App) publishArtifactDirectory(ctx context.Context, opts artifactPublishO
 	if err != nil {
 		return nil, "", "", err
 	}
+	if binding, bound, err := artifactRunBinding(bundleRoot, files); err != nil {
+		return nil, "", "", err
+	} else if bound {
+		published, markdown, manifest, err := publishRunEvidenceReferences(ctx, bundleRoot, coord, opts, binding)
+		if err == nil && len(files) > 1 && a.Stderr != nil {
+			fmt.Fprintf(a.Stderr, "%d additional bundle files remain local\n", len(files)-1)
+		}
+		return published, markdown, manifest, err
+	}
 	if len(files) == 0 {
 		return nil, "", "", Exit(2, "artifact directory has no files: %s", opts.Directory)
 	}
@@ -812,32 +820,35 @@ func printArtifactWarning(w io.Writer, warning artifactWarning) {
 	printRescueWithFallback(w, warning.Problem, warning.Detail, warning.Fallback, warning.Rescue...)
 }
 
-func writeArtifactRunLogs(ctx context.Context, cfg Config, childEnvDenylist []string, runID, dir string) (string, string, error) {
+func collectArtifactRunReference(ctx context.Context, cfg Config, childEnvDenylist []string, runID, leaseID, dir string) (string, error) {
 	coord, configured, err := newCoordinatorClient(cfg)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if !configured {
-		return "", "", Exit(2, "command requires a configured coordinator")
+		return "", Exit(2, "command requires a configured coordinator")
 	}
 	coord.ChildEnvDenylist = appendUniqueStrings(coord.ChildEnvDenylist, childEnvDenylist...)
-	logText, err := coord.RunLogs(ctx, runID)
+	binding := runArtifactBinding{RunID: runID, LeaseID: leaseID, Coordinator: coordinatorHistoryReference(coord.BaseURL)}
+	if !validArtifactEvidenceRunID(runID) || !IsCanonicalLeaseID(leaseID) || binding.Coordinator == "" {
+		return "", Exit(2, "invalid run evidence binding")
+	}
+	path := filepath.Join(dir, runArtifactBindingFile)
+	// A partial collection must still be recognized by every publication path.
+	if err = writePrivateArtifactJSONFile(path, binding); err != nil {
+		return "", err
+	}
+	view, err := fetchRunArtifact(ctx, coord, binding, "json")
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	run, err := coord.Run(ctx, runID)
+	log, err := fetchRunArtifact(ctx, coord, binding, "log")
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	logPath := filepath.Join(dir, "logs.txt")
-	runPath := filepath.Join(dir, "run.json")
-	if err := writePrivateRunOutputFile(logPath, []byte(logText)); err != nil {
-		return "", "", Exit(2, "write logs artifact: %v", err)
-	}
-	if err := writePrivateArtifactJSONFile(runPath, run); err != nil {
-		return "", "", err
-	}
-	return logPath, runPath, nil
+	binding.RunSHA256 = sha256Digest(view)
+	binding.LogSHA256 = sha256Digest(log)
+	return path, writePrivateArtifactJSONFile(path, binding)
 }
 
 func captureDesktopVideo(ctx context.Context, target SSHTarget, outputPath string, duration time.Duration, fps float64) error {

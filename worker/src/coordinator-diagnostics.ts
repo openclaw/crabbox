@@ -5,8 +5,23 @@ export function coordinatorErrorMessage(env: Env, error: unknown): string {
   return errorMessage(error, coordinatorDiagnosticSecrets(env));
 }
 
-export function coordinatorDiagnosticText(env: Env, value: string): string {
-  return redactDiagnosticSecrets(value, coordinatorDiagnosticSecrets(env));
+export function coordinatorDiagnosticText(env: Env, value: string, request?: Request): string {
+  const secrets = coordinatorDiagnosticSecrets(env);
+  if (request) {
+    for (const header of ["cf-access-client-secret", "cf-access-token", "cf-access-jwt-assertion"])
+      secrets.push(request.headers.get(header) ?? undefined);
+    const authorization = request.headers.get("authorization");
+    if (authorization) secrets.push(authorization, authorization.replace(/^\S+\s+/, ""));
+    for (const cookie of request.headers.get("cookie")?.split(";") ?? []) {
+      const equals = cookie.indexOf("=");
+      if (equals >= 0) secrets.push(cookie.slice(equals + 1).trim());
+    }
+  }
+  // Stream events can contain one complete line of a multiline credential.
+  const lines = secrets.flatMap((secret) =>
+    secret && /[\r\n]/.test(secret) ? secret.split(/[\r\n]+/) : [],
+  );
+  return redactDiagnosticSecrets(value, [...secrets, ...lines]);
 }
 
 function coordinatorDiagnosticSecrets(env: Env): Array<string | undefined> {
