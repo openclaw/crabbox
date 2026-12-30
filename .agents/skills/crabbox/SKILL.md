@@ -32,9 +32,10 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
   provider/capability matrix; provider docs can lag the compiled binary.
 - Use `crabbox doctor` for live readiness checks and `crabbox config show` to
   inspect merged config without printing secrets.
-- Prefer local targeted tests for tight edit loops. Move to Crabbox for broad
-  suites, package-heavy checks, Docker/E2E/live-provider proof, cross-OS proof,
-  UI proof, or commands that bog down the local machine.
+- Follow the consuming repository's proof policy for local tests, PR CI,
+  remote execution, and provider changes. Establish source trust before running
+  repository automation. For untrusted source, use an approved isolated route
+  that keeps credentials out of the workload.
 
 ## Auth And Config
 
@@ -158,7 +159,6 @@ forcing huge uploads.
 ```sh
 crabbox sync-plan
 crabbox run --debug --timing-json -- pnpm test
-crabbox run --full-resync -- pnpm test
 ```
 
 Use fresh PR checkout when local dependency churn or dirty sync would confuse
@@ -174,9 +174,10 @@ the current GitHub origin. Non-GitHub hosts are rejected. Fresh PR checkout is
 an SSH-run sync feature; delegated providers reject it. Native Windows SSH
 targets are supported.
 
-When a warm lease smells stale, prefer `--full-resync` (alias `--fresh-sync`) to
-reset the remote workdir, skip the sync fingerprint fast path, reseed Git when
-possible, and upload the checkout from scratch.
+For stale files on a compatible SSH lease you own, inspect `crabbox sync-plan`
+before using `--full-resync` (alias `--fresh-sync`). It resets the remote workdir,
+reseeds Git when possible, and uploads the checkout from scratch. Verify the
+execution checkout and dependency inputs before accepting the result as proof.
 
 ## Scripts, Shells, And Windows Targets
 
@@ -471,8 +472,7 @@ crabbox stop <lease>
   list the provider, then rebuild or install a current binary.
 - Bad local config: compare `crabbox config show`, pass `--provider ...`
   explicitly, and run `crabbox doctor`.
-- Sync surprise: run `crabbox sync-plan`, add excludes, then retry with
-  `--debug --timing-json` or `--full-resync`.
+- Sync surprise: inspect `crabbox sync-plan` and retry with `--debug --timing-json`.
 - Raw box missing Node/pnpm/Docker: use `--preflight`; hydrate first if the
   repo has an Actions workflow, or include setup in the command/script.
 - Command failed: keep the `run_...` handle, inspect `results`, then rerun the
