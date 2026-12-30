@@ -365,6 +365,7 @@ func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseCl
 	if !tenkiSessionReady(session) {
 		return core.LeaseTarget{}, core.Exit(4, "fixed Tenki session %s is no longer ready", session.ID)
 	}
+	createTenkiDefaultWorkRoot(ctx, cfg, target)
 	return core.LeaseTarget{LeaseID: claim.LeaseID, Server: b.fixedServer(claim, session), SSH: target}, nil
 }
 
