@@ -1,5 +1,6 @@
 import type { LeaseConfig } from "./config";
 import { githubAccountID } from "./github-membership";
+import { envList, uniqueTrimmedStrings } from "./shared-helpers";
 import type { Env, LeaseRequest, Provider } from "./types";
 
 type GPUAllowlistEnv = Pick<Env, "CRABBOX_GPU_ALLOWED_OWNERS">;
@@ -19,13 +20,6 @@ const ovhGPUPattern =
   /^(?:t1|t2|l4|l40s|a10|a100|h100|h200|b200|v100|rtx[0-9a-z]*)(?:-[a-z0-9]+)*$/;
 const genericGPUTokenPattern = /(?:^|[-_./])gpu(?:$|[-_./])/;
 const hetznerGPUPattern = /(?:^|[-_./])gex[0-9]+(?:$|[-_./])/;
-
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
 
 /**
  * Classifies cloud instance types and flavors backed by GPUs or AI accelerators.
@@ -66,14 +60,9 @@ export function collectRequestedGPUServerTypes(
     ...(input?.awsInstanceTypes ?? []),
     ...extraCandidates,
   ];
-  const matched = new Set<string>();
-  for (const raw of candidates) {
-    const trimmed = raw.trim();
-    if (trimmed && isGPUServerType(config.provider, trimmed)) {
-      matched.add(trimmed);
-    }
-  }
-  return [...matched];
+  return uniqueTrimmedStrings(candidates).filter((value) =>
+    isGPUServerType(config.provider, value),
+  );
 }
 
 /**
