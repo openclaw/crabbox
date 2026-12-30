@@ -7,6 +7,7 @@ import {
 } from "./lease-policy-overrides.mjs";
 import { MISSING_ORG_KEY, orgLabelFromKey } from "./org-identity";
 import { normalizeOSImage, osImageSpec } from "./os-image";
+import { uniqueStrings } from "./shared-helpers";
 import type {
   Env,
   CapacityRequirements,
@@ -926,10 +927,6 @@ function normalizeExposedPorts(values: string[]): string[] {
     throw new Error(`exposedPorts accepts at most ${maxExposedPortsPerLease} distinct ports`);
   }
   return [...seen].toSorted((left, right) => left - right).map((port) => String(port));
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.filter(Boolean))];
 }
 
 export function serverTypeForClass(machineClass: string): string {

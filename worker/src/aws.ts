@@ -61,6 +61,7 @@ import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
 import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
+import { splitCommaList, uniqueTrimmedStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   AWSCredentialProvider,
@@ -1184,7 +1185,7 @@ export class EC2SpotClient {
   private async describeInstanceTypes(
     instanceTypes: string[],
   ): Promise<Map<string, AWSInstanceTypeInfo>> {
-    const requested = uniqueStrings(instanceTypes);
+    const requested = uniqueTrimmedStrings(instanceTypes);
     if (requested.length === 0) return new Map();
     const params = Object.fromEntries(
       requested.map((instanceType, index) => [`InstanceType.${index + 1}`, instanceType]),
@@ -2791,7 +2792,7 @@ export class EC2SpotClient {
     const snapshotIDs =
       knownSnapshotIDs === undefined
         ? ((await this.getImage(imageID)).snapshots ?? [])
-        : uniqueStrings(knownSnapshotIDs);
+        : uniqueTrimmedStrings(knownSnapshotIDs);
     await this.ec2("DeregisterImage", { ImageId: imageID }).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       if (!message.includes("InvalidAMIID.NotFound")) {
@@ -2838,8 +2839,8 @@ export class EC2SpotClient {
     snapshotIDs: string[],
     availabilityZones: string[],
   ): Promise<ProviderFastSnapshotRestore[]> {
-    const snapshots = uniqueStrings(snapshotIDs);
-    const zones = uniqueStrings(availabilityZones);
+    const snapshots = uniqueTrimmedStrings(snapshotIDs);
+    const zones = uniqueTrimmedStrings(availabilityZones);
     if (snapshots.length === 0 || zones.length === 0) {
       return [];
     }
@@ -2885,8 +2886,8 @@ export class EC2SpotClient {
     if (this.env.CRABBOX_AWS_QUALIFICATION_TRANSPORT) {
       return [];
     }
-    const snapshots = uniqueStrings(snapshotIDs);
-    const zones = uniqueStrings(availabilityZones);
+    const snapshots = uniqueTrimmedStrings(snapshotIDs);
+    const zones = uniqueTrimmedStrings(availabilityZones);
     if (snapshots.length === 0) {
       return [];
     }
@@ -4407,14 +4408,14 @@ function awsSSHCIDRs(
       "AWS SSH source CIDR is required; set CRABBOX_AWS_SSH_CIDRS or use Cloudflare request IP forwarding",
     );
   }
-  return uniqueStrings(cidrs); // Access snapshots can already contain global CIDRs.
+  return uniqueTrimmedStrings(cidrs); // Access snapshots can already contain global CIDRs.
 }
 
 function instanceToMachine(input: unknown): ProviderMachine {
   const instance = record(input);
   const metadataOptions = record(instance["metadataOptions"]);
   const metadataHopLimit = finiteNumber(metadataOptions["httpPutResponseHopLimit"]);
-  const ipv6Addresses = uniqueStrings([
+  const ipv6Addresses = uniqueTrimmedStrings([
     asString(instance["ipv6Address"]),
     ...items(record(instance["networkInterfaceSet"])["item"]).flatMap((networkInterface) =>
       items(record(record(networkInterface)["ipv6AddressesSet"])["item"]).map((address) =>
@@ -4876,7 +4877,7 @@ export function awsLaunchCandidates(
   const nested = awsLinuxNestedVirtualization(config);
   const configuredInstanceTypes = config.awsInstanceTypes ?? [];
   if (configuredInstanceTypes.length > 0) {
-    return uniqueStrings(configuredInstanceTypes);
+    return uniqueTrimmedStrings(configuredInstanceTypes);
   }
   if (config.serverTypeExplicit) {
     return [config.serverType];
@@ -4957,7 +4958,7 @@ export function awsRegionCandidates(
 }
 
 function validAWSRegionCandidates(values: string[]): string[] {
-  return uniqueStrings(values.map(sanitizeAWSRegion).filter(Boolean));
+  return uniqueTrimmedStrings(values.map(sanitizeAWSRegion).filter(Boolean));
 }
 
 export function awsAvailabilityZoneForRegion(
@@ -4966,7 +4967,7 @@ export function awsAvailabilityZoneForRegion(
   region: string,
 ): string {
   return (
-    uniqueStrings([
+    uniqueTrimmedStrings([
       ...config.capacityAvailabilityZones,
       ...splitCommaList(env.CRABBOX_CAPACITY_AVAILABILITY_ZONES ?? ""),
     ]).find((zone) => zone.startsWith(region)) ?? ""
@@ -5162,7 +5163,7 @@ function awsCapacityReadinessMarkets(config: AWSCapacityReadinessConfig): string
   if (config.capacityMarket === "spot" && config.capacityFallback.startsWith("on-demand")) {
     markets.push("on-demand");
   }
-  return uniqueStrings(markets);
+  return uniqueTrimmedStrings(markets);
 }
 
 function awsCapacityReadinessMessage(prefix: string, details: Record<string, string>): string {
@@ -5213,26 +5214,6 @@ function awsRecommendedClassForQuota(
     const needed = vcpus.get(serverType);
     return needed !== undefined && needed > 0 && needed <= limitVCPUs;
   });
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const value of values) {
-    const normalized = value.trim();
-    if (normalized && !seen.has(normalized)) {
-      seen.add(normalized);
-      out.push(normalized);
-    }
-  }
-  return out;
-}
-
-function splitCommaList(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
 }
 
 function shellQuote(value: string): string {

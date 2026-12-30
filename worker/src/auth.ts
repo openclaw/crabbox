@@ -9,6 +9,7 @@ import {
 } from "./github-membership";
 import { GitHubTransientError } from "./github-request";
 import { bearerToken } from "./http";
+import { envList } from "./shared-helpers";
 import { timingSafeEqual } from "./timing-safe";
 import type { Env } from "./types";
 
@@ -214,13 +215,6 @@ function authContextForPayload(
       expiresAt,
     },
   };
-}
-
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
 }
 
 export function requestWithAuthContext(request: Request, auth: AuthContext): Request {

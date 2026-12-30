@@ -36,6 +36,7 @@ import {
   ProvisioningAttemptsError,
   type ReserveCandidate,
 } from "./provisioning-attempts";
+import { splitCommaList, uniqueStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   Env,
@@ -5138,17 +5139,6 @@ export function conciseAzureProvisioningMessage(message: string): string {
   const parsed = parseAzureStatusMessage(message);
   const raw = parsed || message;
   return raw.split(/\n|\. /, 1)[0]?.trim() || raw.trim();
-}
-
-function splitCommaList(value: string): string[] {
-  return value
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.filter(Boolean))];
 }
 
 function parseAzureStatusMessage(message: string): string {

@@ -22,6 +22,7 @@ import {
 } from "./aws-qualification-contract";
 import { requireAWSRegion } from "./aws-region";
 import { sha256Hex } from "./encoding";
+import { sleep } from "./shared-helpers";
 import type { AWSCredentials } from "./types";
 
 const ec2Version = "2016-11-15";
@@ -3247,8 +3248,4 @@ function isRetryableReconciliationError(error: unknown): boolean {
     message.includes("could not be verified") ||
     message.includes("verification failed: http 5")
   );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
