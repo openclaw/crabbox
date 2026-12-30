@@ -2,6 +2,7 @@ package tenki
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,13 +57,20 @@ func TestTenkiConnectCreatesOnlyTheDefaultWorkRoot(t *testing.T) {
 					t.Fatalf("acquire sent %q, want %d commands", *commands, tc.want)
 				}
 				*commands = nil
-				if _, err := b.Resolve(context.Background(), core.ResolveRequest{ID: lease.LeaseID, StatusOnly: true, ReadyProbe: true}); err != nil {
-					t.Fatal(err)
+				for _, readOnly := range []core.ResolveRequest{
+					{ID: lease.LeaseID, StatusOnly: true, ReadyProbe: true},
+					{ID: lease.LeaseID}, // doctor
+					{ID: lease.LeaseID, Prepare: true},
+					{ID: lease.LeaseID, Repo: req.Repo}, // ssh
+				} {
+					if _, err := b.Resolve(context.Background(), readOnly); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if len(*commands) != 0 {
-					t.Fatalf("status sent %q", *commands)
+					t.Fatalf("requests that need no workspace sent %q", *commands)
 				}
-				if _, err := b.Resolve(context.Background(), core.ResolveRequest{ID: lease.LeaseID, Repo: req.Repo}); err != nil {
+				if _, err := b.Resolve(context.Background(), core.ResolveRequest{ID: lease.LeaseID, Repo: req.Repo, Prepare: true}); err != nil {
 					t.Fatal(err)
 				}
 				if len(*commands) != tc.want {
@@ -93,7 +101,7 @@ func TestTenkiRejectedReuseDoesNotChangeTheGuest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolve := core.ResolveRequest{ID: lease.LeaseID, Repo: req.Repo}
+			resolve := core.ResolveRequest{ID: lease.LeaseID, Repo: req.Repo, Prepare: true}
 			breakLease(f, &resolve)
 			commands := recordTenkiSSH(t)
 			if _, err := b.Resolve(context.Background(), resolve); err == nil {
@@ -143,7 +151,11 @@ func TestTenkiCreateWorkRootCommand(t *testing.T) {
 			bin := t.TempDir()
 			script := "#!/bin/sh\nexit 1\n"
 			if tc.sudo {
-				script = "#!/bin/sh\n[ \"$1\" = -n ] && shift\nchmod 755 " + core.ShellQuote(home) + "\nexec \"$@\"\n"
+				script = "#!/bin/sh\n[ \"$1\" = -n ] && shift\nchmod 755 " + core.ShellQuote(home) + "\numask 077\nPATH=" + core.ShellQuote(bin) + ":$PATH exec \"$@\"\n"
+			}
+			chown := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + core.ShellQuote(filepath.Join(bin, "owner")) + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "chown"), []byte(chown), 0o755); err != nil {
+				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
@@ -162,6 +174,21 @@ func TestTenkiCreateWorkRootCommand(t *testing.T) {
 			}
 			if tc.exists && info.Mode().Perm() != 0o710 {
 				t.Fatalf("mode changed to %v", info.Mode().Perm())
+			}
+			owner, err := os.ReadFile(filepath.Join(bin, "owner"))
+			if created := tc.sudo && !tc.exists; !created {
+				if err == nil {
+					t.Fatalf("changed the owner: %q", owner)
+				}
+				return
+			}
+			if want := fmt.Sprintf("%d:%d\n%s\n", os.Getuid(), os.Getgid(), root); string(owner) != want {
+				t.Fatalf("chown got %q, want %q", owner, want)
+			}
+			for _, dir := range []string{filepath.Dir(root), root} {
+				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
+					t.Fatalf("%s: %v, %v", dir, info, err)
+				}
 			}
 		})
 	}

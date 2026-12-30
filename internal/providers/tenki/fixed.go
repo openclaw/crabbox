@@ -145,7 +145,7 @@ func (b *tenkiBackend) acquireFixed(ctx context.Context, req core.AcquireRequest
 		if err := tx.Bind(binding); err != nil {
 			return core.LeaseTarget{}, err
 		}
-		return b.prepareFixedLease(ctx, *tx.Claim, session)
+		return b.prepareFixedLease(ctx, *tx.Claim, session, true)
 	}})
 	return core.CompleteFixedAcquisition(lease, err, req)
 }
@@ -324,7 +324,7 @@ func (b *tenkiBackend) fixedServer(claim core.LeaseClaim, session tenkiSession) 
 	return server
 }
 
-func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseClaim, session tenkiSession) (core.LeaseTarget, error) {
+func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseClaim, session tenkiSession, needsWorkspace bool) (core.LeaseTarget, error) {
 	validate := func(session tenkiSession) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -365,7 +365,9 @@ func (b *tenkiBackend) prepareFixedLease(ctx context.Context, claim core.LeaseCl
 	if !tenkiSessionReady(session) {
 		return core.LeaseTarget{}, core.Exit(4, "fixed Tenki session %s is no longer ready", session.ID)
 	}
-	createTenkiDefaultWorkRoot(ctx, cfg, target)
+	if needsWorkspace {
+		createTenkiDefaultWorkRoot(ctx, cfg, target)
+	}
 	return core.LeaseTarget{LeaseID: claim.LeaseID, Server: b.fixedServer(claim, session), SSH: target}, nil
 }
 
@@ -408,7 +410,7 @@ func (b *tenkiBackend) resolveFixed(ctx context.Context, req core.ResolveRequest
 		if err := b.bindFixedSession(claim, session, persist); err != nil {
 			return core.LeaseTarget{}, err
 		}
-		return b.prepareFixedLease(ctx, *claim, session)
+		return b.prepareFixedLease(ctx, *claim, session, req.Prepare && req.Repo.Root != "")
 	}, func(ctx context.Context, claim core.LeaseClaim) (core.LeaseTarget, error) {
 		session, err := b.resolveFixedSession(ctx, claim)
 		if err != nil {
