@@ -144,6 +144,15 @@ by coordinator config:
   when GitHub revalidation fails. Token expiry and configured user revocation are
   still checked on every request. Regional eviction, different regions, or
   simultaneous cold misses can cause additional GitHub checks.
+- `CRABBOX_GPU_ALLOWED_OWNERS` restricts brokered GPU and AI accelerator lease
+  requests (AWS `p*`/`g*`/`gr*`/`inf*`/`trn*`/`dl*`, Azure `NC`/`ND`/`NG`/`NV`,
+  GCP `a2`/`a3`/`a4`/`a4x`/`g2`/`g4`, OVH GPU flavors, Hetzner `gex*`, and any
+  flavor containing a `gpu` segment) to comma-separated immutable
+  `github:<numeric-id>` owners; an optional `owner:` prefix is accepted. Admin
+  role and bearer tokens do not bypass this allowlist. Unset, empty, invalid,
+  or mutable selectors fail GPU allocations closed with HTTP 403 while leaving
+  non-GPU leases unchanged. Direct CLI providers that bypass the coordinator
+  remain governed by the caller's own cloud credentials.
 - `CRABBOX_GITHUB_REVOKED_USERS` immediately rejects comma-separated immutable
   `github:<numeric-id>` owners; an optional `owner:` prefix is accepted. Use this
   for narrow emergency revocation without rotating every token. Email, login,
