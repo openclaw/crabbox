@@ -69774,7 +69774,7 @@ describe("bounded run log storage", () => {
       const { event } = await late.json<{ event: RunEventRecord }>();
       expect(event).toMatchObject({
         seq: 3,
-        type: "chunk",
+        type: "event",
         stream: "stderr",
         message: expired.message,
       });
