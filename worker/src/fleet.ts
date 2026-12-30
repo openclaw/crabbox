@@ -94,7 +94,7 @@ import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
-import { splitCommaList } from "./shared-helpers";
+import { shellQuote, splitCommaList } from "./shared-helpers";
 import { sharedImageQualification, imageQualificationRequired } from "./shared-image-qualification";
 import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
@@ -27194,10 +27194,6 @@ function workspaceTerminalBootstrapCommand(workspace: WorkspaceRecord, lease: Le
     `  exec ${runner}`,
     "fi",
   ].join("\n");
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
 export function boundedSocketReason(value: string): string {

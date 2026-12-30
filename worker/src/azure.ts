@@ -36,7 +36,7 @@ import {
   ProvisioningAttemptsError,
   type ReserveCandidate,
 } from "./provisioning-attempts";
-import { splitCommaList, uniqueStrings } from "./shared-helpers";
+import { shellQuote, splitCommaList, uniqueStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   Env,
@@ -4738,10 +4738,6 @@ function azureReconciliationMachines(
     .toSorted((left, right) => left.cloudID.localeCompare(right.cloudID))
     .map(azureReconciliationMachine)
     .filter((machine): machine is ProviderMachine => Boolean(machine));
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 function azureProviderImage(

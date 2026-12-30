@@ -61,7 +61,7 @@ import { leaseProviderLabels } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
 import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
-import { splitCommaList, uniqueTrimmedStrings } from "./shared-helpers";
+import { positiveFloat, shellQuote, splitCommaList, uniqueTrimmedStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   AWSCredentialProvider,
@@ -5216,21 +5216,12 @@ function awsRecommendedClassForQuota(
   });
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-
 function positiveInt(value: string | undefined): number {
   if (!value) {
     return 0;
   }
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-function positiveFloat(value: string): number | undefined {
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function positiveNumber(value: unknown): number | undefined {
