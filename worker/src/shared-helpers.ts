@@ -20,3 +20,16 @@ export function uniqueTrimmedStrings(values: readonly string[]): string[] {
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+export function positiveFloat(value: string): number | undefined {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export function roundUSD(value: number): number {
+  return Math.round(value * 100) / 100;
+}

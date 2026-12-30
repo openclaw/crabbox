@@ -40,6 +40,7 @@ import {
 import { sshPorts, type LeaseConfig } from "./config";
 import { bytesToBase64 } from "./encoding";
 import { linuxMinimalReadinessBootstrap } from "./linux-readiness.generated";
+import { shellQuote } from "./shared-helpers";
 
 export function awsUserData(config: LeaseConfig): string {
   if (config.target === "windows") {
@@ -959,8 +960,4 @@ ${selectExitNode}    printf '%s\\n' "$ts_ip" > /var/lib/crabbox/tailscale-ipv4
     fi
     chown ${shellQuote(`${sshUser}:${sshUser}`)} /var/lib/crabbox/tailscale-* || true
     chmod 0640 /var/lib/crabbox/tailscale-* || true`;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }

@@ -5,7 +5,7 @@ import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
 import { providerRequestTimeoutMs } from "./provider-deadline";
 import { pricingFallback, type PricingFallback } from "./provider-pricing";
-import { splitCommaList } from "./shared-helpers";
+import { roundUSD, splitCommaList } from "./shared-helpers";
 import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
@@ -777,10 +777,6 @@ function parseTime(value: string, fallback: Date): Date {
 
 export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
-}
-
-function roundUSD(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 function formatUSD(value: number): string {
