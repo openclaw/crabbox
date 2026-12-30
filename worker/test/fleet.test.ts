@@ -69685,6 +69685,7 @@ describe("bounded run log storage", () => {
       const output = {
         id: "a".repeat(32),
         type: "stdout",
+        stream: "stdout",
         phase: "command",
         data: "synthetic event data\n",
         message: "synthetic event message",
@@ -69974,6 +69975,7 @@ describe("bounded run log storage", () => {
         id: incoming,
         owner: "alice@example.com",
         org: "example-org",
+        startedAt: new Date().toISOString(),
       }),
     );
     expect(
