@@ -34,8 +34,9 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
   `command -v crabbox && crabbox --version && crabbox --help | sed -n '1,120p'`.
 - Use `crabbox providers` or `crabbox providers --json` for the current
   provider/capability matrix; provider docs can lag the compiled binary.
-- With trusted inputs, use `crabbox doctor` for live readiness checks and
-  `crabbox config show` to inspect merged config without printing secrets.
+- Use `crabbox config show --json` to inspect merged config offline before
+  establishing trust. Its output redacts secret values.
+- With trusted inputs, use `crabbox doctor` for live readiness checks.
 
 ## Auth And Config
 
