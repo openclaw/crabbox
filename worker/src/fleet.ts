@@ -278,6 +278,7 @@ import {
   type GitHubMembershipEnv,
   type GitHubMembershipIdentity,
 } from "./github-membership";
+import { authorizeGPUAllocation, collectRequestedGPUServerTypes } from "./gpu-policy";
 import {
   HetznerClient,
   HetznerProvisioningError,
@@ -4726,6 +4727,8 @@ export class FleetCoordinator {
         { status: 409 },
       );
     }
+    const gpuRejection = this.gpuAllocationRejection(request, config, input);
+    if (gpuRejection) return gpuRejection;
     if (workspaceID) {
       config = { ...config, awsUseStockImage: config.provider === "aws" };
       if (!workspaceCapability) {
@@ -4936,6 +4939,8 @@ export class FleetCoordinator {
       }
       throw error;
     }
+    const resolvedGPURejection = this.gpuAllocationRejection(request, config);
+    if (resolvedGPURejection) return resolvedGPURejection;
     if (
       createAttempt &&
       !(await this.pendingCreateAttempt(leaseID, createAttempt.token, owner, org))
@@ -21940,6 +21945,25 @@ export class FleetCoordinator {
       );
     }
     return matches[0];
+  }
+
+  private gpuAllocationRejection(
+    request: Request,
+    config: Pick<LeaseConfig, "provider" | "serverType" | "awsInstanceTypes">,
+    input?: Partial<Pick<LeaseRequest, "serverType" | "awsInstanceTypes">>,
+  ): Response | undefined {
+    const gpuServerTypes = collectRequestedGPUServerTypes(config, input);
+    if (gpuServerTypes.length === 0) return undefined;
+    const decision = authorizeGPUAllocation(request, this.env);
+    if (decision.allowed) return undefined;
+    return json(
+      {
+        error: decision.error,
+        message: decision.message,
+        serverTypes: gpuServerTypes,
+      },
+      { status: 403 },
+    );
   }
 
   private async validateHostPin(

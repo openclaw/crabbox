@@ -1370,6 +1370,143 @@ describe("fleet cleanup inspection", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  describe("GPU owner allowlist", () => {
+    const allowedA = "github:10001";
+    const allowedB = "github:10002";
+    const otherAdmin = "github:20001";
+    const nonAdmin = "github:30001";
+    const env = {
+      CRABBOX_GPU_ALLOWED_OWNERS: `${allowedA},${allowedB}`,
+      CRABBOX_GITHUB_ADMIN_OWNERS: otherAdmin,
+    };
+
+    it("restricts AWS GPU leases strictly to allowlisted immutable GitHub owners", async () => {
+      const create = vi.fn<(config: LeaseConfig) => void>();
+      const providers = {
+        aws: fakeProvider(create, { provider: "aws", cloudID: "i-gpu", region: "us-east-1" }),
+      };
+      const fleet = testFleet(new MemoryStorage(), providers, env);
+      const body = {
+        provider: "aws",
+        awsRegion: "us-east-1",
+        serverType: "p5e.48xlarge",
+        serverTypeExplicit: true,
+        sshPublicKey: "ssh-ed25519 test",
+      };
+
+      const deniedCases = [
+        {
+          "x-crabbox-auth": "github",
+          "x-crabbox-owner": otherAdmin,
+          "x-crabbox-admin": "true",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-auth": "github",
+          "x-crabbox-owner": nonAdmin,
+          "x-crabbox-admin": "false",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-auth": "bearer",
+          "x-crabbox-owner": "admin",
+          "x-crabbox-admin": "true",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-org": "example-org",
+        },
+      ];
+      const deniedResponses = await Promise.all(
+        deniedCases.map((headers) => fleet.fetch(request("POST", "/v1/leases", { headers, body }))),
+      );
+      expect(deniedResponses.map((res) => res.status)).toEqual([403, 403, 403, 403]);
+      expect(create).not.toHaveBeenCalled();
+
+      // Non-GPU lease remains allowed for non-allowlisted callers.
+      const cpuRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-auth": "github",
+            "x-crabbox-owner": nonAdmin,
+            "x-crabbox-admin": "false",
+            "x-crabbox-org": "example-org",
+          },
+          body: { ...body, serverType: "c7a.2xlarge" },
+        }),
+      );
+      expect(cpuRes.status).toBe(201);
+      expect(create).toHaveBeenCalledTimes(1);
+
+      // Allowlisted immutable owner succeeds for GPU lease.
+      const gpuRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-auth": "github",
+            "x-crabbox-owner": allowedA,
+            "x-crabbox-admin": "false",
+            "x-crabbox-org": "example-org",
+          },
+          body,
+        }),
+      );
+      expect(gpuRes.status).toBe(201);
+      expect(create).toHaveBeenCalledTimes(2);
+    });
+
+    it("denies GPU requests smuggled via awsInstanceTypes or provider-default OVH flavor", async () => {
+      const createAWS = vi.fn<(config: LeaseConfig) => void>();
+      const createOVH = vi.fn<(config: LeaseConfig) => void>();
+      const fleet = testFleet(
+        new MemoryStorage(),
+        {
+          aws: fakeProvider(createAWS, { provider: "aws", cloudID: "i-gpu", region: "us-east-1" }),
+          ovh: {
+            ...fakeProvider(createOVH, {
+              provider: "ovh" as "hetzner",
+              cloudID: "ovh-gpu",
+              region: "GRA11",
+            }),
+            prepareLeaseConfig: (cfg: LeaseConfig) => ({ ...cfg, serverType: "l4-90" }),
+          },
+        },
+        env,
+      );
+      const adminHeaders = {
+        "x-crabbox-auth": "github",
+        "x-crabbox-owner": otherAdmin,
+        "x-crabbox-admin": "true",
+        "x-crabbox-org": "example-org",
+      };
+      const awsRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: adminHeaders,
+          body: {
+            provider: "aws",
+            awsRegion: "us-east-1",
+            serverType: "c7a.2xlarge",
+            awsInstanceTypes: ["c7a.2xlarge", "g6e.12xlarge"],
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(awsRes.status).toBe(403);
+      expect(createAWS).not.toHaveBeenCalled();
+
+      const ovhRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: adminHeaders,
+          body: {
+            provider: "ovh",
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(ovhRes.status).toBe(403);
+      expect(createOVH).not.toHaveBeenCalled();
+    });
+  });
+
   describe("missing public IP recovery route", () => {
     it.each(["POST", "PUT"])(
       "binds opt-in capacity minimums on %s lease requests and replays",
