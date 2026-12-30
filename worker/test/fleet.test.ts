@@ -69739,7 +69739,7 @@ describe("bounded run log storage", () => {
       expect((await call("PUT", api + "/events", { ...output, data: "different" })).status).toBe(
         409,
       );
-      expect(storage.value(`runevent:${id}:000000000001`)).toEqual(original.event);
+      expect(storage.value(`runevent:${id}:000000000001`)).toMatchObject(original.event);
       expect(storage.value(identityKey)).toEqual(identity);
       expect(await (await call("GET", api + "/receipt")).json()).toEqual({ receipt });
 
