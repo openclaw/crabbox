@@ -74,8 +74,8 @@ func TestProductionProviderClassCatalogCompleteness(t *testing.T) {
 			}
 		}
 	}
-	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 69 || len(counts) != 2 {
-		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=69", counts)
+	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 70 || len(counts) != 2 {
+		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=70", counts)
 	}
 }
 

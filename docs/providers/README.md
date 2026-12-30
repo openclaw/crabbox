@@ -6,8 +6,8 @@ Read when:
 - debugging provider-specific provisioning, sync, or command execution;
 - changing provider registration, flags, config, or backend behavior.
 
-Crabbox's catalog contains **86 built-in providers plus the `external` plugin
-contract** (87 entries). The compiled target lists include Linux, macOS, native
+Crabbox's catalog contains **87 built-in providers plus the `external` plugin
+contract** (88 entries). The compiled target lists include Linux, macOS, native
 Windows, WSL2, and a Worker-module runtime. Support varies by provider: a catalog
 entry is not a promise of credentials, capacity, desktop access, or arbitrary
 shell execution. Start with `crabbox providers recommend`, then inspect the
@@ -97,7 +97,7 @@ selection metadata. Regenerate it with `node scripts/generate-provider-matrix.mj
 `scripts/check-docs.sh` fails when provider registration, metadata, docs paths,
 stated counts, or this generated table drift.
 
-Current catalog: 87 entries, including `external` (49 SSH lease, 34 delegated run, 4 service control).
+Current catalog: 88 entries, including `external` (50 SSH lease, 34 delegated run, 4 service control).
 
 Access terms:
 
@@ -120,6 +120,7 @@ Access terms:
 | [azure-sandbox](azure-sandbox.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `none` · direct only; features: `shell-script-run`, `run-session`, `pause-resume`, `session-disk-retention-v1`, `fixed-lease-id` | `linux`; Azure Container Apps Sandbox | `cloud`; GPU: no | Crabbox fixed lease and ACA Sandbox API; exact owned Sandbox delete | Kept Linux shell workloads with explicit file uploads | Requires an existing Sandbox group; runs require --keep --no-sync; one 2-CPU/4-GiB shape |
 | [blacksmith-testbox](blacksmith-testbox.md) (`blacksmith`) | built-in; `delegated-run` · ci-proof-runner | No SSH; `provider-owned` · direct only; features: `cache-volume`, `run-proof`, `run-session`, `run-artifacts`, `prepared-artifact-workspace` | `linux`; Blacksmith Testbox runner | `provider-managed`; GPU: no | Blacksmith; provider session cleanup | CI reproduction with proof and reusable sessions | Execution and artifacts follow the Testbox contract |
 | [blaxel](blaxel.md) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `run-session` | `linux`; Blaxel managed Linux sandbox | `provider-managed`; GPU: unknown | Blaxel; owned sandbox delete | Managed delegated Linux sandbox execution | Requires Blaxel API credentials and workspace access |
+| [boxcraft](boxcraft.md) | built-in; `ssh-lease` · local-vm | Crabbox-managed SSH; `crabbox-sync` · direct only; features: `ssh`, `crabbox-sync`, `cleanup` | `linux`; BoxCraft QEMU/KVM VM | `local`; GPU: no | Crabbox + boxcraft-cli; owned VM delete | Experimental Linux x86-64 clones of a prepared BoxCraft VM on a KVM host | Experimental; requires a local Linux x86-64 host with KVM, boxcraft-cli, QEMU built with VNC and user networking, and a powered-off template with a guest agent; not a boundary for hostile code |
 | [boxd](boxd.md) | built-in; `ssh-lease` · direct-cloud | Crabbox-managed SSH; `crabbox-sync` · direct only; features: `ssh`, `crabbox-sync`, `cleanup` | `linux`; boxd KVM microVM (Ubuntu 24.04) | `provider-managed`; GPU: no | TLS gRPC API + exec bootstrap; machine destroy (claim-gated) | Experimental isolated Linux microVM SSH leases | 2026-09-01: isolated creation verified over the gRPC API; guest port 8000 is publicly proxied without authentication |
 | [cloud-run-sandbox](cloud-run-sandbox.md) (`gcrun-sandbox`, `google-cloud-run-sandbox`, `cloudrun-sandbox`) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `run-session` | `linux`; Google Cloud Run sandbox | `cloud`; GPU: no | Cloud Run sandbox CLI or ComputeSDK gateway; sandbox delete | Isolated untrusted command execution on Cloud Run | Requires a Cloud Run service with --sandbox-launcher, or a remote gateway URL and secret |
 | [cloudflare](cloudflare.md) (`cf`) | built-in; `delegated-run` · delegated-sandbox | No SSH; `archive-sync` · direct only; features: `archive-sync`, `cleanup`, `run-session`, `workspace-checkpoint`, `workspace-fork`, `provider-snapshot` | `linux`; Cloudflare Container | `cloud`; GPU: no | Cloudflare Worker; container delete | Fast delegated Linux container execution | Requires Worker deployment and container availability; container snapshots cannot be deleted and expire after 30 days |
@@ -213,13 +214,13 @@ but also supports coordinator-managed leases.
 | `gpu-cloud` | 5 | [lambda](lambda.md), [nvidia-brev](nvidia-brev.md), [runpod](runpod.md), [vast](vast.md), [wandb](wandb.md) |
 | `local-runtime` | 2 | [apple-container](apple-container.md), [local-container](local-container.md) |
 | `local-sandbox` | 4 | [anthropic-sandbox-runtime](anthropic-sandbox-runtime.md), [docker-sandbox](docker-sandbox.md), [mxc](mxc.md), [windows-sandbox](windows-sandbox.md) |
-| `local-vm` | 8 | [apple-machine](apple-machine.md), [apple-vm](apple-vm.md), [hyperv](hyperv.md), [lume](lume.md), [multipass](multipass.md), [parallels](parallels.md), [tart](tart.md), [utm](utm.md) |
+| `local-vm` | 9 | [apple-machine](apple-machine.md), [apple-vm](apple-vm.md), [boxcraft](boxcraft.md), [hyperv](hyperv.md), [lume](lume.md), [multipass](multipass.md), [parallels](parallels.md), [tart](tart.md), [utm](utm.md) |
 | `self-hosted-virtualization` | 6 | [firecracker](firecracker.md), [incus](incus.md), [kubevirt](kubevirt.md), [proxmox](proxmox.md), [serve](serve.md), [xcp-ng](xcp-ng.md) |
 | `service-control` | 4 | [cua](cua.md), [fastapi-cloud](fastapi-cloud.md), [railway](railway.md), [unikraft-cloud](unikraft-cloud.md) |
 
 <!-- END GENERATED PROVIDER MATRIX -->
 
-At this revision, target declarations cover Linux on 80 entries, macOS on 10,
+At this revision, target declarations cover Linux on 81 entries, macOS on 10,
 native Windows (`windows/normal`) on 10, and WSL2 (`windows/wsl2`) on 5. These
 overlap; they are not separate provider totals. Use `--target` filters to see
 the current binary's list. `cloudflare-dynamic-workers` supplies `worker-runtime`

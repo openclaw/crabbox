@@ -17,6 +17,7 @@ var canonicalConfigInputOwners = [...]configInputOwner{
 	"azure-dynamic-sessions",
 	"blacksmith-testbox",
 	"blaxel",
+	"boxcraft",
 	"boxd",
 	"cloud-run-sandbox",
 	"cloudflare",

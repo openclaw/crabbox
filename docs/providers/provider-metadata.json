@@ -188,6 +188,20 @@
     "auth": "API key via CRABBOX_BLAXEL_API_KEY or BL_API_KEY; env-only remote sandbox auth",
     "docs": "blaxel.md"
   },
+  "boxcraft": {
+    "status": "built-in",
+    "category": "local-vm",
+    "substrate": "BoxCraft QEMU/KVM VM",
+    "location": "local",
+    "ssh": "crabbox-managed",
+    "sync": "crabbox-sync",
+    "gpu": "no",
+    "lifecycle": "Crabbox + boxcraft-cli",
+    "cleanup": "owned VM delete",
+    "bestFit": "Experimental Linux x86-64 clones of a prepared BoxCraft VM on a KVM host",
+    "caveat": "Experimental; requires a local Linux x86-64 host with KVM, boxcraft-cli, QEMU built with VNC and user networking, and a powered-off template with a guest agent; not a boundary for hostile code",
+    "docs": "boxcraft.md"
+  },
   "boxd": {
     "status": "built-in",
     "category": "direct-cloud",

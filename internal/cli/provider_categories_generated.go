@@ -16,6 +16,7 @@ var benchmarkProviderCategories = map[string]string{
 	"azure-sandbox":              "delegated-sandbox",
 	"blacksmith-testbox":         "ci-proof-runner",
 	"blaxel":                     "delegated-sandbox",
+	"boxcraft":                   "local-vm",
 	"boxd":                       "direct-cloud",
 	"cloud-run-sandbox":          "delegated-sandbox",
 	"cloudflare":                 "delegated-sandbox",
