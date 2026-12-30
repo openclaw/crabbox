@@ -103,8 +103,8 @@ heartbeat bumps `lastTouchedAt`, recomputes `expiresAt`, clears any pending
 cleanup metadata, refreshes provider SSH access when source CIDRs are known,
 and reschedules the runtime's durable maintenance deadline.
 
-For Linux leases the heartbeat also carries best-effort telemetry whenever SSH
-is reachable (source `ssh-linux`): load, memory, disk, and uptime. The Durable
+For Linux and macOS leases the heartbeat also carries best-effort telemetry
+over SSH (`ssh-linux` or `ssh-macos`): load, memory, disk, and uptime. The Durable
 Object keeps the latest sanitized sample on the lease plus a bounded
 `telemetryHistory` ring of the 60 most recent samples for compact portal
 trends. Active runs can append their own samples through the run telemetry

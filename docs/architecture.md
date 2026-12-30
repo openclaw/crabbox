@@ -112,7 +112,7 @@ adapter's `Spec()`; the type definitions live in
     a local file with `--capture-stdout`).
 11. The CLI heartbeats while work runs: each `POST .../heartbeat` touches
     `lastTouchedAt`, recomputes idle expiry up to the TTL cap, and attaches a
-    best-effort Linux telemetry snapshot when SSH is reachable.
+    best-effort Linux or macOS telemetry snapshot when SSH is reachable.
 12. The CLI releases the lease unless `--keep` is set.
 13. A Durable Object alarm or pg-boss maintenance job reaps expired leases and
     orphaned cloud resources.

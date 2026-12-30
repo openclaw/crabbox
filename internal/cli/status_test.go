@@ -21,6 +21,80 @@ import (
 	"github.com/openclaw/crabbox/internal/testutil"
 )
 
+func TestStatusRegisteredTelemetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX fake SSH command")
+	}
+	const id = "cbx_abcdef123456"
+	sample := &LeaseTelemetry{Source: "ssh-macos", CapturedAt: "2026-05-05T01:02:03Z"}
+	for _, tt := range []struct {
+		name   string
+		change func(*CoordinatorLease)
+	}{
+		{"matching registration", nil},
+		{"different lease", func(l *CoordinatorLease) { l.ID = "cbx_123456abcdef" }},
+		{"different provider", func(l *CoordinatorLease) { l.Provider = "other" }},
+		{"different target", func(l *CoordinatorLease) { l.TargetOS = targetLinux }},
+		{"different host", func(l *CoordinatorLease) { l.Host = "other.example.org" }},
+		{"different login", func(l *CoordinatorLease) { l.SSHUser = "other" }},
+		{"different port", func(l *CoordinatorLease) { l.SSHPort = "2222" }},
+		{"managed", func(l *CoordinatorLease) { l.Lifecycle = "managed" }},
+		{"released", func(l *CoordinatorLease) { l.State = "released" }},
+		{"unregistered", func(l *CoordinatorLease) { *l = CoordinatorLease{} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lease := CoordinatorLease{
+				ID: id, Provider: "ssh", TargetOS: targetMacOS, Lifecycle: "registered", State: "active",
+				Host: "127.0.0.1", SSHUser: "tester", SSHPort: "1",
+				Telemetry: sample, TelemetryHistory: []*LeaseTelemetry{sample},
+			}
+			if tt.change != nil {
+				tt.change(&lease)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/leases/"+id {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				if lease.ID == "" {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"lease": lease})
+			}))
+			defer server.Close()
+			configureHeartbeatCoordinatorTest(t, server.URL)
+			installStatusSSHProbe(t)
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("CRABBOX_COORDINATOR_MODE", "registered")
+			t.Setenv("CRABBOX_STATIC_ID", id)
+			var stdout bytes.Buffer
+			err := (App{Stdout: &stdout, Stderr: io.Discard}).status(t.Context(), []string{
+				"--provider", "ssh", "--target", "macos", "--static-host", "127.0.0.1",
+				"--static-user", "tester", "--static-port", "1", "--id", id, "--json",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got statusView
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != id || got.SSHHost != "127.0.0.1" || got.SSHPort != "1" || got.SSHUser != "tester" {
+				t.Fatalf("direct lease changed: %s", stdout.String())
+			}
+			if tt.change == nil {
+				if !reflect.DeepEqual(got.Telemetry, sample) || !reflect.DeepEqual(got.TelemetryHistory, lease.TelemetryHistory) {
+					t.Fatalf("missing registered telemetry: %s", stdout.String())
+				}
+			} else if got.Telemetry != nil || len(got.TelemetryHistory) != 0 {
+				t.Fatalf("unexpected telemetry: %s", stdout.String())
+			}
+		})
+	}
+}
+
 func TestStatusWaitCoordinatorDoesNotRequireDirectClaim(t *testing.T) {
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

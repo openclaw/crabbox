@@ -207,7 +207,7 @@ The lease detail page shows:
 
 - compact provider/target badges and the lease state pill;
 - a status card with host, SSH endpoint, work root, expiry, and the latest
-  Linux telemetry sample with CPU capacity and gauges (with sparklines and
+  Linux or macOS telemetry sample with CPU capacity and gauges (with sparklines and
   high-load /
   high-memory / high-disk / stale-telemetry pills when thresholds are
   exceeded);
@@ -266,7 +266,7 @@ the browser. The page renders:
 - a JUnit summary and a failure list when the run attached results;
 - a copyable retained log tail;
 - a searchable, paginated event table with event-type filters;
-- bounded load, memory, and disk trend lines for longer Linux runs that
+- bounded load, memory, and disk trend lines for longer Linux or macOS runs that
   attached mid-run telemetry samples.
 
 `/portal/runs/{run-id}/logs` returns the retained log as `text/plain`, and

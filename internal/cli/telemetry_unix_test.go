@@ -16,6 +16,62 @@ import (
 	"time"
 )
 
+func TestMacOSLeaseTelemetry(t *testing.T) {
+	tools := t.TempDir()
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeExecutable(t, filepath.Join(tools, "ssh"), `#!/bin/sh
+for arg; do remote="$arg"; done
+exec /bin/sh -c "$remote"
+`)
+	writeExecutable(t, filepath.Join(tools, "sysctl"), `#!/bin/sh
+cat <<'EOF'
+hw.logicalcpu: 8
+hw.memsize: 8589934592
+vm.loadavg: { 0.25 1.50 2.75 }
+kern.boottime: { sec = 1700000000, usec = 123456 } Tue Nov 14 22:13:20 2023
+EOF
+`)
+	writeExecutable(t, filepath.Join(tools, "date"), "#!/bin/sh\necho 1700003600\n")
+	writeExecutable(t, filepath.Join(tools, "vm_stat"), `#!/bin/sh
+echo 'Mach Virtual Memory Statistics: (page size of 16384 bytes)'
+echo 'Pages free:                32768.'
+echo 'Pages inactive:            98304.'
+echo 'Pages speculative:             0.'
+`)
+	writeExecutable(t, filepath.Join(tools, "df"), `#!/bin/sh
+[ "$2" = /System/Volumes/Data ] || exit 1
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+echo '/dev/disk3s1 104857600 53477376 41943040 57% /System/Volumes/Data'
+`)
+	target := SSHTarget{TargetOS: targetMacOS, Host: "mac.example.test", User: "runner", Port: "22", NoControlMaster: true}
+	got, err := collectLeaseTelemetry(t.Context(), target)
+	if err != nil || got == nil {
+		t.Fatalf("macOS telemetry: %v, %v", got, err)
+	}
+	want := &LeaseTelemetry{
+		Source: "ssh-macos", CapturedAt: got.CapturedAt, CPUCount: new(int64(8)),
+		Load1: new(0.25), Load5: new(1.50), Load15: new(2.75), UptimeSeconds: new(int64(3600)),
+		MemoryTotalBytes: new(int64(8 << 30)), MemoryUsedBytes: new(int64(6 << 30)), MemoryPercent: new(75.0),
+		DiskTotalBytes: new(int64(100 << 30)), DiskUsedBytes: new(int64(60 << 30)), DiskPercent: new(60.0),
+	}
+	if actual, expected := mustJSON(t, got), mustJSON(t, want); !bytes.Equal(actual, expected) {
+		t.Fatalf("got %s, want %s", actual, expected)
+	}
+
+	// Missing page counters must not imply 100% memory usage. A Mac without
+	// a separate Data volume can still report root filesystem capacity.
+	writeExecutable(t, filepath.Join(tools, "vm_stat"), "#!/bin/sh\necho 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'\n")
+	writeExecutable(t, filepath.Join(tools, "df"), `#!/bin/sh
+[ "$2" = / ] || exit 1
+echo '/dev/disk1s1 104857600 52428800 52428800 50% /'
+`)
+	got, err = collectLeaseTelemetry(t.Context(), target)
+	if err != nil || got == nil || got.MemoryPercent != nil || got.MemoryUsedBytes != nil ||
+		got.DiskPercent == nil || *got.DiskPercent != 50 || got.Load1 == nil {
+		t.Fatalf("partial telemetry: %s, %v", mustJSON(t, got), err)
+	}
+}
+
 func TestLeaseTelemetryPreservesWorkspaceWitness(t *testing.T) {
 	for _, phase := range []string{"live-workload", "exited-marker-reader"} {
 		t.Run(phase, func(t *testing.T) {

@@ -235,7 +235,7 @@ What happens:
 3. It runs the command over SSH, streaming stdout and stderr.
 4. It heartbeats the broker so the lease does not idle out mid-run.
 5. It records a `run_...` history entry with sync time, command time, exit code,
-   and (on Linux) bounded telemetry samples.
+   and (on Linux and macOS) bounded telemetry samples.
 
 The box supplies execution plumbing; your repo still owns tool and dependency
 installation. If needed, run your setup script or

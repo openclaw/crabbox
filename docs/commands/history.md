@@ -41,7 +41,7 @@ Missing values render as `-` (for example a still-running run has no exit code).
 Local rows show `status` and `error` separately from the recording lifecycle
 `state`. An acquisition failure before a run result exists has `status=failed`
 and `exit=-`; JSON omits the unavailable `exitCode` rather than reporting zero.
-The `resources=…` segment appears only when a coordinator-backed Linux run
+The `resources=…` segment appears only when a coordinator-backed Linux or macOS run
 captured [telemetry](../features/history-logs.md). `--json` emits the full run
 records, including the start/end telemetry snapshots, JUnit result summaries, and
 classification fields (`blockedStage`, `retryLikely`) when present.

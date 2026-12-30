@@ -126,10 +126,16 @@ status also prints the tailnet host and state. The selected
 [network mode](../features/network.md) is always shown in both human and JSON
 output.
 
-For coordinator-backed Linux leases that have received a recent heartbeat,
+For coordinator-backed Linux or macOS leases that have received a recent heartbeat,
 status also prints the latest best-effort
 [telemetry](../features/telemetry.md) snapshot: load, memory, disk, uptime, and
 capture age.
+
+In registered mode, the direct provider still determines readiness and lease
+state. For Linux and macOS, the CLI reads stored samples from the coordinator
+only for an active registration matching the lease ID, provider, target and SSH
+endpoint. If that lookup fails or times out, status still returns the direct
+result. With `--wait`, the lookup runs only on the final snapshot.
 
 `--json` emits the full status view. In addition to every field above, it
 includes SSH connection details, lease labels, and `telemetryHistory` when the

@@ -82,6 +82,9 @@ func (a App) status(ctx context.Context, args []string) error {
 						}
 					}
 				}
+				if err == nil && (!*wait || statusWaitDone(state)) {
+					addRegisteredStatusTelemetry(statusCtx, cfg, &state)
+				}
 			}
 		} else {
 			state, err = a.leaseStatus(statusCtx, cfg, *id)
@@ -145,6 +148,30 @@ func (a App) status(ctx context.Context, args []string) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// A registered lease is still owned by the direct provider. Only read the
+// stored samples for the same endpoint, and keep status usable offline.
+func addRegisteredStatusTelemetry(ctx context.Context, cfg Config, state *statusView) {
+	if !shouldRegisterCoordinatorLease(cfg) || state.ID == "" || state.SSHHost == "" ||
+		(state.TargetOS != targetMacOS && state.TargetOS != targetLinux) {
+		return
+	}
+	coord, configured, err := newCoordinatorClient(cfg)
+	if err != nil || !configured {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	coord.readRetryWriter = io.Discard
+	lease, err := coord.GetLease(ctx, state.ID)
+	if err != nil || lease.Lifecycle != "registered" || lease.State != "active" ||
+		lease.ID != state.ID || lease.Provider != state.Provider || lease.TargetOS != state.TargetOS ||
+		lease.Host != state.SSHHost || lease.SSHUser != state.SSHUser || lease.SSHPort != state.SSHPort {
+		return
+	}
+	state.Telemetry = lease.Telemetry
+	state.TelemetryHistory = lease.TelemetryHistory
 }
 
 func statusWaitDone(state statusView) bool {
