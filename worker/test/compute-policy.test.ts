@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   authorizeComputePolicy,
   isNonStandardAWSInstanceType,
+  isNonStandardAzureVMSize,
+  isNonStandardGCPMachineType,
+  isNonStandardHetznerServerType,
+  isNonStandardOVHFlavor,
   nonStandardComputeReasons,
   standardComputeOnlyEnabled,
 } from "../src/compute-policy";
@@ -151,8 +155,6 @@ describe("standard compute policy (AWS)", () => {
   });
 });
 
-import { isNonStandardGCPMachineType } from "../src/compute-policy";
-
 describe("standard compute policy (GCP)", () => {
   it.each([
     "c4-standard-96",
@@ -175,4 +177,51 @@ describe("standard compute policy (GCP)", () => {
   ])("allows standard GCP machine type %s", (machineType) => {
     expect(isNonStandardGCPMachineType(machineType)).toBe(false);
   });
+});
+
+describe("standard compute policy (Azure)", () => {
+  it.each([
+    "Standard_D96ads_v6",
+    "Standard_D128ds_v6",
+    "Standard_D192ds_v6",
+    "Standard_M64s",
+    "Standard_HB120rs_v3",
+    "Standard_HC44rs",
+    "Standard_HX176rs",
+  ])("flags non-standard Azure SKU %s", (sku) => {
+    expect(isNonStandardAzureVMSize(sku)).toBe(true);
+  });
+  it.each([
+    "Standard_D2ads_v6",
+    "Standard_D8ds_v6",
+    "Standard_D32ads_v6",
+    "Standard_D64ads_v6",
+    "Standard_F64s_v2",
+  ])("allows standard Azure SKU %s", (sku) => {
+    expect(isNonStandardAzureVMSize(sku)).toBe(false);
+  });
+});
+
+describe("standard compute policy (OVH)", () => {
+  it.each(["r3-64", "i1-90", "bm-1", "b3-256", "c3-512"])(
+    "flags non-standard OVH flavor %s",
+    (flavor) => {
+      expect(isNonStandardOVHFlavor(flavor)).toBe(true);
+    },
+  );
+  it.each(["b3-8", "b3-16", "b3-32", "c3-8", "d2-4"])("allows standard OVH flavor %s", (flavor) => {
+    expect(isNonStandardOVHFlavor(flavor)).toBe(false);
+  });
+});
+
+describe("standard compute policy (Hetzner)", () => {
+  it.each(["ccx53", "ccx63"])("flags non-standard Hetzner server type %s", (serverType) => {
+    expect(isNonStandardHetznerServerType(serverType)).toBe(true);
+  });
+  it.each(["ccx13", "ccx23", "ccx33", "ccx43", "cpx22", "cpx32", "cpx62", "cx53"])(
+    "allows standard Hetzner server type %s",
+    (serverType) => {
+      expect(isNonStandardHetznerServerType(serverType)).toBe(false);
+    },
+  );
 });

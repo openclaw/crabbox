@@ -1,5 +1,6 @@
 import type { LeaseConfig } from "./config";
 import { githubAccountID } from "./github-membership";
+import { envList, uniqueTrimmedStrings } from "./shared-helpers";
 import type { Env, LeaseRequest, Provider } from "./types";
 
 type StandardComputeEnv = Pick<
@@ -24,13 +25,6 @@ const awsOversizedPattern = /\.(?:24|32|48|56|96|112)xlarge$/i;
 const awsNonStandardFamilyPattern = /^(?:u-|hpc[0-9]|x[12][a-z0-9]*\.)/i;
 const awsMetalPattern = /\.metal(?:-|$)/i;
 
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
 export function standardComputeOnlyEnabled(
   env: Pick<Env, "CRABBOX_STANDARD_COMPUTE_ONLY">,
 ): boolean {
@@ -45,17 +39,6 @@ export function standardComputeAllowedClasses(
   return new Set(configured.length > 0 ? configured : defaultStandardComputeClasses);
 }
 
-export function isNonStandardAzureVMSize(rawSize: string): boolean {
-  const size = rawSize
-    .trim()
-    .toLowerCase()
-    .replace(/^standard_/, "");
-  if (!size) return false;
-  if (/^(?:m|hb|hc|hx)[0-9]/.test(size)) return true;
-  const vcpu = /^[a-z]+([0-9]+)/.exec(size);
-  return vcpu !== null && Number(vcpu[1]) >= 96;
-}
-
 /**
  * Classifies non-standard AWS EC2 instance types (bare-metal, HPC, high-memory,
  * or 24xlarge+ sizes). GPU/accelerator families are separately gated by gpu-policy.ts.
@@ -68,6 +51,17 @@ export function isNonStandardAWSInstanceType(rawInstanceType: string): boolean {
     awsOversizedPattern.test(instanceType) ||
     awsNonStandardFamilyPattern.test(instanceType)
   );
+}
+
+export function isNonStandardAzureVMSize(rawSize: string): boolean {
+  const size = rawSize
+    .trim()
+    .toLowerCase()
+    .replace(/^standard_/, "");
+  if (!size) return false;
+  if (/^(?:m|hb|hc|hx)[0-9]/.test(size)) return true;
+  const vcpu = /^[a-z]+([0-9]+)/.exec(size);
+  return vcpu !== null && Number(vcpu[1]) >= 96;
 }
 
 export function isNonStandardGCPMachineType(rawType: string): boolean {
@@ -86,6 +80,20 @@ export function isNonStandardOVHFlavor(rawFlavor: string): boolean {
   const ram = /^[a-z][0-9]+-([0-9]+)$/.exec(flavor);
   return ram !== null && Number(ram[1]) >= 256;
 }
+
+export function isNonStandardHetznerServerType(rawType: string): boolean {
+  const serverType = rawType.trim().toLowerCase();
+  if (!serverType) return false;
+  return /^ccx(?:53|63)$/.test(serverType);
+}
+
+const providerNonStandardClassifiers: Partial<Record<Provider, (raw: string) => boolean>> = {
+  aws: isNonStandardAWSInstanceType,
+  azure: isNonStandardAzureVMSize,
+  gcp: isNonStandardGCPMachineType,
+  ovh: isNonStandardOVHFlavor,
+  hetzner: isNonStandardHetznerServerType,
+};
 
 export function nonStandardComputeReasons(
   config: Pick<
@@ -118,58 +126,24 @@ export function nonStandardComputeReasons(
     reasons.push("dedicated_host");
   }
   const provider: Provider = config.provider;
-  if (provider === "azure") {
-    const candidates = [config.serverType, input?.serverType ?? ""];
-    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
-      if (isNonStandardAzureVMSize(raw)) {
-        reasons.push(`azure:${raw}`);
-      }
-    }
-  }
-  if (provider === "gcp") {
-    const candidates = [config.serverType, input?.serverType ?? ""];
-    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
-      if (isNonStandardGCPMachineType(raw)) {
-        reasons.push(`gcp:${raw}`);
-      }
-    }
-  }
-  if (provider === "ovh") {
-    const candidates = [config.serverType, input?.serverType ?? ""];
-    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
-      if (isNonStandardOVHFlavor(raw)) {
-        reasons.push(`ovh:${raw}`);
-      }
-    }
-  }
-  if (provider === "aws") {
-    const candidates = [
-      config.serverType,
-      input?.serverType ?? "",
-      ...(config.awsInstanceTypes ?? []),
-      ...(input?.awsInstanceTypes ?? []),
-    ];
-    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
-      if (isNonStandardAWSInstanceType(raw)) {
-        reasons.push(`aws:${raw}`);
-      }
-    }
-  }
-  if (provider === "hetzner") {
-    const candidates = [config.serverType, input?.serverType ?? ""];
-    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
-      if (isNonStandardHetznerServerType(raw)) {
-        reasons.push(`hetzner:${raw}`);
+  const classify = providerNonStandardClassifiers[provider];
+  if (classify) {
+    const candidates =
+      provider === "aws"
+        ? [
+            config.serverType,
+            input?.serverType ?? "",
+            ...(config.awsInstanceTypes ?? []),
+            ...(input?.awsInstanceTypes ?? []),
+          ]
+        : [config.serverType, input?.serverType ?? ""];
+    for (const raw of uniqueTrimmedStrings(candidates)) {
+      if (classify(raw)) {
+        reasons.push(`${provider}:${raw}`);
       }
     }
   }
   return reasons;
-}
-
-export function isNonStandardHetznerServerType(rawType: string): boolean {
-  const serverType = rawType.trim().toLowerCase();
-  if (!serverType) return false;
-  return /^ccx(?:53|63)$/.test(serverType);
 }
 
 function parseNonStandardAllowedOwners(
