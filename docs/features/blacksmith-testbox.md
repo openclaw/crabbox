@@ -211,8 +211,9 @@ created. Use another provider only when the consuming repository's proof policy
 allows it. If no fallback is authorized, report the blocked capacity. If stop
 reports unresolved settlement, retain its recovery ownership. Confirm terminal
 settlement of the exact Testbox and its associated GitHub run before replacing
-the attempt. A `warmup` failure
-prints a hint suggesting a coordinator-backed provider (for example
+the attempt. See [Read-only remote settlement](../providers/blacksmith-testbox.md#read-only-remote-settlement).
+
+A `warmup` failure prints a hint suggesting a coordinator-backed provider (for example
 `--provider aws`). It can roll back only the unique Testbox receipt from that
 invocation while its local claim is absent. It never infers ownership from newly
 listed resources.

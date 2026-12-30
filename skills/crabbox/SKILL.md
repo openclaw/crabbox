@@ -12,13 +12,17 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
 
 ## Detect Crabbox
 
+- Follow the consuming repository's proof policy for local tests, PR CI,
+  remote execution, and provider changes.
+- Establish trust in the source, config, and configured local helpers before
+  live diagnostics or repository automation. For untrusted source, use an
+  approved isolated route that keeps credentials out of the workload.
 - Treat repo-root `crabbox.yaml` or `.crabbox.yaml` as an intentional signal to
   use this skill for validation work. `.crabbox.yml` is not a supported config
   filename.
 - If neither config exists, `command -v crabbox` still identifies an installed
-  CLI. Run `crabbox doctor` before depending on it for remote work.
-- Inspect config before executing it. Detection does not imply permission to
-  expose secrets, bypass command approval, or start paid infrastructure.
+  CLI. Detection does not imply permission to expose secrets, bypass command
+  approval, or start paid infrastructure.
 
 ## Source Of Truth
 
@@ -30,12 +34,8 @@ logs/results, UI proof artifacts, or sync from a dirty local checkout.
   `command -v crabbox && crabbox --version && crabbox --help | sed -n '1,120p'`.
 - Use `crabbox providers` or `crabbox providers --json` for the current
   provider/capability matrix; provider docs can lag the compiled binary.
-- Use `crabbox doctor` for live readiness checks and `crabbox config show` to
-  inspect merged config without printing secrets.
-- Follow the consuming repository's proof policy for local tests, PR CI,
-  remote execution, and provider changes. Establish source trust before running
-  repository automation. For untrusted source, use an approved isolated route
-  that keeps credentials out of the workload.
+- With trusted inputs, use `crabbox doctor` for live readiness checks and
+  `crabbox config show` to inspect merged config without printing secrets.
 
 ## Auth And Config
 
@@ -101,7 +101,6 @@ Warm and reuse a lease:
 crabbox warmup --class beast --idle-timeout 90m
 crabbox status --id <cbx_id-or-slug> --wait
 crabbox run --id <cbx_id-or-slug> -- pnpm test:changed
-crabbox run --id <cbx_id-or-slug> --full-resync -- pnpm test:changed
 crabbox stop <cbx_id-or-slug>
 ```
 
