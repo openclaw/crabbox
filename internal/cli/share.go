@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"sort"
@@ -19,12 +20,8 @@ func (a App) share(ctx context.Context, args []string) error {
 	role := fs.String("role", string(CoordinatorShareUse), "role: use or manage")
 	list := fs.Bool("list", false, "list current sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := parseFlags(fs, args); err != nil {
+	if err := parseShareArgs(fs, id, args, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]"); err != nil {
 		return err
-	}
-	setIDFromFirstArg(fs, id)
-	if *id == "" {
-		return Exit(2, "usage: crabbox share --id <lease-id-or-slug> [--user <owner>|--org|--list]")
 	}
 	shareRole, err := parseCoordinatorShareRole(*role)
 	if err != nil {
@@ -69,12 +66,8 @@ func (a App) unshare(ctx context.Context, args []string) error {
 	org := fs.Bool("org", false, "remove org sharing")
 	all := fs.Bool("all", false, "remove all sharing")
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := parseFlags(fs, args); err != nil {
+	if err := parseShareArgs(fs, id, args, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]"); err != nil {
 		return err
-	}
-	setIDFromFirstArg(fs, id)
-	if *id == "" {
-		return Exit(2, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]")
 	}
 	if len(users) == 0 && !*org && !*all {
 		return Exit(2, "usage: crabbox unshare --id <lease-id-or-slug> [--user <owner>|--org|--all]")
@@ -105,6 +98,91 @@ func (a App) unshare(ctx context.Context, args []string) error {
 		return err
 	}
 	return printCoordinatorShare(a.Stdout, updated, *jsonOut)
+}
+
+// parseShareArgs parses the flags-first form (the documented --id form) exactly as the plain parser always did, and reads flags after the lease only when the lease comes first. There it refuses a value flag without its own value, extra positionals, and any --id that names another lease, so a sharing change never lands on a lease the caller did not mean.
+func parseShareArgs(fs *flag.FlagSet, id *string, args []string, usage string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		if err := parseFlags(fs, args); err != nil {
+			return err
+		}
+		setIDFromFirstArg(fs, id)
+	} else {
+		lease, rest := args[0], args[1:]
+		if err := requireShareFlagValues(fs, rest); err != nil {
+			return err
+		}
+		if err := parseInterspersedFlags(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() > 0 {
+			return Exit(2, "%s", usage)
+		}
+		for _, value := range shareFlagValues(fs, rest, "id") {
+			if value != lease {
+				return Exit(2, "lease given twice: --id %s and %s; pass one", value, lease)
+			}
+		}
+		*id = lease
+	}
+	if *id == "" {
+		return Exit(2, "%s", usage)
+	}
+	return nil
+}
+
+// requireShareFlagValues rejects a value flag without its own value, so after reordering it never takes another flag, -- or a help token as its value; other dash-prefixed values such as owner -build-bot still work.
+func requireShareFlagValues(fs *flag.FlagSet, args []string) error {
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" || strings.Contains(arg, "=") {
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		if fs.Lookup(name) == nil || isBoolFlag(fs, name) {
+			continue
+		}
+		if i+1 >= len(args) || isShareFlagToken(fs, args[i+1]) {
+			return Exit(2, "flag needs an argument: -%s", name)
+		}
+	}
+	return nil
+}
+
+// shareFlagValues returns every value given for the named flag, pairing tokens as reorderInterspersedFlags does; the parser itself keeps only the last one.
+func shareFlagValues(fs *flag.FlagSet, args []string, flagName string) []string {
+	var values []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !hasValue && !isBoolFlag(fs, name) && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		if name == flagName {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+func isShareFlagToken(fs *flag.FlagSet, arg string) bool {
+	if arg == "--" {
+		return true
+	}
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+	return name == "h" || name == "help" || fs.Lookup(name) != nil
 }
 
 func shareCoordinator() (*CoordinatorClient, error) {
