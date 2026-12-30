@@ -5092,7 +5092,7 @@ export class FleetCoordinator {
         Boolean(workspaceID || config.desktop || config.code),
         config.lifetimePolicy,
       );
-      let record: LeaseRecord = {
+      const record: LeaseRecord = {
         id: leaseID,
         ...(capacityRequirements ? { capacityRequirements } : {}),
         slug,
@@ -5743,7 +5743,7 @@ export class FleetCoordinator {
       });
     if (provisioned instanceof Response) return provisioned;
     const { server, serverType, market, attempts, image, provisioningTiming } = provisioned;
-    let current = await this.getLease(record.id);
+    const current = await this.getLease(record.id);
     const pendingAfterProvision = createAttempt
       ? await this.pendingCreateAttempt(leaseID, createAttempt.token, owner, org)
       : undefined;
@@ -7127,7 +7127,7 @@ export class FleetCoordinator {
         await this.recordWorkspaceError(workspace, coordinatorErrorMessage(this.env, error));
         return lease;
       }
-      let recoveryConfig = leaseConfig({
+      const recoveryConfig = leaseConfig({
         provider: workspace.provider,
         target: lease.target,
         profile: lease.profile,
