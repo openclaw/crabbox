@@ -230,6 +230,7 @@ import {
   isIsolatedCodeRequest,
 } from "./code-origin";
 import { ownerMetrics, PoolSamples } from "./compute-metrics";
+import { authorizeComputePolicy, standardComputeOnlyEnabled } from "./compute-policy";
 import { InvalidAWSImageSourceError, InvalidAWSNestedVirtualizationError } from "./config";
 import {
   assertAzureWindowsARM64Image,
@@ -4684,6 +4685,9 @@ export class FleetCoordinator {
     const azureWindowsARM64Image = this.env.CRABBOX_AZURE_WINDOWS_ARM64_IMAGE?.trim();
     if (azureWindowsARM64Image) defaults.azureWindowsARM64Image = azureWindowsARM64Image;
     if (this.env.CRABBOX_AZURE_OS_DISK) defaults.azureOSDisk = this.env.CRABBOX_AZURE_OS_DISK;
+    if (standardComputeOnlyEnabled(this.env) && !input.class) {
+      input.class = "standard";
+    }
     let config: LeaseConfig;
     try {
       config = leaseConfig(input, defaults);
@@ -4745,6 +4749,8 @@ export class FleetCoordinator {
     }
     const gpuRejection = this.gpuAllocationRejection(request, config, input);
     if (gpuRejection) return gpuRejection;
+    const computeRejection = this.computePolicyRejection(request, config, input);
+    if (computeRejection) return computeRejection;
     if (workspaceID) {
       config = { ...config, awsUseStockImage: config.provider === "aws" };
       if (!workspaceCapability) {
@@ -4957,6 +4963,8 @@ export class FleetCoordinator {
     }
     const resolvedGPURejection = this.gpuAllocationRejection(request, config);
     if (resolvedGPURejection) return resolvedGPURejection;
+    const resolvedComputeRejection = this.computePolicyRejection(request, config);
+    if (resolvedComputeRejection) return resolvedComputeRejection;
     if (
       createAttempt &&
       !(await this.pendingCreateAttempt(leaseID, createAttempt.token, owner, org))
@@ -21961,6 +21969,31 @@ export class FleetCoordinator {
       );
     }
     return matches[0];
+  }
+
+  private computePolicyRejection(
+    request: Request,
+    config: Pick<
+      LeaseConfig,
+      "provider" | "class" | "serverType" | "awsInstanceTypes" | "hostID" | "awsMacHostID"
+    >,
+    input?: Partial<
+      Pick<
+        LeaseRequest,
+        "class" | "serverType" | "awsInstanceTypes" | "hostID" | "hostId" | "awsMacHostID"
+      >
+    >,
+  ): Response | undefined {
+    const decision = authorizeComputePolicy(request, config, input, this.env);
+    if (decision.allowed) return undefined;
+    return json(
+      {
+        error: decision.error,
+        message: decision.message,
+        reasons: decision.reasons,
+      },
+      { status: 403 },
+    );
   }
 
   private gpuAllocationRejection(
