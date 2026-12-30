@@ -144,6 +144,13 @@ by coordinator config:
   when GitHub revalidation fails. Token expiry and configured user revocation are
   still checked on every request. Regional eviction, different regions, or
   simultaneous cold misses can cause additional GitHub checks.
+- `CRABBOX_STANDARD_COMPUTE_ONLY` (opt-in `true`/`1`) restricts brokered
+  leases to standard compute classes (`CRABBOX_STANDARD_COMPUTE_ALLOWED_CLASSES`,
+  default `tiny,small,standard,fast`), defaults omitted class requests to
+  `standard` instead of `beast`, and blocks dedicated hosts and non-standard
+  AWS families/sizes (`*.metal*`, `u-*`, `hpc*`, `x1*`/`x2*`, `>= 24xlarge`).
+  Exemptions require immutable `github:<numeric-id>` owners in
+  `CRABBOX_NONSTANDARD_COMPUTE_ALLOWED_OWNERS`; admin role does not bypass.
 - `CRABBOX_GPU_ALLOWED_OWNERS` restricts brokered GPU and AI accelerator lease
   requests (AWS `p*`/`g*`/`gr*`/`inf*`/`trn*`/`dl*`, Azure `NC`/`ND`/`NG`/`NV`,
   GCP `a2`/`a3`/`a4`/`a4x`/`g2`/`g4`, OVH GPU flavors, Hetzner `gex*`, and any

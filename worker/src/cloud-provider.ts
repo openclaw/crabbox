@@ -16,6 +16,7 @@ import type {
   LeaseRecord,
   LeaseRequest,
   ProviderAccessTimingObserver,
+  ProviderCheckpointOwnership,
   ProviderCleanupEvidence,
   ProviderFastSnapshotRestore,
   ProviderImage,
