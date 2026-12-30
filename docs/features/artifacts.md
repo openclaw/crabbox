@@ -145,7 +145,12 @@ teardown; retrieval warnings never replace the workload exit or stop later
 requested files. Each file has a 30-second retrieval budget. The existing
 single-file transport, collision checks, atomic local writes, and private
 permissions apply. `--download` remains success-only; other OS targets and
-delegated execution reject this first slice. See
+delegated execution reject this first slice. Both `--download` and pulled
+manifest artifacts are capped at 1 GiB per file (`maxPulledArtifactBytes` /
+`runDownloadMaxBytes`) with a 1 GiB local free-disk reserve. Coordinator
+artifact uploads are capped at 1 GiB per file and 5 GiB per batch (max 100
+files); failure-capture downloads are capped at 64 MiB. Archive larger outputs
+(such as model checkpoints) off-box before lease teardown. See
 [run](../commands/run.md#artifacts-and-downloads) for the complete contract.
 
 `--emit-proof <path>` renders proof as a derived artifact after a successful
