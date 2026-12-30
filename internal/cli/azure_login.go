@@ -54,7 +54,7 @@ func (a App) azureLogin(ctx context.Context, args []string) error {
 	if file.Provider == "" {
 		file.Provider = "azure"
 	}
-	written, err := writeUserFileConfig(file)
+	written, err := writeUserFileConfig(file, a.Stderr)
 	if err != nil {
 		return err
 	}

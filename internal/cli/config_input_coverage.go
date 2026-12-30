@@ -65,6 +65,7 @@ var canonicalConfigInputOwners = [...]configInputOwner{
 	"ovh",
 	"parallels",
 	"phala",
+	"platinum",
 	"proxmox",
 	"railway",
 	"runpod",

@@ -1838,6 +1838,10 @@ if has_provider superserve; then
   "$root/scripts/live-superserve-smoke.sh"
 fi
 
+if has_provider platinum; then
+  "$root/scripts/live-platinum-smoke.sh"
+fi
+
 if has_provider vercel-sandbox; then
   "$root/scripts/live-vercel-sandbox-smoke.sh"
 fi

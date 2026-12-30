@@ -74,8 +74,8 @@ func TestProductionProviderClassCatalogCompleteness(t *testing.T) {
 			}
 		}
 	}
-	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 69 || len(counts) != 2 {
-		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=69", counts)
+	if counts[core.ProviderClassDispositionMapped] != 18 || counts[core.ProviderClassDispositionUnmapped] != 70 || len(counts) != 2 {
+		t.Fatalf("class disposition counts=%v want mapped=18 unmapped=70", counts)
 	}
 }
 
@@ -409,6 +409,7 @@ var sizingFlagContracts = []struct {
 	{"opencomputer", "use --opencomputer-cpu and --opencomputer-memory-mb", "use --opencomputer-cpu and --opencomputer-memory-mb", true, false, []string{"oc", "open-computer"}},
 	{"opensandbox", "use --opensandbox-cpu and --opensandbox-memory", "use --opensandbox-cpu and --opensandbox-memory", true, false, nil},
 	{"orgo", "", "", true, false, []string{"orgo-ai"}},
+	{"platinum", "use --platinum-cpu, --platinum-ram-mb, and --platinum-disk-gb", "use --platinum-template", true, false, nil},
 	{"railway", "", "", true, false, []string{"rail", "railwayapp"}},
 	{"runpod", "use --runpod-instance-id", "use --runpod-image", true, false, []string{"run-pod", "runpodio"}},
 	{"smolvm", "use --smolvm-cpus/--smolvm-memory-mb", "use --smolvm-image", false, false, []string{"smol", "smolmachines", "smolfleet"}},
@@ -453,8 +454,8 @@ func assertSizingContractError(t *testing.T, err error, want string) {
 
 func TestProviderSizingGuardContracts(t *testing.T) {
 	testutil.IsolateUserDirs(t)
-	if len(sizingFlagContracts) != 32 {
-		t.Fatal("expected all 32 eligible adapters")
+	if len(sizingFlagContracts) != 33 {
+		t.Fatal("expected all 33 eligible adapters")
 	}
 	for _, tc := range sizingFlagContracts {
 		t.Run(tc.name, func(t *testing.T) {

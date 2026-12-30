@@ -148,6 +148,9 @@ Delegated-run providers (no SSH lease):
 - Google Colab one-shot CPU and GPU runs via the Colab CLI: `internal/providers/colab`
 - Blaxel delegated lifecycle, archive sync, process execution, cleanup, and live
   smoke: `internal/providers/blaxel`, `scripts/live-blaxel-smoke.sh`
+- Platinum delegated lifecycle, archive sync, streamed managed processes,
+  cleanup, and live smoke: `internal/providers/platinum`,
+  config `internal/cli/config_platinum.go`, `scripts/live-platinum-smoke.sh`
 - AWS Lambda MicroVM, Docker Sandbox, E2B, Islo, Modal, OpenComputer, Anthropic Sandbox Runtime, Tensorlake, Upstash, Blacksmith, W&B:
   `internal/providers/awslambdamicrovm`, runner `runtimes/aws-lambda-microvm`,
   live smoke `scripts/live-aws-lambda-microvm-smoke.sh`,

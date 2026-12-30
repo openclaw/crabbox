@@ -64,6 +64,7 @@ var benchmarkProviderCategories = map[string]string{
 	"ovh":                        "direct-cloud",
 	"parallels":                  "local-vm",
 	"phala":                      "direct-cloud",
+	"platinum":                   "delegated-sandbox",
 	"proxmox":                    "self-hosted-virtualization",
 	"railway":                    "service-control",
 	"runpod":                     "gpu-cloud",

@@ -1584,6 +1584,7 @@ func allBuiltInProviderNames() []string {
 		"ovh",
 		"parallels",
 		"phala",
+		"platinum",
 		"proxmox",
 		"railway",
 		"runpod",

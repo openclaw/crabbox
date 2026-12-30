@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -214,6 +215,7 @@ type Config struct {
 	VercelSandbox                 VercelSandboxConfig
 	CloudflareSandbox             CloudflareSandboxConfig
 	Superserve                    SuperserveConfig
+	Platinum                      PlatinumConfig
 	Crownest                      CrownestConfig
 	DockerSandbox                 DockerSandboxConfig
 	AnthropicSRT                  AnthropicSRTConfig
@@ -1703,6 +1705,7 @@ func baseConfig() Config {
 		VercelSandbox:     defaultVercelSandboxConfig(),
 		CloudflareSandbox: defaultCloudflareSandboxConfig(),
 		Superserve:        defaultSuperserveConfig(),
+		Platinum:          defaultPlatinumConfig(),
 		Crownest:          defaultCrownestConfig(),
 		DockerSandbox:     defaultDockerSandboxConfig(),
 		AnthropicSRT:      defaultAnthropicSRTConfig(),
@@ -1863,6 +1866,7 @@ type fileConfig struct {
 	VercelSandbox            *fileVercelSandboxConfig            `yaml:"vercelSandbox,omitempty"`
 	CloudflareSandbox        *fileCloudflareSandboxConfig        `yaml:"cloudflareSandbox,omitempty"`
 	Superserve               *fileSuperserveConfig               `yaml:"superserve,omitempty"`
+	Platinum                 *platinumFileSection                `yaml:"platinum,omitempty"`
 	Crownest                 *fileCrownestConfig                 `yaml:"crownest,omitempty"`
 	DockerSandbox            *fileDockerSandboxConfig            `yaml:"dockerSandbox,omitempty"`
 	AnthropicSRT             *fileAnthropicSRTConfig             `yaml:"anthropicSandboxRuntime,omitempty"`
@@ -2437,10 +2441,11 @@ func readFileConfig(path string) (fileConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, Exit(2, "parse config %s: %v", path, err)
 	}
+	decodePlatinumSection(&cfg, data)
 	return cfg, nil
 }
 
-func writeUserFileConfig(cfg fileConfig) (string, error) {
+func writeUserFileConfig(cfg fileConfig, warnings ...io.Writer) (string, error) {
 	path := writableConfigPath()
 	if path == "" {
 		return "", Exit(2, "user config directory is unavailable")
@@ -2454,6 +2459,9 @@ func writeUserFileConfig(cfg fileConfig) (string, error) {
 	}
 	if err := writeUserFileConfigAtomic(path, data, replaceClaimFile, fsyncDir); err != nil {
 		return "", Exit(2, "write config %s: %v", path, err)
+	}
+	for _, w := range warnings {
+		warnUnwrittenPlatinumSection(w, cfg)
 	}
 	return path, nil
 }
@@ -3497,6 +3505,9 @@ func applyFileConfigWithTrustAndProviderSource(cfg *Config, file fileConfig, tru
 		}
 	}
 	if err := applySuperserveFileConfig(cfg, file.Superserve, trusted, inputSource); err != nil {
+		return err
+	}
+	if err := applyPlatinumFileConfig(cfg, file.Platinum, trusted, inputSource); err != nil {
 		return err
 	}
 	if err := applyCrownestFileConfig(cfg, file.Crownest, trusted, inputSource); err != nil {
@@ -4831,6 +4842,9 @@ func applyEnv(cfg *Config) error {
 		}
 	}
 	if err := applySuperserveEnvironmentConfig(cfg); err != nil {
+		return err
+	}
+	if err := applyPlatinumEnvironmentConfig(cfg); err != nil {
 		return err
 	}
 	{

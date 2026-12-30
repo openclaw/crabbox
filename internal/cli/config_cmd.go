@@ -901,7 +901,7 @@ func (a App) configSetBroker(args []string) error {
 		file.Broker.Provider = brokerProvider
 		file.Provider = brokerProvider
 	}
-	written, err := writeUserFileConfig(file)
+	written, err := writeUserFileConfig(file, a.Stderr)
 	if err != nil {
 		return err
 	}

@@ -110,24 +110,41 @@ func printKeepOnFailureSSHHint(w io.Writer, cfg Config, leaseID string, server S
 	fmt.Fprintf(w, "stop: crabbox stop --provider %s %s\n", displayShellArg(cfg.Provider), displayShellArg(id))
 }
 
-func printKeepOnFailureDelegatedHint(w io.Writer, provider, leaseID, slug string, idleTimeout, ttl time.Duration) {
+type DelegatedRunHints struct {
+	Rerun string
+	Stop  string
+}
+
+func printKeepOnFailureDelegatedHint(w io.Writer, provider, leaseID, slug string, idleTimeout, ttl time.Duration, hints DelegatedRunHints) {
 	if w == nil {
 		return
 	}
 	id := firstNonBlank(slug, leaseID)
 	fmt.Fprintf(w, "keep-on-failure: kept lease=%s slug=%s expires=idle/ttl idle_timeout=%s ttl=%s\n", leaseID, blank(slug, "-"), idleTimeout, ttl)
-	fmt.Fprintf(w, "rerun: crabbox run --provider %s --id %s -- <command>\n", displayShellArg(provider), displayShellArg(id))
-	fmt.Fprintf(w, "stop: crabbox stop --provider %s %s\n", displayShellArg(provider), displayShellArg(id))
+	if hints.Rerun != "" {
+		fmt.Fprintf(w, "rerun: %s\n", hints.Rerun)
+	} else {
+		fmt.Fprintf(w, "rerun: crabbox run --provider %s --id %s -- <command>\n", displayShellArg(provider), displayShellArg(id))
+	}
+	if hints.Stop != "" {
+		fmt.Fprintf(w, "stop: %s\n", hints.Stop)
+	} else {
+		fmt.Fprintf(w, "stop: crabbox stop --provider %s %s\n", displayShellArg(provider), displayShellArg(id))
+	}
 }
 
 func HandleDelegatedRunFailure(w io.Writer, req RunRequest, provider, leaseID, slug string, idleTimeout, ttl time.Duration, acquired bool, shouldStop *bool) {
+	HandleDelegatedRunFailureWithHints(w, req, provider, leaseID, slug, idleTimeout, ttl, acquired, shouldStop, DelegatedRunHints{})
+}
+
+func HandleDelegatedRunFailureWithHints(w io.Writer, req RunRequest, provider, leaseID, slug string, idleTimeout, ttl time.Duration, acquired bool, shouldStop *bool, hints DelegatedRunHints) {
 	if !req.KeepOnFailure {
 		return
 	}
 	if acquired && !req.Keep && shouldStop != nil {
 		*shouldStop = false
 	}
-	printKeepOnFailureDelegatedHint(w, provider, leaseID, slug, idleTimeout, ttl)
+	printKeepOnFailureDelegatedHint(w, provider, leaseID, slug, idleTimeout, ttl, hints)
 }
 
 func displayShellArg(value string) string {

@@ -492,6 +492,11 @@ func admitPrewarmProbe(args []string) error {
 	if err := validateProviderConfig(cfg); err != nil {
 		return Exit(2, "prewarm probe configuration is invalid: %v", err)
 	}
+	if validator, ok := provider.(ProviderRunConfigValidator); ok {
+		if err := validator.ValidateRunConfig(cfg); err != nil {
+			return Exit(2, "prewarm probe configuration is invalid: %v", err)
+		}
+	}
 	return nil
 }
 

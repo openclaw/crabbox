@@ -32,8 +32,11 @@ Prewarm also validates the provider configuration that hydration and probes
 will reload. Creation-only flags stay on warmup and are not forwarded to either
 follow-up. If a creation override hides an invalid saved value, fix that saved
 configuration before requesting hydration or a probe; prewarm rejects the
-invalid follow-up before allocation, including with `--dry-run`. Plain prewarm
-without hydration or a probe keeps its normal creation override behavior.
+invalid follow-up before allocation, including with `--dry-run`. A provider
+whose configuration check covers only the settings every command needs (so that
+`stop` and `cleanup` tolerate run-only settings) also validates the projected
+probe with its run checks. Plain prewarm without hydration or a probe keeps its
+normal creation override behavior.
 
 ## Reuse
 
