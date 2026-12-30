@@ -116,7 +116,8 @@ newcomers and regular users share a repository.
 Choose a directory your agent scans. Check its physical location, including
 symlinks and junctions in the parent path. Use a directory you control outside
 any retained skill source or shared checkout, with no entry for the skill name
-you plan to install. If the agent already finds `crabbox`, follow the
+you plan to install. Set `skills_dir` to that exact directory. If the agent
+already finds `crabbox`, follow the
 [migration steps](#migrate-an-existing-crabbox-skill).
 
 GitHub CLI also updates the user skills lock at `~/.agents/.skill-lock.json`
@@ -124,17 +125,20 @@ when you supply `--dir`. Check that the lockfile and its physical parent are
 under your control outside shared checkouts before using the installer. If a
 repository supplies a commit pin, use that full SHA for `--pin`.
 
-GitHub CLI 2.90 or newer maps Agent Skills into many host-specific locations:
+GitHub CLI 2.90 or newer supports these skill commands.
 
 ```sh
 gh skill install openclaw/crabbox skills/crabbox \
-  --pin refs/heads/main --agent codex --scope project
+  --pin refs/heads/main --dir "$skills_dir"
 gh skill install openclaw/crabbox skills/crabbox-quickstart \
-  --pin refs/heads/main --agent codex --scope project
+  --pin refs/heads/main --dir "$skills_dir"
 ```
 
-Replace `codex` with the target reported by `gh skill install --help`. The
-cross-client Skills CLI can install the same sources and prompt for a target:
+When you let a manager select the destination, check its actual path and
+tracking location first. This applies to GitHub CLI with `--agent` and
+`--scope project`, and to the cross-client Skills CLI when it prompts for a
+target. Check the project's `skills-lock.json` when using the Skills CLI at
+project scope.
 
 ```sh
 npx skills add https://github.com/openclaw/crabbox --skill crabbox
@@ -162,11 +166,16 @@ Keep the current skill available until the replacement is ready. Start by
 checking every skills directory the active agent scans. Resolve the physical
 parent of the existing `crabbox` entry, following symlinks or junctions in the
 parent path. On POSIX, run `(cd "$skills_dir" && pwd -P)` after setting
-`skills_dir` to the directory you intend to use. If the parent resolves into a
-retained catalog, a source checkout, or shared storage, leave its entries and
-targets in place. Use an operator-approved independent directory only if your
-agent can switch to it and stop discovering the old copy. Keep the existing
-skill if you cannot verify an independent path or make that switch.
+`skills_dir` to the directory you intend to use. Check both the parent and
+the existing skill. A regular directory can itself be a checkout or Git
+worktree. Leave shared or checkout-backed parents and real directories
+untouched. A symlink entry in a directory you independently control can move
+with its target left in place.
+
+If the existing path must stay in place, use an operator-approved independent
+directory only if your agent can switch to it and stop discovering the old
+copy. Keep the existing skill if you cannot verify an independent path or
+make that switch.
 
 Create an empty private staging directory on the destination's filesystem and
 outside every skill discovery directory. Set `crabbox_stage` to its absolute
@@ -184,27 +193,35 @@ mkdir "$crabbox_stage/crabbox" &&
 For this pin, check that the file's SHA-256 is
 `84f82356888a01cadb02b0c5e76009d4224b0ca1807951315c12b937f139aea7`
 and that the frontmatter declares `name: crabbox`. Use `sha256sum`,
-`shasum -a 256`, or PowerShell's `Get-FileHash -Algorithm SHA256`. If the
-download or verification fails, keep using the current skill.
+`shasum -a 256`, or PowerShell's `Get-FileHash -Algorithm SHA256`. On Windows,
+save the raw file with `curl.exe` to preserve its bytes. If the download or
+verification fails, keep using the current skill.
 
-Once the staged copy is verified, switch locally:
+Once the staged copy is verified, recheck the physical destination and who
+controls it. Keep staging and destination on the same filesystem. Switch
+locally using the route that fits your installation.
 
-- For a directory you control, move only the old `crabbox` directory or
-  symlink entry to a rollback location outside discovery. Leave any symlink
-  target in place. Move the staged `crabbox` directory into the empty
-  destination on the same filesystem.
-- If the old parent is shared or checkout-backed, move the staged copy into
-  the approved independent directory while it is outside active discovery.
-  Switch the agent's discovery settings so it finds the new copy and stops
-  scanning the old one.
+- For an install directory or symlink entry you can move, choose a unique,
+  absent backup path. Its physical parent must be a directory you control
+  outside discovery and any retained or shared checkout, on the same
+  filesystem as the old entry's parent. Move only that entry to the backup,
+  with any symlink target left in place. Check that the destination has no
+  `crabbox` entry, then move in the staged copy.
+- To leave the old path in place, check that the approved independent directory
+  has no `crabbox` entry. Move in the staged copy while that directory is
+  outside active discovery. Switch the agent's discovery settings so it finds
+  the new copy and stops scanning the old one.
 
-Use your agent's skill inventory to confirm it finds exactly one `crabbox`.
-If the move or discovery check fails, take the new copy out of discovery and
-restore the saved entry or the previous discovery settings. Keep the previous
-working copy available for rollback.
+Use your agent's skill inventory to confirm it finds exactly one `crabbox` and
+that its `SKILL.md` resolves to the intended new physical path. If the move or
+discovery check fails, take the new copy out of discovery and restore the saved
+entry or the previous discovery settings. Keep the previous working copy
+available for rollback.
 
-The raw download and local move leave skill-manager tracking alone. Keep the
-existing tracking state until you deliberately choose a manager for this skill.
+This creates a manually installed, pinned copy. Repeat the verified staging
+and cutover to update it. The raw download and local move leave skill-manager
+tracking alone. Reconcile the manager's existing tracking before using its
+update command for this copy.
 
 ### Discover from crabbox.sh
 
