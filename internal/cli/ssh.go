@@ -68,6 +68,7 @@ type SSHTarget struct {
 	TargetOS                string
 	WindowsMode             string
 	ReadyCheck              string
+	SkipMachineBootstrap    bool `json:",omitempty"`
 	// ReadinessStatus is an optional provider-owned, observational command.
 	// It may report pending/failed phases; it can never establish readiness.
 	ReadinessStatus        string

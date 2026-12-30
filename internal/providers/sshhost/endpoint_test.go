@@ -187,8 +187,13 @@ func TestProviderAdmissionAndPoolIdentity(t *testing.T) {
 	if _, ok := p.CoordinatorRequestFields(core.Config{})["hostCapabilities"]; ok {
 		t.Fatal("empty capabilities must be omitted, not null")
 	}
-	if !p.SupportsReadyPoolTarget(core.TargetWindows) || p.SupportsReadyPoolTarget(core.TargetMacOS) {
+	if !p.SupportsReadyPoolTarget(core.TargetWindows) || !p.SupportsReadyPoolTarget(core.TargetMacOS) || p.SupportsReadyPoolTarget("unsupported") {
 		t.Fatal("incorrect runtime targets")
+	}
+	target := core.SSHTarget{TargetOS: core.TargetMacOS}
+	p.ConfigureSSHTarget(&target, "")
+	if !target.SkipMachineBootstrap || target.ReadyCheck != "git --version >/dev/null && rsync --version >/dev/null" {
+		t.Fatal("managed macOS must use only provider-owned tool readiness")
 	}
 	req := core.ProviderReadyPoolImageIdentityRequest{Identity: core.CoordinatorReadyPoolImageIdentity{Provider: "ssh-host", Scope: "example-org", ID: "tools-v1"}, Lease: core.ProviderReadyPoolLeaseImageIdentity{Provider: "ssh-host", Region: "example-org", Image: &core.CoordinatorLeaseImage{Provider: "ssh-host", Kind: "host-template", Region: "example-org", ID: "tools-v1"}}}
 	if !p.ReadyPoolImageIdentityMatchesLease(req) {

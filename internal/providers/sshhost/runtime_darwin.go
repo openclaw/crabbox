@@ -42,7 +42,7 @@ func newRuntimeState(host string, l hostAssignment) (*runtimeState, error) {
 		}
 	}
 	user := "cbh" + l.LeaseID[4:]
-	return &runtimeState{User: user, Marker: fmt.Sprintf("crabbox-%s-%s-%d-%d", host, l.LeaseID, l.Generation, l.AccessGeneration), Home: "/Library/Application Support/crabbox-host-accounts/" + user + "/home"}, nil
+	return &runtimeState{User: user, Marker: fmt.Sprintf("crabbox-%s-%s-%d-%d", host, l.LeaseID, l.Generation, l.AccessGeneration), Home: "/Library/crabbox-host-accounts/" + user + "/home"}, nil
 }
 
 // Directory inspection succeeds before absence is accepted. Command failure is not absence.
@@ -138,7 +138,7 @@ func createMacAccount(ctx context.Context, r *runtimeState, save func() error) e
 	return os.Chown(r.Home, uid, gid)
 }
 func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ string, save func() error) error {
-	if r.Home != "/Library/Application Support/crabbox-host-accounts/"+r.User+"/home" {
+	if r.Home != "/Library/crabbox-host-accounts/"+r.User+"/home" {
 		return fmt.Errorf("invalid managed home binding")
 	}
 	base := filepath.Dir(filepath.Dir(r.Home))
@@ -222,23 +222,13 @@ func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ st
 	if err != nil {
 		return err
 	}
-	source, err := os.Open(executable)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
 	target := filepath.Join(control, "crabbox-endpoint")
-	dest, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
-	if err != nil {
+	if err := copyMacRuntimeTool(executable, target); err != nil {
 		return err
 	}
-	_, err = io.Copy(dest, source)
-	closeErr := dest.Close()
+	tools, err := prepareMacRuntimeTools(control)
 	if err != nil {
 		return err
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	if err = os.Chmod(r.Endpoint, 0440); err != nil {
 		return err
@@ -262,7 +252,7 @@ func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ st
 	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid32, Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
 
 	command.Stderr = os.Stderr
-	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + r.Home, "USER=" + r.User, "LOGNAME=" + r.User, "TMPDIR=" + filepath.Join(r.Home, "tmp") + "/"}
+	command.Env = []string{"PATH=" + tools + ":/usr/local/bin:/usr/bin:/bin", "HOME=" + r.Home, "USER=" + r.User, "LOGNAME=" + r.User, "TMPDIR=" + filepath.Join(r.Home, "tmp") + "/"}
 	if err = command.Start(); err != nil {
 		return err
 	}
@@ -270,7 +260,7 @@ func prepareRuntime(ctx context.Context, r *runtimeState, l hostAssignment, _ st
 	return nil
 }
 func cleanupRuntime(ctx context.Context, r *runtimeState, _ string) error {
-	if r.Home != "/Library/Application Support/crabbox-host-accounts/"+r.User+"/home" || !strings.HasPrefix(r.User, "cbh") || strings.ContainsAny(r.User, "/\\") {
+	if r.Home != "/Library/crabbox-host-accounts/"+r.User+"/home" || !strings.HasPrefix(r.User, "cbh") || strings.ContainsAny(r.User, "/\\") {
 		return fmt.Errorf("invalid managed home binding")
 	}
 	fields, err := account(ctx, r)
@@ -381,6 +371,41 @@ func writeEndpoint(r *runtimeState, c endpointConfig) error {
 		}
 		return f, nil
 	})
+}
+
+func prepareMacRuntimeTools(control string) (string, error) {
+	tools := filepath.Join(control, "tools")
+	if err := os.Mkdir(tools, 0700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tools, 0755); err != nil {
+		return "", err
+	}
+	if err := copyMacRuntimeTool("/bin/ps", filepath.Join(tools, "ps")); err != nil {
+		return "", err
+	}
+	return tools, nil
+}
+
+func copyMacRuntimeTool(source, dest string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	if copyErr == nil {
+		copyErr = out.Chmod(0755)
+	}
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 func validateMacGuest(out []byte, err error) error {

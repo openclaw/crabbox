@@ -5,11 +5,66 @@ package sshhost
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
+func TestMacRuntimeToolsRestrictiveUmask(t *testing.T) {
+	if os.Getenv("CRABBOX_TEST_MAC_TOOLS_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestMacRuntimeToolsRestrictiveUmask$")
+		cmd.Env = append(os.Environ(), "CRABBOX_TEST_MAC_TOOLS_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("restricted umask: %v\n%s", err, out)
+		}
+		return
+	}
+	old := syscall.Umask(0077)
+	defer syscall.Umask(old)
+	tools, err := prepareMacRuntimeTools(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{tools, filepath.Join(tools, "ps")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0755 || info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+			t.Fatalf("unsafe/inaccessible mode for %s: %v", path, info.Mode())
+		}
+	}
+}
+func TestMacRuntimeToolDropsPrivilegeBits(t *testing.T) {
+	dir := t.TempDir()
+	source, dest := filepath.Join(dir, "source"), filepath.Join(dir, "copy")
+	if err := os.WriteFile(source, []byte("tool"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(source, 0755|os.ModeSetuid|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyMacRuntimeTool(source, dest); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 || info.Mode().Perm() != 0755 {
+		t.Fatalf("unsafe copied mode: %v", info.Mode())
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil || string(data) != "tool" {
+		t.Fatalf("copy = %q, %v", data, err)
+	}
+	if err := copyMacRuntimeTool(source, dest); err == nil {
+		t.Fatal("overwrote an existing runtime tool")
+	}
+}
 func TestMacGuestGuard(t *testing.T) {
 	for _, tc := range []struct {
 		value string
@@ -81,11 +136,11 @@ func TestMacRuntimeStateBindsLease(t *testing.T) {
 }
 
 func TestMacSandboxRestrictsWritesAndDelegation(t *testing.T) {
-	p, err := macSandboxProfile("/Library/Application Support/crabbox-host-accounts/cbh123/home")
+	p, err := macSandboxProfile("/Library/crabbox-host-accounts/cbh123/home")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"(deny default)", "(subpath \"/Library/Application Support/crabbox-host-accounts/cbh123/home\")", "(allow process-exec process-fork)", `(literal "/dev/ptmx")`, `(regex #"^/dev/ttys[0-9]+$")`, "(allow file-ioctl"} {
+	for _, required := range []string{"(deny default)", "(subpath \"/Library/crabbox-host-accounts/cbh123/home\")", "(allow process-exec process-fork)", `(literal "/dev/ptmx")`, `(regex #"^/dev/ttys[0-9]+$")`, "(allow file-ioctl"} {
 		if !strings.Contains(p, required) {
 			t.Fatalf("missing %s", required)
 		}

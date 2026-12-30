@@ -92,6 +92,7 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 }
 
 func (Provider) ConfigureSSHTarget(target *core.SSHTarget, _ string) {
+	target.SkipMachineBootstrap = target.TargetOS == core.TargetMacOS
 	target.SSHConfigProxy = true
 	target.NoControlMaster = true
 	target.FallbackPorts = []string{}
@@ -109,7 +110,7 @@ func (Provider) ConfigureSSHTarget(target *core.SSHTarget, _ string) {
 }
 
 func (Provider) SupportsReadyPoolTarget(target string) bool {
-	return target == core.TargetLinux || target == core.TargetWindows
+	return target == core.TargetLinux || target == core.TargetWindows || target == core.TargetMacOS
 }
 func (Provider) ReadyPoolImageIdentityMatchesLease(req core.ProviderReadyPoolImageIdentityRequest) bool {
 	image := req.Lease.Image

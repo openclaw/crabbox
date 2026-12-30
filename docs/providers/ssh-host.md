@@ -278,7 +278,9 @@ and destroying guests; Crabbox never starts, resets, or deletes a VM.
 
 Each borrow receives a password-locked, hidden local account and private group,
 with no administrator membership, its own home/workspace, and a new pinned SSH
-endpoint. macOS uses a deny-by-default inherited Seatbelt profile via `sandbox-exec`,
+endpoint. The root-owned per-generation tools directory contains a non-setuid
+copy of the system `ps` for workspace-owner process identity checks; the system's
+setuid executable cannot run inside the borrower sandbox. macOS uses a deny-by-default inherited Seatbelt profile via `sandbox-exec`,
 allowing filesystem writes only inside the private home (plus `/dev/null` and
 PTY devices), reads subject to OS permissions, and network access. Mach/XPC
 delegation is denied; tools requiring system services may be incompatible.
@@ -288,6 +290,8 @@ host shares. Writes outside the private home are denied rather than silently lef
 borrower. Qualify the intended toolchain with this restrictive profile; never
 work around a failure by removing confinement. Shared tools
 must be installed by the guest administrator in the template, not by borrowers.
+Managed-host acquisition checks Git and rsync readiness; it does not run the
+privileged macOS machine/session/Node bootstrap used by newly provisioned VMs.
 
 The following steps are performed by the **administrator**, not by granting a
 borrower broader access. Install the reviewed, matching Crabbox CLI in each
