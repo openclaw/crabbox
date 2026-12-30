@@ -578,7 +578,7 @@ func TestMacOSGuestDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := hostDescriptor{Version: 1, Coordinator: "https://broker.example.com", ID: "11111111-1111-4111-8111-111111111111", Name: "ClawIndustries TM Mac Studio VM #1", Target: "macos", Architecture: "arm64", Runtime: "macos-vm-user", Template: "macos-tools-v1", HostKey: strings.TrimSpace(key)}
+	d := hostDescriptor{Version: 1, Coordinator: "https://broker.example.com", ID: "11111111-1111-4111-8111-111111111111", Name: "macos-build-vm-1", Target: "macos", Architecture: "arm64", Runtime: "macos-vm-user", Template: "macos-tools-v1", HostKey: strings.TrimSpace(key)}
 	if err := validateDescriptor(d); err != nil {
 		t.Fatal(err)
 	}

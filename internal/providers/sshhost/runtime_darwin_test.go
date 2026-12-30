@@ -13,6 +13,39 @@ import (
 	"testing"
 )
 
+func TestMacAccountRootRestrictiveUmask(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root in disposable guest")
+	}
+	if os.Getenv("CRABBOX_TEST_MAC_ROOT_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestMacAccountRootRestrictiveUmask$")
+		cmd.Env = append(os.Environ(), "CRABBOX_TEST_MAC_ROOT_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("restricted umask: %v\n%s", err, out)
+		}
+		return
+	}
+	old := syscall.Umask(0077)
+	defer syscall.Umask(old)
+	base := filepath.Join(t.TempDir(), "accounts")
+	for i := 0; i < 2; i++ {
+		if err := prepareMacAccountRoot(base); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(base)
+		if err != nil || info.Mode().Perm() != 0711 {
+			t.Fatalf("account root inaccessible: %v %v", info, err)
+		}
+	}
+	unsafe := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(base, unsafe); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareMacAccountRoot(unsafe); err == nil {
+		t.Fatal("accepted symlink root")
+	}
+}
+
 func TestMacRuntimeToolsRestrictiveUmask(t *testing.T) {
 	if os.Getenv("CRABBOX_TEST_MAC_TOOLS_CHILD") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestMacRuntimeToolsRestrictiveUmask$")

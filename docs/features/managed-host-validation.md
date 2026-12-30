@@ -239,5 +239,8 @@ The new descriptor, coordinator exclusivity/pool-target, VM guard, directory
 ownership, sandbox-policy, and real/effective UID command regressions provide
 bounded automated coverage. They do **not** establish that the Seatbelt profile,
 Directory Services operations, PAM/launchd-sensitive tools, or PTYs work on a
-particular macOS build. No native macOS runtime qualification is recorded here;
+particular macOS build. Keep build-specific native evidence with the review and
 complete the disposable-VM checks before deployment or a qualification claim.
+Guest-to-hypervisor/LAN isolation is a separate deployment prerequisite: the
+runtime allows networking, and account/Seatbelt qualification does not establish
+that network boundary.
