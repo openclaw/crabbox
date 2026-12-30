@@ -139,7 +139,21 @@ export function nonStandardComputeReasons(
       }
     }
   }
+  if (provider === "hetzner") {
+    const candidates = [config.serverType, input?.serverType ?? ""];
+    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
+      if (isNonStandardHetznerServerType(raw)) {
+        reasons.push(`hetzner:${raw}`);
+      }
+    }
+  }
   return reasons;
+}
+
+export function isNonStandardHetznerServerType(rawType: string): boolean {
+  const serverType = rawType.trim().toLowerCase();
+  if (!serverType) return false;
+  return /^ccx(?:53|63)$/.test(serverType);
 }
 
 function parseNonStandardAllowedOwners(
