@@ -199,7 +199,7 @@ func localInventoryRunIDs(baseURL string) ([]string, error) {
 			SchemaVersion                                                int
 			ID, CoordinatorState, CoordinatorReference, CoordinatorRunID string
 		}
-		if json.Unmarshal(data, &record) != nil || record.SchemaVersion != 1 || record.ID != entry.Name() {
+		if json.Unmarshal(data, &record) != nil || (record.SchemaVersion != 1 && record.SchemaVersion != 2) || record.ID != entry.Name() {
 			return nil, fmt.Errorf("invalid private local history metadata")
 		}
 		if record.CoordinatorReference != reference || record.CoordinatorState != "recorded" || !coordinatorInventoryID.MatchString(record.CoordinatorRunID) {
