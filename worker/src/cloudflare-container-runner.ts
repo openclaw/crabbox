@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import { authorize, isRecord, json, stringField } from "./runner-http";
+import { sleep } from "./shared-helpers";
 
 const leaseMetaKey = "crabbox:lease";
 const defaultInstanceType = "standard-4";
@@ -1013,10 +1014,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorMessage(error: unknown): string {

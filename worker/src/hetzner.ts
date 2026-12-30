@@ -22,6 +22,7 @@ import {
 import { leaseProviderLabels, providerLabelValue } from "./provider-labels";
 import { withPricingDeadline } from "./provider-pricing";
 import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
+import { sleep } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type { Env, HetznerSSHKey, HetznerServer, ProviderMachine } from "./types";
 
@@ -614,10 +615,6 @@ function roundUSD(value: number): number {
 async function safeBody(response: Response): Promise<string> {
   const text = await response.text();
   return (text.length > 500 ? `${text.slice(0, 500)}...` : text).replace(/\s+/g, " ").trim();
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {

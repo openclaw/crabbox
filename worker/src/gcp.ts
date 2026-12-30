@@ -32,6 +32,7 @@ import {
 } from "./provider-provisioning";
 import { ProvisioningAttemptHistory, type ReserveCandidate } from "./provisioning-attempts";
 import { defaultRootGB } from "./root-disk";
+import { sleep, uniqueTrimmedStrings } from "./shared-helpers";
 import { leaseProviderName } from "./slug";
 import type {
   CreationEvent,
@@ -231,7 +232,7 @@ export class GCPClient {
     this.image = env.CRABBOX_GCP_IMAGE?.trim() || defaultImage;
     this.network = env.CRABBOX_GCP_NETWORK?.trim() || "default";
     this.subnet = env.CRABBOX_GCP_SUBNET?.trim() || "";
-    this.tags = uniqueStrings((env.CRABBOX_GCP_TAGS ?? "crabbox-ssh").split(","));
+    this.tags = uniqueTrimmedStrings((env.CRABBOX_GCP_TAGS ?? "crabbox-ssh").split(","));
     this.sshCIDRs = validatedCIDRs(
       (env.CRABBOX_GCP_SSH_CIDRS ?? "").split(","),
       "CRABBOX_GCP_SSH_CIDRS",
@@ -1786,12 +1787,8 @@ function pendingMachine(
   };
 }
 
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
-}
-
 function prependUnique(first: string, rest: string[]): string[] {
-  return uniqueStrings([first, ...rest]);
+  return uniqueTrimmedStrings([first, ...rest]);
 }
 
 function lastPathPart(value: string): string {
@@ -1860,7 +1857,7 @@ export function gcpFirewallNameForPolicy(
 }
 
 export function gcpEffectiveTags(defaultTags: string[], requestTags: string[]): string[] {
-  const tags = uniqueStrings(requestTags.length > 0 ? requestTags : defaultTags);
+  const tags = uniqueTrimmedStrings(requestTags.length > 0 ? requestTags : defaultTags);
   return tags.length > 0 ? tags : [firewallName];
 }
 
@@ -2071,8 +2068,4 @@ function utf8(value: string): Uint8Array {
 function base64url(value: string | ArrayBuffer): string {
   const bytes = typeof value === "string" ? utf8(value) : new Uint8Array(value);
   return base64URL(bytes);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

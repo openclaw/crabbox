@@ -75,6 +75,7 @@ import { RunLogStorage, runLogBudget } from "./run-log-storage";
 import { withRunTiming } from "./run-timing";
 import { ServeCoordinator, serveEnabled, serveDisabledResponse } from "./serve";
 import { serveCloudProvider } from "./serve-provider";
+import { splitCommaList } from "./shared-helpers";
 import { sharedImageQualification, imageQualificationRequired } from "./shared-image-qualification";
 import { parseSSHKEXPolicy, workspaceSSHKEXPolicyError } from "./ssh-crypto-policy";
 import { SSHHostCoordinator } from "./ssh-host";
@@ -25600,13 +25601,6 @@ function fastSnapshotRestoreStatusAZs(url: URL, region: string): string[] {
     ...splitCommaList(url.searchParams.get("azs") ?? ""),
   ];
   return [...new Set(zones.map((zone) => zone.trim()).filter((zone) => validAWSAZ(zone, region)))];
-}
-
-function splitCommaList(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
 }
 
 function validAWSAZ(zone: string, region: string): boolean {
