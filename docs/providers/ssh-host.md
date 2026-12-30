@@ -270,7 +270,7 @@ alone. See [validation](../features/managed-host-validation.md) for exact proof.
 ## macOS isolated guests
 
 The `macos-vm-user` runtime is only for dedicated, isolated macOS virtual
-machines, **never the physical Mac Studio or another hypervisor host**. The
+machines, **never a physical Mac or another hypervisor host**. The
 agent requires root inside the guest and refuses startup unless the kernel
 reports `kern.hv_vmm_present=1`. This check is a deployment guard, not hardware
 attestation. The VM lifecycle owner remains responsible for creating, isolating,
@@ -285,8 +285,10 @@ allowing filesystem writes only inside the private home (plus `/dev/null` and
 PTY devices), reads subject to OS permissions, and network access. Mach/XPC
 delegation is denied; tools requiring system services may be incompatible.
 This is not Linux PID/IPC namespace isolation or network containment; the
-dedicated VM is still required. Use only disposable guests without operator secrets or writable
-host shares. Writes outside the private home are denied rather than silently left for a later
+dedicated VM is still required. The VM guard and account/sandbox checks do not
+establish isolation from the physical host or LAN. Assess and qualify the guest's
+hypervisor/network policy separately before enrolling shared capacity. Use only
+disposable guests without operator secrets or writable host shares. Writes outside the private home are denied rather than silently left for a later
 borrower. Qualify the intended toolchain with this restrictive profile; never
 work around a failure by removing confinement. Shared tools
 must be installed by the guest administrator in the template, not by borrowers.
@@ -299,12 +301,12 @@ isolated guest using the normal release procedure. On guest #1:
 
 ```sh
 sudo crabbox host prepare --coordinator https://broker.example.com \
-  --name 'ClawIndustries TM Mac Studio VM #1' \
+  --name 'macos-build-vm-1' \
   --template macos-tools-v1 --capabilities build > host.json
 ```
 
-Repeat separately inside guest #2 with the literal inventory name
-`ClawIndustries TM Mac Studio VM #2`. Never copy private host state between
+For example, repeat separately inside guest #2 with the inventory name
+`macos-build-vm-2`. Never copy private host state between
 guests. Transfer only the public descriptor to the administrator workstation,
 then enroll it using the existing scoped-credential procedure above:
 
@@ -334,13 +336,13 @@ pool owner can register qualified guest capacity:
 
 ```sh
 crabbox warmup --provider ssh-host --target macos --arch arm64 \
-  --ssh-host 'ClawIndustries TM Mac Studio VM #1' --ttl 2h --idle-timeout 30m
-crabbox pool identity 'ClawIndustries TM Mac Studio VM Pool' \
+  --ssh-host 'macos-build-vm-1' --ttl 2h --idle-timeout 30m
+crabbox pool identity 'macos-build-vms' \
   --id <lease-id> --cache-compatibility macos-tools-v1 > pool.json
-crabbox pool register 'ClawIndustries TM Mac Studio VM Pool' \
+crabbox pool register 'macos-build-vms' \
   --id <lease-id> --identity-file pool.json --compatibility-key build --access
 crabbox run --provider ssh-host --target macos \
-  --pool 'ClawIndustries TM Mac Studio VM Pool' --pool-access \
+  --pool 'macos-build-vms' --pool-access \
   --pool-identity-file pool.json --pool-compatibility-key build -- make test
 ```
 

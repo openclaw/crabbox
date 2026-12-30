@@ -853,7 +853,7 @@ describe("managed macOS guests", () => {
     const f = fixture();
     const descriptor = {
       id: hostID,
-      name: "ClawIndustries TM Mac Studio VM #1",
+      name: "macos-build-vm-1",
       target: "macos",
       architecture: "arm64",
       capabilities: ["build"],
