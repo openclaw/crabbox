@@ -59,6 +59,15 @@ export function isNonStandardAWSInstanceType(rawInstanceType: string): boolean {
   );
 }
 
+export function isNonStandardGCPMachineType(rawType: string): boolean {
+  const normalized = rawType.trim().toLowerCase();
+  const name = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (!name) return false;
+  if (/^(?:h3|h4d|m1|m2|m3|m4|x4|x5)(?:-|$)/.test(name)) return true;
+  const vcpu = /-([0-9]+)$/.exec(name);
+  return vcpu !== null && Number(vcpu[1]) >= 96;
+}
+
 export function nonStandardComputeReasons(
   config: Pick<
     LeaseConfig,
@@ -90,6 +99,14 @@ export function nonStandardComputeReasons(
     reasons.push("dedicated_host");
   }
   const provider: Provider = config.provider;
+  if (provider === "gcp") {
+    const candidates = [config.serverType, input?.serverType ?? ""];
+    for (const raw of new Set(candidates.map((item) => item.trim()).filter(Boolean))) {
+      if (isNonStandardGCPMachineType(raw)) {
+        reasons.push(`gcp:${raw}`);
+      }
+    }
+  }
   if (provider === "aws") {
     const candidates = [
       config.serverType,

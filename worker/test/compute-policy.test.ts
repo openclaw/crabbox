@@ -150,3 +150,29 @@ describe("standard compute policy (AWS)", () => {
     ).toMatchObject({ allowed: false, error: "compute_policy_invalid" });
   });
 });
+
+import { isNonStandardGCPMachineType } from "../src/compute-policy";
+
+describe("standard compute policy (GCP)", () => {
+  it.each([
+    "c4-standard-96",
+    "c4-standard-192",
+    "n2d-standard-224",
+    "h3-standard-88",
+    "m3-megamem-64",
+    "x4-megamem-960",
+    "zones/us-central1-a/machineTypes/c4-standard-96",
+  ])("flags non-standard GCP machine type %s", (machineType) => {
+    expect(isNonStandardGCPMachineType(machineType)).toBe(true);
+  });
+  it.each([
+    "c4-standard-4",
+    "c4-standard-8",
+    "c4-standard-32",
+    "c4-standard-64",
+    "c3-standard-44",
+    "n2-standard-32",
+  ])("allows standard GCP machine type %s", (machineType) => {
+    expect(isNonStandardGCPMachineType(machineType)).toBe(false);
+  });
+});
