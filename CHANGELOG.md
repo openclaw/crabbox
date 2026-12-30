@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- AWS developer images: preserve the promoted Linux root disk size when capturing a refreshed AMI. [PR 3397](https://github.com/openclaw/crabbox/pull/3397).
+
 ## 0.86.0 - 2026-12-30
 
 ### Added

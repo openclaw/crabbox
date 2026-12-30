@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,6 +46,8 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 		{name: "reason in diagnostic only", provider: "aws", body: `{"error":"cost_limit_exceeded","reason":"monthly_budget","message":"active_lease_limit"}`, wantRejected: true},
 		{name: "region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, reasons: []string{"monthly_budget"}, wantRejected: true, wantReason: "monthly_budget"},
 		{name: "ambiguous region-bound AWS", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1"}, ambiguousFirst: true},
+		{name: "region-bound image refresh", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1", "--aws-preserve-promoted-root"}, wantRejected: true},
+		{name: "ambiguous region-bound image refresh", provider: "aws", flags: []string{"--aws-region-only", "eu-west-1", "--aws-preserve-promoted-root"}, ambiguousFirst: true},
 		{name: "fixed Azure", provider: "azure", wantRejected: true},
 		{name: "resource constrained", provider: "aws", flags: []string{"--min-vcpus", "4"}, reasons: []string{"active_lease_limit"}, wantRejected: true, wantReason: "active_lease_limit"},
 		{name: "timing opt out", provider: "aws", withoutTiming: true},
@@ -74,7 +77,9 @@ func TestWarmupCreationRejectedTiming(t *testing.T) {
 			var creates, reads, redirects atomic.Int32
 			path := "/v1/leases/" + leaseID
 			method := http.MethodPut
-			if len(tc.flags) > 0 && tc.flags[0] == "--aws-region-only" {
+			if slices.Contains(tc.flags, "--aws-preserve-promoted-root") {
+				path += "/aws-image-refresh"
+			} else if len(tc.flags) > 0 && tc.flags[0] == "--aws-region-only" {
 				path += "/region-bound"
 			} else if len(tc.flags) > 0 {
 				path += "/resource-constrained"
