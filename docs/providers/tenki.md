@@ -129,6 +129,15 @@ tenki:
   diskGB: 40
 ```
 
+The default `workRoot` is `/home/tenki/crabbox` on every base image. Newer images
+log in as `sandbox` and have no `/home/tenki`, so Crabbox creates the directory
+with `sudo` when it creates a lease or prepares a run on one it has claimed. An
+existing directory is left as it is, and Crabbox never creates any other
+`workRoot` this way. On a custom image without passwordless `sudo`, set `workRoot` to a directory that the
+login user can write to. For a fixed lease, set it before you create the lease:
+the work root is part of the lease's identity. Stop an existing one with the
+settings it was created with, then create a new lease ID.
+
 Provider flags:
 
 ```text

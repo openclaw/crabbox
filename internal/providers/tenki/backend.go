@@ -190,6 +190,7 @@ func (b *tenkiBackend) Acquire(ctx context.Context, req core.AcquireRequest) (co
 		cleanupFailedAcquire()
 		return core.LeaseTarget{}, err
 	}
+	createTenkiDefaultWorkRoot(ctx, cfg, lease.SSH)
 	fmt.Fprintf(b.rt.Stderr, "provisioned lease=%s tenki_session=%s state=ready\n", leaseID, session.ID)
 	return lease, nil
 }
@@ -247,6 +248,9 @@ func (b *tenkiBackend) Resolve(ctx context.Context, req core.ResolveRequest) (co
 		}
 		if err := core.ClaimLeaseTargetForRepoConfig(leaseID, slug, cfg, lease.Server, lease.SSH, req.Repo.Root, cfg.IdleTimeout, req.Reclaim); err != nil {
 			return core.LeaseTarget{}, err
+		}
+		if req.Prepare {
+			createTenkiDefaultWorkRoot(ctx, cfg, lease.SSH)
 		}
 	}
 	return lease, nil
@@ -1253,6 +1257,27 @@ func tenkiCLIPath(cfg core.Config) string {
 	return core.Blank(strings.TrimSpace(cfg.Tenki.CLIPath), core.TenkiConfigDefaultCLIPath)
 }
 
+// createTenkiDefaultWorkRoot creates the default work root when it is missing:
+// newer base images log in as another user and have no /home/tenki. Call it only
+// for a claimed lease and a request that needs a workspace. It is best effort:
+// without sudo, the run reports that it cannot create the directory.
+func createTenkiDefaultWorkRoot(ctx context.Context, cfg core.Config, target core.SSHTarget) {
+	root := tenkiWorkRoot(cfg)
+	if root != core.TenkiConfigDefaultWorkRoot {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_ = runTenkiSSHFunc(ctx, target, tenkiCreateWorkRootCommand(root))
+}
+
+// The last mkdir fails if the directory exists, so its owner and mode never change.
+// The umask lets the login user reach it whatever sudo is configured to use.
+func tenkiCreateWorkRootCommand(root string) string {
+	parent, root := core.ShellQuote(posixpath.Dir(root)), core.ShellQuote(root)
+	return "mkdir -p " + root + ` 2>/dev/null || sudo -n sh -c 'umask 022; mkdir -p "$1" && mkdir "$2" && chown "$3" "$2"' sh ` + parent + " " + root + ` "$(id -u):$(id -g)" 2>/dev/null`
+}
+
 func cleanTenkiWorkRoot(workRoot string) error {
 	// Tenki workRoot is a remote Linux path even when Crabbox runs on another OS.
 	clean := posixpath.Clean(strings.TrimSpace(workRoot))
@@ -1274,5 +1299,6 @@ func fileExists(path string) bool {
 }
 
 var waitForSSHReadyFunc = core.WaitForSSHReady
+var runTenkiSSHFunc = core.RunSSHQuiet
 
 var tenkiNow = time.Now
