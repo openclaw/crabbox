@@ -69658,6 +69658,7 @@ describe("bounded run log storage", () => {
         id,
         owner,
         org,
+        command: ["test"],
         startedAt: new Date().toISOString(),
         leaseIDs: [],
         leaseOwners: [{ owner: leaseOwner, org }],
@@ -69998,7 +69999,8 @@ describe("bounded run log storage", () => {
         workloadEvidenceVersion: 1,
         id: ageNeighbor,
         state: "succeeded",
-        endedAt: "2000-01-01T00:00:00Z",
+        startedAt: new Date(Date.now() - 35 * 86400000).toISOString(),
+        endedAt: new Date(Date.now() - 35 * 86400000).toISOString(),
         logBytes: 1,
       }),
     );
