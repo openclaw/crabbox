@@ -686,7 +686,9 @@ through `bash`. Native Windows
 targets run uploaded scripts through Windows PowerShell, and
 `--script-stdin` is treated as a PowerShell script; a non-`.ps1` script path
 gets a `.ps1` extension added before upload. Trailing arguments after `--` are
-passed to the script. This is an SSH-run feature for OS-backed providers.
+passed to the script. Delegated providers advertising `shell-script-run`
+also accept both script flags and trailing arguments using their own
+transport. See [Agent Sandbox](../providers/agent-sandbox.md#scripts).
 Delegated module-runtime providers that advertise `module-run` accept the same
 script flags as source module input, but they reject trailing command argv and
 `--shell`; they do not imply shell, SSH, rsync, or POSIX filesystem behavior.

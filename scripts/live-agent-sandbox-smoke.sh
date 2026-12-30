@@ -257,8 +257,13 @@ if [[ -z "$created_slug" ]]; then
   classify_and_exit diagnostic_only "run succeeded but created claim identifier was missing"
 fi
 
-"$bin" run "${provider_args[@]}" --id "$created_slug" --no-sync -- \
-  /bin/sh -lc 'printf stale > stale-remote.txt' >/dev/null
+"$bin" run "${provider_args[@]}" --id "$created_slug" --no-sync \
+  --allow-env CRABBOX_AGENT_SANDBOX_SMOKE_VALUE --script-stdin -- 'two words' <<'SCRIPT'
+set -eu
+test "$1" = 'two words'
+test "$CRABBOX_AGENT_SANDBOX_SMOKE_VALUE" = forwarded-ok
+printf stale > stale-remote.txt
+SCRIPT
 printf 'v2\n' >proof.txt
 git add proof.txt
 git commit -qm "test: update Agent Sandbox smoke fixture"

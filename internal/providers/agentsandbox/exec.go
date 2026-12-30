@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,21 +63,20 @@ func (b *backend) execShell(ctx context.Context, client kubernetesClient, ready 
 func (b *backend) runCommand(ctx context.Context, client kubernetesClient, ready sandboxReadiness, req core.RunRequest, workdir string) (int, error) {
 	req.Observation.Phase(core.RunPhaseCommand)
 	stdout, stderr := req.Observation.CommandWriters(b.rt.Stdout, b.rt.Stderr, core.RunOutputProvider)
-	intent, err := core.ParseCommandIntent(req.Command, req.ShellMode, req.CommandLiteralArgs)
+	shell, script, err := podCommand(req, workdir)
 	if err != nil {
 		return 0, err
 	}
 	if req.EnvSummary || strings.TrimSpace(os.Getenv("CRABBOX_ENV_ALLOW")) != "" {
 		core.PrintEnvForwardingSummary(b.rt.Stderr, providerName, "forwarded", req.Options.EnvAllow, req.Env)
 	}
-	script := shared.ShellWorkspaceCommand(workdir, req.Env, intent, "bash", "-lc")
 	execCtx, cancel, err := b.execContext(ctx)
 	if err != nil {
 		return 2, err
 	}
 	defer cancel()
 	err = b.execPod(execCtx, client, ready, podExecRequest{
-		Command: []string{"sh", "-s"},
+		Command: []string{shell, "-s"},
 		Stdin:   strings.NewReader(script),
 		Stdout:  stdout,
 		Stderr:  stderr,
@@ -87,6 +88,40 @@ func (b *backend) runCommand(ctx context.Context, client kubernetesClient, ready
 		return code, nil
 	}
 	return 1, fmt.Errorf("agent-sandbox run transport failed: %w", err)
+}
+
+func podCommand(req core.RunRequest, workdir string) (string, string, error) {
+	if req.Script == nil {
+		intent, err := core.ParseCommandIntent(req.Command, req.ShellMode, req.CommandLiteralArgs)
+		if err != nil {
+			return "", "", err
+		}
+		return "sh", shared.ShellWorkspaceCommand(workdir, req.Env, intent, "bash", "-lc"), nil
+	}
+
+	// Parse one complete block before writing anything. Bash's builtin printf
+	// keeps even large script bodies off argv and preserves the final byte.
+	var input strings.Builder
+	input.WriteString("{\nset -e\ncd " + core.ShellQuote(workdir) + "\n")
+	input.WriteString(`file=$(mktemp ./.crabbox-script.XXXXXXXXXX)
+trap 'rm -f -- "$file"' EXIT
+builtin printf '%s' `)
+	input.WriteString(core.ShellQuote(string(req.Script.Data)))
+	input.WriteString(" > \"$file\"\nchmod 700 \"$file\"\n")
+	// Forwarded variables must not change the path or environment used by cleanup.
+	input.WriteString("(\nset -- \"$file\" " + strings.Join(core.ShellWords(req.Command), " ") + "\n")
+	for _, key := range slices.Sorted(maps.Keys(req.Env)) {
+		if core.ValidShellEnvName(key) {
+			input.WriteString("export " + key + "=" + core.ShellQuote(req.Env[key]) + "\n")
+		}
+	}
+	if req.Script.Shebang {
+		input.WriteString("exec \"$@\"\n")
+	} else {
+		input.WriteString("exec bash \"$@\"\n")
+	}
+	input.WriteString(")\n}\n")
+	return "bash", input.String(), nil
 }
 
 func (b *backend) execPod(ctx context.Context, client kubernetesClient, ready sandboxReadiness, req podExecRequest) error {

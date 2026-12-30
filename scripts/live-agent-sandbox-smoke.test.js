@@ -162,7 +162,7 @@ esac
   assert.equal(crabboxCalls.includes(`--agent-sandbox-kubeconfig ${inheritedKubeconfig}`), false);
   assert.match(crabboxCalls, /run --provider agent-sandbox/);
   assert.match(crabboxCalls, /--slug agent-sandbox-smoke-test/);
-  assert.match(crabboxCalls, /run --provider agent-sandbox .* --id asbx_123456789abc --no-sync/);
+  assert.match(crabboxCalls, /run --provider agent-sandbox .* --id asbx_123456789abc --no-sync .* --script-stdin -- two words/);
   assert.match(crabboxCalls, /run --provider agent-sandbox .* --id asbx_123456789abc --allow-env CRABBOX_AGENT_SANDBOX_SMOKE_VALUE/);
   assert.match(crabboxCalls, /status --provider agent-sandbox .* --id asbx_123456789abc/);
   assert.match(crabboxCalls, /stop --provider agent-sandbox .* asbx_123456789abc/);
