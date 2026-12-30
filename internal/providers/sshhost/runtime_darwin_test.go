@@ -218,3 +218,86 @@ func TestMacStopChecksRealAndEffectiveUID(t *testing.T) {
 		t.Fatal("acknowledged cleanup while a real-UID process remained")
 	}
 }
+
+func TestMacAccountCleanupPreservesBindingAcrossInterruption(t *testing.T) {
+	for _, failure := range []string{"home", "account", "foreign", "changed", ""} {
+		t.Run(failure, func(t *testing.T) {
+			r := &runtimeState{User: "cbh000000000001", Marker: "owned", Home: "/private/owned/home", UID: "20000", GID: "20000"}
+			old := macCommand
+			defer func() { macCommand = old }()
+			deleted, homeRemoved := false, false
+			failDelete := failure == "account"
+			failHome := failure == "home"
+			foreign := failure == "foreign"
+			macCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				value := ""
+				switch args[1] {
+				case "-list":
+					if !deleted {
+						value = r.User + "\n"
+					}
+				case "-read":
+					attr := args[3]
+					values := map[string]string{"UniqueID": r.UID, "PrimaryGroupID": r.GID, "RealName": r.Marker, "NFSHomeDirectory": r.Home, "UserShell": "/bin/sh"}
+					if foreign {
+						values["RealName"] = "foreign"
+					}
+					value = attr + ": " + values[attr]
+				case "-delete":
+					if failDelete {
+						return exec.CommandContext(ctx, "/bin/sh", "-c", "exit 1")
+					}
+					deleted = true
+				default:
+					t.Fatalf("unexpected command %v", args)
+				}
+				return exec.CommandContext(ctx, "/usr/bin/printf", "%s", value)
+			}
+			remove := func() error {
+				if deleted {
+					t.Fatal("deleted account before removing owned home")
+				}
+				if failHome {
+					return errors.New("interrupted home removal")
+				}
+				homeRemoved = true
+				if failure == "changed" {
+					foreign = true
+				}
+				return nil
+			}
+			err := removeMacAccount(t.Context(), r, remove)
+			if (err != nil) != (failure != "") {
+				t.Fatalf("failure=%s err=%v", failure, err)
+			}
+			if failure == "home" || failure == "foreign" {
+				if deleted || homeRemoved {
+					t.Fatal("removed resources without completing ownership/home checks")
+				}
+			}
+			if failure == "changed" && (deleted || !homeRemoved) {
+				t.Fatal("deleted account after ownership changed")
+			}
+			if failure == "home" {
+				failHome = false
+				if err := removeMacAccount(t.Context(), r, remove); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if failure == "account" {
+				if !homeRemoved || deleted {
+					t.Fatal("lost binding before retry")
+				}
+				failDelete = false
+				if err := removeMacAccount(t.Context(), r, remove); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if failure == "" || failure == "account" || failure == "home" {
+				if !deleted || !homeRemoved {
+					t.Fatal("cleanup incomplete")
+				}
+			}
+		})
+	}
+}

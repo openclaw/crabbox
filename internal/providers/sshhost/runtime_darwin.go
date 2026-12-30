@@ -292,26 +292,49 @@ func cleanupRuntime(ctx context.Context, r *runtimeState, _ string) error {
 	if err := stopMacProcesses(ctx, uid); err != nil {
 		return err
 	}
-	if _, err = account(ctx, r); err != nil {
+	if err := removeMacAccount(ctx, r, func() error {
+		if err := os.RemoveAll(r.Home); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(r.Home); !os.IsNotExist(err) {
+			return fmt.Errorf("managed home removal unconfirmed")
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	if err = macCommand(ctx, "/usr/bin/dscl", ".", "-delete", "/Users/"+r.User).Run(); err != nil {
+	if err := cleanupPrivateGroup(ctx, r); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Dir(r.Home))
+}
+
+func removeMacAccount(ctx context.Context, r *runtimeState, removeHome func() error) error {
+	fields, err := account(ctx, r)
+	if err != nil {
+		return err
+	}
+	if fields == nil {
+		return fmt.Errorf("managed account binding unavailable")
+	}
+	if err := removeHome(); err != nil {
+		return err
+	}
+	fields, err = account(ctx, r)
+	if err != nil {
+		return err
+	}
+	if fields == nil {
+		return fmt.Errorf("managed account binding unavailable")
+	}
+	if err := macCommand(ctx, "/usr/bin/dscl", ".", "-delete", "/Users/"+r.User).Run(); err != nil {
 		return fmt.Errorf("managed account removal pending")
 	}
 	fields, err = account(ctx, r)
 	if err != nil || fields != nil {
 		return fmt.Errorf("managed account removal unconfirmed")
 	}
-	if err = os.RemoveAll(r.Home); err != nil {
-		return err
-	}
-	if _, err = os.Lstat(r.Home); !os.IsNotExist(err) {
-		return fmt.Errorf("managed home removal unconfirmed")
-	}
-	if err := cleanupPrivateGroup(ctx, r); err != nil {
-		return err
-	}
-	return os.RemoveAll(filepath.Dir(r.Home))
+	return nil
 }
 
 func cleanupPrivateGroup(ctx context.Context, r *runtimeState) error {
