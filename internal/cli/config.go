@@ -88,6 +88,7 @@ type Config struct {
 	hetznerCheckpointSourceID     string
 	AWSRegion                     string
 	awsRegionOnly                 bool
+	awsPreservePromotedRoot       bool
 	AWSSSHTransport               string
 	AWSStockImage                 bool
 	AWSNestedVirtualization       bool

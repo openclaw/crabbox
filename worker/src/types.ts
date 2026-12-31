@@ -154,6 +154,10 @@ export interface Env {
   CRABBOX_GITHUB_REVOKED_USERS?: string;
   CRABBOX_GITHUB_MEMBERSHIP_CACHE_SECONDS?: string;
   CRABBOX_GITHUB_ADMIN_OWNERS?: string;
+  CRABBOX_GPU_ALLOWED_OWNERS?: string;
+  CRABBOX_STANDARD_COMPUTE_ONLY?: string;
+  CRABBOX_STANDARD_COMPUTE_ALLOWED_CLASSES?: string;
+  CRABBOX_NONSTANDARD_COMPUTE_ALLOWED_OWNERS?: string;
   CRABBOX_PUBLIC_URL?: string;
   CRABBOX_CODE_ORIGIN_TEMPLATE?: string;
   CRABBOX_ALLOW_QUERY_BRIDGE_TICKETS?: string;
@@ -274,6 +278,7 @@ export interface LeaseRequest {
   image?: string;
   awsRegion?: string;
   awsRegionOnly?: true;
+  awsPreservePromotedRoot?: true;
   awsAMI?: string;
   awsUseStockImage?: boolean;
   awsNestedVirtualization?: boolean;

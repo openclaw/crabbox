@@ -5,6 +5,7 @@ import { isRegisteredLease, leaseIsLive } from "./lease-state";
 import { orgLabelForDisplay, orgMatchesForAccounting, orgMatchesForFilter } from "./org-identity";
 import { providerRequestTimeoutMs } from "./provider-deadline";
 import { pricingFallback, type PricingFallback } from "./provider-pricing";
+import { roundUSD, splitCommaList } from "./shared-helpers";
 import type { Env, LeaseRecord, Provider } from "./types";
 
 export { requestOrg, requestOrgKey, requestOrgLabel } from "./org-identity";
@@ -222,10 +223,10 @@ export function costLimits(env: Env): CostLimits {
     ),
     maxActiveLeasesPerOrg: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_ORG),
     capacityAdminOwners: [
-      ...envList(env.CRABBOX_CAPACITY_ADMIN_OWNERS),
-      ...envList(env.CRABBOX_DEPLOYMENT_CAPACITY_ADMIN_OWNERS),
+      ...splitCommaList(env.CRABBOX_CAPACITY_ADMIN_OWNERS),
+      ...splitCommaList(env.CRABBOX_DEPLOYMENT_CAPACITY_ADMIN_OWNERS),
     ].map((owner) => owner.toLowerCase()),
-    sharedCapacityOverrideOwners: envList(env.CRABBOX_SHARED_CAPACITY_OVERRIDE_OWNERS).map(
+    sharedCapacityOverrideOwners: splitCommaList(env.CRABBOX_SHARED_CAPACITY_OVERRIDE_OWNERS).map(
       (owner) => owner.toLowerCase(),
     ),
     maxActiveLeasesPerCapacityAdmin: envInt(env.CRABBOX_MAX_ACTIVE_LEASES_PER_CAPACITY_ADMIN),
@@ -740,13 +741,6 @@ function envFloat(value: string | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function envList(value: string | undefined): string[] {
-  return (value ?? "")
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 export function activeLeaseLimitsForOwner(limits: CostLimits, owner: string) {
   const capacityAdmin =
     limits.maxActiveLeasesPerCapacityAdmin > 0 &&
@@ -783,10 +777,6 @@ function parseTime(value: string, fallback: Date): Date {
 
 export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7);
-}
-
-function roundUSD(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 function formatUSD(value: number): string {

@@ -6,6 +6,23 @@
 
 - Cloudflare: see why a lease ended in Worker logs with `crabbox.lease.ended`. [PR 3555](https://github.com/openclaw/crabbox/pull/3555). Thanks @altaywtf.
 
+### Fixed
+
+- AWS developer images: preserve the promoted Linux root disk size when capturing a refreshed AMI. [PR 3397](https://github.com/openclaw/crabbox/pull/3397).
+
+### Changed
+
+- Incus: upgrade the Go client to 7.8 and document how to identify HTTPS verifiers, retire affected leases, and verify native checkpoints before certificate rotation. [PR 3550](https://github.com/openclaw/crabbox/pull/3550), [dependency update](https://github.com/openclaw/crabbox/pull/3545). Thanks @dependabot.
+
+## 0.86.0 - 2026-12-30
+
+### Added
+
+- Coordinator: gate brokered GPU and accelerator leases by an immutable `github:<numeric-id>` owner allowlist (`CRABBOX_GPU_ALLOWED_OWNERS`), failing closed when unset or malformed. Admin role does not bypass. [PR 3565](https://github.com/openclaw/crabbox/pull/3565).
+- Coordinator: add opt-in standard-compute-only policy (`CRABBOX_STANDARD_COMPUTE_ONLY`) with allowed class filtering, dedicated-host blocking, strict immutable owner exemptions (`CRABBOX_NONSTANDARD_COMPUTE_ALLOWED_OWNERS`), and non-standard family/size rules for AWS, Azure, GCP, OVH, and Hetzner. [PR 3567](https://github.com/openclaw/crabbox/pull/3567), [PR 3568](https://github.com/openclaw/crabbox/pull/3568), [PR 3569](https://github.com/openclaw/crabbox/pull/3569), [PR 3570](https://github.com/openclaw/crabbox/pull/3570), [PR 3571](https://github.com/openclaw/crabbox/pull/3571).
+
+- Boat: group new CLI sandboxes under `created_by=crabbox` in usage reports when the installed client supports labels. [PR 3556](https://github.com/openclaw/crabbox/pull/3556). Thanks @vincentkoc.
+
 - History: count log dispositions for supplied or locally recorded runs attributed to the signed-in GitHub account with `crabbox history run-log-inventory`. [PR 3470](https://github.com/openclaw/crabbox/pull/3470). Thanks @vincentkoc.
 
 - Coordinator: preview run log counts by completion time and log disposition with `crabbox admin run-log-inventory --before <UTC-instant>`. [PR 3466](https://github.com/openclaw/crabbox/pull/3466). Thanks @vincentkoc.
@@ -38,6 +55,10 @@
 - AWS: alert separately when the oldest watchdog candidate reaches 24 hours, even if the candidate count alarm is already active. [PR 3374](https://github.com/openclaw/crabbox/pull/3374).
 
 ### Fixed
+
+- Coordinator: restore the missing `ProviderCheckpointOwnership` type import in `worker/src/cloud-provider.ts`. [PR 3576](https://github.com/openclaw/crabbox/pull/3576).
+
+- Run: reapply the lease platform and child environment restrictions when a provider resolves a fresh SSH target at release. Guest cleanup can reuse the prepared runtime on the same route. [PR 3557](https://github.com/openclaw/crabbox/pull/3557). Thanks @vincentkoc.
 
 - Actions: look up the runner release before requesting a registration token so guests can install runners without calling the GitHub API for metadata. [PR 3554](https://github.com/openclaw/crabbox/pull/3554).
 
@@ -102,6 +123,9 @@
 - Pond: refresh HuJSON for comment and patch handling in tailnet policy updates.
 
 ### Changed
+
+- Docs: clarify `--aws-region-only`, 1 GiB download/artifact limits, and Crabbox proof/lease guidance. [PR 3564](https://github.com/openclaw/crabbox/pull/3564), [PR 3575](https://github.com/openclaw/crabbox/pull/3575).
+- Coordinator: add hard `oxlint` rules and `max-lines` ratchets, extract the `CloudProvider` contract from `fleet.ts`, and deduplicate shared worker helpers (`splitCommaList`, `envList`, `uniqueStrings`, `uniqueTrimmedStrings`, `sleep`, `shellQuote`, `positiveFloat`, `roundUSD`). [PR 3566](https://github.com/openclaw/crabbox/pull/3566), [PR 3572](https://github.com/openclaw/crabbox/pull/3572), [PR 3573](https://github.com/openclaw/crabbox/pull/3573), [PR 3574](https://github.com/openclaw/crabbox/pull/3574).
 
 - Give routine GitHub Actions updates a seven-day cooldown and route them through maintainer review.
 

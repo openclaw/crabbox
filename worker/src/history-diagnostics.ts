@@ -49,12 +49,16 @@ function historyRoute(request: Request) {
   if (request.method === "GET" && path === "/v1/admin/leases") return "adminLeases";
   if (
     request.method === "POST" &&
-    /^\/v1\/leases(?:\/(?:capability-aware|resource-constrained|from-checkpoint))?$/.test(path)
+    /^\/v1\/leases(?:\/(?:capability-aware|resource-constrained|from-checkpoint|aws-image-refresh))?$/.test(
+      path,
+    )
   )
     return "admission";
   if (
     request.method === "PUT" &&
-    /^\/v1\/leases\/[^/]+(?:\/(?:resource-constrained|region-bound|from-checkpoint))?$/.test(path)
+    /^\/v1\/leases\/[^/]+(?:\/(?:resource-constrained|region-bound|from-checkpoint|aws-image-refresh))?$/.test(
+      path,
+    )
   )
     return "admission";
   return undefined;

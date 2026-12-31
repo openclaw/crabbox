@@ -57,6 +57,7 @@ else if (tool === "ditto") {
   fs.copyFileSync(args.at(-2), args.at(-1));
 } else if (tool === "codesign") {
   if (args.includes("--force")) {
+    assert.equal(args[args.indexOf("--keychain") + 1], "/synthetic/keychain");
     record({ event: "sign" });
     fs.appendFileSync(args.at(-1), "synthetic signature\n");
   } else if (args.includes("--check-notarization")) {

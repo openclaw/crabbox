@@ -115,6 +115,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	leaseFlags := registerLeaseCreateFlags(fs, defaults)
 	requestedLeaseID := fs.String("lease-id", "", "fixed lease ID for idempotent external-provider orchestration")
 	awsRegionOnly := fs.String("aws-region-only", "", "require this AWS region for a coordinator-managed fixed lease")
+	preservePromotedRoot := fs.Bool("aws-preserve-promoted-root", false, "size an AWS Linux image build lease to the selected promoted image root")
 	keep := fs.Bool("keep", defaults.WarmupKeep, "retain server across runs; recorded idle/TTL expiry still applies (config: warmup.keep)")
 	actionsRunner := fs.Bool("actions-runner", false, "register this box as an ephemeral GitHub Actions runner")
 	reclaim := fs.Bool("reclaim", false, "claim this lease for the current repo")
@@ -144,6 +145,7 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 		}
 		cfg.awsRegionOnly = true
 	}
+	cfg.awsPreservePromotedRoot = *preservePromotedRoot
 	repo, err := findCommandRepo(&cfg)
 	if err != nil {
 		return err
@@ -158,6 +160,11 @@ func (a App) warmupWithLeaseObserver(ctx context.Context, args []string, observe
 	if cfg.awsRegionOnly {
 		if _, managed := backend.(*coordinatorLeaseBackend); !managed {
 			return Exit(2, "--aws-region-only requires an AWS coordinator connection")
+		}
+	}
+	if cfg.awsPreservePromotedRoot {
+		if _, managed := backend.(*coordinatorLeaseBackend); !managed || cfg.Provider != "aws" || cfg.TargetOS != targetLinux {
+			return Exit(2, "--aws-preserve-promoted-root requires a managed AWS Linux lease")
 		}
 	}
 	if strings.TrimSpace(*requestedLeaseID) != "" {
@@ -5315,7 +5322,7 @@ func (a App) releaseBackendLeaseWithOutcomeBestEffort(ctx context.Context, backe
 		}
 	}
 	if connectionCleanupSafe {
-		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, cfg, lease)
 		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, lease.LeaseID)
 	}
 	outcome, err := a.releaseBackendLease(ctx, backend, cfg, lease)
@@ -5347,7 +5354,7 @@ func (a App) cleanupBackendLeaseLocalConnectionsBestEffort(ctx context.Context, 
 	}
 }
 
-func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context, backend SSHLeaseBackend, lease LeaseTarget) {
+func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context, backend SSHLeaseBackend, cfg Config, lease LeaseTarget) {
 	if lease.SSH.Host == "" {
 		return
 	}
@@ -5361,6 +5368,7 @@ func (a App) cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx context.Context,
 			}
 		}
 	}
+	applyResolvedLeaseConfig(&cfg, lease.Server, &lease.SSH)
 	a.cleanupBackendLeaseRemoteConnectionsBestEffort(ctx, lease)
 }
 
@@ -5397,7 +5405,7 @@ func (a App) releaseBackendLease(ctx context.Context, backend SSHLeaseBackend, c
 	request := ReleaseLeaseRequest{Lease: lease, Force: true, DeferProviderCleanupObservation: true}
 	if !releaseLeaseConnectionCleanupSafe(backend) {
 		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
-			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, lease)
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, backend, cfg, lease)
 		}
 	}
 	var outcome ReleaseLeaseOutcome
@@ -5969,7 +5977,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 	}
 	connectionCleanupSafe := releaseLeaseConnectionCleanupSafe(sshBackend)
 	if connectionCleanupSafe {
-		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
+		a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, coordinatorCleanupCfg, lease)
 		a.cleanupBackendLeaseLocalConnectionsBestEffort(ctx, *id, lease.LeaseID)
 	}
 	request := ReleaseLeaseRequest{
@@ -5980,7 +5988,7 @@ func (a App) stop(ctx context.Context, args []string) (stopErr error) {
 	}
 	if !connectionCleanupSafe {
 		request.GuardedRemoteCleanup = func(ctx context.Context, lease LeaseTarget) {
-			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, lease)
+			a.cleanupReleaseLeaseRemoteConnectionsBestEffort(ctx, sshBackend, coordinatorCleanupCfg, lease)
 		}
 	}
 	var outcome ReleaseLeaseOutcome

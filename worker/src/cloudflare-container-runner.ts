@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { leaseDeadline, type LeaseDeadline } from "./cloudflare-lease-deadline";
 import { authorize, isRecord, json, stringField } from "./runner-http";
+import { sleep } from "./shared-helpers";
 
 const leaseMetaKey = "crabbox:lease";
 const defaultInstanceType = "standard-4";
@@ -44,7 +46,6 @@ type Env = {
 type InstanceType = (typeof instanceTypes)[number];
 
 type LeaseState = "running" | "expired" | "stopped";
-type LeaseDeadline = { at: number; reason: "ttl_expired" | "idle_timeout" };
 
 type LeaseMetadata = {
   id: string;
@@ -1022,10 +1023,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1158,24 +1155,6 @@ function numberField(value: Record<string, unknown>, key: string): number | unde
 function positiveIntegerField(value: Record<string, unknown>, key: string): number | undefined {
   const field = numberField(value, key);
   return field !== undefined && Number.isInteger(field) && field > 0 ? field : undefined;
-}
-
-function leaseDeadline(meta: LeaseMetadata): LeaseDeadline | undefined {
-  const createdAt = Date.parse(meta.createdAt);
-  const lastTouchedAt = Date.parse(meta.lastTouchedAt);
-  let deadline: LeaseDeadline | undefined;
-  if (Number.isFinite(createdAt) && meta.ttlSeconds !== undefined) {
-    deadline = { at: createdAt + meta.ttlSeconds * 1000, reason: "ttl_expired" };
-  }
-  if (
-    (meta.activeExecutions ?? 0) === 0 &&
-    Number.isFinite(lastTouchedAt) &&
-    meta.idleTimeoutSeconds !== undefined
-  ) {
-    const at = lastTouchedAt + meta.idleTimeoutSeconds * 1000;
-    if (!deadline || at < deadline.at) return { at, reason: "idle_timeout" };
-  }
-  return deadline;
 }
 
 function leaseResponse(meta: LeaseMetadata, containerState?: string): Record<string, unknown> {

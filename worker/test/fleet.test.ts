@@ -1329,46 +1329,228 @@ describe("fleet cleanup inspection", () => {
     };
   }
 
-  it("binds an explicit AWS region to the fixed create intent and its replay", async () => {
-    const storage = new MemoryStorage();
+  it("admits the on-demand AWS publisher source through the image refresh POST", async () => {
     const create = vi.fn<(config: LeaseConfig) => void>();
-    const providers = {
-      aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
-    };
-    const fleet = testFleet(storage, providers);
-    const leaseID = "cbx_abcdef123456";
-    const ordinary = `/v1/leases/${leaseID}`;
-    const pinned = `${ordinary}/region-bound`;
-    const headers = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
-    const body = { provider: "aws", awsRegion: "eu-west-1", sshPublicKey: "ssh-ed25519 test" };
-    const invalidRequests = [
-      [`${pinned}/`, { ...body, awsRegion: "" }],
-      [`${pinned}/`, { ...body, provider: "azure" }],
-      [ordinary, { ...body, awsRegionOnly: true }],
-    ] as const;
-    const invalidResponses = await Promise.all(
-      invalidRequests.map(([path, input]) =>
-        fleet.fetch(request("PUT", path, { headers, body: input })),
-      ),
+    const fleet = testFleet(new MemoryStorage(), {
+      aws: fakeProvider(create, {
+        provider: "aws",
+        cloudID: "i-image-source",
+        region: "eu-west-1",
+      }),
+    });
+    const response = await fleet.fetch(
+      request("POST", "/v1/leases/aws-image-refresh", {
+        headers: { "x-crabbox-admin": "true" },
+        body: {
+          provider: "aws",
+          target: "linux",
+          awsRootGB: 0,
+          capacity: { market: "on-demand" },
+          sshPublicKey: "ssh-ed25519 test",
+        },
+      }),
     );
-    expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400]);
-    expect(create).not.toHaveBeenCalled();
-    expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
+    expect(response.status).toBe(201);
     expect(create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ awsRegion: "eu-west-1", awsRegionOnly: true }),
+      expect.objectContaining({ awsPreservePromotedRoot: true, capacityMarket: "on-demand" }),
     );
-    const restarted = testFleet(storage, providers);
-    expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
-    expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
-    expect(
-      (
-        await restarted.fetch(
-          request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
-        )
-      ).status,
-    ).toBe(409);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0]?.[0].awsRegionOnly).toBeUndefined();
   });
+
+  describe("GPU owner allowlist", () => {
+    const allowedA = "github:10001";
+    const allowedB = "github:10002";
+    const otherAdmin = "github:20001";
+    const nonAdmin = "github:30001";
+    const env = {
+      CRABBOX_GPU_ALLOWED_OWNERS: `${allowedA},${allowedB}`,
+      CRABBOX_GITHUB_ADMIN_OWNERS: otherAdmin,
+    };
+
+    it("restricts AWS GPU leases strictly to allowlisted immutable GitHub owners", async () => {
+      const create = vi.fn<(config: LeaseConfig) => void>();
+      const providers = {
+        aws: fakeProvider(create, { provider: "aws", cloudID: "i-gpu", region: "us-east-1" }),
+      };
+      const fleet = testFleet(new MemoryStorage(), providers, env);
+      const body = {
+        provider: "aws",
+        awsRegion: "us-east-1",
+        serverType: "p5e.48xlarge",
+        serverTypeExplicit: true,
+        sshPublicKey: "ssh-ed25519 test",
+      };
+
+      const deniedCases = [
+        {
+          "x-crabbox-auth": "github",
+          "x-crabbox-owner": otherAdmin,
+          "x-crabbox-admin": "true",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-auth": "github",
+          "x-crabbox-owner": nonAdmin,
+          "x-crabbox-admin": "false",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-auth": "bearer",
+          "x-crabbox-owner": "admin",
+          "x-crabbox-admin": "true",
+          "x-crabbox-org": "example-org",
+        },
+        {
+          "x-crabbox-org": "example-org",
+        },
+      ];
+      const deniedResponses = await Promise.all(
+        deniedCases.map((headers) => fleet.fetch(request("POST", "/v1/leases", { headers, body }))),
+      );
+      expect(deniedResponses.map((res) => res.status)).toEqual([403, 403, 403, 403]);
+      expect(create).not.toHaveBeenCalled();
+
+      // Non-GPU lease remains allowed for non-allowlisted callers.
+      const cpuRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-auth": "github",
+            "x-crabbox-owner": nonAdmin,
+            "x-crabbox-admin": "false",
+            "x-crabbox-org": "example-org",
+          },
+          body: { ...body, serverType: "c7a.2xlarge" },
+        }),
+      );
+      expect(cpuRes.status).toBe(201);
+      expect(create).toHaveBeenCalledTimes(1);
+
+      // Allowlisted immutable owner succeeds for GPU lease.
+      const gpuRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: {
+            "x-crabbox-auth": "github",
+            "x-crabbox-owner": allowedA,
+            "x-crabbox-admin": "false",
+            "x-crabbox-org": "example-org",
+          },
+          body,
+        }),
+      );
+      expect(gpuRes.status).toBe(201);
+      expect(create).toHaveBeenCalledTimes(2);
+    });
+
+    it("denies GPU requests smuggled via awsInstanceTypes or provider-default OVH flavor", async () => {
+      const createAWS = vi.fn<(config: LeaseConfig) => void>();
+      const createOVH = vi.fn<(config: LeaseConfig) => void>();
+      const fleet = testFleet(
+        new MemoryStorage(),
+        {
+          aws: fakeProvider(createAWS, { provider: "aws", cloudID: "i-gpu", region: "us-east-1" }),
+          ovh: {
+            ...fakeProvider(createOVH, {
+              provider: "ovh" as "hetzner",
+              cloudID: "ovh-gpu",
+              region: "GRA11",
+            }),
+            prepareLeaseConfig: (cfg: LeaseConfig) => ({ ...cfg, serverType: "l4-90" }),
+          },
+        },
+        env,
+      );
+      const adminHeaders = {
+        "x-crabbox-auth": "github",
+        "x-crabbox-owner": otherAdmin,
+        "x-crabbox-admin": "true",
+        "x-crabbox-org": "example-org",
+      };
+      const awsRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: adminHeaders,
+          body: {
+            provider: "aws",
+            awsRegion: "us-east-1",
+            serverType: "c7a.2xlarge",
+            awsInstanceTypes: ["c7a.2xlarge", "g6e.12xlarge"],
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(awsRes.status).toBe(403);
+      expect(createAWS).not.toHaveBeenCalled();
+
+      const ovhRes = await fleet.fetch(
+        request("POST", "/v1/leases", {
+          headers: adminHeaders,
+          body: {
+            provider: "ovh",
+            sshPublicKey: "ssh-ed25519 test",
+          },
+        }),
+      );
+      expect(ovhRes.status).toBe(403);
+      expect(createOVH).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(["region-bound", "aws-image-refresh"])(
+    "binds the %s AWS fixed create intent and replay",
+    async (route) => {
+      const storage = new MemoryStorage();
+      const create = vi.fn<(config: LeaseConfig) => void>();
+      const providers = {
+        aws: fakeProvider(create, { provider: "aws", cloudID: "i-bound", region: "eu-west-1" }),
+      };
+      const fleet = testFleet(storage, providers);
+      const leaseID = "cbx_abcdef123456";
+      const ordinary = `/v1/leases/${leaseID}`;
+      const pinned = `${ordinary}/${route}`;
+      const refresh = route === "aws-image-refresh";
+      const caller = { "x-crabbox-owner": "alice@example.com", "x-crabbox-org": "example-org" };
+      const headers = { ...caller, ...(refresh ? { "x-crabbox-admin": "true" } : {}) };
+      const body = {
+        provider: "aws",
+        awsRegion: "eu-west-1",
+        sshPublicKey: "ssh-ed25519 test",
+        capacity: { market: "on-demand" },
+      };
+      const invalidRequests = [
+        [`${pinned}/`, { ...body, awsRegion: "" }],
+        [`${pinned}/`, { ...body, provider: "azure" }],
+        [ordinary, { ...body, awsRegionOnly: true }],
+        [ordinary, { ...body, awsPreservePromotedRoot: true }],
+      ] as const;
+      const invalidResponses = await Promise.all(
+        invalidRequests.map(([path, input]) =>
+          fleet.fetch(request("PUT", path, { headers, body: input })),
+        ),
+      );
+      expect(invalidResponses.map((response) => response.status)).toEqual([400, 400, 400, 400]);
+      expect(create).not.toHaveBeenCalled();
+      expect((await fleet.fetch(request("PUT", `${pinned}/`, { headers, body }))).status).toBe(201);
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          awsRegion: "eu-west-1",
+          awsRegionOnly: true,
+          ...(refresh ? { awsPreservePromotedRoot: true } : {}),
+        }),
+      );
+      const restarted = testFleet(storage, providers);
+      expect((await restarted.fetch(request("PUT", pinned, { headers, body }))).status).toBe(200);
+      const callerReplay = await restarted.fetch(request("PUT", pinned, { headers: caller, body }));
+      expect(callerReplay.status).toBe(refresh ? 403 : 200);
+      expect((await restarted.fetch(request("PUT", ordinary, { headers, body }))).status).toBe(409);
+      expect(
+        (
+          await restarted.fetch(
+            request("PUT", pinned, { headers, body: { ...body, awsRegion: "us-east-1" } }),
+          )
+        ).status,
+      ).toBe(409);
+      expect(create).toHaveBeenCalledTimes(1);
+    },
+  );
 
   describe("missing public IP recovery route", () => {
     it.each(["POST", "PUT"])(

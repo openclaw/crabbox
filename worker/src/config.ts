@@ -7,6 +7,7 @@ import {
 } from "./lease-policy-overrides.mjs";
 import { MISSING_ORG_KEY, orgLabelFromKey } from "./org-identity";
 import { normalizeOSImage, osImageSpec } from "./os-image";
+import { uniqueStrings } from "./shared-helpers";
 import type {
   Env,
   CapacityRequirements,
@@ -71,6 +72,7 @@ export interface LeaseConfig {
   selectedImage?: LeaseImageIdentity;
   awsRegion: string;
   awsRegionOnly?: true;
+  awsPreservePromotedRoot?: true;
   awsSpotMaxPriceUSD?: number;
   awsAMI: string;
   awsUseStockImage?: boolean;
@@ -450,6 +452,7 @@ export function leaseConfig(input: LeaseRequest, defaults: LeaseConfigDefaults =
     image: input.image ?? linuxOSImage?.hetznerImage ?? "ubuntu-24.04",
     awsRegion,
     ...(input.awsRegionOnly === true ? { awsRegionOnly: true } : {}),
+    ...(input.awsPreservePromotedRoot === true ? { awsPreservePromotedRoot: true } : {}),
     awsAMI: input.awsAMI ?? "",
     awsUseStockImage,
     ...(awsNestedVirtualization ? { awsNestedVirtualization } : {}),
@@ -926,10 +929,6 @@ function normalizeExposedPorts(values: string[]): string[] {
     throw new Error(`exposedPorts accepts at most ${maxExposedPortsPerLease} distinct ports`);
   }
   return [...seen].toSorted((left, right) => left - right).map((port) => String(port));
-}
-
-function uniqueStrings(values: string[]): string[] {
-  return [...new Set(values.filter(Boolean))];
 }
 
 export function serverTypeForClass(machineClass: string): string {

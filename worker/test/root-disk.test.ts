@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { EC2SpotClient } from "../src/aws";
 import { leaseConfig } from "../src/config";
+import { coordinatorRequestQueue } from "../src/coordinator-runtime";
 import { GCPClient } from "../src/gcp";
 import type { Env } from "../src/types";
 
@@ -24,7 +25,20 @@ const classes = [
 it.each(classes)(
   "sizes AWS %s roots by class and image minimum",
   async (machineClass, expected) => {
-    for (const minimum of [10, 200, 500]) {
+    const sources = [
+      { minimum: 10, refresh: false, promoted: false },
+      { minimum: 200, refresh: false, promoted: false },
+      { minimum: 500, refresh: false, promoted: false },
+      ...(machineClass === "standard"
+        ? [
+            { minimum: 32, refresh: false, promoted: true },
+            { minimum: 32, refresh: true, promoted: true },
+            { minimum: 200, refresh: true, promoted: true },
+            { minimum: 8, refresh: true, promoted: false },
+          ]
+        : []),
+    ];
+    for (const { minimum, refresh, promoted } of sources) {
       const client = new EC2SpotClient(
         { AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" } as Env,
         "eu-west-1",
@@ -55,7 +69,17 @@ it.each(classes)(
         provider: "aws",
         class: machineClass,
         awsRootGB: 0,
+        ...(refresh ? { awsPreservePromotedRoot: true } : {}),
       });
+      if (promoted) {
+        config.selectedImage = {
+          id: "ami-test",
+          provider: "aws",
+          source: "promoted",
+          kind: "aws-ami",
+          region: "eu-west-1",
+        };
+      }
       await Reflect.get(client, "createServer").call(
         client,
         config,
@@ -68,7 +92,7 @@ it.each(classes)(
       const call = ec2.mock.calls.find(([action]) => action === "RunInstances");
       const params = call![1]!;
       expect(params["BlockDeviceMapping.1.Ebs.VolumeSize"]).toBe(
-        String(Math.max(expected, minimum)),
+        String(refresh && promoted ? minimum : Math.max(expected, minimum)),
       );
       expect(params["BlockDeviceMapping.1.DeviceName"]).toBe("/dev/xvda");
     }
@@ -358,3 +382,14 @@ it.each(["global/images/test", "global/images/family/test", "global/snapshots/te
     );
   },
 );
+
+it("routes AWS image refresh lease requests directly", () => {
+  for (const [method, path] of [
+    ["PUT", "/v1/leases/cbx_abcdef123456/aws-image-refresh"],
+    ["POST", "/v1/leases/aws-image-refresh"],
+  ] as const) {
+    expect(
+      coordinatorRequestQueue(new Request(`https://coordinator.test${path}`, { method })),
+    ).toBe("direct");
+  }
+});

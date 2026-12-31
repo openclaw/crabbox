@@ -204,13 +204,19 @@ GitHub Actions job is not proof that the delegated command succeeded: idle expir
 can complete the job successfully. `--keep`, `--keep-on-failure`, and reused `--id`
 runs retain their existing cleanup policy.
 
-If `blacksmith testbox list --all` and `crabbox status` both work but new warmups stay `queued`
-with no IP, treat it as Blacksmith service, queue, org-limit, or billing pressure rather than a
-Crabbox provisioning bug. Stop queued IDs you created and switch to another provider until the
-Blacksmith account or service recovers. If stop reports unresolved settlement,
-retain its recovery ownership and do not assume the previous GitHub work was
-cancelled before replacing it. A `warmup` failure prints a hint suggesting a
-coordinator-backed provider (for example `--provider aws`) and can roll back only the unique Testbox receipt from that invocation while its local claim is absent. It never infers ownership from newly listed resources.
+If `blacksmith testbox list --all` and `crabbox status` both work but new warmups
+stay `queued` with no IP, investigate Blacksmith service, queue, org-limit, or
+billing pressure. If you abandon the attempt, stop only the queued IDs you
+created. Use another provider only when the consuming repository's proof policy
+allows it. If no fallback is authorized, report the blocked capacity. If stop
+reports unresolved settlement, retain its recovery ownership. Confirm terminal
+settlement of the exact Testbox and its associated GitHub run before replacing
+the attempt. See [Read-only remote settlement](../providers/blacksmith-testbox.md#read-only-remote-settlement).
+
+A `warmup` failure prints a hint suggesting a coordinator-backed provider (for example
+`--provider aws`). It can roll back only the unique Testbox receipt from that
+invocation while its local claim is absent. It never infers ownership from newly
+listed resources.
 
 ### Portal visibility
 

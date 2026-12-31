@@ -26,6 +26,584 @@
   },
   "plugins": ["typescript", "unicorn", "import", "vitest", "promise", "node"],
   "rules": {
-    "unicorn/consistent-function-scoping": "off"
-  }
+    "unicorn/consistent-function-scoping": "off",
+    "eslint/max-lines": [
+      "error",
+      {
+        "max": 800,
+        "skipBlankLines": true,
+        "skipComments": true
+      }
+    ],
+    "eslint/eqeqeq": ["error", "smart"],
+    "eslint/no-var": "error",
+    "typescript/no-explicit-any": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "eslint/prefer-const": "error"
+      }
+    },
+    {
+      "files": ["src/auth.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 985,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/aws-qualification-authority.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 3066,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/aws.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 5096,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/azure-provisioning.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1211,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/azure.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 4932,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/bootstrap.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 927,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/checkpoints.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2541,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/cloudflare-container-runner.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1044,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/cloudflare-dynamic-worker-runner.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2312,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/config.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1625,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/fleet.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 34921,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/gcp.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1933,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/oauth.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 924,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/ovh.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 834,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/portal.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 4657,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/serve.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 921,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/types.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1417,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/aws-fetch-client.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 836,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/aws-private.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1277,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/aws-qualification-authority.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2768,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/aws.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 4557,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/azure.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 6783,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/bootstrap.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1221,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/capacity.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1039,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/checkpoints.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 7154,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/cloudflare-container-runner.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1050,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/cloudflare-dynamic-worker-runner.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 3414,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/config.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1776,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/coordinator-runtime.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1242,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/daytona.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1334,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/fleet.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 66289,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/gcp.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2793,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/github-membership.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 811,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/http.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2472,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/lease-provisioning.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 2122,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/ovh.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 944,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/pairing.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 866,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/postgres-storage.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1350,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/retained-lease-reconcile.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1269,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/serve.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1027,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/ssh-host.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 840,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/usage.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 1558,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/xfce-session.test.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          {
+            "max": 911,
+            "skipBlankLines": true,
+            "skipComments": true
+          }
+        ]
+      }
+    }
+  ]
 }
