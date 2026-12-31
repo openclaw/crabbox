@@ -31,7 +31,7 @@
     "pg": "^8.23.1",
     "pg-boss": "^12.41.0",
     "ssh2": "^1.17.0",
-    "ws": "^8.23.1"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
