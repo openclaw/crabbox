@@ -21,7 +21,7 @@ require (
 	github.com/aws/smithy-go v1.31.2
 	github.com/containernetworking/cni v1.3.1
 	github.com/creack/pty v1.1.24
-	github.com/daytona/clients/api-client-go v0.242.0
+	github.com/daytona/clients/api-client-go v0.244.0
 	github.com/daytona/clients/sdk-go v0.242.0
 	github.com/dlclark/regexp2 v1.12.0 // indirect
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
@@ -104,7 +104,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.2 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.2 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
-	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/containerd/fifo v1.1.0 // indirect
 	github.com/containerd/log v0.2.0 // indirect
