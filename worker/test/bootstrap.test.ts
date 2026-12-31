@@ -1247,15 +1247,15 @@ it("keeps WSL here-string terminators inside work roots as data", (context) => {
       $node=$ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$linuxSetup' },$true)
       $literal=$node.Right.Expression
       if ($literal -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { throw 'WSL setup must be a constant string' }
-      [Console]::Out.Write($literal.Value)
+      [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($literal.Value)))
     `,
       ],
       { encoding: "utf8", timeout: 30000 },
     );
     expect(result.status).toBe(0);
+    const setup = Buffer.from(result.stdout.trim(), "base64").toString("utf8");
     const quotedRoot = "'" + workRoot.replaceAll("'", "'\\''") + "'";
-    expect(result.stdout).toContain("mkdir -p " + quotedRoot);
-    expect(result.stdout).toContain("test -w " + quotedRoot);
+    for (const command of ["mkdir -p ", "test -w "]) expect(setup).toContain(command + quotedRoot);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
