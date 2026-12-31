@@ -433,6 +433,46 @@ crabbox checkpoint fork chk_0123456789abcdef --count 4 --type standard-2 -- pnpm
 Containers run with Internet access. Crabbox does not install
 `ctx.container.interceptOutboundHttp(s)` handlers by default.
 
+## Investigate container exits
+
+Cloudflare can report exit 137 when the runner [destroys a container](https://developers.cloudflare.com/containers/api/durable-object-container/#destroy)
+during normal cleanup. The exit code alone cannot tell you whether the container
+ran out of memory. Check the command's exit status separately.
+
+To retain [Durable Object logs](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/#view-logs)
+for requests and alarms, add this top-level setting to `worker/wrangler.cloudflare.jsonc`
+and redeploy the runner. The default configuration leaves it unset.
+
+```json
+{
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  }
+}
+```
+
+This keeps console events, disables automatic [invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+and removes query strings such as upload destinations from request URLs in logs and traces.
+
+In the Cloudflare dashboard, open **Durable Objects**, select the runner's
+`CrabboxSandbox` namespace, then open **Observability**. Search for
+`crabbox.lease.ended`. Match `objectId` to the Durable Object and use
+`durationMs` for the elapsed time since lease creation.
+
+| `reason` | What the runner observed |
+| --- | --- |
+| `released` | A client requested a stop, including automatic release after a run. |
+| `ttl_expired` | The lease reached its lifetime limit. |
+| `idle_timeout` | The lease reached its idle limit first. |
+| `startup_failed` | The container failed to start. |
+| `workspace_lost` | A previously started container disappeared while the lease was running. |
+
+The event records the lease decision before cleanup completes. Cleanup can
+still fail and retry. A missing event is inconclusive if logs were sampled or
+the runner never observed the exit.
+
 ## Limitations
 
 - Only Linux delegated `run`, `warmup`, `status`, `stop`, `list`, `doctor`, and

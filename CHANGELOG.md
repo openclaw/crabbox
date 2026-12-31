@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Cloudflare: see why a lease ended in Worker logs with `crabbox.lease.ended`. [PR 3555](https://github.com/openclaw/crabbox/pull/3555). Thanks @altaywtf.
+
 ### Fixed
 
 - AWS developer images: preserve the promoted Linux root disk size when capturing a refreshed AMI. [PR 3397](https://github.com/openclaw/crabbox/pull/3397).

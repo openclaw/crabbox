@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { leaseDeadline, type LeaseDeadline } from "./cloudflare-lease-deadline";
 import { authorize, isRecord, json, stringField } from "./runner-http";
 import { sleep } from "./shared-helpers";
 
@@ -114,32 +115,28 @@ export class CrabboxSandbox extends DurableObject<Env> {
   async expireIfIdle(): Promise<void> {
     const meta = await this.leaseMeta();
     if (!meta) return;
-    if (meta.state !== "running") {
-      await this.destroyContainer();
+    if ((await this.expireIfNeeded(meta)).state !== "running") return;
+
+    const container = this.container();
+    if (container.running) {
+      await container.setInactivityTimeout(containerInactivityTimeoutMs);
+    } else if (meta.containerStarted) {
+      await this.markWorkspaceLost(meta);
       return;
     }
+    await this.scheduleCleanup(meta);
+  }
 
-    const now = Date.now();
-    const expiresAt = leaseExpiresAtMs(meta);
-    if (expiresAt === undefined || expiresAt > now) {
-      const container = this.container();
-      if (container.running) {
-        await container.setInactivityTimeout(containerInactivityTimeoutMs);
-      } else if (meta.containerStarted) {
-        await this.markWorkspaceLost(meta);
-        return;
-      }
-      await this.scheduleCleanup(meta);
-      return;
-    }
-
-    const expired: LeaseMetadata = {
-      ...meta,
-      state: "expired",
-      expiredAt: new Date(now).toISOString(),
-    };
-    await this.ctx.storage.put(leaseMetaKey, expired);
-    await this.destroyContainer();
+  private logLeaseEnd(
+    meta: LeaseMetadata,
+    reason: LeaseDeadline["reason"] | "released" | "startup_failed" | "workspace_lost",
+  ): void {
+    console.info({
+      event: "crabbox.lease.ended",
+      objectId: this.ctx.id.toString(),
+      reason,
+      durationMs: Math.max(0, Date.now() - Date.parse(meta.createdAt)),
+    });
   }
 
   private async createLease(request: Request): Promise<Response> {
@@ -191,13 +188,16 @@ export class CrabboxSandbox extends DurableObject<Env> {
     try {
       await this.ensureRunning(meta);
     } catch (error) {
-      if (error instanceof LeaseStoppedError) return this.stoppedDuringCreate();
+      if (error instanceof LeaseStoppedError || (await this.leaseMeta())?.state !== "running") {
+        return this.stoppedDuringCreate();
+      }
       const stopped: LeaseMetadata = {
         ...meta,
         state: "stopped",
         stoppedAt: new Date().toISOString(),
       };
       await this.ctx.storage.put(leaseMetaKey, stopped);
+      this.logLeaseEnd(meta, "startup_failed");
       await this.destroyContainer();
       return json({ error: errorMessage(error), ...leaseResponse(stopped) }, 503);
     }
@@ -213,7 +213,11 @@ export class CrabboxSandbox extends DurableObject<Env> {
   private async stoppedDuringCreate(): Promise<Response> {
     await this.destroyContainer();
     const meta = (await this.leaseMeta()) ?? emptyLeaseMeta();
-    return json({ error: "lease was stopped while it was starting", ...leaseResponse(meta) }, 409);
+    const error =
+      meta.state === "expired" || meta.expiredAt !== undefined
+        ? "lease expired during startup; retry with a longer lease or idle timeout"
+        : "lease was stopped while it was starting";
+    return json({ error, ...leaseResponse(meta) }, 409);
   }
 
   private async leaseStatus(): Promise<Response> {
@@ -239,6 +243,7 @@ export class CrabboxSandbox extends DurableObject<Env> {
       stoppedAt: new Date().toISOString(),
     };
     await this.ctx.storage.put(leaseMetaKey, stopped);
+    if (meta?.state === "running") this.logLeaseEnd(meta, "released");
     await this.destroyContainer();
     return json(leaseResponse(stopped));
   }
@@ -387,8 +392,8 @@ export class CrabboxSandbox extends DurableObject<Env> {
       await this.destroyContainer();
       return meta;
     }
-    const expiresAt = leaseExpiresAtMs(meta);
-    if (expiresAt === undefined || expiresAt > Date.now()) return meta;
+    const deadline = leaseDeadline(meta);
+    if (!deadline || deadline.at > Date.now()) return meta;
 
     const expired: LeaseMetadata = {
       ...meta,
@@ -396,6 +401,7 @@ export class CrabboxSandbox extends DurableObject<Env> {
       expiredAt: new Date().toISOString(),
     };
     await this.ctx.storage.put(leaseMetaKey, expired);
+    this.logLeaseEnd(meta, deadline.reason);
     await this.destroyContainer();
     return expired;
   }
@@ -412,7 +418,7 @@ export class CrabboxSandbox extends DurableObject<Env> {
       return;
     }
     const keepAlive = Date.now() + keepAliveIntervalMs;
-    await this.ctx.storage.setAlarm(Math.min(leaseExpiresAtMs(meta) ?? keepAlive, keepAlive));
+    await this.ctx.storage.setAlarm(Math.min(leaseDeadline(meta)?.at ?? keepAlive, keepAlive));
   }
 
   // A stopped container lost its filesystem; restarting it would hand the next
@@ -426,6 +432,7 @@ export class CrabboxSandbox extends DurableObject<Env> {
     };
     delete stopped.activeExecutions;
     await this.ctx.storage.put(leaseMetaKey, stopped);
+    this.logLeaseEnd(meta, "workspace_lost");
     await this.ctx.storage.deleteAlarm();
     return stopped;
   }
@@ -1150,23 +1157,6 @@ function positiveIntegerField(value: Record<string, unknown>, key: string): numb
   return field !== undefined && Number.isInteger(field) && field > 0 ? field : undefined;
 }
 
-function leaseExpiresAtMs(meta: LeaseMetadata): number | undefined {
-  const createdAt = Date.parse(meta.createdAt);
-  const lastTouchedAt = Date.parse(meta.lastTouchedAt);
-  const candidates: number[] = [];
-  if (Number.isFinite(createdAt) && meta.ttlSeconds !== undefined) {
-    candidates.push(createdAt + meta.ttlSeconds * 1000);
-  }
-  if (
-    (meta.activeExecutions ?? 0) === 0 &&
-    Number.isFinite(lastTouchedAt) &&
-    meta.idleTimeoutSeconds !== undefined
-  ) {
-    candidates.push(lastTouchedAt + meta.idleTimeoutSeconds * 1000);
-  }
-  return candidates.length > 0 ? Math.min(...candidates) : undefined;
-}
-
 function leaseResponse(meta: LeaseMetadata, containerState?: string): Record<string, unknown> {
   return {
     id: meta.id,
@@ -1180,7 +1170,7 @@ function leaseResponse(meta: LeaseMetadata, containerState?: string): Record<str
     lastTouchedAt: meta.lastTouchedAt,
     ttlSeconds: meta.ttlSeconds,
     idleTimeoutSeconds: meta.idleTimeoutSeconds,
-    expiresAt: isoTime(leaseExpiresAtMs(meta)),
+    expiresAt: isoTime(leaseDeadline(meta)?.at),
     expiredAt: meta.expiredAt,
     stoppedAt: meta.stoppedAt,
     stopReason: meta.stopReason,

@@ -1,336 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { default: worker, CrabboxSandbox } = await import("../src/cloudflare-container-runner");
-
-class MemoryStorage {
-  readonly values = new Map<string, unknown>();
-  alarm: number | null = null;
-
-  async get<T>(key: string): Promise<T | undefined> {
-    return this.values.get(key) as T | undefined;
-  }
-
-  async put<T>(key: string, value: T): Promise<void> {
-    this.values.set(key, value);
-  }
-
-  async setAlarm(when: number | Date): Promise<void> {
-    this.alarm = typeof when === "number" ? when : when.getTime();
-  }
-
-  async deleteAlarm(): Promise<void> {
-    this.alarm = null;
-  }
-}
-
-type CommandScript = {
-  stdout?: string[];
-  stderr?: string[];
-  exitCode?: number | Promise<number>;
-  // Keeps stdout open after exit, like a background descendant holding the pipe.
-  holdStdoutOpen?: boolean;
-  stdoutStream?: ReadableStream<Uint8Array>;
-  gate?: Promise<void>;
-};
-
-type ExecCall = { cmd: string[]; options: ContainerExecOptions | undefined };
-
-function streamOf(chunks: string[], holdOpen = false): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
-      if (!holdOpen) controller.close();
-    },
-  });
-}
-
-function process(
-  exitCode: number | Promise<number>,
-  stdout: ReadableStream | null = null,
-  stderr: ReadableStream | null = null,
-  stdin: WritableStream | null = null,
-  kill: (signal?: number) => void = () => undefined,
-  pid = 100,
-): ExecProcess {
-  return {
-    stdin,
-    stdout,
-    stderr,
-    pid,
-    isPty: false,
-    exitCode: Promise.resolve(exitCode),
-    output: async () => ({ stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0), exitCode: 0 }),
-    kill,
-    resize: () => undefined,
-  };
-}
-
-class MockContainer {
-  running = false;
-  readonly images: Record<string, string> = {
-    default: "registry.cloudflare.com/acct/crabbox@sha256:abc",
-  };
-  started: ContainerStartupOptions[] = [];
-  destroyed = 0;
-  failStart = false;
-  failedStartsRemaining = 0;
-  private lastStartFailed = false;
-  snapshots: ContainerSnapshotOptions[] = [];
-  failCommand: Error | undefined;
-  hangingProbes = 0;
-  killThrowsAfterExit = false;
-  scriptGate: Promise<void> | undefined;
-  command: CommandScript = { stdout: ["hi\n"], exitCode: 0 };
-  uploadExitCode = 0;
-  uploadGate: Promise<void> | undefined;
-  readonly files = new Map<string, string>();
-  readonly calls: ExecCall[] = [];
-
-  start(options?: ContainerStartupOptions): void {
-    if (this.running) throw new Error("container is already running");
-    if (options) this.started.push(options);
-    this.lastStartFailed = this.failStart || this.failedStartsRemaining > 0;
-    if (this.failedStartsRemaining > 0) this.failedStartsRemaining -= 1;
-    if (!this.lastStartFailed) this.running = true;
-  }
-
-  async snapshotContainer(options: ContainerSnapshotOptions): Promise<ContainerSnapshot> {
-    this.snapshots.push(options);
-    const snapshot: ContainerSnapshot = { id: "snap-1", size: 4096 };
-    if (options.name !== undefined) snapshot.name = options.name;
-    return snapshot;
-  }
-
-  async monitor(): Promise<void> {
-    if (this.lastStartFailed) throw new Error("internal error");
-    await new Promise<never>(() => undefined);
-  }
-
-  async destroy(): Promise<void> {
-    this.destroyed += 1;
-    this.running = false;
-  }
-
-  readonly kills: number[] = [];
-  // Process groups signaled by the stop helper.
-  readonly stoppedGroups: string[] = [];
-  inactivityTimeouts = 0;
-
-  async setInactivityTimeout(): Promise<void> {
-    this.inactivityTimeouts += 1;
-  }
-
-  async exec(cmd: string[], options?: ContainerExecOptions): Promise<ExecProcess> {
-    this.calls.push({ cmd, options });
-    if (!this.running)
-      throw new Error("exec() cannot be called on a container that is not running.");
-    if (cmd[0] === "true") {
-      if (this.hangingProbes > 0) {
-        this.hangingProbes -= 1;
-        return new Promise<never>(() => undefined);
-      }
-      return process(0);
-    }
-    if (cmd[0] === "/bin/bash" && cmd[3] === "crabbox-stop") {
-      this.stoppedGroups.push(cmd[4] ?? "");
-      return process(0);
-    }
-    if (cmd[0] === "rm") {
-      this.files.delete(cmd[3] ?? "");
-      return process(0);
-    }
-    if (cmd[0] === "/bin/sh" && options?.stdin instanceof ReadableStream) {
-      this.files.set(cmd[4] ?? "", await new Response(options.stdin).text());
-      await this.scriptGate;
-      return process(0, null, streamOf([]));
-    }
-    if (cmd[0] === "/bin/sh" && options?.stdin === "pipe") {
-      const path = cmd[4] ?? "";
-      const chunks: string[] = [];
-      const decoder = new TextDecoder();
-      let closed!: () => void;
-      const done = new Promise<void>((resolve) => {
-        closed = resolve;
-      });
-      const stdin = new WritableStream<Uint8Array>({
-        write: (chunk) => {
-          chunks.push(decoder.decode(chunk));
-        },
-        close: () => {
-          this.files.set(path, chunks.join(""));
-          closed();
-        },
-      });
-      const exitCode = (async () => {
-        await done;
-        await this.uploadGate;
-        return this.uploadExitCode;
-      })();
-      const stderr = this.uploadExitCode === 0 ? [] : ["disk full\n"];
-      return process(exitCode, null, streamOf(stderr), stdin);
-    }
-    if (cmd[0] === "timeout") {
-      if (this.failCommand) throw this.failCommand;
-      const script = this.command;
-      await script.gate;
-      return process(
-        script.exitCode ?? 0,
-        script.stdoutStream ?? streamOf(script.stdout ?? [], script.holdStdoutOpen),
-        streamOf(script.stderr ?? []),
-        null,
-        (signal) => {
-          if (this.killThrowsAfterExit) throw new Error("process already exited");
-          this.kills.push(signal ?? 0);
-        },
-        commandPid,
-      );
-    }
-    throw new Error(`unexpected exec ${cmd.join(" ")}`);
-  }
-}
-
-const commandPid = 4242;
-
-type Harness = {
-  sandbox: InstanceType<typeof CrabboxSandbox>;
-  storage: MemoryStorage;
-  container: MockContainer;
-};
-
-function harness(running = false): Harness {
-  const storage = new MemoryStorage();
-  const container = new MockContainer();
-  container.running = running;
-  let queue: Promise<void> = Promise.resolve();
-  const ctx = {
-    storage,
-    container,
-    waitUntil: (promise: Promise<unknown>) => void promise,
-    blockConcurrencyWhile: async <T>(callback: () => Promise<T>): Promise<T> => {
-      const run = (async () => {
-        await queue.catch(() => undefined);
-        return callback();
-      })();
-      queue = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      return run;
-    },
-  };
-  const sandbox = new CrabboxSandbox(
-    ctx as unknown as DurableObjectState,
-    {} as ConstructorParameters<typeof CrabboxSandbox>[1],
-  );
-  return { sandbox, storage, container };
-}
-
-type CapturedInternalRequest = {
-  names: string[];
-  requests: Request[];
-};
-
-function envWithCapture(capture: CapturedInternalRequest): Parameters<typeof worker.fetch>[1] {
-  return {
-    CRABBOX_RUNNER_TOKEN: "runner-token",
-    CrabboxSandbox: {
-      idFromName(name: string) {
-        capture.names.push(name);
-        return name;
-      },
-      get() {
-        return {
-          async fetch(request: Request): Promise<Response> {
-            capture.requests.push(request);
-            return Response.json({ ok: true });
-          },
-        };
-      },
-    },
-  } as unknown as Parameters<typeof worker.fetch>[1];
-}
-
-function crabboxRequest(path: string, body?: Record<string, unknown>): Request {
-  return new Request(`http://crabbox.internal${path}`, {
-    method: body === undefined ? "GET" : "POST",
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-function createLease(
-  sandbox: InstanceType<typeof CrabboxSandbox>,
-  body: Record<string, unknown> = {},
-): Promise<Response> {
-  return sandbox.fetch(
-    crabboxRequest("/__crabbox/create", { id: "cbx_test", workdir: "/workspace/repo", ...body }),
-  );
-}
-
-function execLease(
-  sandbox: InstanceType<typeof CrabboxSandbox>,
-  body: Record<string, unknown> = {},
-): Promise<Response> {
-  return sandbox.fetch(
-    crabboxRequest("/__crabbox/exec-stream", {
-      command: "echo hi",
-      cwd: "/workspace/repo",
-      ...body,
-    }),
-  );
-}
-
-function uploadLease(sandbox: InstanceType<typeof CrabboxSandbox>, body = "payload") {
-  return sandbox.fetch(
-    new Request("http://crabbox.internal/__crabbox/files?path=/workspace/repo/archive.tgz", {
-      method: "POST",
-      body,
-    }),
-  );
-}
-
-async function events(response: Response): Promise<Array<Record<string, unknown>>> {
-  const text = await response.text();
-  return text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
-// vi.waitFor advances faked Date between attempts, which skews lease timestamps.
-async function eventually(check: () => Promise<void>): Promise<void> {
-  const deadline = performance.now() + 2_000;
-  for (;;) {
-    try {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- polling until the check passes.
-      await check();
-      return;
-    } catch (error) {
-      if (performance.now() > deadline) throw error;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- see above.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
-function deferred<T>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (error: Error) => void;
-} {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((next, fail) => {
-    resolve = next;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
-async function activeExecutions(storage: MemoryStorage): Promise<number | undefined> {
-  const meta = await storage.get<{ activeExecutions?: number }>("crabbox:lease");
-  return meta?.activeExecutions;
-}
+import {
+  CapturedInternalRequest,
+  MockContainer,
+  activeExecutions,
+  commandPid,
+  crabboxRequest,
+  createLease,
+  deferred,
+  envWithCapture,
+  events,
+  eventually,
+  execLease,
+  harness,
+  uploadLease,
+  worker,
+} from "./cloudflare-container-runner-harness";
 
 describe("Cloudflare runner routing", () => {
   it("exposes authenticated runner readiness without touching containers", async () => {
@@ -490,12 +175,42 @@ describe("Cloudflare runner routing", () => {
 
 describe("Cloudflare runner lifecycle", () => {
   beforeEach(() => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-13T18:00:00Z"));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("logs a release once without caller-controlled lease data", async () => {
+    const { sandbox } = harness();
+    await createLease(sandbox, { id: "private-name", labels: { project: "private" } });
+    vi.setSystemTime(new Date("2026-05-13T18:00:03Z"));
+    const stop = () =>
+      sandbox.fetch(new Request("http://crabbox.internal/__crabbox/destroy", { method: "DELETE" }));
+    await stop();
+    await stop();
+    expect(vi.mocked(console.info).mock.calls).toEqual([
+      [
+        {
+          event: "crabbox.lease.ended",
+          objectId: "fixture-object",
+          reason: "released",
+          durationMs: 3000,
+        },
+      ],
+    ]);
+  });
+
+  it("reports the first deadline even when status detects both deadlines late", async () => {
+    const { sandbox } = harness();
+    await createLease(sandbox, { ttlSeconds: 5, idleTimeoutSeconds: 10 });
+    vi.setSystemTime(new Date("2026-05-13T18:00:11Z"));
+    await sandbox.fetch(crabboxRequest("/__crabbox/status"));
+    expect(console.info).toHaveBeenCalledWith(expect.objectContaining({ reason: "ttl_expired" }));
   });
 
   it("returns a controlled 400 response for invalid durable object JSON", async () => {
@@ -721,6 +436,9 @@ describe("Cloudflare runner lifecycle", () => {
     await expect(status.json()).resolves.toMatchObject({ state: "stopped" });
     const again = await execLease(sandbox);
     expect(again.status).toBe(410);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "workspace_lost" }),
+    );
     await expect(again.json()).resolves.toMatchObject({
       error: "container stopped; its workspace is gone",
     });
@@ -1034,6 +752,9 @@ describe("Cloudflare runner lifecycle", () => {
     });
     const meta = await storage.get<{ state?: string; stoppedAt?: string }>("crabbox:lease");
     expect(meta).toMatchObject({ state: "stopped" });
+    expect(console.info).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "startup_failed" }),
+    );
     expect(storage.alarm).toBeNull();
   });
 
@@ -1061,6 +782,7 @@ describe("Cloudflare runner lifecycle", () => {
 
     vi.setSystemTime(new Date("2026-05-13T18:00:11Z"));
     await expect(sandbox.alarm()).rejects.toThrow("cleanup unavailable");
+    expect(console.info).toHaveBeenCalledWith(expect.objectContaining({ reason: "idle_timeout" }));
     expect(container.running).toBe(true);
     expect(storage.alarm).toBeGreaterThan(Date.now());
 
@@ -1071,6 +793,7 @@ describe("Cloudflare runner lifecycle", () => {
     expect(container.destroyed).toBe(1);
     expect(storage.alarm).toBeNull();
     await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state: "expired" });
+    expect(console.info).toHaveBeenCalledTimes(1);
   });
 
   it("keeps failed stop cleanup scheduled and does not report it complete through status", async () => {
@@ -1191,6 +914,52 @@ describe("Cloudflare runner lifecycle", () => {
     expect(container.started).toHaveLength(1);
     expect(container.running).toBe(false);
     await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state: "stopped" });
+  });
+
+  it.each([
+    ["release", "released", "stopped"],
+    ["alarm", "ttl_expired", "expired"],
+    ["delete after expiry", "ttl_expired", "stopped"],
+  ])("preserves the startup reason on %s", async (action, reason, state) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    const { sandbox, storage, container } = harness();
+    const exit = deferred<void>();
+    vi.spyOn(container, "monitor").mockReturnValue(exit.promise);
+    container.hangingProbes = 1;
+    const response = createLease(sandbox, reason === "ttl_expired" ? { ttlSeconds: 1 } : {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(container.hangingProbes).toBe(0);
+    let stopped: Response | undefined;
+    if (action === "release") {
+      stopped = await sandbox.fetch(
+        new Request("http://crabbox.internal/__crabbox/destroy", { method: "DELETE" }),
+      );
+    } else if (action === "alarm") {
+      await sandbox.alarm();
+    } else {
+      stopped = await worker.fetch(
+        new Request("https://runner.example/v1/sandboxes/cbx_test", {
+          method: "DELETE",
+          headers: { Authorization: "Bearer runner-token" },
+        }),
+        envWithCapture({ names: [], requests: [] }, sandbox),
+      );
+    }
+    expect(stopped?.status).toBe(action === "alarm" ? undefined : 200);
+    expect(container.running).toBe(false);
+    exit.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const created = await response;
+    expect(created.status).toBe(409);
+    await expect(created.json()).resolves.toMatchObject({
+      state,
+      error:
+        reason === "ttl_expired"
+          ? "lease expired during startup; retry with a longer lease or idle timeout"
+          : "lease was stopped while it was starting",
+    });
+    await expect(storage.get("crabbox:lease")).resolves.toMatchObject({ state });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason }));
   });
 
   it("does not publish a lease stopped while its container started", async () => {
