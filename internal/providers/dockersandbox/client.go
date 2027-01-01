@@ -83,7 +83,10 @@ func (c *sbxCLI) version(ctx context.Context) (string, error) {
 }
 
 func (c *sbxCLI) diagnose(ctx context.Context) (string, error) {
-	out, _, err := c.runQuiet(ctx, []string{"diagnose", "--output", "json"})
+	out, _, err := c.runQuiet(ctx, []string{"diagnose", "--format", "json"})
+	if sbxUnknownFlagError(err) {
+		out, _, err = c.runQuiet(ctx, []string{"diagnose", "--output", "json"})
+	}
 	return out, err
 }
 
@@ -298,6 +301,14 @@ func classifySBXError(action, text string, runErr error) string {
 		return "Docker Sandbox control plane did not respond before the command timeout"
 	}
 	return ""
+}
+
+func sbxUnknownFlagError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "unknown flag") || strings.Contains(text, "flag provided but not defined")
 }
 
 func isMissingExecutableError(err error) bool {

@@ -52,11 +52,17 @@ provider-local tests in `internal/providers/dockersandbox` in the same change.
 the installed `sbx` version matches this baseline and a warning when it is a
 best-effort version.
 
+`sbx` 0.48.0 replaced the `diagnose` `--output` flag with `--format`. Crabbox
+passes `--format json` first and retries with `--output json` when the installed
+client rejects the flag, so both the validated baseline and current releases
+produce diagnostics.
+
 Crabbox currently depends on these `sbx` commands and flags:
 
 - `sbx version`
 - `sbx ls --json`
-- `sbx diagnose --output json` as optional doctor enrichment
+- `sbx diagnose --format json`, falling back to `sbx diagnose --output json` on
+  `sbx` before 0.48.0, as optional doctor enrichment
 - `sbx create --name <name> [--template ...] [--cpus ...] [--memory ...] [--clone] shell <repo-root> [extra-workspaces...]`
 - `sbx exec [--workdir ...] [--env-file ...] <sandbox-name> <command...>`
 - `sbx ports <sandbox-name> [--json] [--publish ...] [--unpublish ...]`
@@ -213,7 +219,8 @@ provider-delegated, not because Crabbox silently applies `--no-sync`.
 
 - `sbx version`
 - `sbx ls --json`
-- `sbx diagnose --output json` as optional diagnostic enrichment
+- `sbx diagnose --format json` (falling back to `--output json` on `sbx` before
+  0.48.0) as optional diagnostic enrichment
 
 Common blockers:
 
