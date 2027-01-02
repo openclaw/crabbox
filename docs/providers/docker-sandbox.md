@@ -55,7 +55,7 @@ best-effort version.
 `sbx` 0.48.0 replaced the `diagnose` `--output` flag with `--format`. Crabbox
 passes `--format json` first and retries with `--output json` when the installed
 client rejects the flag, so both the validated baseline and current releases
-produce diagnostics.
+produce diagnostics. When the diagnostic report includes failed checks, Doctor names those checks rather than forwarding unrelated CLI log messages.
 
 Crabbox currently depends on these `sbx` commands and flags:
 

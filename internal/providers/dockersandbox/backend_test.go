@@ -1411,6 +1411,26 @@ func TestDoctorDiagnoseUsesFormatFlagWithOutputFallback(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsStructuredDiagnoseFailuresDespiteStderr(t *testing.T) {
+	runner := newRunner(map[string]scriptedReply{
+		"version": {stdout: "Client Version: v0.57.0"},
+		"ls":      {stdout: "[]"},
+		"diagnose": {stdout: `{"checks":[{"name":"CLI","status":"pass"},{"name":"Daemon","status":"fail"},{"name":"Storage directories","status":"fail"}]}`,
+			stderr: "telemetry upload failed; retrying", exitCode: 1},
+	}, nil)
+	result, err := newTestBackend(newTestConfig(), runner, io.Discard, io.Discard).Doctor(context.Background(), core.DoctorRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := result.Checks[len(result.Checks)-1]
+	if check.Check != "sbx_diagnose" || check.Status != "warn" || check.Message != "sbx diagnose: failed checks: Daemon, Storage directories" {
+		t.Fatalf("unexpected diagnostic: %#v", check)
+	}
+	if got := callArgs(findCalls(runner, "diagnose")); !reflect.DeepEqual(got, [][]string{{"diagnose", "--format", "json"}}) {
+		t.Fatalf("unexpected retry: %v", got)
+	}
+}
+
 func TestDoctorWarnsWhenOptionalDiagnoseFailsAndReportsListParse(t *testing.T) {
 	runner := newRunner(map[string]scriptedReply{
 		"version":  {stdout: "\n sbx version 0.1.0\n"},
