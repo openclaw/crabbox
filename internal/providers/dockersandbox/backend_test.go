@@ -1360,6 +1360,77 @@ func TestDoctorSuccessAndErrorGuidance(t *testing.T) {
 	}
 }
 
+func TestDoctorDiagnoseUsesFormatFlagWithOutputFallback(t *testing.T) {
+	current := newRunner(map[string]scriptedReply{
+		"version":  {stdout: "Client Version:  v0.48.0 fake\n"},
+		"ls":       {stdout: `[]`},
+		"diagnose": {stdout: `{}`},
+	}, nil)
+	result, err := newTestBackend(newTestConfig(), current, io.Discard, io.Discard).Doctor(context.Background(), core.DoctorRequest{})
+	if err != nil {
+		t.Fatalf("Doctor current err=%v", err)
+	}
+	if args := callArgs(findCalls(current, "diagnose")); !reflect.DeepEqual(args, [][]string{{"diagnose", "--format", "json"}}) {
+		t.Fatalf("diagnose args=%v", args)
+	}
+	if result.Checks[3].Check != "sbx_diagnose" || result.Checks[3].Status != "ok" {
+		t.Fatalf("diagnose check=%#v", result.Checks[3])
+	}
+
+	baseline := newRunner(map[string]scriptedReply{
+		"version": {stdout: "Client Version:  v0.31.3 fake\n"},
+		"ls":      {stdout: `[]`},
+	}, map[string][]scriptedReply{
+		"diagnose": {
+			{stderr: "unknown flag: --format", exitCode: 1},
+			{stdout: `{}`},
+		},
+	})
+	result, err = newTestBackend(newTestConfig(), baseline, io.Discard, io.Discard).Doctor(context.Background(), core.DoctorRequest{})
+	if err != nil {
+		t.Fatalf("Doctor baseline err=%v", err)
+	}
+	want := [][]string{{"diagnose", "--format", "json"}, {"diagnose", "--output", "json"}}
+	if args := callArgs(findCalls(baseline, "diagnose")); !reflect.DeepEqual(args, want) {
+		t.Fatalf("diagnose fallback args=%v", args)
+	}
+	if result.Checks[3].Check != "sbx_diagnose" || result.Checks[3].Status != "ok" {
+		t.Fatalf("diagnose fallback check=%#v", result.Checks[3])
+	}
+
+	unavailable := newRunner(map[string]scriptedReply{
+		"version":  {stdout: "Client Version:  v0.48.0 fake\n"},
+		"ls":       {stdout: `[]`},
+		"diagnose": {stderr: "control plane unavailable", exitCode: 1},
+	}, nil)
+	if _, err := newTestBackend(newTestConfig(), unavailable, io.Discard, io.Discard).Doctor(context.Background(), core.DoctorRequest{}); err != nil {
+		t.Fatalf("Doctor unavailable err=%v", err)
+	}
+	if args := callArgs(findCalls(unavailable, "diagnose")); !reflect.DeepEqual(args, [][]string{{"diagnose", "--format", "json"}}) {
+		t.Fatalf("diagnose non-flag failure args=%v", args)
+	}
+}
+
+func TestDoctorReportsStructuredDiagnoseFailuresDespiteStderr(t *testing.T) {
+	runner := newRunner(map[string]scriptedReply{
+		"version": {stdout: "Client Version: v0.57.0"},
+		"ls":      {stdout: "[]"},
+		"diagnose": {stdout: `{"checks":[{"name":"CLI","status":"pass"},{"name":"Daemon","status":"fail"},{"name":"Storage directories","status":"fail"}]}`,
+			stderr: "telemetry upload failed; retrying", exitCode: 1},
+	}, nil)
+	result, err := newTestBackend(newTestConfig(), runner, io.Discard, io.Discard).Doctor(context.Background(), core.DoctorRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := result.Checks[len(result.Checks)-1]
+	if check.Check != "sbx_diagnose" || check.Status != "warn" || check.Message != "sbx diagnose: failed checks: Daemon, Storage directories" {
+		t.Fatalf("unexpected diagnostic: %#v", check)
+	}
+	if got := callArgs(findCalls(runner, "diagnose")); !reflect.DeepEqual(got, [][]string{{"diagnose", "--format", "json"}}) {
+		t.Fatalf("unexpected retry: %v", got)
+	}
+}
+
 func TestDoctorWarnsWhenOptionalDiagnoseFailsAndReportsListParse(t *testing.T) {
 	runner := newRunner(map[string]scriptedReply{
 		"version":  {stdout: "\n sbx version 0.1.0\n"},
@@ -1872,6 +1943,26 @@ func findCall(r *recordingCommandRunner, verb string) *core.LocalCommandRequest 
 		}
 	}
 	return nil
+}
+
+func findCalls(r *recordingCommandRunner, verb string) []core.LocalCommandRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []core.LocalCommandRequest
+	for _, call := range r.calls {
+		if scriptKey(call.Args) == verb {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func callArgs(calls []core.LocalCommandRequest) [][]string {
+	args := make([][]string, 0, len(calls))
+	for _, call := range calls {
+		args = append(args, call.Args)
+	}
+	return args
 }
 
 func containsArg(args []string, want string) bool {

@@ -83,7 +83,28 @@ func (c *sbxCLI) version(ctx context.Context) (string, error) {
 }
 
 func (c *sbxCLI) diagnose(ctx context.Context) (string, error) {
-	out, _, err := c.runQuiet(ctx, []string{"diagnose", "--output", "json"})
+	out, _, err := c.runQuiet(ctx, []string{"diagnose", "--format", "json"})
+	if err != nil && !json.Valid([]byte(out)) && sbxUnknownFlagError(err) {
+		out, _, err = c.runQuiet(ctx, []string{"diagnose", "--output", "json"})
+	}
+	// sbx writes the check report to stdout even on failure. Stderr can instead
+	// contain unrelated telemetry warnings; don't report those as the diagnosis.
+	if err != nil {
+		var report struct {
+			Checks []struct{ Name, Status string }
+		}
+		if json.Unmarshal([]byte(out), &report) == nil {
+			var failed []string
+			for _, check := range report.Checks {
+				if check.Status == "fail" && strings.TrimSpace(check.Name) != "" {
+					failed = append(failed, strings.TrimSpace(check.Name))
+				}
+			}
+			if len(failed) > 0 {
+				return out, fmt.Errorf("sbx diagnose: failed checks: %s", strings.Join(failed, ", "))
+			}
+		}
+	}
 	return out, err
 }
 
@@ -298,6 +319,14 @@ func classifySBXError(action, text string, runErr error) string {
 		return "Docker Sandbox control plane did not respond before the command timeout"
 	}
 	return ""
+}
+
+func sbxUnknownFlagError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "unknown flag") || strings.Contains(text, "flag provided but not defined")
 }
 
 func isMissingExecutableError(err error) bool {
