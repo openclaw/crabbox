@@ -20,8 +20,8 @@ Linux workloads run as a lease-specific unprivileged account, with a read-only
 host filesystem, writable private home, private PID/IPC namespaces, `/tmp`, and
 `/var/tmp`. This is **not a VM or network isolation**: host-readable files and
 network access remain available according to OS permissions. Do not grant the
-lease account sudo, Docker access, or host secrets. macOS enrollment is not
-supported by this runtime; direct macOS SSH remains supported.
+lease account sudo, Docker access, or host secrets. For other platforms, see
+[macOS guests](#macos-guests) and [Windows / MXC](#windows-mxc-qualification).
 
 Prepare the machine without an operator login, then enroll its public descriptor
 from an administrator's workstation. The host receives a revocable credential
@@ -265,3 +265,45 @@ and hardware before rollout; it does not establish GPU access or native amd64
 execution. Windows network access is explicitly allowed;
 no network-containment claim is made. Do not deploy based on cross-compilation
 alone. See [validation](../features/managed-host-validation.md) for exact proof.
+
+
+## macOS guests
+
+Use a dedicated macOS VM, not a physical Mac. The root agent checks
+`kern.hv_vmm_present=1`; the operator owns VM creation, networking, and deletion.
+Install matching CLI and coordinator versions that support `macos-vm-user`.
+
+Each borrow runs as a fresh, unprivileged account under an inherited Seatbelt
+sandbox. Writes are limited to its private home and terminal devices; reads
+follow OS permissions. Networking is allowed, and Mach/XPC delegation is denied.
+**Isolate the guest from the host and LAN separately**, with no host secrets or
+writable host shares. Qualify your toolchain with this profile before rollout.
+Shared tools, Git, and rsync must be installed by the guest administrator;
+Crabbox skips privileged machine bootstrap on managed macOS hosts.
+
+Prepare inside the guest:
+
+```sh
+sudo crabbox host prepare --coordinator https://broker.example.com \
+  --name macos-builder --template macos-tools-v1 --capabilities build > host.json
+```
+
+Legacy `host enroll --name … --template …` is not supported for macOS: use
+`host prepare` inside the VM so validation completes before inventory is posted.
+
+Follow [operator enrollment](#operator-enrollment) to enroll the public descriptor,
+install its scoped credential, and enable the host. Run `host serve` as a root
+service **inside the guest**, using `/Library/Application Support/crabbox-host`.
+`host install` installs the credential, not the service. Keep administrator SSH
+keys and coordinator credentials out of borrower accounts.
+
+```sh
+crabbox run --provider ssh-host --target macos --arch arm64 \
+  --ssh-host macos-builder -- make test
+```
+
+For pools, use the [portable pool flow](#portable-ready-pools) with
+`--target macos --arch arm64` on acquisition. Returns remove borrower processes,
+account, home, and private group before reuse; failures quarantine the host.
+Preserve agent state when recovering failed cleanup. See the
+[native validation checklist](../features/managed-host-validation.md#macos-validation).

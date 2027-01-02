@@ -152,9 +152,9 @@ type posixPreflightResult struct {
 }
 
 func runPOSIXFunctionalPreflight(ctx context.Context, target SSHTarget, workdir string, env map[string]string, envFiles []string) (functionalPreflightCompletion, error) {
-	result, err := runPOSIXPreflight(ctx, target, functionalPOSIXPreflightHelper(pythonVenvPreflightExecutionTime, preflightControlInterpreter(target)), func(nonce string) string {
+	result, err := runPOSIXPreflightWithScratch(ctx, target, functionalPOSIXPreflightHelper(pythonVenvPreflightExecutionTime, preflightControlInterpreter(target)), func(nonce, scratch string) string {
 		return remotePortableWorkloadCommand(workdir, env, envFiles,
-			pythonVenvPreflightWorker("/tmp/crabbox-command-"+nonce+"/scratch"), nil)
+			pythonVenvPreflightWorkerAt(scratch), nil)
 	}, io.Discard, io.Discard)
 	return result.completion, err
 }
@@ -163,6 +163,13 @@ func runPOSIXFunctionalPreflight(ctx context.Context, target SSHTarget, workdir 
 // Execution uses the native owner's clock; transport and cleanup retain their
 // independent allowances even for short diagnostic workers.
 func runPOSIXPreflight(ctx context.Context, target SSHTarget, helper posixPreflightProgram, worker func(string) string, stdout, stderr io.Writer) (result posixPreflightResult, err error) {
+	return runPOSIXPreflightWithScratch(ctx, target, helper, func(nonce, scratch string) string { return worker(nonce) }, stdout, stderr)
+}
+
+type endpointPreflightScratchKey struct{}
+
+func runPOSIXPreflightWithScratch(ctx context.Context, target SSHTarget, helper posixPreflightProgram, worker func(string, string) string, stdout, stderr io.Writer) (result posixPreflightResult, err error) {
+	ctx = context.WithValue(ctx, endpointPreflightScratchKey{}, true)
 	ctx, native := newNativePreflightRuntime(ctx)
 	runtimeCleanupCtx := ctx
 	var cancelCleanup context.CancelFunc = func() {}
@@ -175,14 +182,21 @@ func runPOSIXPreflight(ctx context.Context, target SSHTarget, helper posixPrefli
 		return result, err
 	}
 	result.nonce = nonce
-	command := worker(nonce)
+	useNative := target.TargetOS == targetLinux && helper.nativeBudget > 0 && native.scope.selected()
+	scratch := shellQuote("/tmp/crabbox-command-" + nonce + "/scratch")
+	if !useNative {
+		scratch = `"$CBX_PREFLIGHT_SCRATCH"`
+	}
+	command := worker(nonce, scratch)
+	if !useNative {
+		command = "CBX_PREFLIGHT_SCRATCH=${0%/*}/scratch\nexport CBX_PREFLIGHT_SCRATCH\n" + command
+	}
 	if len(command) > wslStageMaxCommand {
 		return result, errors.New("functional preflight command exceeds stage limit")
 	}
 	remote := "export CBX_HELPER=" + shellQuote(helper.source) + "; exec " + shellQuote(helper.interpreter) + " -c \"$CBX_HELPER\" sh run " +
-		shellQuote("/tmp/crabbox-command-"+nonce) + " " + shellQuote(nonce) +
+		`"${TMPDIR:-/tmp}/crabbox-command-` + nonce + `"` + " " + shellQuote(nonce) +
 		fmt.Sprintf(" %d 0 %d %d", len(command), wslStageIdleTimeout.Milliseconds(), wsl2SignalGrace.Milliseconds())
-	useNative := target.TargetOS == targetLinux && helper.nativeBudget > 0 && native.scope.selected()
 	if useNative {
 		if err := native.scope.validateLocal(ctx, target); err != nil {
 			return result, err
@@ -364,6 +378,9 @@ func finishFunctionalPreflight(ctx, cleanupCtx context.Context, target SSHTarget
 // with the workspace owner while the original supervisor is still cleaning up.
 func functionalPreflightControl(ctx context.Context, target SSHTarget, nonce, action string) ([]byte, error) {
 	command, err := functionalPreflightControlCommand(nonce, action)
+	if endpoint, _ := ctx.Value(endpointPreflightScratchKey{}).(bool); endpoint {
+		command, err = posixPreflightControlCommand(nonce, action)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +437,14 @@ func functionalPreflightWSLControlCommand(nonce, action string) (string, error) 
 }
 
 func functionalPreflightControlCommand(nonce, action string) (string, error) {
+	return preflightControlCommand(nonce, action, `/tmp/crabbox-command-$nonce`)
+}
+
+func posixPreflightControlCommand(nonce, action string) (string, error) {
+	return preflightControlCommand(nonce, action, `"${TMPDIR:-/tmp}/crabbox-command-$nonce"`)
+}
+
+func preflightControlCommand(nonce, action, directory string) (string, error) {
 	if len(nonce) != 32 || strings.Trim(nonce, "0123456789abcdef") != "" {
 		return "", errors.New("invalid functional preflight stage identity")
 	}
@@ -428,7 +453,7 @@ func functionalPreflightControlCommand(nonce, action string) (string, error) {
 	}
 	return "nonce=" + shellQuote(nonce) + "\naction=" + shellQuote(action) + "\n" + `set -u
 umask 077
-directory=/tmp/crabbox-command-$nonce
+directory=` + directory + `
 [ -d "$directory" ] && [ ! -L "$directory" ] && [ -O "$directory" ] || exit 74
 [ "$(cat "$directory/.nonce" 2>/dev/null)" = "$nonce" ] || exit 74
 if [ "$action" = cancel ] && [ ! -e "$directory/.completion" ]; then
@@ -487,9 +512,13 @@ func parseFunctionalPreflightCompletion(record []byte, nonce string) (functional
 // The stage owns scratch and cleanup. The worker reports capability only;
 // its exit status never establishes quiescence or successful removal.
 func pythonVenvPreflightWorker(scratch string) string {
+	return pythonVenvPreflightWorkerAt(shellQuote(scratch))
+}
+
+func pythonVenvPreflightWorkerAt(scratch string) string {
 	return "if ! python3 -I -B -c pass </dev/null >/dev/null 2>&1; then exit 20; fi\n" +
-		"TMPDIR=" + shellQuote(scratch) + " TMP=" + shellQuote(scratch) + " TEMP=" + shellQuote(scratch) +
-		" python3 -I -B -c " + shellQuote(pythonVenvPreflightScript) + " " + shellQuote(scratch) + " >/dev/null 2>&1"
+		"TMPDIR=" + scratch + " TMP=" + scratch + " TEMP=" + scratch +
+		" python3 -I -B -c " + shellQuote(pythonVenvPreflightScript) + " " + scratch + " >/dev/null 2>&1"
 }
 
 const pythonVenvPreflightScript = `import os

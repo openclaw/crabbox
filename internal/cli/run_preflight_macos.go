@@ -57,9 +57,9 @@ type macOSPreflightProbeResult struct {
 
 var runMacOSPreflightProbe = func(ctx context.Context, target SSHTarget, workdir string, env map[string]string, envFiles []string, script string, budget time.Duration) (macOSPreflightProbeResult, error) {
 	output := newSynchronizedBuffer(32 << 10)
-	result, err := runPOSIXPreflight(ctx, target, macOSPreflightHelper(budget), func(nonce string) string {
+	result, err := runPOSIXPreflightWithScratch(ctx, target, macOSPreflightHelper(budget), func(nonce, scratch string) string {
 		command := remotePortableWorkloadCommand(workdir, env, envFiles, script, nil)
-		return macOSPreflightWorker(nonce, "/tmp/crabbox-command-"+nonce+"/scratch", command)
+		return macOSPreflightWorkerAt(nonce, scratch, command)
 	}, &output, io.Discard)
 	err = functionalPreflightWithOwnerError(ctx, err)
 	if err != nil {
@@ -82,12 +82,16 @@ var runMacOSPreflightProbe = func(ctx context.Context, target SSHTarget, workdir
 }
 
 func macOSPreflightWorker(nonce, scratch, command string) string {
+	return macOSPreflightWorkerAt(nonce, shellQuote(scratch), command)
+}
+
+func macOSPreflightWorkerAt(nonce, scratch, command string) string {
 	// Only time's report uses the C locale; restore the child's original
 	// presence/value before applying its ordinary workload environment.
 	child := "if [ \"$1\" = x ]; then export LC_ALL=\"$2\"; else unset LC_ALL; fi\nexec 2>/dev/null\n" + command
-	timing := shellQuote(scratch + "/timing")
-	probe := shellQuote(scratch + "/probe")
-	result := shellQuote(scratch + "/probe-status")
+	timing := scratch + "/timing"
+	probe := scratch + "/probe"
+	result := scratch + "/probe-status"
 	// SSH stderr also carries supervisor diagnostics. Keep the fixed-size
 	// native timing report in owned scratch, then frame it on worker stdout.
 	// Drain excess stdout rather than SIGPIPE a successful verbose command.

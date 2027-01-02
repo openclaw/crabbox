@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,12 @@ func TestHostManagementSelectsAdminAuthWithoutChangingList(t *testing.T) {
 				args = append(args, "--id", hostID)
 			}
 			err := (Provider{}).RunAgent(t.Context(), cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}, args)
+			if tt.action == "enroll" && runtime.GOOS == "darwin" {
+				if err == nil || !strings.Contains(err.Error(), "host enroll --descriptor") || calls != 0 {
+					t.Fatalf("legacy macOS enrollment: err=%v calls=%d", err, calls)
+				}
+				return
+			}
 			if tt.denied {
 				var httpErr core.CoordinatorHTTPError
 				if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
@@ -570,5 +577,20 @@ func TestPrepareRetriesReturnOnlyPublicDescriptor(t *testing.T) {
 	var descriptor hostDescriptor
 	if json.Unmarshal(output.Bytes(), &descriptor) != nil || descriptor.ID != state.ID {
 		t.Fatal("invalid descriptor")
+	}
+}
+
+func TestMacOSGuestDescriptor(t *testing.T) {
+	_, key, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := hostDescriptor{Version: 1, Coordinator: "https://broker.example.com", ID: "11111111-1111-4111-8111-111111111111", Name: "macos-build-vm-1", Target: "macos", Architecture: "arm64", Runtime: "macos-vm-user", Template: "macos-tools-v1", HostKey: strings.TrimSpace(key)}
+	if err := validateDescriptor(d); err != nil {
+		t.Fatal(err)
+	}
+	d.Runtime = "native-user"
+	if err := validateDescriptor(d); err == nil {
+		t.Fatal("macOS accepted non-VM runtime")
 	}
 }

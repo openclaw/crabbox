@@ -149,6 +149,10 @@ func (Provider) RunAgent(ctx context.Context, cfg core.Config, rt core.Runtime, 
 		}
 		return runCredentialCommand(ctx, cfg, rt, hostCredentialOptions{cleanup: cleanup, action: action, dir: *dir, id: *id, name: *name, template: *template, capabilities: *capabilities, descriptor: *descriptor, output: *credentialOut, stdin: *credentialStdin, ttl: *credentialTTL, expectedGeneration: *expectedGeneration, coordinator: *coordinator}, os.Stdin)
 	}
+	// macOS guests must pass VM validation during prepare before inventory enrollment.
+	if action == "enroll" && runtime.GOOS == "darwin" {
+		return fmt.Errorf("macOS managed hosts require host prepare in the VM, then host enroll --descriptor")
+	}
 	var c *core.CoordinatorClient
 	var err error
 	if action != "serve" {
@@ -250,9 +254,6 @@ func (Provider) RunAgent(ctx context.Context, cfg core.Config, rt core.Runtime, 
 	}
 	if action == "enroll" {
 		target := runtime.GOOS
-		if target == "darwin" {
-			target = "macos"
-		}
 		kind := "native-user"
 		if target == "windows" {
 			kind = "mxc-isolation-session"
@@ -481,4 +482,11 @@ func refreshEndpoint(r *runtimeState, deadline int64) error {
 	}
 	c.Deadline = deadline
 	return writeEndpoint(r, c)
+}
+
+func hostTarget() string {
+	if runtime.GOOS == "darwin" {
+		return "macos"
+	}
+	return runtime.GOOS
 }

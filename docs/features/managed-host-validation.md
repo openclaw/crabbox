@@ -203,3 +203,22 @@ launcher helper into the Windows-tagged source file. Linux-targeted deadcode
 v0.45.0 then returned no findings; the native Windows CMD regression passed
 again (0.36 seconds), and its temporary test root was removed. The qualified
 launcher command and lifecycle behavior did not change.
+
+## macOS validation
+
+Use a disposable macOS VM, an isolated coordinator, and synthetic credentials.
+Record the OS, architecture, source commit, and binary digest with the PR evidence.
+Test the real borrower path, not just cross-builds or mocked OS commands:
+
+- Scoped enrollment, root agent startup, and disabled-before-enable inventory.
+- Sync/exec, the intended toolchain, shell exit status, PTY and terminal resize.
+- Private-home writes succeed; global temporary/shared writes and Mach/XPC
+  delegation fail. Wrong endpoint keys and foreign relay identities are rejected.
+- Revocation ends open shells; cleanup removes detached processes (real and
+  effective UID), account, home, group, and endpoint before reuse.
+- Two pool generations get fresh homes and endpoint keys. Expiry works offline;
+  crash/restart recovers custody; ownership mismatches and cleanup failures quarantine.
+- Drain/removal leave the VM running. Remove proof-owned resources afterward.
+
+Validate guest-to-host/LAN blocking separately: the account sandbox allows
+networking. See [macOS deployment requirements](../providers/ssh-host.md#macos-guests).

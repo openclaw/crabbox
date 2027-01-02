@@ -104,8 +104,8 @@ func publicFrontDoorKey(state hostState) (string, error) {
 
 func validateDescriptor(d hostDescriptor) error {
 	if d.Version != 1 || !hostUUIDPattern.MatchString(d.ID) || d.Name == "" || d.Template == "" ||
-		(d.Target != "linux" && d.Target != "windows") || (d.Architecture != "amd64" && d.Architecture != "arm64") ||
-		(d.Target == "windows" && d.Runtime != "mxc-isolation-session") || (d.Target == "linux" && d.Runtime != "native-user") {
+		(d.Target != "linux" && d.Target != "windows" && d.Target != "macos") || (d.Architecture != "amd64" && d.Architecture != "arm64") ||
+		(d.Target == "windows" && d.Runtime != "mxc-isolation-session") || (d.Target == "linux" && d.Runtime != "native-user") || (d.Target == "macos" && d.Runtime != "macos-vm-user") {
 		return fmt.Errorf("invalid prepared host descriptor")
 	}
 	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(d.HostKey))
@@ -232,6 +232,12 @@ func runCredentialCommand(ctx context.Context, cfg core.Config, rt core.Runtime,
 			return err
 		}
 		kind := "native-user"
+		if runtime.GOOS == "darwin" {
+			if err := validateRuntime(""); err != nil {
+				return err
+			}
+			kind = "macos-vm-user"
+		}
 		if runtime.GOOS == "windows" {
 			kind = "mxc-isolation-session"
 		}
@@ -241,7 +247,7 @@ func runCredentialCommand(ctx context.Context, cfg core.Config, rt core.Runtime,
 				caps = append(caps, cap)
 			}
 		}
-		state.Descriptor = &hostDescriptor{Version: 1, Coordinator: c.BaseURL, ID: state.ID, Name: o.name, Target: runtime.GOOS, Architecture: runtime.GOARCH, Runtime: kind, Template: o.template, Capabilities: caps, HostKey: key}
+		state.Descriptor = &hostDescriptor{Version: 1, Coordinator: c.BaseURL, ID: state.ID, Name: o.name, Target: hostTarget(), Architecture: runtime.GOARCH, Runtime: kind, Template: o.template, Capabilities: caps, HostKey: key}
 		if err = validateDescriptor(*state.Descriptor); err != nil {
 			return err
 		}

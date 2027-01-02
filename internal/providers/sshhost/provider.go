@@ -18,7 +18,7 @@ type Provider struct{}
 func (Provider) Spec() core.ProviderSpec {
 	return core.ProviderSpec{Name: "ssh-host", Family: "ssh", Kind: core.ProviderKindSSHLease,
 		Authentication: core.ProviderAuthentication{{Route: "brokered", Methods: []core.ProviderAuthenticationMethod{core.ProviderAuthenticationCoordinator}, Description: "Coordinator login for exclusive operator-managed capacity."}},
-		Targets:        []core.TargetSpec{{OS: core.TargetLinux}, {OS: core.TargetWindows, WindowsMode: core.WindowsModeNormal}},
+		Targets:        []core.TargetSpec{{OS: core.TargetMacOS}, {OS: core.TargetLinux}, {OS: core.TargetWindows, WindowsMode: core.WindowsModeNormal}},
 		Features:       core.FeatureSet{core.FeatureSSH, core.FeatureCrabboxSync}, Coordinator: core.CoordinatorSupported, BrokeredOnly: true,
 		ClassDisposition: core.ProviderClassDispositionUnmapped, ActionsRunnerUnsupported: true}
 }
@@ -92,6 +92,7 @@ func (b *backend) Doctor(ctx context.Context, _ core.DoctorRequest) (core.Doctor
 }
 
 func (Provider) ConfigureSSHTarget(target *core.SSHTarget, _ string) {
+	target.SkipMachineBootstrap = target.TargetOS == core.TargetMacOS
 	target.SSHConfigProxy = true
 	target.NoControlMaster = true
 	target.FallbackPorts = []string{}
@@ -109,7 +110,7 @@ func (Provider) ConfigureSSHTarget(target *core.SSHTarget, _ string) {
 }
 
 func (Provider) SupportsReadyPoolTarget(target string) bool {
-	return target == core.TargetLinux || target == core.TargetWindows
+	return target == core.TargetLinux || target == core.TargetWindows || target == core.TargetMacOS
 }
 func (Provider) ReadyPoolImageIdentityMatchesLease(req core.ProviderReadyPoolImageIdentityRequest) bool {
 	image := req.Lease.Image
