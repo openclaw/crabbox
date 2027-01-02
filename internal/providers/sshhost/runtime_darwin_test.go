@@ -5,12 +5,17 @@ package sshhost
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	core "github.com/openclaw/crabbox/internal/cli"
 )
 
 func TestMacAccountRootRestrictiveUmask(t *testing.T) {
@@ -287,5 +292,29 @@ func TestMacAccountCleanupPreservesBindingAcrossInterruption(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMacLegacyEnrollmentRequiresPreparedDescriptor(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		t.Error("legacy enrollment reached coordinator")
+	}))
+	defer server.Close()
+	for _, coordinator := range []string{"", server.URL} {
+		t.Run(coordinator, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			err := (Provider{}).RunAgent(t.Context(), core.Config{Coordinator: coordinator, CoordAdminToken: "test-admin"}, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}, []string{"enroll", "--state-dir", dir, "--name", "macos-builder", "--template", "tools-v1"})
+			if err == nil || !strings.Contains(err.Error(), "host prepare") || !strings.Contains(err.Error(), "host enroll --descriptor") {
+				t.Fatalf("expected prepared-descriptor guidance, got %v", err)
+			}
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Fatalf("legacy enrollment touched local state: %v", err)
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("coordinator requests = %d, want zero", calls)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,12 @@ func TestHostManagementSelectsAdminAuthWithoutChangingList(t *testing.T) {
 				args = append(args, "--id", hostID)
 			}
 			err := (Provider{}).RunAgent(t.Context(), cfg, core.Runtime{Stdout: io.Discard, Stderr: io.Discard}, args)
+			if tt.action == "enroll" && runtime.GOOS == "darwin" {
+				if err == nil || !strings.Contains(err.Error(), "host enroll --descriptor") || calls != 0 {
+					t.Fatalf("legacy macOS enrollment: err=%v calls=%d", err, calls)
+				}
+				return
+			}
 			if tt.denied {
 				var httpErr core.CoordinatorHTTPError
 				if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {

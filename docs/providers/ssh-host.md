@@ -288,6 +288,9 @@ sudo crabbox host prepare --coordinator https://broker.example.com \
   --name macos-builder --template macos-tools-v1 --capabilities build > host.json
 ```
 
+Legacy `host enroll --name … --template …` is not supported for macOS: use
+`host prepare` inside the VM so validation completes before inventory is posted.
+
 Follow [operator enrollment](#operator-enrollment) to enroll the public descriptor,
 install its scoped credential, and enable the host. Run `host serve` as a root
 service **inside the guest**, using `/Library/Application Support/crabbox-host`.
